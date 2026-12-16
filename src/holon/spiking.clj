@@ -216,3 +216,71 @@
                       0 spikes)
         elems (* (max 1 (if (seq spikes) (alength ^longs (first spikes)) 1)) (max 1 (long T)))]
     (/ (double total) (double elems))))
+
+;; --- event-driven accumulation (Int2Spike spike_matmul) -----------------------------------
+
+(defn sparsity
+  "Fraction of zero slots in a spike train."
+  ^double [encoded]
+  (let [{:keys [T spikes]} encoded
+        slots (reduce (fn [acc ^longs s] (+ (long acc) (alength s))) 0 spikes)]
+    (if (or (zero? slots) (zero? (long T)))
+      1.0
+      (let [nz (reduce (fn [acc ^longs s]
+                         (+ (long acc)
+                            (loop [i 0 c 0]
+                              (if (< (long i) (alength s))
+                                (recur (inc i) (if (zero? (aget s i)) c (inc c)))
+                                c))))
+                       0 spikes)]
+        (- 1.0 (/ (double nz) (double slots)))))))
+
+(defn linear-from-counts
+  "Dense linear layer over integer spike counts: y_j = sum_i counts[i] * w[j,i].
+  Weights are a flat double-array, class-major (out-dim x in-dim)."
+  ^doubles [^longs counts ^doubles w ^long out-dim ^long in-dim]
+  (let [y (double-array out-dim)]
+    (dotimes [j out-dim]
+      (let [off (* (long j) in-dim)]
+        (loop [i 0 acc 0.0]
+          (if (< (long i) in-dim)
+            (let [c (aget counts i)]
+              (recur (inc i) (if (zero? c) acc (+ acc (* (double c) (aget w (+ off i)))))))
+            (aset y j acc)))))
+    y))
+
+(defn spike-accumulate
+  "Event-driven equivalent of `linear-from-counts`: accumulate weighted
+  synapses only for nonzero spikes,
+
+      y_j = sum_t scale_t * sum_i s_t[i] * w[j,i],
+
+  where scale_t is 1 for binary/ternary trains and 2^(T-1-t) for bitwise
+  trains (MSB first). The decoded counts of `encoded` times W equals the
+  dense result, so the sparse path replaces multiplications by additions and
+  skips silent events."
+  ^doubles [encoded ^doubles w ^long out-dim ^long in-dim]
+  (let [{:keys [encoding T spikes]} encoded
+        y (double-array out-dim)]
+    (dotimes [t (long T)]
+      (let [^longs s (nth spikes t)
+            weight (if (= encoding :bitwise)
+                     (bit-shift-left 1 (- (long T) 1 t))
+                     1)]
+        (dotimes [i in-dim]
+          (let [v (aget s i)]
+            (when (not= v 0)
+              (let [scale (* (double weight) (double v))]
+                (dotimes [j out-dim]
+                  (aset y j (+ (aget y j)
+                               (* scale (aget w (+ (* (long j) in-dim) i))))))))))))
+    y))
+
+(defn dequantized-linear
+  "Output of a linear layer after adaptive-threshold spiking:
+  vth * (dense or event-driven) accumulation of counts."
+  ^doubles [encoded ^doubles w ^long out-dim ^long in-dim ^double vth]
+  (let [^doubles y (spike-accumulate encoded w out-dim in-dim)
+        out (double-array out-dim)]
+    (dotimes [j out-dim] (aset out j (* vth (aget y j))))
+    out))

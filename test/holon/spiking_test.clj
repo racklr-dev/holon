@@ -108,3 +108,37 @@
     (is (< (/ (double total) slots) 0.5))
     (is (= (vec counts) (vec (spk/decode enc))))
     (is (pos? vth))))
+
+;; --- event-driven accumulation -------------------------------------------------------------
+
+(deftest spike-accumulate-equals-dense
+  (let [r (rng/make-rng 21)
+        in-dim 24
+        out-dim 8
+        x (double-array in-dim)
+        _ (dotimes [i in-dim] (aset x i (- (rng/next-double! r) 0.5)))
+        {:keys [counts vth]} (spk/adaptive-threshold x 3.0)
+        w (double-array (* out-dim in-dim))
+        _ (dotimes [i (* out-dim in-dim)] (aset w i (- (rng/next-double! r) 0.5)))
+        dense (spk/linear-from-counts counts w out-dim in-dim)
+        dense-scaled (let [out (double-array out-dim)]
+                       (dotimes [j out-dim] (aset out j (* vth (aget dense j))))
+                       out)]
+    (let [abs-counts (let [a (long-array in-dim)]
+                       (dotimes [i in-dim] (aset a i (Math/abs (aget counts i))))
+                       a)
+          dense-abs (spk/linear-from-counts abs-counts w out-dim in-dim)]
+      (doseq [[enc ref] [[(spk/ternary-spikes counts) dense]
+                         [(spk/bitwise-spikes counts {:bidirectional? true}) dense]
+                         [(spk/bitwise-spikes abs-counts) dense-abs]]]
+        (let [y (spk/spike-accumulate enc w out-dim in-dim)]
+          (dotimes [j out-dim]
+            (is (< (Math/abs (- (aget y j) (aget ref j))) 1e-9))))))
+    (let [enc (spk/bitwise-spikes counts {:bidirectional? true})
+          y (spk/dequantized-linear enc w out-dim in-dim vth)]
+      (dotimes [j out-dim]
+        (is (< (Math/abs (- (aget y j) (aget dense-scaled j))) 1e-9))))
+    (testing "bitwise counting is much sparser than dense when counts are small"
+      (let [enc (spk/bitwise-spikes counts {:bidirectional? true})]
+        (is (> (spk/sparsity enc) 0.5))
+        (is (<= 0.0 (spk/firing-rate enc) 1.0))))))

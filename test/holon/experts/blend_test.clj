@@ -1,0 +1,60 @@
+(ns holon.experts.blend-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.experts.blend :as blend]))
+
+(defn- one-hot [k c]
+  (let [p (double-array k)] (aset p c 1.0) p))
+
+(defn- uniform [k]
+  (let [p (double-array k) u (/ 1.0 k)] (dotimes [i k] (aset p i u)) p))
+
+(deftest weights-start-uniform-and-normalize
+  (let [pool (blend/make-pool 3)
+        w (blend/weights pool)]
+    (is (every? #(< (Math/abs (- (/ 1.0 3.0) %)) 1e-12) (vec w)))
+    (is (< (Math/abs (- 1.0 (reduce + (vec w)))) 1e-12))))
+
+(deftest good-expert-wins-and-noise-costs-little
+  (let [k 4
+        pool (blend/make-pool 3 {:temper 1.0})
+        rng (java.util.Random. 5)
+        outcomes (vec (repeatedly 200 #(mod (.nextInt rng) k)))
+        expert-probs (fn [y]
+                       [(one-hot k y)                         ; good
+                        (uniform k)                           ; uninformative
+                        (one-hot k (mod (inc y) k))])         ; confidently wrong
+        score (fn [probs y] (blend/log-score probs y))]
+    (let [scores
+          (reduce (fn [acc y]
+                    (let [ps (expert-probs y)
+                          mix (blend/observe! pool ps y)]
+                      (-> acc
+                          (update :pool + (Math/log (aget mix y)))
+                          (update :good + (score (first ps) y)))))
+                  {:pool 0.0 :good 0.0} outcomes)
+          n (count outcomes)
+          w (blend/weights pool)
+          pool-avg (/ (:pool scores) n)
+          good-avg (/ (:good scores) n)]
+      (is (> (aget w 0) 0.99) (str "good weight " (aget w 0)))
+      (is (< (aget w 1) 0.01) (str "uniform noise weight " (aget w 1)))
+      (is (< (aget w 2) 0.01) (str "wrong expert weight " (aget w 2)))
+      (testing "the pool's average log score is within 0.02 nats of the good expert"
+        (is (< (Math/abs (- pool-avg good-avg)) 0.02)
+            (str "pool " pool-avg " good " good-avg))))))
+
+(deftest discount-adapts-when-the-best-expert-changes
+  (let [k 3
+        pool (blend/make-pool 2 {:discount 0.9 :temper 0.5})
+        outcomes (vec (concat (repeat 100 0) (repeat 100 1)))]
+    (doseq [y outcomes]
+      (let [ps [(one-hot k 0) (one-hot k 1)]]
+        (blend/observe! pool ps y)))
+    (let [w (blend/weights pool)]
+      (is (> (aget w 1) 0.9) (str "weight on the new best expert " (aget w 1))))))
+
+(deftest pool-mixture-is-a-distribution
+  (let [pool (blend/make-pool 2)
+        mix (blend/pool-probs pool [(double-array [0.2 0.8]) (double-array [0.5 0.5])])]
+    (is (< (Math/abs (- 1.0 (reduce + (vec mix)))) 1e-12))
+    (is (< (Math/abs (- 0.35 (aget mix 0))) 1e-12))))

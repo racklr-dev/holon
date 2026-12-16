@@ -335,3 +335,213 @@
           (let [m (seq-compute m (nth (first sequences) i) false)]
             (recur (inc i) m))
           (is true))))))
+
+;; --- remaining shared htmresearch tests --------------------------------------------------
+
+(defn- shuffle-vec [rng xs]
+  (let [v (vec xs)
+        n (count v)
+        perm (rng/sample-indices rng n n)]
+    (mapv #(nth v (long %)) perm)))
+
+(defn- contains-sublist? [xs sub]
+  (let [n (count xs) m (count sub)]
+    (and (pos? m) (<= m n)
+         (some (fn [i] (= (subvec (vec xs) i (+ i m)) (vec sub))) (range (inc (- n m)))))))
+
+(defn- longest-shared-subseq
+  "Longest contiguous subsequence occurring more than once across `sequences`
+  (port of getLongestSharedSubsequence in sequence_memory_test_base.py)."
+  [sequences]
+  (let [seqs (mapv vec sequences)
+        nseq (count seqs)
+        best (atom [])]
+    (dotimes [si nseq]
+      (let [cur (seqs si)]
+        (dotimes [i0 (count cur)]
+          (loop [i i0 cand [(cur i0)]]
+            (let [others (cons (subvec cur (inc i)) (subvec seqs (inc si)))]
+              (when (some #(contains-sublist? % cand) others)
+                (when (> (count cand) (count @best)) (reset! best cand))
+                (when (< (inc i) (count cur))
+                  (recur (inc i) (conj cand (cur (inc i)))))))))))
+    @best))
+
+(deftest B3-long-first-order-sequence
+  (let [r (rng/make-rng 301)
+        model (tm/sequence-memory (seq-params {:cells-per-column 1}))
+        sequence (vec (repeatedly 300 #(random-pattern r)))
+        model (reduce (fn [m _]
+                        (tm/reset (reduce (fn [m p] (seq-compute m p true)) m sequence)))
+                      model (range 2))]
+    (loop [i 0 m model]
+      (if (< i (count sequence))
+        (let [m (seq-compute m (nth sequence i) false)]
+          (when (pos? i)
+            (is (= (cell-set (tm/get-predicted-cells m))
+                   (cell-set (tm/get-active-cells m)))))
+          (recur (inc i) m))
+        (is true)))))
+
+(deftest B4-B6-multiple-first-order-sequences
+  (doseq [cpc [1 32]]
+    (let [r (rng/make-rng (+ 302 cpc))
+          model (tm/sequence-memory (seq-params {:cells-per-column cpc}))
+          sequences [(vec (repeatedly 300 #(random-pattern r)))
+                     (vec (repeatedly 300 #(random-pattern r)))
+                     (vec (repeatedly 300 #(random-pattern r)))]
+          model (reduce (fn [m _]
+                          (reduce (fn [m seq]
+                                    (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                  m sequences))
+                        model (range 2))]
+      (doseq [seq sequences]
+        (loop [i 0 m model]
+          (if (< i (count seq))
+            (let [m (seq-compute m (nth seq i) false)]
+              (when (pos? i)
+                (is (= (cell-set (tm/get-predicted-cells m))
+                       (cell-set (tm/get-active-cells m)))))
+              (recur (inc i) m))
+            (is true)))))))
+
+(deftest H1-shared-subsequence-with-one-cell-per-column
+  (let [r (rng/make-rng 303)
+        model (tm/sequence-memory (seq-params {:cells-per-column 1}))
+        shared (vec (repeatedly 5 #(random-pattern r)))
+        mk (fn [] (vec (concat (repeatedly 10 #(random-pattern r))
+                               shared
+                               (repeatedly 5 #(random-pattern r)))))
+        sequences [(mk) (mk)]
+        model (reduce (fn [m _]
+                        (reduce (fn [m seq]
+                                  (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                m sequences))
+                      model (range 20))]
+    (doseq [seq sequences]
+      (loop [i 0 m model]
+        (if (< i (count seq))
+          (let [m (seq-compute m (nth seq i) false)]
+            (when (pos? i)
+              (if (= i 15)
+                (do
+                  (is (set/subset? (cell-set (tm/get-active-cells m))
+                                   (cell-set (tm/get-predicted-cells m))))
+                  (is (> (count (tm/get-predicted-cells m)) (count (tm/get-active-cells m)))))
+                (is (= (cell-set (tm/get-predicted-cells m))
+                       (cell-set (tm/get-active-cells m))))))
+            (recur (inc i) m))
+          (is true))))))
+
+(deftest H9-spatial-noise-with-shared-subsequence
+  (let [r (rng/make-rng 304)
+        model (tm/sequence-memory (seq-params {}))
+        shared (vec (repeatedly 5 #(random-pattern r)))
+        mk (fn [] (vec (concat (repeatedly 10 #(random-pattern r))
+                               shared
+                               (repeatedly 5 #(random-pattern r)))))
+        sequences [(mk) (mk)]
+        model (reduce (fn [m _]
+                        (reduce (fn [m seq]
+                                  (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                m sequences))
+                      model (range 20))]
+    (doseq [seq sequences]
+      (loop [i 0 m model]
+        (if (< i (count seq))
+          (let [p (noise r (nth seq i) 3 n)
+                m (seq-compute m p false)]
+            (when (pos? i)
+              (is (= (- w 3) (count (predicted-active m))))
+              (is (= 3 (count (predicted-inactive m))))
+              (is (= 3 (count (bursting-columns m 32)))))
+            (recur (inc i) m))
+          (is true))))))
+
+(deftest H10-predicted-segment-decrement-reduces-orphan-predictions
+  (let [r (rng/make-rng 305)
+        shared (vec (repeatedly 3 #(random-pattern r)))
+        sequences [(vec (concat (repeatedly 5 #(random-pattern r))
+                                shared
+                                (repeatedly 2 #(random-pattern r))))
+                   (vec (concat (repeatedly 5 #(random-pattern r))
+                                shared
+                                (repeatedly 2 #(random-pattern r))))]
+        noisy-seq (fn [seq] (mapv #(noise r % 2 n) seq))
+        noisy-data (vec (repeatedly 10 #(mapv noisy-seq sequences)))
+        train (fn [decrement]
+                (let [model (tm/sequence-memory (seq-params {:initial-permanence 0.70
+                                                             :basal-predicted-segment-decrement decrement}))]
+                  (reduce (fn [m pass]
+                            (reduce (fn [m seq]
+                                      (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                    m pass))
+                          model noisy-data)))
+        count-inactive (fn [model learn?]
+                         (reduce (fn [acc seq]
+                                   (let [m (reduce (fn [m p] (seq-compute m p learn?)) model seq)]
+                                     (+ acc (count (predicted-inactive-columns m 32)))))
+                                 0 sequences))
+        before-model (train 0.0)
+        after-model (train 0.08)
+        before-count (count-inactive before-model false)
+        after-count (count-inactive after-model false)]
+    (is (> before-count 0))
+    (is (> before-count after-count))))
+
+(deftest H4-shared-patterns-shuffled
+  (let [r (rng/make-rng 306)
+        model (tm/sequence-memory (seq-params {}))
+        elements (vec (repeatedly 10 #(random-pattern r)))
+        two-shuffles (loop [tries 0]
+                       (let [a (shuffle-vec r elements)
+                             b (shuffle-vec r elements)
+                             shared (longest-shared-subseq [a b])]
+                         (if (or (< (count shared) 4) (> tries 50))
+                           [a b]
+                           (recur (inc tries)))))
+        sequences two-shuffles
+        model (reduce (fn [m _]
+                        (reduce (fn [m seq]
+                                  (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                m sequences))
+                      model (range 40))]
+    (doseq [seq sequences]
+      (loop [i 0 m model]
+        (if (< i (count seq))
+          (let [m (seq-compute m (nth seq i) false)]
+            (when (pos? i)
+              (if (> i 5)
+                (is (= (cell-set (tm/get-predicted-cells m))
+                       (cell-set (tm/get-active-cells m))))
+                (is (set/subset? (cell-set (tm/get-active-cells m))
+                                 (cell-set (tm/get-predicted-cells m))))))
+            (recur (inc i) m))
+          (is true))))))
+
+(deftest H5-shared-patterns-and-shared-subsequence
+  (let [r (rng/make-rng 307)
+        model (tm/sequence-memory (seq-params {}))
+        elements (vec (repeatedly 20 #(random-pattern r)))
+        shared (vec (repeatedly 5 #(random-pattern r)))
+        mk (fn []
+             (let [s (shuffle-vec r elements)]
+               (vec (concat (subvec s 0 10) shared (subvec s 10)))))
+        sequences [(mk) (mk)]
+        model (reduce (fn [m _]
+                        (reduce (fn [m seq]
+                                  (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                                m sequences))
+                      model (range 80))]
+    (doseq [seq sequences]
+      (loop [i 0 m model]
+        (if (< i (count seq))
+          (let [m (seq-compute m (nth seq i) false)]
+            (when (pos? i)
+              (if (> i 5)
+                (is (= (cell-set (tm/get-predicted-cells m))
+                       (cell-set (tm/get-active-cells m))))
+                (is (set/subset? (cell-set (tm/get-active-cells m))
+                                 (cell-set (tm/get-predicted-cells m))))))
+            (recur (inc i) m))
+          (is true))))))

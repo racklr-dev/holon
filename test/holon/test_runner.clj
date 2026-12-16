@@ -3,17 +3,31 @@
             [holon.store-test]
             [holon.sqlite-test]
             [holon.sdr-test]
+            [holon.encoders-test]
             [holon.spiking-test]
+            [holon.readout-test]
             [holon.columns.temporal-memory-test]
-            [holon.sequence-bench-test]))
+            [holon.columns.checkpoint-test]
+            [holon.sequence-bench-test]
+            [holon.memory.delta-test]
+            [holon.experts.blend-test]
+            [holon.lattice.ledger-test]
+            [holon.lattice.model-test]))
 
 (def test-namespaces
   '[holon.store-test
     holon.sqlite-test
     holon.sdr-test
+    holon.encoders-test
     holon.spiking-test
+    holon.readout-test
     holon.columns.temporal-memory-test
-    holon.sequence-bench-test])
+    holon.columns.checkpoint-test
+    holon.sequence-bench-test
+    holon.memory.delta-test
+    holon.experts.blend-test
+    holon.lattice.ledger-test
+    holon.lattice.model-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
