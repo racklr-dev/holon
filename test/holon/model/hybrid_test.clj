@@ -1,6 +1,7 @@
 (ns holon.model.hybrid-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.experts.blend :as blend]
+            [holon.memory.gla :as gla]
             [holon.model.hybrid :as hybrid]))
 
 (deftest hybrid-leans-on-the-expert-that-can-use-context
@@ -20,3 +21,23 @@
       (is (<= (:hybrid-loss ev) (+ (:tm-loss ev) 1e-9))
           (str "hybrid loss " (:hybrid-loss ev) " tm loss " (:tm-loss ev)))
       (is (> (:accuracy ev) 0.85) (str "hybrid accuracy " (:accuracy ev))))))
+
+(deftest hybrid-can-pool-a-pretrained-gla-expert
+  (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
+              [0 1 2 4 5 3 0 1 2 4 5 3]
+              [5 4 3 2 1 0 5 4 3 2 1 0]]
+        gla-model (reduce (fn [m _]
+                            (reduce (fn [m s]
+                                      (:model (gla/train-step! m s {:lr 0.05})))
+                                    m seqs))
+                          (gla/init-model {:vocab 6 :d-in 8 :d-k 6 :d-v 4 :seed 5})
+                          (range 300))
+        h0 (hybrid/make-hybrid {:vocab 6 :seed 61 :gla gla-model})
+        h (hybrid/train h0 seqs 25)
+        ev (hybrid/evaluate h seqs)
+        w (blend/weights (:pool h))]
+    (is (= 3 (alength w)))
+    (is (>= (aget w 2) 0.5) (str "GLA weight " (aget w 2) " weights " (vec w)))
+    (is (<= (:hybrid-loss ev) (+ (:gla-loss ev) 1e-9))
+        (str "hybrid " (:hybrid-loss ev) " gla " (:gla-loss ev)))
+    (is (> (:accuracy ev) 0.9) (str "accuracy " (:accuracy ev)))))

@@ -1,0 +1,45 @@
+(ns holon.scope.discover-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.rng :as rng]
+            [holon.scope.discover :as scope]))
+
+(defn- family-variant [rng base-bits noise-pool keep-n]
+  (let [base (vec base-bits)
+        keep (mapv base (rng/sample-indices rng (count base) keep-n))
+        filler (rng/sample-indices rng (count noise-pool) (- (count base) keep-n))
+        bits (into (set keep) (map #(nth noise-pool (long %)) filler))]
+    (vec (sort bits))))
+
+(deftest online-scope-discovery-builds-a-two-level-hierarchy
+  (let [r (rng/make-rng 91)
+        fam-a (vec (range 0 20))
+        fam-b (vec (range 40 60))
+        noise (vec (range 80 120))
+        sc0 (scope/make-scope {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1})
+        observes (vec (for [i (range 40)]
+                        (if (even? i)
+                          [:a (family-variant r fam-a noise 10)]
+                          [:b (family-variant r fam-b noise 10)])))
+        played (reduce (fn [[sc rs] [fam variant]]
+                         (let [[sc' res] (scope/observe! sc variant)]
+                           [sc' (conj rs (assoc res :fam fam))]))
+                       [sc0 []] observes)
+        sc (first played)
+        results (second played)
+        same (second (first observes))]
+    (testing "the first observation allocates clusters at both levels"
+      (is (= [true true] (:created (first results))))
+      (is (= [0 0] (:path (first results)))))
+    (testing "fine level separates variants; coarse level groups them into two families"
+      (is (> (scope/fine-count sc) (scope/coarse-count sc)))
+      (is (= 2 (scope/coarse-count sc)))
+      (let [by-fam (group-by :fam results)
+            coarse-a (set (map #(first (:path %)) (:a by-fam)))
+            coarse-b (set (map #(first (:path %)) (:b by-fam)))]
+        (is (= 1 (count coarse-a)) (str "family A coarse clusters " coarse-a))
+        (is (= 1 (count coarse-b)) (str "family B coarse clusters " coarse-b))
+        (is (not= coarse-a coarse-b))))
+    (testing "identical repeats keep one fine cluster and similarity stays high"
+      (let [sc1 (first (scope/observe! sc same))
+            res2 (second (scope/observe! sc1 same))]
+        (is (> (:fine-similarity res2) 0.9))))))

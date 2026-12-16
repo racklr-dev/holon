@@ -22,19 +22,23 @@ The design is in [docs/PROPOSAL.md](docs/PROPOSAL.md). Implementation is moving 
 **Phase 2 — spiking + compressed memory + blending + hybrid slice**
 - `holon.spiking` — SpikingBrain adaptive-threshold spiking, binary/ternary/bidirectional-bitwise/two's-complement spike coding, and event-driven `spike-accumulate` matching dense linear layers exactly while skipping zero spikes.
 - `holon.memory.delta` — gated delta-rule compressed associative memory (constant-size state, local test-time writes, decay/forgetting).
-- `holon.memory.gla` — tiny trainable Gated Linear Attention block (embeddings, q/k/v/gate projections, gated matrix state, readout) with hand-written forward/backward, Adam, finite-difference gradient check, and a small context-dependent sequence experiment against an online bigram baseline (`holon.bench.baselines`).
+- `holon.memory.gla` — tiny trainable Gated Linear Attention block (embeddings, q/k/v/gate projections, gated matrix state, readout) with hand-written forward/backward, Adam, finite-difference gradient check, `next-probs`, and a spiking-coded readout path (`spiking-readout`) validated against dense logits.
 - `holon.experts.blend` — log-space evidence-weighted online pooling of expert distributions with discount and tempering (noise experts shrink to zero weight).
-- `holon.model.hybrid` — vertical slice wiring the temporal-memory+readout expert and the delta-memory expert through the blend pool; on context-dependent sequences the pool shifts weight to TM and the hybrid beats the delta expert alone.
+- `holon.model.hybrid` — vertical slice wiring the temporal-memory+readout expert, the delta-memory expert and optionally a pretrained GLA expert through the blend pool; on context-dependent sequences the pool shifts weight to TM and the hybrid beats the delta expert alone.
+- `holon.bench.lm`, `holon.bench.baselines` — real-text byte LM runner and Jolt bigram baseline; `bench/baselines_torch.py` provides matched-parameter Transformer and Mamba-lite reference baselines (external oracle, not runtime). First results in [docs/LM-RESULTS.md](docs/LM-RESULTS.md): at 2,000 steps on 200 KB slices GLA (7.1k params) reaches 3.391 bpb on TinyStories and 4.331 on enwik8, beating bigram and matched Transformer, while Mamba-lite leads at 3.024 / 4.047.
 
 **Phase 3 — Bayesian lattice**
 - `holon.lattice.model` — lattice of interacting dynamic-GLM nodes (self, parent, neighbour sources; fast/slow histories; online EM with forgetting under Gamma priors; bottom-up child composition with learned `kappa` and loss-weighted blending; emergent parent features; projection below criticality; Monte Carlo forecasts via `augur.math`). Adapted from `bnm.model` to arbitrary channels/scopes.
 - `holon.lattice.ledger` — write-only forecast ledger with Brier/log-loss scoring and calibration bins.
 - `holon.lattice.calibrate` — online logistic recalibration in log-odds space, tested on overconfident synthetic forecasts.
 - `holon.columns.metrics` — TM burst rate / predicted-active fraction feeding a lattice node channel (tested end-to-end).
+- `holon.scope.discover` — online two-level scope discovery over SDRs (fine/coarse clusterers, allocate-on-novelty, centroid smoothing).
+- `holon.controller` — active-set routing by relevance/uncertainty/cost, uncertainty-scaled internal sweeps, and persistent-surprise growth policy with budget.
+- `holon.eval.suite` — nested and placebo evaluation over the forecast ledger (candidate link vs same model without it vs same model with a shifted placebo input); selection passes only if the nested gain is positive and beats the placebo gain.
 - `holon.bench.hawkes` — synthetic coupled multi-channel Hawkes worlds.
-- Tests: learns neighbour excitation and beats climatology (nested against a flat model), noise neighbour shrinks and does not help, parent context improves a child's forecasts, base-rate shifts are tracked, bottom-up children learn kappa ~ 1 and blend into the parent, emergent features exist only at parents, forecasts well-formed/deterministic, ledger and calibrator invariants.
+- Tests: learns neighbour excitation and beats climatology (nested against a flat model), noise neighbour shrinks and does not help, parent context improves a child's forecasts, base-rate shifts are tracked, bottom-up children learn kappa ~ 1 and blend into the parent, emergent features exist only at parents, forecasts well-formed/deterministic, ledger and calibrator invariants, scope hierarchy, controller routing/growth, nested/placebo pass and fail cases.
 
-Not yet implemented: real-text LM runs at scale (TinyStories/enwik8) and Mamba/Transformer matched baselines, wiring GLA/spiking into the hybrid pool, online scope discovery, controller/active-set routing. See the proposal for the full plan.
+Not yet implemented: longer/multi-seed real-text runs at larger scale with full sequences; closing the Mamba-lite gap in GLA (gating/conv/selective transitions); online controller actually driving hybrid expert routing; scopes wired into lattice structure automatically. See the proposal for the full plan.
 
 ## Run tests
 
@@ -43,6 +47,8 @@ jolt -M:test
 # or
 jolt test
 ```
+
+Small real-text LM runs: `scripts/fetch-lm-data.sh`, then `jolt -A:test -m holon.bench.lm` (see `docs/LM-RESULTS.md` for the matched baseline commands via `uv run --with torch`).
 
 ## Sources and licenses
 

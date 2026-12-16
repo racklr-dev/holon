@@ -54,3 +54,15 @@
           (str "gla " (:loss final) " bigram " (:loss bm)))
       (is (> (:accuracy final) (:accuracy bm))
           (str "gla acc " (:accuracy final) " bigram " (:accuracy bm))))))
+
+(deftest spiking-readout-approximates-dense-gla-output
+  (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5] [0 1 2 4 5 3 0 1 2 4 5 3]]
+        model (reduce (fn [m _]
+                        (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05}))) m seqs))
+                      (gla/init-model {:vocab 6 :d-in 8 :d-k 6 :d-v 4 :seed 5}) (range 100))
+        f (gla/forward model (first seqs))
+        o ^doubles (:o (peek (:cache f)))
+        sr (gla/spiking-readout model o)]
+    (is (< (:relative-error sr) 0.15) (str "relative error " (:relative-error sr)))
+    (is (> (:sparsity sr) 0.3) (str "sparsity " (:sparsity sr)))
+    (is (= 6 (alength ^doubles (:logits sr))))))

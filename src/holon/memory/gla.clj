@@ -15,7 +15,8 @@
   (BPTT over the sequence given); the state is constant-size, independent of
   length. This is the gradient glue of the proposal, not the main learner:
   it stays small and is always compared against the local-learning path."
-  (:require [holon.rng :as rng]))
+  (:require [holon.rng :as rng]
+            [holon.spiking :as spk]))
 
 (set! *unchecked-math* true)
 
@@ -322,3 +323,51 @@
         total-correct (reduce + (map :correct res))]
     {:loss (if (pos? total-n) (/ (double total-loss) (double total-n)) 0.0)
      :accuracy (if (pos? total-n) (/ (double total-correct) (double total-n)) 0.0)}))
+
+(defn next-probs
+  "Next-token probability vector after a prefix of tokens (uniform for an
+  empty prefix). Runs a forward pass over the prefix and reads the last
+  position's softmax."
+  ^doubles [{:keys [^long vocab] :as model} prefix]
+  (let [V (long vocab)
+        toks (vec prefix)]
+    (if (empty? toks)
+      (let [p (double-array V) u (/ 1.0 (double V))]
+        (dotimes [i V] (aset p i u))
+        p)
+      (let [f (forward model toks)
+            last-step (peek (:cache f))]
+        (:probs last-step)))))
+
+(defn spiking-readout
+  "Run the output projection Wo of a GLA model on hidden vector `o` through
+  adaptive-threshold spiking and event-driven spike accumulation instead of
+  dense multiplication. Returns {:logits :vth :spikes :sparsity :dense-error
+  :relative-error}; the dense reference is Wo*o + bo."
+  [{:keys [^long vocab ^long d-v params]} ^doubles o]
+  (let [V (long vocab) dv (long d-v)
+        ^doubles Wo (:Wo params) ^doubles bo (:bo params)
+        {:keys [counts vth]} (spk/adaptive-threshold o 3.0)
+        enc (spk/bitwise-spikes counts {:bidirectional? true})
+        accum (spk/spike-accumulate enc Wo V dv)
+        logits (double-array V)
+        dense (double-array V)]
+    (dotimes [c V]
+      (let [off (* (long c) dv)]
+        (aset logits c (+ (aget bo c) (* (double vth) (aget accum c))))
+        (aset dense c (+ (aget bo c) (loop [l 0 acc 0.0]
+                                       (if (< l dv)
+                                         (recur (inc l) (+ acc (* (aget Wo (+ off l)) (aget o l))))
+                                         acc))))))
+    (let [err (loop [i 0 s 0.0]
+                (if (< i V)
+                  (let [d (- (aget logits i) (aget dense i))]
+                    (recur (inc i) (+ s (* d d))))
+                  (Math/sqrt s)))
+          norm (loop [i 0 s 0.0]
+                 (if (< i V)
+                   (let [d (aget dense i)]
+                     (recur (inc i) (+ s (* d d))))
+                   (Math/sqrt s)))]
+      {:logits logits :vth vth :spikes enc :sparsity (spk/sparsity enc)
+       :dense-error err :relative-error (/ err (Math/max 1e-12 norm))})))

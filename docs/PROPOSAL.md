@@ -1,6 +1,6 @@
 # Holon: a sparse predictive lattice of interacting models
 
-Status: research proposal, 16 December 2026. Phases 0-1 are implemented; Phase 2 (spiking coding, delta memory, gradient-checked GLA, blend pooling, hybrid slice) and Phase 3 (lattice nodes with bottom-up composition, ledger, calibration, TM bridge) are substantially in place; see README.md for what remains.
+Status: research proposal, 16 December 2026. Phases 0-1 are implemented; Phase 2 (spiking coding, delta memory, gradient-checked GLA, blend pooling, hybrid slice with optional GLA expert, first real-text LM baseline comparison) and Phase 3 (lattice nodes with bottom-up composition, ledger, calibration, TM bridge, online scope discovery, active-set controller, nested/placebo evaluation suite) are substantially in place; see README.md and docs/LM-RESULTS.md for what remains.
 
 Holon is a proposed alternative to the monolithic Transformer LLM. The high-level architecture is a lattice of many small, explicit probabilistic models that feed states and errors to each other, in the style of `bayesian-news-model`. The learning framework inside and between those models comes from HTM (sparse distributed representations, temporal memory, local Hebbian learning) and SpikingBrain (adaptive-threshold spiking, sparse event-driven activations, hybrid compressed memory, sparse experts).
 

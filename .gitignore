@@ -8,3 +8,5 @@ native/*.dylib
 native/*.a
 native/*.dll
 .DS_Store
+
+data/

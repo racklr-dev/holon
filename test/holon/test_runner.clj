@@ -16,7 +16,11 @@
             [holon.model.hybrid-test]
             [holon.lattice.ledger-test]
             [holon.lattice.calibrate-test]
-            [holon.lattice.model-test]))
+            [holon.lattice.model-test]
+            [holon.scope.discover-test]
+            [holon.controller-test]
+            [holon.eval.suite-test]
+            [holon.bench.lm-test]))
 
 (def test-namespaces
   '[holon.store-test
@@ -35,7 +39,11 @@
     holon.model.hybrid-test
     holon.lattice.ledger-test
     holon.lattice.calibrate-test
-    holon.lattice.model-test])
+    holon.lattice.model-test
+    holon.scope.discover-test
+    holon.controller-test
+    holon.eval.suite-test
+    holon.bench.lm-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]

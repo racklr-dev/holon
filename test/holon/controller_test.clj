@@ -1,0 +1,61 @@
+(ns holon.controller-test
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
+            [holon.controller :as ctl]
+            [holon.rng :as rng]
+            [holon.sdr :as sdr]))
+
+(deftest selection-uses-relevance-uncertainty-and-cost
+  (let [r (rng/make-rng 5)
+        ctx (sdr/sdr (rng/sample-indices r 128 12))
+        match (sdr/sdr (rng/sample-indices r 128 12))
+        unrelated (vec (set/difference (set (range 64 128)) (set ctx)))
+        ;; make one candidate's code exactly the context, another disjoint from it
+        candidates [{:id 1 :weight 1.0 :uncertainty 0.0 :code ctx}
+                    {:id 2 :weight 1.0 :uncertainty 0.0 :code (sdr/sdr unrelated)}
+                    {:id 3 :weight 0.1 :uncertainty 0.8 :cost 0.0}
+                    {:id 4 :weight 1.0 :uncertainty 0.9 :cost 1.0}
+                    {:id 5 :weight 1.0 :available? false}]
+        c (ctl/make-controller {:max-experts 2 :uncertainty-weight 0.5 :cost-weight 0.5})
+        res (ctl/select-experts c candidates ctx)]
+    (is (= 2 (count (:selected res))))
+    (is (= 1 (first (:selected res))) "the expert whose code matches the context ranks first")
+    (is (not (contains? (set (:selected res)) 2)) "unrelated expert is skipped under the budget")
+    (is (not (contains? (set (:selected res)) 5)) "unavailable experts are never selected")
+    (let [utils (:utilities res)]
+      (is (> (get utils 1) (get utils 2)))
+      (is (> (get utils 1) (get utils 4))))))
+
+(deftest sweeps-scale-with-uncertainty
+  (let [c (ctl/make-controller {:max-sweeps 4 :sweep-threshold 0.4})]
+    (is (= 1 (ctl/allocate-sweeps c 0.0)))
+    (is (= 1 (ctl/allocate-sweeps c 0.2)))
+    (is (= 2 (ctl/allocate-sweeps c 0.5)))
+    (is (= 4 (ctl/allocate-sweeps c 1.0)))
+    (is (<= (ctl/allocate-sweeps c 0.6) (ctl/allocate-sweeps c 0.9)))))
+
+(deftest growth-triggers-only-on-persistent-surprise-and-budget
+  (let [c (ctl/make-controller {:surprise-threshold 0.7 :growth-streak 3 :growth-budget 2})
+        c1 (ctl/note-surprise! c 0.9)
+        c2 (ctl/note-surprise! c1 0.8)
+        c3 (ctl/note-surprise! c2 0.2)]
+    (testing "a low-surprise step resets the streak"
+      (is (= 0 (:surprise-streak c3)))
+      (is (not (ctl/should-grow? c3))))
+    (testing "three consecutive surprises trigger growth"
+      (let [s1 (ctl/note-surprise! c 0.9)
+            s2 (ctl/note-surprise! s1 0.85)
+            s3 (ctl/note-surprise! s2 0.95)]
+        (is (not (ctl/should-grow? s1)))
+        (is (not (ctl/should-grow? s2)))
+        (is (ctl/should-grow? s3))
+        (let [g1 (ctl/grow! s3)]
+          (is (= 1 (:growths g1)))
+          (is (= 0 (:surprise-streak g1)))
+          (is (not (ctl/should-grow? g1)))
+          ;; after another streak, one more growth is allowed, then budget is exhausted
+          (let [t1 (-> g1 (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9))
+                g2 (ctl/grow! t1)]
+            (is (= 2 (:growths g2)))
+            (let [t2 (-> g2 (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9))]
+              (is (not (ctl/should-grow? t2))))))))))
