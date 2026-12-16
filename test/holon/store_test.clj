@@ -1,0 +1,104 @@
+(ns holon.store-test
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
+            [holon.store :as store]))
+
+(defn- node
+  ([id] (node id 0 {}))
+  ([id level links]
+   {:id id
+    :level level
+    :links (pr-str links)
+    :data (store/encode-arrays {:w (double-array [0.25 0.5 0.75])
+                                :b (double-array [1.0 2.0])})}))
+
+(defn- counting-store
+  "A memory store that counts the node rows written to it."
+  [written]
+  (let [s (store/memory-store)]
+    (reify store/ModelStore
+      (read-part [_ p] (store/read-part s p))
+      (read-nodes [_ ids] (store/read-nodes s ids))
+      (node-ids [_] (store/node-ids s))
+      (write! [_ parts rows deleted]
+        (swap! written + (count rows))
+        (store/write! s (update-vals parts (comp store/<-text store/->text)) rows deleted)))))
+
+(deftest arrays-round-trip
+  (testing "named double arrays round-trip bit for bit"
+    (let [arrays {:synapses (double-array [0.21 0.5 1.0 -0.0 1.0e-9])
+                  :state (double-array [3.141592653589793 -2.718281828459045])
+                  :empty (double-array 0)}
+          back (store/decode-arrays (store/encode-arrays arrays))]
+      (is (= (set (keys arrays)) (set (keys back))))
+      (doseq [k (keys arrays)]
+        (is (= (vec (get arrays k)) (vec (get back k))))
+        (is (instance? (Class/forName "[D") (get back k))))))
+  (testing "bad bytes are refused"
+    (is (thrown? Exception (store/decode-arrays (byte-array [1 2 3 4]))))))
+
+(deftest memory-store-round-trip
+  (let [s (store/memory-store)]
+    (store/write! s {:header {:format store/format-version :config {:n 2}}}
+                  [(node "a" 0 {:parents []}) (node "b" 1 {:parents ["a"]})] [])
+    (is (= {:format store/format-version :config {:n 2}} (store/read-part s :header)))
+    (is (= #{"a" "b"} (set (store/node-ids s))))
+    (is (= ["b"] (mapv :id (store/read-nodes s ["b"]))))
+    (let [b (first (store/read-nodes s ["b"]))
+          arrays (store/decode-arrays (:data b))]
+      (is (= 1 (:level b)))
+      (is (= {:parents ["a"]} (store/<-text (:links b))))
+      (is (= [0.25 0.5 0.75] (vec (:w arrays)))))
+    (testing "write replaces rows, parts and deletes dropped ids"
+      (store/write! s {:pending {}} [(node "a" 0 {:parents [] :x 1})] ["b"])
+      (is (= #{"a"} (set (store/node-ids s))))
+      (is (= {:parents [] :x 1} (store/<-text (:links (first (store/read-nodes s ["a"]))))))
+      (is (= {} (store/read-part s :pending)))
+      (is (nil? (store/read-part s :track))))))
+
+(deftest file-store-round-trip
+  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-test.bin")
+        _ (io/delete-file path true)
+        rows [(node "b" 0 {:parents ["a"]}) (node "a" 0 {:parents []})]]
+    (store/write-file path {:header {:format store/format-version}
+                            :pending {"t" [[1 2 3]]}} rows)
+    (let [{:keys [parts rows]} (store/read-file path [:header :pending])
+          s (store/file-store path)]
+      (is (= {:format store/format-version} (:header parts)))
+      (is (= {"t" [[1 2 3]]} (:pending parts)))
+      (is (= #{"a" "b"} (set (map :id rows))))
+      (let [as-vecs (fn [data] (into {} (map (fn [[k v]] [k (vec v)])) (store/decode-arrays data)))]
+        (is (= (as-vecs (:data (node "a")))
+               (as-vecs (:data (first (filter #(= "a" (:id %)) rows)))))))
+      (testing "incremental writes and deletes through file store"
+        (store/write! s {:header {:format store/format-version :n 1}} [(node "c")] ["b"])
+        (is (= #{"a" "c"} (set (store/node-ids s))))
+        (is (= {:format store/format-version :n 1} (store/read-part s :header)))))
+    (testing "a file with bad magic is refused"
+      (spit (str path ".bad") "not a model")
+      (is (thrown? Exception (store/read-part (store/file-store (str path ".bad")) :header))))
+    (io/delete-file path true)
+    (io/delete-file (str path ".part") true)
+    (io/delete-file (str path ".bad") true)))
+
+(deftest saves-only-what-changed
+  (let [written (atom 0)
+        st (counting-store written)]
+    (store/write! st {:header {:format store/format-version}} [(node "a") (node "b")] [])
+    (is (= 2 @written) "the first save writes every node")
+    (store/write! st {:pending {1 {"toy" []}}} [] [])
+    (is (= 2 @written) "with no rows changed, only the part is written")
+    (is (= {1 {"toy" []}} (store/read-part st :pending)))
+    (store/write! st {} [(node "a")] [])
+    (is (= 3 @written) "a changed row is written again")))
+
+(deftest file-store-is-deterministic
+  (let [a (str (System/getProperty "java.io.tmpdir") "/holon-store-det-a.bin")
+        b (str (System/getProperty "java.io.tmpdir") "/holon-store-det-b.bin")
+        parts {:header {:z 1 :a 2}}
+        rows [(node "x") (node "y") (node "z")]]
+    (store/write-file a parts rows)
+    (store/write-file b parts (reverse rows))
+    (is (= (slurp a) (slurp b)) "rows are written in a stable order")
+    (io/delete-file a true)
+    (io/delete-file b true)))

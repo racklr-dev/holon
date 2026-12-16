@@ -1,0 +1,10 @@
+target/
+.cpcache/
+.jolt/
+*.build/
+.nrepl-port
+native/*.so
+native/*.dylib
+native/*.a
+native/*.dll
+.DS_Store
