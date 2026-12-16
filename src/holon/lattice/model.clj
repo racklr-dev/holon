@@ -36,6 +36,7 @@
    :scale-split [0.4 0.6]
    :max-growth 20.0
    :max-branching 0.95
+   :blend-forget 0.95
    :shock-sd 0.0})
 
 (defn- merge-config [config]
@@ -76,6 +77,11 @@
 
 (declare refresh!)
 
+(defn- ones ^doubles [^long n]
+  (let [a (double-array n)]
+    (dotimes [i n] (aset a i 1.0))
+    a))
+
 (defn create
   "A fresh model over `structure`:
     {:nodes [{:id \"a\" :level 0 :parents [...] :neighbors [...] :children [...]} ...]}"
@@ -99,6 +105,7 @@
                        node {:id id
                              :level (:level n)
                              :children (vec (:children n))
+                             :child-idx (int-array (keep #(index %) (:children n)))
                              :sources (mapv first srcs)
                              :kinds (mapv second srcs)
                              :src src
@@ -117,11 +124,20 @@
                              :r (double-array C)
                              :lam-own (double-array C)
                              :lam (double-array C)
+                             :lam-ch (double-array C)
+                             :chsum (double-array C)
+                             :kappa (ones C)
+                             :sk (double-array C)
+                             :tk (double-array C)
+                             :loss-own (ones C)
+                             :loss-ch (ones C)
                              :disp (double-array C)}]
                    (fill-prior! node cfg C S sc)
                    node))
                (range) nodes)]
-     (let [model {:config cfg :index index :nodes built :bin -1
+     (let [n (count built)
+           order (vec (sort-by (fn [i] [(long (:level (nth built i))) (long i)]) (range n)))
+           model {:config cfg :index index :nodes built :order order :bin -1
                   :stats {:bins 0 :se 0.0 :points 0}}]
        (refresh! model)
        model))))
@@ -173,7 +189,8 @@
 (defn- histories [model]
   (mapv :h (:nodes model)))
 
-(defn- predict-node!
+(defn- own-rate!
+  "Fill :lam-own of one node from its baseline and its sources' histories."
   [model node hs]
   (let [cfg (:config model)
         C (long (:channels cfg))
@@ -195,8 +212,55 @@
                          (recur (inc q) (+ acc (* (aget alpha (+ off q)) (aget sh q))))
                          acc))))
             (aset out c (Math/max 0.0 acc))))))
-    (System/arraycopy ^doubles (:lam-own node) 0 ^doubles (:lam node) 0 C))
-  node)
+    node))
+
+(defn- blend-node!
+  "Fill :chsum, :lam-ch and :lam for one node from its own rate and its
+  children's already-computed blended rates: leaves use own, parents blend
+  own with kappa * children sum by recent loss (bnm.model blend!)."
+  [model node]
+  (let [cfg (:config model)
+        C (long (:channels cfg))
+        max-growth (double (:max-growth cfg))
+        ^ints ch (:child-idx node)
+        nodes (:nodes model)
+        ^doubles lam (:lam node)
+        ^doubles own (:lam-own node)
+        ^doubles chsum (:chsum node)
+        ^doubles lam-ch (:lam-ch node)
+        ^doubles kappa (:kappa node)
+        ^doubles lo (:loss-own node)
+        ^doubles lc (:loss-ch node)
+        ^doubles ybar (:ybar node)
+        nch (alength ch)]
+    (if (zero? nch)
+      (do
+        (dotimes [c C] (aset chsum c 0.0))
+        (System/arraycopy own 0 lam 0 C))
+      (do
+        (dotimes [c C]
+          (aset chsum c
+                (loop [j 0 acc 0.0]
+                  (if (< j nch)
+                    (let [^doubles cl (:lam (nodes (aget ch j)))]
+                      (recur (inc j) (+ acc (aget cl c))))
+                    acc))))
+        (dotimes [c C]
+          (let [l1 (aget lo c) l2 (aget lc c)
+                widx (/ l2 (+ l1 l2 1e-12))
+                b (* (aget kappa c) (aget chsum c))
+                v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
+                cap (* max-growth (+ 1.0 (aget ybar c)))]
+            (aset lam-ch c b)
+            (aset lam c (Math/min (Math/max 0.0 v) cap))))))
+    node))
+
+(defn- predict-all!
+  "Fill :lam-own, :chsum, :lam-ch and :lam for every node, children before
+  parents in :order."
+  [model hs]
+  (doseq [node (:nodes model)] (own-rate! model node hs))
+  (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i))))
 
 (defn observe!
   "Feed one bin: `obs` maps node id -> double-array of per-channel counts
@@ -221,7 +285,7 @@
         level-rho (double (:level-discount cfg))
         decays (:decays cfg)]
     ;; predictions before update
-    (doseq [node nodes] (predict-node! model node hs))
+    (predict-all! model hs)
     ;; learn each node from fixed inputs into its own arrays
     (let [se (loop [i 0 se 0.0]
                (if (< i n)
@@ -259,6 +323,28 @@
                    ;; running mean
                    (dotimes [c C]
                      (aset ybar c (+ (* rho (aget ybar c)) (* (- 1.0 rho) (aget y c)))))
+                   ;; bottom-up blend track record (only nodes with children)
+                   (let [^ints ch (:child-idx node)
+                         nch (alength ch)]
+                     (when (pos? nch)
+                       (let [^doubles lm-ch (:lam-ch node)
+                             ^doubles chsum (:chsum node)
+                             ^doubles lo (:loss-own node)
+                             ^doubles lc (:loss-ch node)
+                             ^doubles kappa (:kappa node)
+                             ^doubles sk (:sk node)
+                             ^doubles tk (:tk node)
+                             rb (double (:blend-forget cfg))
+                             wp (double (:prior-weight cfg))]
+                         (dotimes [c C]
+                           (let [eo (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget own c))))
+                                 ec (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget lm-ch c))))]
+                             (aset lo c (+ (* rb (aget lo c)) (* eo eo)))
+                             (aset lc c (+ (* rb (aget lc c)) (* ec ec))))
+                           (aset sk c (+ (* rho (aget sk c)) (aget y c)))
+                           (aset tk c (+ (* rho (aget tk c)) (aget chsum c)))
+                           (aset kappa c (/ (+ (* wp 1.0) (aget sk c))
+                                            (+ (* wp 1.0) (aget tk c))))))))
                    (let [e (loop [c 0 acc 0.0]
                              (if (< c C)
                                (let [diff (- (Math/log1p (aget y c))
@@ -326,44 +412,125 @@
             (aset mu-c c (+ (aget mu-c c) (* (- share cap) (aget ybar c))))))))
     [mu-c alpha-c]))
 
+(defn- own-rate-projected
+  "Projected own rate of one node for the next bin, from projected [mu alpha]
+  and current source histories, clipped at max-growth times its typical rate."
+  [model node pair hs ^long C ^long sc ^double max-growth]
+  (let [pair-pair pair
+        ^doubles mu-c (nth pair-pair 0)
+        ^doubles alpha-c (nth pair-pair 1)
+        k (long (:k node))
+        ^ints src (:src node)
+        ^doubles ybar (:ybar node)
+        out (double-array C)]
+    (dotimes [c C]
+      (let [base (* (long c) k sc)
+            v (loop [j 0 acc (aget mu-c c)]
+                (if (< j k)
+                  (let [^doubles sh (nth hs (aget src j))
+                        off (+ base (* (long j) sc))]
+                    (recur (inc j)
+                           (loop [q 0 acc acc]
+                             (if (< q sc)
+                               (recur (inc q) (+ acc (* (aget alpha-c (+ off q)) (aget sh q))))
+                               acc))))
+                  acc))]
+        (aset out c (Math/min (Math/max 0.0 v)
+                              (* max-growth (+ 1.0 (aget ybar c)))))))
+    out))
+
 (defn predict-rates
-  "Projected one-step-ahead rates for every node, map id -> double-array."
+  "Projected one-step-ahead rates for every node, map id -> double-array,
+  blending each parent's own rate with kappa * sum of children's rates by
+  recent accuracy (children before parents)."
   [model]
   (let [cfg (:config model)
         C (long (:channels cfg))
-        S (count (:decays cfg))
-        sc (* S C)
+        sc (* (count (:decays cfg)) C)
         nodes (:nodes model)
+        n (count nodes)
         max-growth (double (:max-growth cfg))
         hs (histories model)
-        n (count nodes)
-        projected (mapv (fn [node] (project-node model node)) nodes)]
+        projected (mapv (fn [node] (project-node model node)) nodes)
+        own-rates (object-array n)
+        lam-rates (object-array n)]
+    (dotimes [i n]
+      (aset own-rates i (own-rate-projected model (nodes i) (nth projected i) hs C sc max-growth)))
+    (doseq [i (:order model)]
+      (let [node (nodes i)
+            ^doubles own (aget own-rates i)
+            ^ints ch (:child-idx node)
+            nch (alength ch)]
+        (if (zero? nch)
+          (let [cp (double-array C)]
+            (System/arraycopy own 0 cp 0 C)
+            (aset lam-rates i cp))
+          (let [^doubles kappa (:kappa node)
+                ^doubles lo (:loss-own node)
+                ^doubles lc (:loss-ch node)
+                ^doubles ybar (:ybar node)
+                out (double-array C)]
+            (dotimes [c C]
+              (let [cs (loop [j 0 acc 0.0]
+                         (if (< j nch)
+                           (let [^doubles cl (aget lam-rates (aget ch j))]
+                             (recur (inc j) (+ acc (aget cl c))))
+                           acc))
+                    l1 (aget lo c) l2 (aget lc c)
+                    widx (/ l2 (+ l1 l2 1e-12))
+                    b (* (aget kappa c) cs)
+                    v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
+                    cap (* max-growth (+ 1.0 (aget ybar c)))]
+                (aset out c (Math/min (Math/max 0.0 v) cap))))
+            (aset lam-rates i out)))))
+    (into {} (for [i (range n)] [(:id (nodes i)) (aget lam-rates i)]))))
+
+(defn emergent-features
+  "Features that exist only at a parent (nodes with children), computed from
+  the children's current projected rates: per channel :child-sum, :dispersion
+  (std across children), :breadth (fraction of children above their own
+  typical rate) and :disagreement (dispersion / mean). Returns a map node id ->
+  {:child-sum double-array :dispersion .. :breadth .. :disagreement ..} for
+  nodes that have children."
+  [model]
+  (let [cfg (:config model)
+        C (long (:channels cfg))
+        nodes (:nodes model)
+        rates (predict-rates model)]
     (into {}
-          (for [i (range n)]
-            (let [node (nodes i)
-                  pair (projected i)
-                  ^doubles mu-c (nth pair 0)
-                  ^doubles alpha-c (nth pair 1)
-                  k (long (:k node))
-                  ^ints src (:src node)
-                  out (double-array C)]
+          (for [node nodes
+                :let [^ints ch (:child-idx node)]
+                :when (pos? (alength ch))]
+            (let [nch (alength ch)
+                  child-rates (mapv (fn [j] ^doubles (get rates (:id (nodes (aget ch j))))) (range nch))
+                  child-ybars (mapv (fn [j] ^doubles (:ybar (nodes (aget ch j)))) (range nch))
+                  sums (double-array C) disp (double-array C)
+                  breadth (double-array C) disagree (double-array C)]
               (dotimes [c C]
-                (let [base (* (long c) k sc)
-                      v (loop [j 0 acc (aget mu-c c)]
-                          (if (< j k)
-                            (let [^doubles sh (nth hs (aget src j))
-                                  off (+ base (* (long j) sc))]
-                              (recur (inc j)
-                                     (loop [q 0 acc acc]
-                                       (if (< q sc)
-                                         (recur (inc q)
-                                                (+ acc (* (aget alpha-c (+ off q)) (aget sh q))))
-                                         acc))))
-                            acc))
-                      ^doubles ybar (:ybar node)]
-                  (aset out c (Math/min (Math/max 0.0 v)
-                                        (* max-growth (+ 1.0 (aget ybar c)))))))
-              [(:id node) out])))))
+                (let [mean (/ (loop [j 0 s 0.0]
+                                (if (< j nch) (recur (inc j) (+ s (aget ^doubles (nth child-rates j) c))) s))
+                              (double nch))
+                      var (loop [j 0 s 0.0]
+                            (if (< j nch)
+                              (let [d (- (aget ^doubles (nth child-rates j) c) mean)]
+                                (recur (inc j) (+ s (* d d))))
+                              (/ s (double nch))))
+                      above (loop [j 0 cnt 0]
+                              (if (< j nch)
+                                (let [r (aget ^doubles (nth child-rates j) c)
+                                      yb (aget ^doubles (nth child-ybars j) c)]
+                                  (recur (inc j) (if (> r yb) (inc cnt) cnt)))
+                                cnt))]
+                  (aset sums c (* mean (double nch)))
+                  (aset disp c (Math/sqrt (Math/max 0.0 var)))
+                  (aset breadth c (/ (double above) (double nch)))
+                  (aset disagree c (/ (Math/sqrt (Math/max 0.0 var)) (Math/max 1e-9 mean)))))
+              [(:id node) {:child-sum sums :dispersion disp :breadth breadth :disagreement disagree}])))))
+
+(defn node
+  "The node map for `id`."
+  [model id]
+  (get (:nodes model) ((:index model) id)))
 
 (defn source-weight
   "Total learned excitation from `source-id` to node `id` on channel pair

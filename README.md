@@ -19,18 +19,22 @@ The design is in [docs/PROPOSAL.md](docs/PROPOSAL.md). Implementation is moving 
 - `holon.bench.sequences` — high-order noisy sequence stream from `sequence_simulations.py`.
 - Tests: all shared `sequence_memory_test_base.py` cases (B1, B3–B9, B11, H1–H5, H9, H10), apical-tiebreak pair tests, and benchmark tests T1/T2 (online learning, rule-switch recovery, branching predictions, 60% cell-death drop and recovery; 40% death shows little effect as htmresearch reports).
 
-**Phase 2 — spiking + compressed memory + blending (foundations)**
+**Phase 2 — spiking + compressed memory + blending + hybrid slice**
 - `holon.spiking` — SpikingBrain adaptive-threshold spiking, binary/ternary/bidirectional-bitwise/two's-complement spike coding, and event-driven `spike-accumulate` matching dense linear layers exactly while skipping zero spikes.
 - `holon.memory.delta` — gated delta-rule compressed associative memory (constant-size state, local test-time writes, decay/forgetting).
+- `holon.memory.gla` — tiny trainable Gated Linear Attention block (embeddings, q/k/v/gate projections, gated matrix state, readout) with hand-written forward/backward, Adam, finite-difference gradient check, and a small context-dependent sequence experiment against an online bigram baseline (`holon.bench.baselines`).
 - `holon.experts.blend` — log-space evidence-weighted online pooling of expert distributions with discount and tempering (noise experts shrink to zero weight).
+- `holon.model.hybrid` — vertical slice wiring the temporal-memory+readout expert and the delta-memory expert through the blend pool; on context-dependent sequences the pool shifts weight to TM and the hybrid beats the delta expert alone.
 
-**Phase 3 — Bayesian lattice (foundations)**
-- `holon.lattice.model` — lattice of interacting dynamic-GLM nodes (self, parent, neighbour sources; fast/slow histories; online EM with forgetting under Gamma priors; projection below criticality; Monte Carlo forecasts via `augur.math`). Adapted from `bnm.model` to arbitrary channels/scopes.
+**Phase 3 — Bayesian lattice**
+- `holon.lattice.model` — lattice of interacting dynamic-GLM nodes (self, parent, neighbour sources; fast/slow histories; online EM with forgetting under Gamma priors; bottom-up child composition with learned `kappa` and loss-weighted blending; emergent parent features; projection below criticality; Monte Carlo forecasts via `augur.math`). Adapted from `bnm.model` to arbitrary channels/scopes.
 - `holon.lattice.ledger` — write-only forecast ledger with Brier/log-loss scoring and calibration bins.
+- `holon.lattice.calibrate` — online logistic recalibration in log-odds space, tested on overconfident synthetic forecasts.
+- `holon.columns.metrics` — TM burst rate / predicted-active fraction feeding a lattice node channel (tested end-to-end).
 - `holon.bench.hawkes` — synthetic coupled multi-channel Hawkes worlds.
-- Tests: learns neighbour excitation and beats climatology (nested against a flat model), noise neighbour shrinks and does not help, parent context improves a child's forecasts, base-rate shifts are tracked, forecasts well-formed/deterministic, ledger scoring invariants.
+- Tests: learns neighbour excitation and beats climatology (nested against a flat model), noise neighbour shrinks and does not help, parent context improves a child's forecasts, base-rate shifts are tracked, bottom-up children learn kappa ~ 1 and blend into the parent, emergent features exist only at parents, forecasts well-formed/deterministic, ledger and calibrator invariants.
 
-Not yet implemented: compressed-memory gradient training / small LM runs, bottom-up child-composition blending in the lattice, TM-spiking hybrid wiring, online scope discovery. See the proposal for the full plan.
+Not yet implemented: real-text LM runs at scale (TinyStories/enwik8) and Mamba/Transformer matched baselines, wiring GLA/spiking into the hybrid pool, online scope discovery, controller/active-set routing. See the proposal for the full plan.
 
 ## Run tests
 

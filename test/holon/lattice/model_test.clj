@@ -166,3 +166,68 @@
     (is (every? #(<= 0.0 %) (vec (:mean dst))))
     (is (every? true? (map <= (vec (:lo dst)) (vec (:hi dst)))))
     (is (> (aget ^doubles (:p-any dst) 0) 0.2))))
+
+(deftest bottom-up-children-are-learned-and-blended
+  (testing "a parent learns kappa ~ 1 for children whose counts sum to its own,
+            and blends its own rate with the children's sum"
+    (let [spec {:channels 1
+                :nodes [{:id "c1" :base [1.0]} {:id "c2" :base [0.6]}]
+                :links [{:from "c1" :to "c1" :decay 0.5 :matrix [[0.8]]}
+                        {:from "c2" :to "c2" :decay 0.5 :matrix [[0.4]]}]}
+          {:keys [bins]} (hawkes/simulate spec 600 55)
+          bins (mapv (fn [b]
+                       (let [a (aget ^doubles (get b "c1") 0)
+                             bb (aget ^doubles (get b "c2") 0)
+                             p (double-array 1)]
+                         (aset p 0 (+ a bb))
+                         {"c1" (get b "c1") "c2" (get b "c2") "p" p}))
+                     bins)
+          mk (fn [with-children?]
+               (lat/create {:nodes [{:id "c1" :level 0}
+                                    {:id "c2" :level 0}
+                                    {:id "p" :level (if with-children? 1 0)
+                                     :children (if with-children? ["c1" "c2"] [])}]}
+                           (cfg {})))
+          train (fn [model]
+                  (reduce (fn [m t] (lat/observe! m t (nth bins t))) model (range 600)))
+          tree (train (mk true))
+          flat (train (mk false))
+          pnode (lat/node tree "p")
+          kappa (aget ^doubles (:kappa pnode) 0)
+          loss-own (aget ^doubles (:loss-own pnode) 0)
+          loss-ch (aget ^doubles (:loss-ch pnode) 0)
+          lam-tree (aget ^doubles (get (lat/predict-rates tree) "p") 0)
+          lam-flat (aget ^doubles (get (lat/predict-rates flat) "p") 0)]
+      (is (< 0.7 kappa 1.3) (str "kappa " kappa))
+      (is (< loss-ch loss-own) (str "children loss " loss-ch " own loss " loss-own))
+      (is (> (Math/abs (- lam-tree lam-flat)) 1e-3) "the children contributions move the parent's forecast"))))
+
+(deftest emergent-features-exist-only-at-parents
+  (let [spec {:channels 1
+              :nodes [{:id "c1" :base [2.0]} {:id "c2" :base [0.5]}]
+              :links []}
+        {:keys [bins]} (hawkes/simulate spec 100 56)
+        bins (mapv (fn [b]
+                     (let [a (aget ^doubles (get b "c1") 0)
+                           bb (aget ^doubles (get b "c2") 0)
+                           p (double-array 1)]
+                       (aset p 0 (+ a bb))
+                       {"c1" (get b "c1") "c2" (get b "c2") "p" p}))
+                   bins)
+        model (lat/create {:nodes [{:id "c1" :level 0}
+                                   {:id "c2" :level 0}
+                                   {:id "p" :level 1 :children ["c1" "c2"]}]}
+                          (cfg {}))
+        model (reduce (fn [m t] (lat/observe! m t (nth bins t))) model (range 100))
+        feats (lat/emergent-features model)
+        p (get feats "p")
+        rates (lat/predict-rates model)
+        cs (aget ^doubles (get rates "c1") 0)
+        cs2 (aget ^doubles (get rates "c2") 0)]
+    (is (contains? feats "p"))
+    (is (not (contains? feats "c1")))
+    (is (not (contains? feats "c2")))
+    (is (< (Math/abs (- (aget ^doubles (:child-sum p) 0) (+ cs cs2))) 1e-9))
+    (is (>= (aget ^doubles (:dispersion p) 0) 0.0))
+    (is (<= 0.0 (aget ^doubles (:breadth p) 0) 1.0))
+    (is (>= (aget ^doubles (:disagreement p) 0) 0.0))))

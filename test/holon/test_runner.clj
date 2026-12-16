@@ -8,10 +8,14 @@
             [holon.readout-test]
             [holon.columns.temporal-memory-test]
             [holon.columns.checkpoint-test]
+            [holon.columns.metrics-test]
             [holon.sequence-bench-test]
             [holon.memory.delta-test]
+            [holon.memory.gla-test]
             [holon.experts.blend-test]
+            [holon.model.hybrid-test]
             [holon.lattice.ledger-test]
+            [holon.lattice.calibrate-test]
             [holon.lattice.model-test]))
 
 (def test-namespaces
@@ -23,10 +27,14 @@
     holon.readout-test
     holon.columns.temporal-memory-test
     holon.columns.checkpoint-test
+    holon.columns.metrics-test
     holon.sequence-bench-test
     holon.memory.delta-test
+    holon.memory.gla-test
     holon.experts.blend-test
+    holon.model.hybrid-test
     holon.lattice.ledger-test
+    holon.lattice.calibrate-test
     holon.lattice.model-test])
 
 (defn -main [& _]
