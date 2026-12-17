@@ -133,7 +133,7 @@ class MambaLite(nn.Module):
         return out @ self.tok.weight.T
 
 
-def train_baseline(model, tokens, train_end, steps, lr, seq_len=32, seed=2, every=200):
+def train_baseline(model, tokens, train_end, steps, lr, seq_len=32, seed=2, every=0):
     g = torch.Generator().manual_seed(seed)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     model.train()
@@ -146,24 +146,29 @@ def train_baseline(model, tokens, train_end, steps, lr, seq_len=32, seed=2, ever
         loss.backward()
         opt.step()
         if every and step % every == 0:
-            print(f"  step {step} train-nats {float(loss):.4f}")
+            print(f"  step {step} train-nats {float(loss.detach()):.4f}")
     return model
 
 
-def run(path, steps=800, lr=0.01, seed=1, every=200):
-    tokens = read_bytes(path)
+def run(path, steps=800, lr=0.01, seed=1, every=0, mode="small"):
+    tokens = read_bytes(path, limit=1000000)
     n = len(tokens)
-    train_end = min(120000, n - 20000)
-    val_start = n - 10000
-    seqs = val_sequences(tokens, val_start)
-    for name, ctor in (("transformer", TinyTransformer), ("mamba-lite", MambaLite)):
+    if mode == "large":
+        seq_len, d_model, n_heads, mlp, d_inner = 48, 24, 4, 48, 56
+        train_end, val_start = min(800000, n - 200000), n - 100000
+    else:
+        seq_len, d_model, n_heads, mlp, d_inner = 32, 16, 2, 32, 32
+        train_end, val_start = min(120000, n - 20000), n - 10000
+    seqs = val_sequences(tokens, val_start, seq_len=seq_len)
+    for name, ctor in (("transformer", lambda: TinyTransformer(d_model=d_model, n_heads=n_heads, mlp=mlp, max_len=seq_len)),
+                       ("mamba-lite", lambda: MambaLite(d_model=d_model, d_inner=d_inner, d_state=8, d_conv=3, dt_rank=4))):
         torch.manual_seed(seed)
         model = ctor()
         params = sum(p.numel() for p in model.parameters())
         init_loss, init_acc = evaluate(model, seqs)
-        model = train_baseline(model, tokens, train_end, steps, lr, seed=seed + 100, every=every)
+        model = train_baseline(model, tokens, train_end, steps, lr, seq_len=seq_len, seed=seed + 100, every=every)
         loss, acc = evaluate(model, seqs)
-        print(f"{name:12s} seed={seed} params={params} init-nats={init_loss:.4f} val-nats={loss:.4f} bpb={loss / math.log(2):.4f} acc={acc:.4f}")
+        print(f"{name:12s} mode={mode} seed={seed} steps={steps} params={params} init-nats={init_loss:.4f} val-nats={loss:.4f} bpb={loss / math.log(2):.4f} acc={acc:.4f}")
 
 
 if __name__ == "__main__":
@@ -171,6 +176,7 @@ if __name__ == "__main__":
     steps = int(sys.argv[2]) if len(sys.argv) > 2 else 800
     lr = float(sys.argv[3]) if len(sys.argv) > 3 else 0.01
     seeds = [int(x) for x in sys.argv[4].split(",")] if len(sys.argv) > 4 else [1]
+    mode = sys.argv[5] if len(sys.argv) > 5 else "small"
     for seed in seeds:
-        print("==", path, "seed", seed)
-        run(path, steps=steps, lr=lr, seed=seed)
+        print("==", path, "seed", seed, "mode", mode)
+        run(path, steps=steps, lr=lr, seed=seed, mode=mode)

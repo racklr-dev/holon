@@ -66,3 +66,10 @@
     (is (< (:relative-error sr) 0.15) (str "relative error " (:relative-error sr)))
     (is (> (:sparsity sr) 0.3) (str "sparsity " (:sparsity sr)))
     (is (= 6 (alength ^doubles (:logits sr))))))
+
+(deftest score-stream-matches-evaluate-on-one-passage
+  (let [model (gla/init-model {:vocab 6 :d-in 8 :d-k 6 :d-v 4 :seed 5})
+        passage [0 1 2 3 4 5 0 1 2 3 4 5 0 1 2 3 4 5]]
+    (is (= (:loss (gla/score-stream model passage))
+           (:loss (gla/evaluate model [passage]))))
+    (is (< (:loss (gla/score-stream model passage)) 2.0))))

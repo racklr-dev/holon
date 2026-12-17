@@ -55,6 +55,8 @@
                   :bg (zeros dk)
                   :Wz (fill-uniform! (zeros (* dv di)) sc-in r)
                   :bz (zeros dv)
+                  :Wr (fill-uniform! (zeros (* dv di)) sc-in r)
+                  :br (zeros dv)
                   :rms-g (let [g (double-array dv)] (dotimes [i dv] (aset g i 1.0)) g)
                   :Wo (fill-uniform! (zeros (* V dv)) sc-o r)
                   :bo (zeros V)}]
@@ -94,8 +96,8 @@
         ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
         ^doubles Wg (:Wg params) ^doubles bg (:bg params)
-        ^doubles Wz (:Wz params) ^doubles bz (:bz params) ^doubles rms-g (:rms-g params)
-        ^doubles Wo (:Wo params) ^doubles bo (:bo params)
+        ^doubles Wz (:Wz params) ^doubles bz (:bz params) ^doubles Wr (:Wr params) ^doubles br (:br params)
+        ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params) ^doubles bo (:bo params)
         S (zeros (* dk dv))
         cache (transient [])
         loss (loop [t 0 loss 0.0 prev1 nil prev2 nil]
@@ -115,7 +117,7 @@
                            (aset e i acc)))))
                    (let [q (double-array dk) kk (double-array dk) v (double-array dv)
                          z (double-array dk) g (double-array dk)
-                         zg (double-array dv) sil (double-array dv)]
+                         zg (double-array dv) sil (double-array dv) rgate (double-array dv)]
                      (dotimes [j dk]
                        (let [off (* (long j) di)]
                          (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
@@ -132,24 +134,27 @@
                                (aset g j (sigmoid (+ aw (aget bg j)))))))))
                      (dotimes [l dv]
                        (let [off (* (long l) di)]
-                         (loop [i 0 av 0.0 az 0.0]
+                         (loop [i 0 av 0.0 az 0.0 ar 0.0]
                            (if (< i di)
                              (let [ei (aget e i)]
                                (recur (inc i)
                                       (+ av (* (aget Wv (+ off i)) ei))
-                                      (+ az (* (aget Wz (+ off i)) ei))))
+                                      (+ az (* (aget Wz (+ off i)) ei))
+                                      (+ ar (* (aget Wr (+ off i)) ei))))
                              (do
                                (aset v l av)
                                (let [zl (+ az (aget bz l))
                                      sg (sigmoid zl)]
                                  (aset zg l zl)
-                                 (aset sil l (* zl sg))))))))
+                                 (aset sil l (* zl sg)))
+                               (aset rgate l (sigmoid (+ ar (aget br l)))))))))
                      (let [Snew (zeros (* dk dv))]
                        (dotimes [j dk]
                          (let [gj (aget g j) kj (aget kk j) off (* (long j) dv)]
                            (dotimes [l dv]
                              (aset Snew (+ off l)
-                                   (+ (* gj (aget S (+ off l))) (* kj (aget v l)))))))
+                                   (+ (* gj (aget rgate l) (aget S (+ off l)))
+                                      (* kj (aget v l)))))))
                        (let [o-pre (double-array dv)
                              o (double-array dv)]
                          (dotimes [l dv]
@@ -180,7 +185,7 @@
                                                0.0)]
                                (conj! cache {:token tok :target target :emb emb :e e
                                              :q q :k kk :v v :z z :g g :zg zg :sil sil
-                                             :S Snew :o-pre o-pre :o-gated o :rms rms
+                                             :S Snew :rgate rgate :o-pre o-pre :o-gated o :rms rms
                                              :o o-norm :logits logits :probs probs})
                                (System/arraycopy Snew 0 S 0 (alength Snew))
                                (recur (inc t) (+ loss step-loss) emb prev1))))))
@@ -200,19 +205,22 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         ^doubles E (:E params) ^doubles conv-k (:conv-k params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params) ^doubles rms-g (:rms-g params)
-        ^doubles Wo (:Wo params)
+        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params) ^doubles Wr (:Wr params)
+        ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params)
         grads {:E (zeros (* V di))
                :conv-k (zeros (* di K)) :conv-b (zeros di)
                :Wq (zeros (* dk di)) :Wk (zeros (* dk di))
                :Wv (zeros (* dv di)) :Wg (zeros (* dk di))
                :bg (zeros dk)
-               :Wz (zeros (* dv di)) :bz (zeros dv) :rms-g (zeros dv)
+               :Wz (zeros (* dv di)) :bz (zeros dv)
+               :Wr (zeros (* dv di)) :br (zeros dv)
+               :rms-g (zeros dv)
                :Wo (zeros (* V dv)) :bo (zeros V)}
         ^doubles dE (:E grads) ^doubles dConvK (:conv-k grads) ^doubles dConvB (:conv-b grads)
         ^doubles dWq (:Wq grads) ^doubles dWk (:Wk grads) ^doubles dWv (:Wv grads)
         ^doubles dWg (:Wg grads) ^doubles dbg (:bg grads)
-        ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads) ^doubles drms (:rms-g grads)
+        ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads)
+        ^doubles dWr (:Wr grads) ^doubles dbr (:br grads) ^doubles drms (:rms-g grads)
         ^doubles dWo (:Wo grads) ^doubles dbo (:bo grads)
         zero-state (zeros (* dk dv))]
     (loop [t (dec T) ^doubles dS-carry zero-state]
@@ -224,7 +232,7 @@
               ^doubles v (:v step) ^doubles g (:g step) ^doubles S (:S step)
               ^doubles o-pre (:o-pre step) ^doubles o (:o step) ^doubles probs (:probs step)
               ^doubles o-gated (:o-gated step) ^doubles rms (:rms step)
-              ^doubles zg (:zg step) ^doubles sil (:sil step)
+              ^doubles zg (:zg step) ^doubles sil (:sil step) ^doubles rgate (:rgate step)
               ^doubles Sprev (if (pos? t) ^doubles (:S (nth cache (dec t))) zero-state)
               ^doubles dlogits
               (let [a (double-array V)]
@@ -278,14 +286,18 @@
               ^doubles dg (double-array dk)
               ^doubles dk-vec (double-array dk)
               ^doubles dv-vec (double-array dv)
+              ^doubles dr (double-array dv)
               _ (dotimes [j dk]
-                  (let [off (* (long j) dv)]
+                  (let [off (* (long j) dv) gj (aget g j)]
                     (loop [l 0 a-g 0.0 a-k 0.0]
                       (if (< l dv)
-                        (let [ds (aget dS (+ off l))]
+                        (let [ds (aget dS (+ off l))
+                              rl (aget rgate l)
+                              sp (aget Sprev (+ off l))]
                           (aset dv-vec l (+ (aget dv-vec l) (* ds (aget kk j))))
+                          (aset dr l (+ (aget dr l) (* ds gj sp)))
                           (recur (inc l)
-                                 (+ a-g (* ds (aget Sprev (+ off l))))
+                                 (+ a-g (* ds rl sp))
                                  (+ a-k (* ds (aget v l)))))
                         (do
                           (aset dg j a-g)
@@ -294,12 +306,17 @@
               _ (dotimes [j dk]
                   (let [off (* (long j) dv) gj (aget g j)]
                     (dotimes [l dv]
-                      (aset dS-prev (+ off l) (* gj (aget dS (+ off l)))))))
+                      (aset dS-prev (+ off l) (* gj (aget rgate l) (aget dS (+ off l)))))))
               ^doubles dz (double-array dk)
               _ (dotimes [j dk]
                   (let [gj (aget g j)]
                     (aset dz j (* (aget dg j) gj (- 1.0 gj)))
                     (aset dbg j (+ (aget dbg j) (aget dz j)))))
+              ^doubles dzr (double-array dv)
+              _ (dotimes [l dv]
+                  (let [rl (aget rgate l)]
+                    (aset dzr l (* (aget dr l) rl (- 1.0 rl)))
+                    (aset dbr l (+ (aget dbr l) (aget dzr l)))))
               ^doubles d-e (double-array di)]
           (dotimes [j dk]
             (let [off (* (long j) di)
@@ -314,14 +331,16 @@
                                  (* (aget Wk (+ off i)) dkj)
                                  (* (aget Wg (+ off i)) dzj)))))))
           (dotimes [l dv]
-            (let [off (* (long l) di) dvl (aget dv-vec l) dzl (aget dgate-z l)]
+            (let [off (* (long l) di) dvl (aget dv-vec l) dzl (aget dgate-z l) dzrl (aget dzr l)]
               (dotimes [i di]
                 (let [ei (aget e i)]
                   (aset dWv (+ off i) (+ (aget dWv (+ off i)) (* dvl ei)))
                   (aset dWz (+ off i) (+ (aget dWz (+ off i)) (* dzl ei)))
+                  (aset dWr (+ off i) (+ (aget dWr (+ off i)) (* dzrl ei)))
                   (aset d-e i (+ (aget d-e i)
                                  (* (aget Wv (+ off i)) dvl)
-                                 (* (aget Wz (+ off i)) dzl)))))))
+                                 (* (aget Wz (+ off i)) dzl)
+                                 (* (aget Wr (+ off i)) dzrl)))))))
           ;; conv backward: to conv params and to raw embeddings at t, t-1, ...
           (let [^doubles emb (double-array di)]
             (System/arraycopy ^doubles (:emb step) 0 emb 0 di)
@@ -455,3 +474,11 @@
                    (Math/sqrt s)))]
       {:logits logits :vth vth :spikes enc :sparsity (spk/sparsity enc)
        :dense-error err :relative-error (/ err (Math/max 1e-12 norm))})))
+
+(defn score-stream
+  "Evaluate next-token loss and accuracy over one whole token sequence in a
+  single forward pass, carrying the recurrent state across every token with
+  no chunk resets. Returns {:n :loss :accuracy :bpb}."
+  [{:keys [vocab] :as model} tokens]
+  (let [m (sequence-metrics (forward model tokens))]
+    (assoc m :bpb (/ (:loss m) (Math/log 2.0)))))

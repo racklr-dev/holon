@@ -26,7 +26,7 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 
 - `holon.spiking`: SpikingBrain adaptive-threshold spiking, binary/ternary/bidirectional-bitwise/two's-complement spike coding, and event-driven `spike-accumulate` that matches dense linear layers while skipping zero spikes.
 - `holon.memory.delta`: gated delta-rule compressed associative memory with constant-size state, local test-time writes, and decay.
-- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, SiLU output gate, output RMSNorm and readout. Forward, backward and Adam are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs` and a spiking-coded readout path (`spiking-readout`) checked against dense logits.
+- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, selective decay per key and value dimension, SiLU output gate, output RMSNorm and readout. Forward, backward and Adam are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs`, `score-stream` for whole-passage scoring without chunk resets, and a spiking-coded readout path (`spiking-readout`) checked against dense logits.
 - `holon.experts.blend`: evidence-weighted online pooling of expert distributions in log space, with discount and tempering. Noise experts shrink to zero weight.
 - `holon.model.hybrid`: the vertical slice. It wires the temporal-memory plus readout expert, the delta-memory expert, and optionally a pretrained GLA expert through the blend pool. On context-dependent sequences the pool shifts weight to temporal memory and the hybrid beats the delta expert alone. An optional `:controller` restricts the active expert set per token by pool weight, uncertainty and cost; with budget 1 it keeps only the best expert and matches its accuracy.
 
@@ -39,7 +39,7 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 - `holon.columns.metrics`: temporal-memory burst rate and predicted-active fraction, tested as a channel feeding a lattice node.
 - `holon.scope.discover`: online two-level scope discovery over SDRs with allocate-on-novelty and centroid smoothing. `scope->structure` turns discovered scopes into a lattice structure with coarse parents and fine children.
 - `holon.scope.runtime`: streaming glue that creates lattice nodes as scopes are discovered. Coarse nodes are parents of fine nodes and both see the event's channel vector.
-- `holon.model.unified`: one token stream tying token prediction, scope discovery and lattice nodes together. Each token runs the hybrid predictor (with optional controller active-set), creates any new scope nodes, and feeds the token's surprise to its scope node and coarse parent.
+- `holon.model.unified`: one token stream tying token prediction, scope discovery and lattice nodes together. Each token runs the hybrid predictor (with optional controller active-set), creates any new scope nodes, and feeds the token's surprise to its scope node and coarse parent. Smoke runs are in [docs/UNIFIED-RESULTS.md](docs/UNIFIED-RESULTS.md).
 - `holon.controller`: active-set routing by relevance, uncertainty and cost, plus uncertainty-scaled internal sweeps and a persistent-surprise growth policy with a budget. It drives hybrid expert selection and lattice active-node routing.
 - `holon.eval.suite`: nested and placebo evaluation over the forecast ledger. A candidate link is compared with the same model without it and with the same model using a time-shifted placebo input. The link passes only if its nested gain is positive and beats the placebo gain.
 - `holon.bench.hawkes` and `holon.bench.baselines`: synthetic coupled multi-channel Hawkes worlds and an online bigram baseline.
@@ -50,7 +50,7 @@ The lattice tests cover learned neighbour excitation against climatology and a f
 
 `holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
 
-[LM-RESULTS.md](docs/LM-RESULTS.md) has the multi-seed numbers. At 2,000 steps on 200 KB slices, GLA v2 (7.2k params, mean of seeds 1-3) reaches 3.119 bpb on TinyStories and 4.242 on enwik8. That beats the bigram and the matched Transformer; Mamba-lite still leads at 3.074 and 4.050. On a 1 MB slice with 12.5k parameters, GLA reaches 2.666 and 3.509 bpb against a bigram at 3.186 and 3.723; matched baselines were not rerun there.
+[LM-RESULTS.md](docs/LM-RESULTS.md) has the numbers. At 2,000 steps on 200 KB slices, GLA (7.4k params, mean of seeds 1-3) reaches 3.064 bpb on TinyStories, about level with Mamba-lite at 3.074, and 4.228 on enwik8 against Mamba-lite's 4.050. Both beat the bigram and matched Transformer. On 1 MB slices with about 12k parameters, GLA reaches 2.646 and 3.466 bpb; Mamba-lite is at 2.560 and 3.404 and the Transformer at 3.366 and 3.854. Whole 1,024-token passages score 2.628 and 3.469 bpb.
 
 ## Tests
 
@@ -64,9 +64,9 @@ For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then
 
 ## Still to do
 
-- Matched Transformer and Mamba-lite baselines on the 1 MB slice and larger models, and full-sequence runs instead of slices.
-- Close the remaining Mamba-lite gap on enwik8 in GLA. The next thing to test is selective, input-dependent state transitions.
-- Run the unified loop at scale and evaluate it against the capability tests.
+- Run more seeds and longer budgets at the 1 MB / 12k-parameter setting, then full-corpus training instead of slices.
+- Close the remaining Mamba-lite gap on enwik8, which is about 0.06 bpb at the larger setting and 0.18 bpb at the smaller one.
+- Evaluate the unified loop at realistic scale against the capability tests; the current runs are synthetic smoke tests.
 
 ## Sources and licenses
 
