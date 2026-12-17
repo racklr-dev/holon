@@ -88,7 +88,11 @@
              :syn-perm (copy-doubles (:syn-perm conn) new-cap)
              :syn-next (copy-longs (:syn-next conn) new-cap)
              :syn-seg (copy-longs (:syn-seg conn) new-cap)
-             :syn-pre-next (copy-longs (:syn-pre-next conn) new-cap)))))
+             :syn-pre-next (copy-longs (:syn-pre-next conn) new-cap)
+             ;; snapshot isolation: a stale map from before capacity growth
+             ;; must not see new synapse ids in a shared posting list
+             :pre-head (copy-longs (:pre-head conn)
+                                   (alength ^longs (:pre-head conn)))))))
 
 ;; --- active-input mask ----------------------------------------------------------------------
 
@@ -217,9 +221,9 @@
   pot[syn-seg[e]] and, when perm >= cp, to con[syn-seg[e]]. Destroyed
   segments (seg-cell < 0) are skipped."
   [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-   ^longs active ^longs pot ^longs con ^double cp ^long n]
+   ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n]
   (native [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-           ^longs active ^longs pot ^longs con ^double cp ^long n]
+           ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n]
     (do
       (let [na (alength active)
             m (alength pre-head)]
@@ -229,7 +233,7 @@
               (let [b (aget active i)]
                 (if (and (>= b 0) (< b m))
                   (loop [e (aget pre-head b)]
-                    (if (>= e 0)
+                    (if (and (>= e 0) (< e syn-n))
                       (let [s (aget syn-seg e)]
                         (if (and (>= s 0) (< s n) (>= (aget seg-cell s) 0))
                           (do
@@ -259,7 +263,8 @@
     (when (and (pos? n) (pos? (alength active-input)))
       (activity-kernel (:pre-head conn) (:syn-pre-next conn) (:syn-seg conn)
                        (:seg-cell conn) (:syn-perm conn)
-                       active-input pot con cp n))
+                       active-input pot con cp n
+                       (long (:syn-cap conn))))
     {:potential pot :connected con}))
 
 (defn- indices-where-kernel [^longs arr ^long threshold ^long n]

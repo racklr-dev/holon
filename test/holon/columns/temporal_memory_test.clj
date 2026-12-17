@@ -698,3 +698,22 @@
     (is (= 1 (alength ^longs (:potential act))))
     (is (= 0 (aget ^longs (:potential act) 0)))
     (is (= 0 (aget ^longs (:connected act) 0)))))
+
+(deftest activity-safe-with-stale-map-before-synapse-capacity-growth
+  (let [c0 (holon.columns.connections/empty-connections 4 1200)
+        [c1 ids] (holon.columns.connections/create-segments c0 [0])
+        sid (aget ^longs ids 0)
+        stale c1
+        cands (long-array (range 1100))
+        c2 (holon.columns.connections/grow-synapses-to-sample
+            c1 (rng/make-rng 5) (long-array [sid]) cands 1100 0.5)]
+    (is (> (long (:syn-cap c2)) 1024) "growth crossed the old synapse capacity")
+    (is (not (identical? (:pre-head stale) (:pre-head c2)))
+        "capacity growth gives the old map its own posting-list snapshot")
+    (is (= -1 (aget ^longs (:pre-head stale) 1099)))
+    (is (>= (aget ^longs (:pre-head c2) 1099) 0))
+    (let [a-stale (holon.columns.connections/activity stale (long-array [1099]) 0.5)
+          a-live (holon.columns.connections/activity c2 (long-array [1099]) 0.5)]
+      (is (= 0 (aget ^longs (:potential a-stale) sid)))
+      (is (= 1 (aget ^longs (:potential a-live) sid)))
+      (is (= 1 (aget ^longs (:connected a-live) sid))))))
