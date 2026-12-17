@@ -44,9 +44,22 @@
     (dotimes [i n] (aset s i (* gamma (aget s i)))))
   mem)
 
-(defn read
-  "Recall y = S k for query key k (double-array). Returns a fresh double-array."
-  ^doubles [{:keys [^long key-dim ^long value-dim ^doubles state]} ^doubles key]
+(defn- one-hot-index
+  "Index of the single 1.0 entry when key is a one-hot vector, else -1.
+  Scans O(key-dim) and rejects vectors with any other nonzero value."
+  ^long [^doubles key]
+  (let [n (alength key)]
+    (loop [i 0 found -1]
+      (if (< i n)
+        (let [x (aget key i)]
+          (if (== x 0.0)
+            (recur (inc i) found)
+            (if (and (== x 1.0) (neg? found))
+              (recur (inc i) i)
+              (recur (inc i) -2))))
+        (if (and (>= found 0) (not= found -2)) found -1)))))
+
+(defn- read-general ^doubles [^long key-dim ^long value-dim ^doubles state ^doubles key]
   (let [y (double-array value-dim)]
     (dotimes [i value-dim]
       (let [off (* (long i) key-dim)]
@@ -56,44 +69,68 @@
             (aset y i acc)))))
     y))
 
+(defn read
+  "Recall y = S k for query key k (double-array). Returns a fresh double-array.
+  A one-hot key takes an O(value-dim) column-copy fast path."
+  ^doubles [{:keys [^long key-dim ^long value-dim ^doubles state]} ^doubles key]
+  (let [c (one-hot-index key)]
+    (if (neg? c)
+      (read-general key-dim value-dim state key)
+      (let [y (double-array value-dim)]
+        (dotimes [i value-dim]
+          (aset y i (aget state (+ (* (long i) key-dim) c))))
+        y))))
+
 (defn observe!
   "One gated delta-rule write of key -> value:
   S <- gamma*S + beta * (v - (gamma*S) k) k^T / ||k||^2.
-  Mutates the state arrays in place and returns the memory."
+  Mutates the state arrays in place and returns the memory. A one-hot key
+  with gamma = 1 takes an O(value-dim) column-update fast path."
   ([mem key value] (observe! mem key value 1.0 1.0))
   ([{:keys [^long key-dim ^long value-dim ^doubles state] :as mem}
     ^doubles key ^doubles value ^double beta ^double gamma]
-   (let [knorm (loop [j 0 acc 0.0]
-                 (if (< (long j) key-dim)
-                   (let [x (aget key j)] (recur (inc j) (+ acc (* x x))))
-                   acc))]
-     ;; decay
-     (when (not= gamma 1.0)
-       (dotimes [i (alength state)] (aset state i (* gamma (aget state i)))))
-     (if (and (pos? beta) (> knorm 1e-12))
-       (do
-         (let [coef (/ beta knorm)
-               err (double-array value-dim)]
-           ;; err = value - S k
-           (dotimes [i value-dim]
-             (let [off (* (long i) key-dim)
-                   pred (loop [j 0 acc 0.0]
-                          (if (< (long j) key-dim)
-                            (recur (inc j) (+ acc (* (aget state (+ off j)) (aget key j))))
-                            acc))]
-               (aset err i (- (aget value i) pred))))
-           ;; rank-one update
-           (dotimes [i value-dim]
-             (let [off (* (long i) key-dim)
-                   e (aget err i)]
-               (when (not= e 0.0)
-                 (let [scale (* coef e)]
-                   (dotimes [j key-dim]
-                     (aset state (+ off j) (+ (aget state (+ off j)) (* scale (aget key j))))))))))
+   (let [one-hot-c (if (and (== gamma 1.0) (pos? beta))
+                     (one-hot-index key)
+                     -1)]
+     (if (>= one-hot-c 0)
+       ;; O(value-dim) update of one state column, exact twin of the dense path
+       (let [c (long one-hot-c)]
+         (dotimes [i value-dim]
+           (let [idx (+ (* (long i) key-dim) c)
+                 e (- (aget value i) (aget state idx))]
+             (when (not= e 0.0)
+               (aset state idx (+ (aget state idx) (* beta e))))))
          (let [^longs wr (:writes mem)]
            (aset wr 0 (inc (aget wr 0)))))
-       nil))
-   mem))
+       (let [knorm (loop [j 0 acc 0.0]
+                     (if (< (long j) key-dim)
+                       (let [x (aget key j)] (recur (inc j) (+ acc (* x x))))
+                       acc))]
+         ;; decay
+         (when (not= gamma 1.0)
+           (dotimes [i (alength state)] (aset state i (* gamma (aget state i)))))
+         (when (and (pos? beta) (> knorm 1e-12))
+           (let [coef (/ beta knorm)
+                 err (double-array value-dim)]
+             ;; err = value - S k
+             (dotimes [i value-dim]
+               (let [off (* (long i) key-dim)
+                     pred (loop [j 0 acc 0.0]
+                            (if (< (long j) key-dim)
+                              (recur (inc j) (+ acc (* (aget state (+ off j)) (aget key j))))
+                              acc))]
+                 (aset err i (- (aget value i) pred))))
+             ;; rank-one update
+             (dotimes [i value-dim]
+               (let [off (* (long i) key-dim)
+                     e (aget err i)]
+                 (when (not= e 0.0)
+                   (let [scale (* coef e)]
+                     (dotimes [j key-dim]
+                       (aset state (+ off j) (+ (aget state (+ off j)) (* scale (aget key j))))))))))
+           (let [^longs wr (:writes mem)]
+             (aset wr 0 (inc (aget wr 0)))))))
+     mem)))
 
 (defn squared-error
   "Mean squared error between two equal-length double arrays."

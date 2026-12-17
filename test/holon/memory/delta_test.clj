@@ -80,3 +80,72 @@
     (is (= 0 (delta/writes mem)) "beta <= 0 skips the write")
     (delta/observe! mem key val 1.0 1.0)
     (is (= 1 (delta/writes mem)) "an applied write increments the count")))
+
+
+(deftest one-hot-fast-path-matches-dense-reference
+  (let [dense-key (fn [V c]
+                    (let [k (double-array V)] (aset k c 1.0) k))
+        dense-read (fn [^doubles state key V]
+                     (let [y (double-array V)]
+                       (dotimes [i V]
+                         (loop [j 0 acc 0.0]
+                           (if (< j V)
+                             (recur (inc j) (+ acc (* (aget state (+ (* i V) j))
+                                                      (aget key j))))
+                             (aset y i acc))))
+                       y))
+        dense-observe! (fn [^doubles state key val V ^double beta ^double gamma writes]
+                         (let [knorm (loop [j 0 acc 0.0]
+                                       (if (< j V)
+                                         (let [x (aget key j)]
+                                           (recur (inc j) (+ acc (* x x))))
+                                         acc))]
+                           (when (not= gamma 1.0)
+                             (dotimes [i (alength state)] (aset state i (* gamma (aget state i)))))
+                           (when (and (pos? beta) (> knorm 1e-12))
+                             (let [coef (/ beta knorm)
+                                   err (double-array V)]
+                               (dotimes [i V]
+                                 (let [off (* i V)
+                                       pred (loop [j 0 acc 0.0]
+                                              (if (< j V)
+                                                (recur (inc j) (+ acc (* (aget state (+ off j)) (aget key j))))
+                                                acc))]
+                                   (aset err i (- (aget val i) pred))))
+                               (dotimes [i V]
+                                 (let [off (* i V) e (aget err i)]
+                                   (when (not= e 0.0)
+                                     (let [scale (* coef e)]
+                                       (dotimes [j V]
+                                         (aset state (+ off j) (+ (aget state (+ off j))
+                                                                  (* scale (aget key j))))))))))
+                             (aset ^longs writes 0 (inc (aget ^longs writes 0))))))]
+    (doseq [V [3 6 13]
+            seed [1 2 3]]
+      (let [r (rng/make-rng (+ (* 100 V) seed))]
+        (doseq [trial (range 8)]
+          (let [beta (- (rng/next-double! r) 0.2)
+                gamma (if (zero? (mod trial 3)) 1.0 (+ 0.5 (rng/next-double! r)))
+                c (rng/next-int! r V)
+                key (dense-key V c)
+                val (double-array V)
+                _ (dotimes [i V] (aset val i (- (rng/next-double! r) 0.5)))
+                fast-mem (delta/make-delta-memory V V)
+                dense-mem (delta/make-delta-memory V V)
+                fst ^doubles (:state fast-mem)
+                dst ^doubles (:state dense-mem)
+                _ (dotimes [i (alength fst)]
+                    (let [x (- (rng/next-double! r) 0.5)]
+                      (aset fst i x)
+                      (aset dst i x)))
+                fast-r (delta/read fast-mem key)
+                dense-r (dense-read dst key V)
+                _ (delta/observe! fast-mem key val beta gamma)
+                _ (dense-observe! dst key val V beta gamma (:writes dense-mem))]
+            (dotimes [i V]
+              (is (= (aget dense-r i) (aget fast-r i))
+                  (str "read mismatch V " V " trial " trial " i " i)))
+            (dotimes [i (alength fst)]
+              (is (= (aget dst i) (aget fst i))
+                  (str "state mismatch V " V " trial " trial " index " i)))
+            (is (= (delta/writes fast-mem) (delta/writes dense-mem)))))))))
