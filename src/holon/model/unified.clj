@@ -5,28 +5,30 @@
   parent features, forecast-ledger scoring and online calibration.
 
   Each token step:
-  1. the hybrid issues a mixture over the next token; if a controller is
-     configured only the selected experts contribute, and internal sweeps
-     scale with predictive uncertainty;
-  2. on learning steps the hybrid experts and pool update;
-  3. the token's surprise drives the controller's persistent-surprise growth
-     policy; when it triggers, scope discovery force-allocates a fresh
-     fine/coarse scope pair (new structure on surprise);
-  4. the token's SDR is passed to the scope runtime, which discovers or
-     allocates fine and coarse scopes, links them (including new
-     coarse/fine associations), and observes the token's surprise (plus TM
-     burst rate when the lattice has two channels) with sparse active-node
-     updates;
-  5. the controller routes the active lattice nodes for the current scope,
-     emergent parent features feed the sweep/forecast budget, and a Monte
-     Carlo lattice forecast is issued for those nodes and checked when that
-     scope is next observed;
+  1. the hybrid issues a calibrated mixture over the next token; temperature
+     comes from the previous lattice forecast/emergent/growth state, TM burst
+     rate warms it, and the controller selects the active expert set and
+     internal sweeps;
+  2. on learning steps the hybrid experts, pool and calibrator update;
+  3. the token's pre-observation scope path is resolved first, so any pending
+     lattice forecast for that scope is checked against this token's surprise
+     (never a forecast from a different scope); a miss or high normalized
+     surprise drives the controller's persistent-surprise growth policy, and
+     growth force-allocates a fresh scope pair;
+  4. the scope runtime links fine/coarse scopes and observes the token's
+     surprise (plus TM burst rate when two channels are configured) with
+     sparse active-node updates that count only active children;
+  5. the controller routes the top active lattice node(s) for this scope
+     (default budget 1), emergent parent features feed the sweep/forecast
+     budget, and a Monte Carlo lattice forecast is issued for those nodes;
+     its interval width, emergent disagreement and growth set the next token
+     mixture temperature;
   6. a forecast-ledger entry for the hybrid top-1 prediction is issued and
-     resolved, and an online calibrator tracks top-1 confidence.
+     resolved.
 
   Sequence boundaries reset the TM state, GLA streaming state and token
   context; delta memory, pool, GLA expert, scope clusters, lattice nodes,
-  ledger and calibrator persist across sequences."
+  calibrator and ledger persist across sequences."
   (:require [holon.columns.metrics :as metrics]
             [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
@@ -43,19 +45,26 @@
   "Options: :hybrid-opts (for holon.model.hybrid/make-hybrid),
   :scope-opts (for holon.scope.discover/make-scope), :lattice-cfg (for
   holon.lattice.model/create), :controller (defaults to the hybrid's
-  controller or a fresh holon.controller/make-controller)."
-  [{:keys [hybrid-opts scope-opts lattice-cfg controller]}]
+  controller or a fresh holon.controller/make-controller), :calibrator
+  (defaults to a fresh holon.lattice.calibrate/make-calibrator),
+  :lattice-max-active (controller budget for lattice forecast routing,
+  default 1)."
+  [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active]}]
   (let [ctrl (or controller (:controller hybrid-opts) (ctl/make-controller {}))
-        hybrid (hybrid/make-hybrid (assoc (or hybrid-opts {}) :controller ctrl))]
+        calib (or calibrator (:calibrator hybrid-opts) (cal/make-calibrator {}))
+        hybrid (hybrid/make-hybrid (assoc (or hybrid-opts {})
+                                         :controller ctrl
+                                         :calibrator calib))]
     {:hybrid hybrid
      :runtime (srt/make-runtime scope-opts lattice-cfg)
      :controller ctrl
+     :calibrator calib
+     :lattice-max-active (long (or lattice-max-active 1))
+     :mix-temperature 1.0
      :prev nil
      :ctx []
      :ledger (ledger/make-ledger)
-     :calibrator (cal/make-calibrator {})
      :pending-forecasts {}
-     :last-forecast nil
      :step 0
      :forecast-covered 0
      :forecast-total 0}))
@@ -63,7 +72,7 @@
 (defn reset-sequence [u]
   (let [h (get-in u [:hybrid])]
     (cond-> (-> u
-                (assoc :prev nil :ctx [])
+                (assoc :prev nil :ctx [] :mix-temperature 1.0)
                 (assoc-in [:hybrid :tm] (tm/reset (:tm h))))
       (:gla h) (assoc-in [:hybrid :gla-state] (gla/init-stream-state (:gla h))))))
 
@@ -86,8 +95,8 @@
 
 (defn- resolve-pending
   "Check pending Monte Carlo forecasts for `node-ids` against the current
-  surprise value. Returns updated pending map, covered count, total and sum
-  of absolute interval errors."
+  surprise value. Only pending entries for these exact nodes are resolved,
+  so a forecast from another scope is never compared with this token."
   [pending node-ids surprise]
   (reduce (fn [{:keys [pending covered total errors]} id]
             (if-let [forecast (get pending id)]
@@ -104,115 +113,148 @@
           {:pending pending :covered 0 :total 0 :errors 0.0}
           node-ids))
 
+(defn- forecast-relative-width ^double [forecast node-id]
+  (if-let [f (and forecast node-id (get forecast node-id))]
+    (let [^doubles lo (:lo f)
+          ^doubles hi (:hi f)
+          ^doubles mean (:mean f)
+          m (Math/max 0.05 (aget mean 0))]
+      (/ (Math/abs (- (aget hi 0) (aget lo 0))) (* 2.0 m)))
+    0.0))
+
 (defn step!
   "Process one token `x` in the unified stream. Returns [unified' info]."
-  [{:keys [hybrid runtime controller ledger calibrator pending-forecasts step]
-    :as u} x learn?]
+  [{:keys [hybrid runtime controller ledger pending-forecasts step] :as u} x learn?]
   (let [V (long (:vocab hybrid))
         logv (Math/log (double (max 2 V)))
-        [h' info] (hybrid/step-token hybrid (:prev u) (:ctx u) x learn?)
+        input-temp (double (:mix-temperature u 1.0))
+        [h' info] (hybrid/step-token hybrid (:prev u) (:ctx u) x learn?
+                                     {:mix-temperature input-temp})
         surprise (double (:surprise info))
         norm-surprise (Math/min 1.0 (Math/max 0.0 (/ surprise logv)))
-        prev-fc (:last-forecast u)
-        forecast-miss? (if prev-fc
-                         (let [^doubles lo (:lo prev-fc)
-                               ^doubles hi (:hi prev-fc)]
-                           (or (> surprise (aget hi 0)) (< surprise (aget lo 0))))
-                         false)
-        growth-signal (if forecast-miss? 1.0 norm-surprise)
         ^doubles mix (:mix info)
         p-top (loop [i 0 m 0.0]
                 (if (< i (alength mix)) (recur (inc i) (max m (aget mix i))) m))
         pred-class (argmax mix)
         correct (long (:correct info))
-        ;; forecast ledger + online calibration of top-1 confidence
+        ;; forecast ledger + online calibration of top-1 confidence is done in
+        ;; the hybrid; the ledger entry records the issued mixture
         [ledger id] (ledger/issue! ledger {:prob (Math/min 1.0 (Math/max 0.0 p-top))
                                            :node "hybrid" :channel 0 :t step
                                            :meta {:pred pred-class :x x}})
         ledger (ledger/resolve! ledger id correct)
-        calibrator (if learn? (cal/observe! calibrator p-top correct) calibrator)
-        calibrated-confidence (cal/calibrate calibrator p-top)
-        ;; persistent-surprise growth policy
-        ctrl (if controller (ctl/note-surprise! controller growth-signal) controller)
-        grow? (boolean (and learn? ctrl (ctl/should-grow? ctrl)))
-        ctrl (if grow? (ctl/grow! ctrl) ctrl)
-        ;; scope runtime + sparse lattice observation
-        burst (metrics/burst-rate (:tm h'))
+        calibrated-confidence (double (:calibrated-confidence info))
+        burst (double (:burst-rate info))
         sdr (nth (:symbols h') (long x))
-        [rt info2] (if learn?
-                     (let [model (get-in runtime [:model])]
-                       (srt/observe! runtime sdr (surprise-array model surprise burst)
-                                     {:force-new? grow?}))
-                     [runtime nil])
-        model (get-in rt [:model])
-        path-ids (when info2 [(:node info2) (:coarse-node info2)])
-        ;; resolve prior lattice forecasts for nodes revisited now
-        resolved (if (and learn? (seq path-ids))
-                   (resolve-pending pending-forecasts path-ids surprise)
-                   {:pending pending-forecasts :covered 0 :total 0 :errors 0.0})
-        fc-covered (+ (long (:forecast-covered u 0)) (long (:covered resolved)))
-        fc-total (+ (long (:forecast-total u 0)) (long (:total resolved)))
-        ;; active-node routing on the current path via the controller
-        active-selection (when (and learn? (seq path-ids) ctrl)
-                           (routing/active-nodes ctrl model path-ids))
-        active-ids (if (and active-selection (seq (:selected active-selection)))
-                     (vec (:selected active-selection))
-                     path-ids)
-        ;; emergent parent features and their disagreement raise the sweep
-        ;; budget for the lattice forecast
-        emergent (when (and learn? info2)
-                   (lat/emergent-features model [(:coarse-node info2)]))
-        coarse-feat (get emergent (:coarse-node info2))
-        em-disagreement (if coarse-feat
-                          (let [^doubles d (:disagreement coarse-feat)]
-                            (loop [c 0 m 0.0]
-                              (if (< c (alength d))
-                                (recur (inc c) (max m (aget d c)))
-                                m)))
-                          0.0)
-        lattice-unc (Math/min 1.0 (Math/max (double (:uncertainty info))
-                                            em-disagreement))
-        lattice-sweeps (if ctrl (ctl/allocate-sweeps ctrl lattice-unc) 1)
-        sims (* 8 (long lattice-sweeps))
-        forecast (when (and learn? (seq active-ids))
-                   (lat/forecast model {:sims sims :seed (+ 1 (long step))
-                                        :nodes active-ids}))
-        pending' (if forecast
-                   (merge (:pending resolved)
-                          (into {} (map (fn [[node-id f]] [node-id f]) forecast)))
-                   (:pending resolved))
-        last-forecast (when (and forecast (seq active-ids))
-                        (get forecast (first active-ids)))
+        st
+        (if learn?
+          (let [[rt1 info2] (srt/prepare! runtime sdr)
+                pre-path-ids [(:node info2) (:coarse-node info2)]
+                resolved (resolve-pending pending-forecasts pre-path-ids surprise)
+                forecast-miss? (and (pos? (long (:total resolved)))
+                                    (< (long (:covered resolved)) (long (:total resolved))))
+                growth-signal (if forecast-miss? 1.0 norm-surprise)
+                ctrl (if controller
+                       (ctl/note-surprise! controller growth-signal)
+                       controller)
+                grow? (boolean (and ctrl (ctl/should-grow? ctrl)))
+                ctrl (if grow? (ctl/grow! ctrl) ctrl)
+                [rt2 info2] (if grow?
+                              (srt/force-grow! rt1 sdr)
+                              [rt1 info2])
+                model (get-in rt2 [:model])
+                path-ids (vec (distinct [(:node info2) (:coarse-node info2)]))
+                rt (srt/observe-model! rt2 info2
+                                       (surprise-array model surprise burst))
+                model (:model rt)
+                active-selection (when (and (seq path-ids) ctrl)
+                                   (routing/active-nodes
+                                    (assoc ctrl :max-experts
+                                           (long (:lattice-max-active u 1)))
+                                    model path-ids))
+                active-ids (if (and active-selection (seq (:selected active-selection)))
+                             (vec (:selected active-selection))
+                             path-ids)
+                emergent (when info2
+                           (lat/emergent-features model [(:coarse-node info2)]))
+                coarse-feat (get emergent (:coarse-node info2))
+                em-disagreement (if coarse-feat
+                                  (let [^doubles d (:disagreement coarse-feat)]
+                                    (loop [c 0 m 0.0]
+                                      (if (< c (alength d))
+                                        (recur (inc c) (max m (aget d c)))
+                                        m)))
+                                  0.0)
+                lattice-unc (Math/min 1.0 (Math/max (double (:uncertainty info))
+                                                    em-disagreement))
+                lattice-sweeps (if ctrl (ctl/allocate-sweeps ctrl lattice-unc) 1)
+                sims (* 8 (long lattice-sweeps))
+                forecast (when (seq active-ids)
+                           (lat/forecast model {:sims sims :seed (+ 1 (long step))
+                                                :nodes active-ids}))
+                pending' (if forecast
+                           (merge (:pending resolved)
+                                  (into {} (map (fn [[node-id f]] [node-id f]) forecast)))
+                           (:pending resolved))
+                rel-width (forecast-relative-width forecast (first active-ids))
+                temp-next (max 0.75
+                               (min 2.0
+                                    (+ 1.0
+                                       (* 0.25 (Math/min 1.0 em-disagreement))
+                                       (* 0.25 (Math/min 1.0 (Math/max 0.0 rel-width)))
+                                       (if grow? 0.2 0.0))))]
+            {:rt rt :info2 info2 :ctrl ctrl :grow? grow?
+             :forecast-miss? forecast-miss? :resolved resolved
+             :active-ids active-ids :emergent coarse-feat
+             :lattice-sweeps lattice-sweeps :forecast forecast
+             :pending pending' :temp-next temp-next
+             :lattice-surprise growth-signal
+             :fc-covered (+ (long (:forecast-covered u 0)) (long (:covered resolved)))
+             :fc-total (+ (long (:forecast-total u 0)) (long (:total resolved)))})
+          {:rt runtime :info2 nil :ctrl controller :grow? false
+           :forecast-miss? false
+           :resolved {:pending pending-forecasts :covered 0 :total 0 :errors 0.0}
+           :active-ids nil :emergent nil :lattice-sweeps 1 :forecast nil
+           :pending pending-forecasts :temp-next input-temp
+           :lattice-surprise norm-surprise
+           :fc-covered (long (:forecast-covered u 0))
+           :fc-total (long (:forecast-total u 0))})
+        {:keys [rt info2 ctrl grow? forecast-miss? resolved active-ids emergent
+                lattice-sweeps forecast pending temp-next lattice-surprise
+                fc-covered fc-total]} st
+        h'' (assoc h' :controller ctrl :calibrator (:calibrator h'))
         u' (assoc u
-                  :hybrid (assoc h' :controller ctrl)
+                  :hybrid h''
                   :controller ctrl
+                  :calibrator (:calibrator h'')
                   :runtime rt
                   :prev (long x)
                   :ctx (conj (:ctx u) (long x))
                   :ledger ledger
-                  :calibrator calibrator
-                  :pending-forecasts pending'
-                  :last-forecast last-forecast
+                  :pending-forecasts pending
+                  :mix-temperature temp-next
                   :step (inc (long step))
                   :forecast-covered fc-covered
                   :forecast-total fc-total)]
     [u' (assoc info
                :scope info2
                :normalized-surprise norm-surprise
-               :lattice-surprise growth-signal
+               :lattice-surprise lattice-surprise
                :forecast-miss? forecast-miss?
+               :input-mix-temperature input-temp
+               :next-mix-temperature temp-next
                :burst-rate burst
                :sweeps (:sweeps info)
                :growth? grow?
                :calibrated-confidence calibrated-confidence
-               :lattice-active active-ids
+               :lattice-active (or active-ids [])
                :lattice-sweeps lattice-sweeps
-               :emergent coarse-feat
+               :emergent emergent
                :forecast forecast
                :forecast-check {:covered (:covered resolved)
                                 :total (:total resolved)
                                 :errors (:errors resolved)
-                                :pending (count pending')}
+                                :pending (count pending)}
                :ledger-id id)]))
 
 (defn run
@@ -243,7 +285,8 @@
         sc (get-in u [:runtime :scope])
         lscores (ledger/scores (:ledger u))
         fc-total (long (:forecast-total u 0))
-        ctrl (:controller u)]
+        ctrl (:controller u)
+        calibrator (:calibrator u)]
     {:unified u
      :stats {:loss (/ (:loss stats) (double n))
              :accuracy (/ (:correct stats) (double n))
@@ -254,7 +297,7 @@
              :controller-growths (long (:growths ctrl 0))
              :ledger-n (:n lscores)
              :ledger-brier (:mean-brier lscores)
-             :calibrator-a (:a (:calibrator u))
+             :calibrator-a (:a calibrator)
              :forecast-coverage (if (pos? fc-total)
                                   (/ (double (:forecast-covered u 0)) (double fc-total))
                                   nil)

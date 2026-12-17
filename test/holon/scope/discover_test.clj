@@ -59,3 +59,18 @@
     (is (some #(or (first (:capped %)) (second (:capped %))) results)
         "novel inputs past the cap fold into the nearest centroid")
     (is (every? #(<= 0 (second (:path %)) 3) results))))
+
+
+(deftest forced-growth-scopes-are-reachable-on-repeats
+  (let [sc0 (scope/make-scope {:n 64 :fine-threshold 0.01 :coarse-threshold 0.01 :alpha 0.1})
+        bits (long-array (range 20))
+        [sc1 res0] (scope/observe! sc0 bits)
+        [sc2 forced] (scope/force-observe! sc1 bits)
+        [sc3 res2] (scope/observe! sc2 bits)]
+    (is (= [0 0] (:path res0)))
+    (is (= [1 1] (:path forced)))
+    (is (= [true true] (:created forced)))
+    (is (= [1 1] (:path res2))
+        "the newest identical centroid wins ties so forced scopes stay reachable")
+    (is (= 2 (scope/fine-count sc3)))
+    (is (= 2 (scope/coarse-count sc3)))))

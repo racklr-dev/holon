@@ -63,7 +63,7 @@
         (loop [i 0 bi -1 bs -1.0]
           (if (< i nc)
             (let [s (similarity (nth centroids i) bits)]
-              (if (> s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
+              (if (>= s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
             [bi bs]))
         max-n (when max (long max))]
     (cond
@@ -98,7 +98,7 @@
         (loop [i 0 bi -1 bs -1.0]
           (if (< i nc)
             (let [s (similarity (nth centroids i) bits)]
-              (if (> s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
+              (if (>= s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
             [bi bs]))
         max-n (when max (long max))]
     (cond

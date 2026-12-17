@@ -15,10 +15,14 @@
   baseline and sources in proportion to their contributions (E step), and
   enough statistics are discounted by :forget before mu and alpha are
   recomputed as posterior means under centred scale-free Gamma priors
-  (M step). A baseline level-discount keeps the baseline a local level.
-  `predict-rates` caps excitation at :max-branching times the typical rate
-  (excess moved to the baseline), and `forecast` draws parameters from
-  approximate Gamma posteriors and counts from Poisson."
+  (M step). An L1 penalty on excitation weights keeps uninformative source
+  candidates sparse, and priors are normalized per source kind so adding a
+  candidate does not shrink an existing source's prior. A baseline
+  level-discount keeps the baseline a local level. `predict-rates` caps
+  excitation at :max-branching times the typical rate (excess moved to the
+  baseline), and `forecast` draws parameters from approximate Gamma posteriors
+  and counts from Poisson. Sparse observation (:active) updates only active
+  nodes and blends only children active in that bin."
   (:require [augur.math :as m]))
 
 (set! *unchecked-math* true)
@@ -36,7 +40,8 @@
    :scale-split [0.85 0.15]
    :max-growth 20.0
    :max-branching 0.95
-   :blend-forget 0.95})
+   :blend-forget 0.95
+   :alpha-l1 1.0})
 
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
@@ -77,6 +82,8 @@
       (throw (ex-info "lattice :max-branching must be positive" {:max-branching (:max-branching cfg)})))
     (when-not (and (finite? (:blend-forget cfg)) (< 0.0 (double (:blend-forget cfg)) 1.0))
       (throw (ex-info "lattice :blend-forget must be in (0,1)" {:blend-forget (:blend-forget cfg)})))
+    (when-not (and (finite? (:alpha-l1 cfg)) (>= (double (:alpha-l1 cfg)) 0.0))
+      (throw (ex-info "lattice :alpha-l1 must be a non-negative number" {:alpha-l1 (:alpha-l1 cfg)})))
     (when-not (map? shares)
       (throw (ex-info "lattice :share must be a map" {:share shares})))
     (doseq [k [:mu :self-same :self-cross :parent-same :parent-cross :neighbor-same :neighbor-cross]]
@@ -122,10 +129,22 @@
               (aset prior (+ (* (long c) k sc) (* (long j) sc) (* (long s) C) c2)
                     (double (* (nth scale-split s) (if (= c c2) same cross))))))))
       (let [row-start (* (long c) k sc)
-            total (loop [i 0 acc 0.0]
-                    (if (< i (* k sc))
-                      (recur (inc i) (+ acc (aget prior (+ row-start i))))
-                      acc))
+            kinds (:kinds node)
+            ;; one source's share per distinct kind, so adding another candidate
+            ;; of the same kind does not shrink the existing candidate's prior
+            seen (java.util.HashSet.)
+            total
+            (loop [j 0 acc 0.0]
+              (if (< j k)
+                (let [kd (nth kinds j)]
+                  (if (.add seen (str kd))
+                    (recur (inc j)
+                           (+ acc (loop [q 0 a 0.0]
+                                    (if (< q sc)
+                                      (recur (inc q) (+ a (aget prior (+ row-start (* (long j) sc) q))))
+                                      a))))
+                    (recur (inc j) acc)))
+                acc))
             f (/ (- 1.0 (aget mu-share c)) (Math/max 1e-12 total))]
         (dotimes [i (* k sc)]
           (aset prior (+ row-start i) (* f (aget prior (+ row-start i)))))))
@@ -329,17 +348,18 @@
       (aset mu c (/ (+ (* (aget mu-share c) (aget h c) w) (aget smu c))
                     (+ w (aget tmu c)))))
     ;; excitation weights: per target channel, source, scale, source channel
-    (dotimes [c C]
-      (let [yb (aget ybar c)
-            floor (+ 1e-6 (* 0.1 yb))]
-        (dotimes [j k]
-          (let [src-node (nodes (aget src j))
-                ^doubles sybar (:ybar src-node)]
-            (dotimes [q sc]
-              (let [i (+ (* (long c) k sc) (* (long j) sc) (long q))
-                    sb (Math/max (aget sybar (mod (long q) C)) floor)]
-                (aset any i (/ (+ (* (aget prior i) yb w) (aget sa i))
-                               (+ (* w sb) (aget ta (+ (* (long j) sc) (long q)))))))))))))
+    (let [l1 (double (or (get-in model [:config :alpha-l1]) 0.0))]
+      (dotimes [c C]
+        (let [yb (aget ybar c)
+              floor (+ 1e-6 (* 0.1 yb))]
+          (dotimes [j k]
+            (let [src-node (nodes (aget src j))
+                  ^doubles sybar (:ybar src-node)]
+              (dotimes [q sc]
+                (let [i (+ (* (long c) k sc) (* (long j) sc) (long q))
+                      sb (Math/max (aget sybar (mod (long q) C)) floor)]
+                  (aset any i (/ (+ (* (aget prior i) yb w) (aget sa i))
+                                 (+ (* w sb) (aget ta (+ (* (long j) sc) (long q))) l1)))))))))))
   node)
 
 (defn refresh!
@@ -377,8 +397,11 @@
 (defn- blend-node!
   "Fill :chsum, :lam-ch and :lam for one node from its own rate and its
   children's already-computed blended rates: leaves use capped own, parents
-  blend own with kappa * children sum by recent loss (bnm.model blend!)."
-  [model node]
+  blend own with kappa * children sum by recent loss (bnm.model blend!). In
+  sparse mode `active-set` (node indices updated this bin) restricts the
+  child sum to active children so inactive children's stale rates are never
+  counted."
+  [model node active-set]
   (let [cfg (:config model)
         C (long (:channels cfg))
         max-growth (double (:max-growth cfg))
@@ -404,8 +427,11 @@
           (aset chsum c
                 (loop [j 0 acc 0.0]
                   (if (< j nch)
-                    (let [^doubles cl (:lam (nodes (aget ch j)))]
-                      (recur (inc j) (+ acc (aget cl c))))
+                    (let [ci (long (aget ch j))]
+                      (if (and active-set (not (contains? active-set ci)))
+                        (recur (inc j) acc)
+                        (let [^doubles cl (:lam (nodes ci))]
+                          (recur (inc j) (+ acc (aget cl c))))))
                     acc))))
         (dotimes [c C]
           (let [l1 (aget lo c) l2 (aget lc c)
@@ -424,12 +450,14 @@
   ([model] (predict-all! model nil))
   ([model active-idxs]
    (if active-idxs
-     (let [nodes (:nodes model)]
+     (let [nodes (:nodes model)
+           active-set (set (map long active-idxs))]
        (doseq [i active-idxs] (own-rate! model (nodes (long i))))
-       (doseq [i active-idxs] (blend-node! model (nodes (long i)))))
+       (doseq [i active-idxs]
+         (blend-node! model (nodes (long i)) active-set)))
      (do
        (doseq [node (:nodes model)] (own-rate! model node))
-       (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i)))))))
+       (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i) nil))))))
 
 (defn- validate-observation!
   [model obs]
@@ -459,9 +487,12 @@
 
   Options:
     :active  collection of node ids to update sparsely. When omitted every
-             node is updated (dense mode); when given only those nodes are
-             predicted, learned and have histories/evidence advanced, which
-             keeps streaming scope lattices from touching every node per token."
+             node is updated (dense mode); when given only those nodes (plus
+             any node present in `obs`, so observations are never silently
+             dropped) are predicted, learned and have histories/evidence
+             advanced. In sparse mode a parent's child sum only counts children
+             active in the current bin, and predict-rates uses the same active
+             set, so inactive children's stale rates are not blended."
   ([model bin obs] (observe! model bin obs nil))
   ([model ^long bin obs opts]
    (validate-observation! model obs)
@@ -481,6 +512,12 @@
              (doseq [id active-ids]
                (when-not (contains? index id)
                  (throw (ex-info "unknown active node id" {:id id})))
+               (let [i (long (index id))]
+                 (when (.add seen (int i))
+                   (.add out (int i)))))
+             ;; never silently discard an observation: any observed node is
+             ;; included in the active set even if not listed in :active
+             (doseq [id (keys obs)]
                (let [i (long (index id))]
                  (when (.add seen (int i))
                    (.add out (int i)))))
@@ -597,6 +634,8 @@
        (doseq [i active-idxs] (refresh-node! model (nodes (long i))))
        (assoc model
               :bin bin
+              :sparse? sparse?
+              :active-set (when sparse? active-set)
               :stats (-> (:stats model)
                          (update :bins inc)
                          (update :se + se)
@@ -690,6 +729,7 @@
                                                ids)))]
                     vs))
          memo (java.util.HashMap.)
+         sparse-active (when (:sparse? model) (:active-set model))
          rate-of
          (fn rate-of [i]
            (let [i (int i)
@@ -712,8 +752,12 @@
                          (dotimes [c C]
                            (let [cs (loop [j 0 acc 0.0]
                                       (if (< j nch)
-                                        (let [^doubles cl (rate-of (aget ch j))]
-                                          (recur (inc j) (+ acc (aget cl c))))
+                                        (let [ci (long (aget ch j))]
+                                          (if (and sparse-active
+                                                   (not (contains? sparse-active ci)))
+                                            (recur (inc j) acc)
+                                            (let [^doubles cl (rate-of ci)]
+                                              (recur (inc j) (+ acc (aget cl c))))))
                                         acc))
                                  l1 (aget lo c) l2 (aget lc c)
                                  widx (/ l2 (+ l1 l2 1e-12))

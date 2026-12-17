@@ -1,6 +1,7 @@
 (ns holon.model.hybrid-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.controller :as ctl]
+            [holon.lattice.calibrate :as cal]
             [holon.experts.blend :as blend]
             [holon.memory.gla :as gla]
             [holon.model.hybrid :as hybrid]))
@@ -76,3 +77,24 @@
           [_ info2] (hybrid/step-token h1 nil [] 0 false)]
       (is (<= 1 (:sweeps info2) 3))
       (is (<= 1 (:sweeps info2) (long (:max-sweeps controller)))))))
+
+
+(deftest temperature-and-calibrator-change-issued-mixture
+  (let [h0 (hybrid/make-hybrid {:vocab 6 :seed 61})
+        [_ base] (hybrid/step-token h0 nil [] 0 false)
+        [_ flat] (hybrid/step-token h0 nil [] 0 false {:mix-temperature 2.0})
+        h-cal (hybrid/make-hybrid {:vocab 6 :seed 61
+                                   :calibrator (cal/make-calibrator {:a 2.5 :b 0.4})})
+        [_ calinfo] (hybrid/step-token h-cal nil [] 0 false)
+        energy (fn [^doubles p]
+                 (loop [i 0 s 0.0]
+                   (if (< i (alength p)) (recur (inc i) (+ s (* (aget p i) (aget p i)))) s)))]
+    (is (not= (vec (:mix base)) (vec (:mix flat))))
+    (is (< (energy ^doubles (:mix flat)) (energy ^doubles (:mix base)))
+        "higher temperature flattens the issued distribution")
+    (is (not= (vec (:mix base)) (vec (:mix calinfo))))
+    (is (not= (:pre-calibration-confidence calinfo) (:calibrated-confidence calinfo)))
+    (is (number? (:burst-rate calinfo)))
+    (is (= (vec (:mix base)) (vec (:mix (second (hybrid/step-token h0 nil [] 0 false))))))
+    (is (number? (:pre-calibration-confidence base)))
+    (is (number? (:calibrated-confidence base)))))

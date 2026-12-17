@@ -51,7 +51,7 @@
 (deftest unified-wires-routing-forecasts-emergent-features-calibration-and-growth
   (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
               [0 1 2 4 5 3 0 1 2 4 5 3]]
-        controller (ctl/make-controller {:max-experts 1 :uncertainty-weight 0.0 :cost-weight 0.0
+        controller (ctl/make-controller {:max-experts 4 :uncertainty-weight 0.0 :cost-weight 0.0
                                          :max-sweeps 3 :sweep-threshold 0.1
                                          :surprise-threshold 0.0 :growth-streak 1 :growth-budget 1})
         u0 (unified/make-unified
@@ -73,8 +73,11 @@
       (is (= (:nodes stats) (+ (:coarse-scopes stats) (:fine-scopes stats))))
       (is (every? #(seq (:children %)) (filter #(= 1 (:level %)) (:nodes model)))))
     (testing "routing, forecasts, emergent features and sweeps run in the loop"
-      (is (seq (:lattice-active info)))
+      (is (= 1 (count (:lattice-active info)))
+          "lattice routing budget defaults to top-1 even when the expert budget is 4")
       (is (<= 1 (:lattice-sweeps info) 3))
+      (is (> (:next-mix-temperature info) 1.0)
+          "lattice forecast/emergent feedback feeds back into the next token temperature")
       (is (> (:mean-sweeps stats) 1.0))
       (is (map? (:forecast info)))
       (is (contains? (:forecast info) (first (:lattice-active info))))
@@ -90,3 +93,42 @@
       (is (some #(pos? (aget ^doubles (:ybar %) 1)) (:nodes model))
           "channel 1 receives TM burst-rate observations when channels >= 2")
       (is (number? (:burst-rate (second (unified/step! u 2 true))))))))
+
+
+(deftest lattice-temperature-state-changes-token-prediction
+  (let [make (fn [] (unified/make-unified
+                     {:hybrid-opts {:vocab 6 :seed 61}
+                      :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+                      :lattice-cfg {:channels 1}}))
+        u1 (make)
+        u2 (assoc (make) :mix-temperature 1.9)
+        [_ i1] (unified/step! u1 0 false)
+        [_ i2] (unified/step! u2 0 false)]
+    (is (= 1.0 (:input-mix-temperature i1)))
+    (is (= 1.9 (:input-mix-temperature i2)))
+    (is (not= (vec (:mix i1)) (vec (:mix i2)))
+        "the lattice-derived temperature state changes the issued token distribution")))
+
+(deftest forecast-miss-checks-only-the-current-scope-nodes
+  (let [make (fn [] (unified/make-unified
+                     {:hybrid-opts {:vocab 6 :seed 61 :controller
+                                    (ctl/make-controller {:max-experts 1})}
+                      :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+                      :lattice-cfg {:channels 1}}))
+        fake {:lo (double-array [-1.0]) :hi (double-array [-1.0]) :mean (double-array [0.0])}
+        prep (fn []
+               (let [[u0 i0] (unified/step! (make) 0 true)
+                     node-id (first (:lattice-active i0))]
+                 [u0 node-id]))
+        ;; seed the pending forecast on the active node of the first scope
+        [u-a node-a] (prep)
+        u-a (assoc-in u-a [:pending-forecasts node-a] fake)
+        [_ ia] (unified/step! u-a 0 true)
+        [u-b _] (prep)
+        u-b (assoc-in u-b [:pending-forecasts node-a] fake)
+        [_ ib] (unified/step! u-b 1 true)]
+    (is (true? (:forecast-miss? ia))
+        "revisiting the same scope resolves its pending forecast and detects the miss")
+    (is (false? (:forecast-miss? ib))
+        "a token in a different scope does not compare against another scope's forecast")
+    (is (zero? (long (get-in ib [:forecast-check :total]))))))

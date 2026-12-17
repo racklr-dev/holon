@@ -277,6 +277,7 @@
                  {:prior-weight -1.0}
                  {:scale-split [1.0]}
                  {:share {:mu 1.5}}
+                 {:alpha-l1 -1.0}
                  {:max-growth 0.0}]]
       (is (thrown? Exception (lat/create {:nodes [{:id "a" :level 0}]} (cfg bad)))
           (str "config should be rejected: " bad))))
@@ -435,7 +436,56 @@
     (is (= 0.0 (aget ^doubles (:obs b) 0)))
     (is (pos? (aget ^doubles (:ybar a) 0)))
     (is (= 0.0 (aget ^doubles (:ybar b) 0)))
-    (is (thrown? Exception (lat/observe! m1 10 {} {:active ["missing"]})))))
+    (is (thrown? Exception (lat/observe! m1 10 {} {:active ["missing"]})))
+    (testing "an observation for a known node outside :active is not silently dropped"
+      (let [m2 (lat/observe! m1 10 {"a" (double-array [1.0])
+                                    "b" (double-array [2.0])} {:active ["a"]})]
+        (is (= 1.0 (aget ^doubles (:obs b) 0)) "b was observed even though not listed in :active")
+        (is (pos? (aget ^doubles (:ybar b) 0)))))))
+
+(deftest sparse-mode-counts-only-active-children
+  (let [struct {:nodes [{:id "c1" :level 0} {:id "c2" :level 0}
+                        {:id "p" :level 1 :children ["c1" "c2"]}]}
+        m0 (lat/create struct (cfg {}))
+        m1 (reduce (fn [m t]
+                     (lat/observe! m t {"p" (double-array [50.0])
+                                        "c1" (double-array [50.0])}
+                                   {:active ["p" "c1"]}))
+                   m0 (range 5))
+        m2 (reduce (fn [m t]
+                     (lat/observe! m t {"p" (double-array [2.0])
+                                        "c2" (double-array [2.0])}
+                                   {:active ["p" "c2"]}))
+                   m1 (range 60))
+        c1-lam (aget ^doubles (:lam (lat/node m2 "c1")) 0)
+        chsum (aget ^doubles (:chsum (lat/node m2 "p")) 0)
+        pred (aget ^doubles (get (lat/predict-rates m2 ["p"]) "p") 0)]
+    (is (> c1-lam 10.0) "inactive c1 keeps its last rate")
+    (is (< chsum 6.0) "parent child-sum ignores the inactive child's stale rate")
+    (is (< pred 6.0) "predict-rates uses the same active child set as training")
+    (is (> chsum 0.5) "the active child still contributes")))
+
+(deftest noncausal-copy-is-shrunk-across-seeds
+  (let [spec {:channels 1
+              :nodes [{:id "src" :base [2.0]} {:id "dst" :base [0.25]}]
+              :links [{:from "src" :to "dst" :decay 0.5 :matrix [[1.2]]}]}
+        structure {:nodes [{:id "src" :level 0}
+                           {:id "dst" :level 0 :neighbors ["src"]}]}
+        train (fn [bins]
+                (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                        (lat/create structure (cfg {})) (range (count bins))))]
+    (doseq [seed (range 42 54)]
+      (let [bins (:bins (hawkes/simulate spec 3000 seed))
+            n (count bins)
+            shifted (mapv (fn [i]
+                            {"src" (get (nth bins (mod (+ i 1500) n)) "src")
+                             "dst" (get (nth bins i) "dst")})
+                          (range n))
+            w-true (lat/source-weight (train bins) "dst" "src" 0 0)
+            w-shift (lat/source-weight (train shifted) "dst" "src" 0 0)]
+        (is (> w-true 0.7) (str "seed " seed " true weight " w-true))
+        (is (< w-shift 0.25) (str "seed " seed " non-causal weight " w-shift))
+        (is (< w-shift (* 0.4 w-true)) (str "seed " seed " true " w-true " shift " w-shift))))))
 
 (deftest scoped-predictions-forecasts-and-features-match-full
   (let [struct {:nodes [{:id "c1" :level 0} {:id "c2" :level 0}

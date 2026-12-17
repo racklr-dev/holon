@@ -510,14 +510,18 @@
             n (alength p)
             decay? (contains? decay-keys k)]
         (dotimes [i n]
-          (let [g (+ (aget gr i) (if decay? (* wd (aget p i)) 0.0))
+          (let [g (aget gr i)
                 mi (+ (* b1 (aget m i)) (* (- 1.0 b1) g))
                 vi (+ (* b2 (aget v i)) (* (- 1.0 b2) g g))]
             (aset m i mi)
             (aset v i vi)
             (let [mh (/ mi b1t)
-                  vh (/ vi b2t)]
-              (aset p i (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))))))))
+                  vh (/ vi b2t)
+                  p1 (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))
+                  p2 (if (and decay? (pos? wd))
+                       (* p1 (- 1.0 (* lr wd)))
+                       p1)]
+              (aset p i p2))))))
     (assoc model :step t)))
 
 (defn- argmax ^long [^doubles p]

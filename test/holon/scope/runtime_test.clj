@@ -95,3 +95,22 @@
     (is (every? #(seq (:children %)) coarse))
     (is (every? #(seq (:parents %)) fine))
     (is (= (count fine) (reduce + (map #(count (:children %)) coarse))))))
+
+
+(deftest forced-growth-nodes-are-observed-and-revisited
+  (let [r0 (rt/make-runtime {:n 128 :fine-threshold 0.01 :coarse-threshold 0.01 :alpha 0.01}
+                            (cfg {}))
+        sdr (long-array (range 20))
+        obs (double-array [1.0])
+        [r1 i1] (rt/observe! r0 sdr obs)
+        [r2 i2] (rt/observe! r1 sdr obs {:force-new? true})
+        [r3 i3] (rt/observe! r2 sdr obs)
+        model (:model r3)
+        forced-node (lat/node model (:node i2))
+        forced-coarse (lat/node model (:coarse-node i2))]
+    (is (not= (:node i1) (:node i2)))
+    (is (= (:node i2) (:node i3)))
+    (is (= (:coarse-node i2) (:coarse-node i3)))
+    (is (> (aget ^doubles (:obs forced-node) 0) 1.0)
+        "the forced node is observed at creation and revisited")
+    (is (> (aget ^doubles (:obs forced-coarse) 0) 1.0))))

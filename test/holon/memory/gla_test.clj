@@ -83,6 +83,19 @@
     (is (thrown? Exception (gla/init-model {:vocab 5 :d-in 0})))
     (is (thrown? Exception (gla/init-model {:vocab 5 :d-k -1})))))
 
+(deftest weight-decay-is-decoupled-adamw
+  (let [m (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :seed 2})
+        _ (aset ^doubles (get (:params m) :Wo) 0 0.5)
+        lr 0.1
+        wd 0.01
+        m20 (reduce (fn [m _] (:model (gla/train-step! m [1] {:lr lr :weight-decay wd})))
+                    m (range 20))
+        p0 (aget ^doubles (get (:params m20) :Wo) 0)
+        expect (* 0.5 (Math/pow (- 1.0 (* lr wd)) 20.0))]
+    (is (< (Math/abs (- p0 expect)) 1e-12)
+        (str "zero-gradient weight should get AdamW decay x(1-lr*wd)^20: " p0 " vs " expect))
+    (is (> p0 0.48) "decay is proportional, not a full learning-rate step")))
+
 (deftest weight-decay-skips-biases-and-rms-gain
   (let [m (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :seed 2})
         params (:params m)
