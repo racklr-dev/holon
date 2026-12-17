@@ -1,7 +1,8 @@
 (ns holon.memory.gla-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.bench.baselines :as base]
-            [holon.memory.gla :as gla]))
+            [holon.memory.gla :as gla]
+            [holon.rng :as rng]))
 
 (defn- loss-of [model tokens]
   (let [f (gla/forward model tokens)]
@@ -189,3 +190,52 @@
 (deftest parameter-counts-match-documented-shapes
   (is (= 7360 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12}))))
   (is (= 12960 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3})))))
+
+(deftest native-kernels-match-reference-values
+  (let [close? (fn [exp act]
+                 (< (Math/abs (- (double exp) (double act))) 1e-12))
+        closev (fn [exp act]
+                 (and (= (count exp) (count act))
+                      (every? true? (map close? exp act))))
+        m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4})
+        toks [1 2 0 4]
+        f (gla/forward m toks)
+        g (gla/backward m f)
+        step (first (:cache f))
+        sm (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 4})
+        st (reduce (fn [st tok] (gla/stream-advance sm st tok))
+                   (gla/init-stream-state sm) [1 2 0 4 5 3])
+        mm (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :seed 1})
+        gr (rng/make-rng 3)
+        mtoks (vec (repeatedly 32 (fn [] (rng/next-int! gr 256))))
+        mf (gla/forward mm mtoks)
+        mg (gla/backward mm mf)]
+    (testing "forward values and cache fields match the reference implementation"
+      (is (close? 4.828280831351363 (:loss f)))
+      (is (= 3 (:n-pred f)))
+      (is (closev [0.004917823536276746 -0.002794921181366892 0.0014638718371283283
+                   -8.122856683510328E-4 -4.8173895488247653E-4 -1.1910347978227843E-4]
+                  (:final-state f)))
+      (is (= [:S :e :emb :g :k :logits :o :o-gated :o-pre :probs :q :rgate :rms :sil
+              :target :token :v :z :zg]
+             (sort (keys step))))
+      (is (close? -0.11909557431177634 (aget ^doubles (:e step) 0))))
+    (testing "backward gradients match the reference implementation"
+      (is (closev [-0.003291269916122001 -0.003782025683152189 0.0017004715038097258
+                   0.00980590386551189 7.502397207973451E-4 0.002320551213378208
+                   0.001142255157506056 0.0030005748012810205 -0.0011167260633310912
+                   0.002777429887814215 -3.8273872455110014E-4 0.0073495131034840774
+                   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0]
+                  (:E g)))
+      (is (close? 1.1926223897340549E-18 (reduce + (vec (:Wo g)))))
+      (is (close? 171.91382975242553 (:loss mf)))
+      (is (close? 0.01131600404464013 (reduce + (vec (:E mg)))))
+      (is (close? 0.004592060586999269
+                  (reduce max (map Math/abs (vec (:Wo mg)))))))
+    (testing "stream advance matches the reference implementation"
+      (is (closev [0.15973460672115963 0.18796752921078508 0.15126398492654236
+                   0.15259213441635053 0.19140785290438667 0.1570338918207756]
+                  (:probs st)))
+      (is (closev [-0.0033970337727049146 -0.004382621814774707 -0.012588367959545786
+                   -0.021287962417289374 -0.010202095752898536 -0.016557077776936747]
+                  (:S st))))))

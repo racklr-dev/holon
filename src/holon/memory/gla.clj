@@ -18,7 +18,8 @@
   the sequence given); the state is constant-size, independent of length.
   This is the gradient glue of the proposal, not the main learner."
   (:require [holon.rng :as rng]
-            [holon.spiking :as spk]))
+            [holon.spiking :as spk]
+            [jolt.native :refer [native defnative]]))
 
 (set! *unchecked-math* true)
 
@@ -108,6 +109,241 @@
             (+ acc (alength ^doubles (get params k))))
           0 (keys params)))
 
+(defnative native-sigmoid [x]
+  (if (>= x 0.0)
+    (/ 1.0 (+ 1.0 (Math/exp (- x))))
+    (let [e (Math/exp x)]
+      (/ e (+ 1.0 e)))))
+
+(def ^:private param-keys
+  [:E :conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :Wo :bo])
+
+(def ^:private buf-keys
+  [:emb :e :q :k :v :z :g :zg :sil :S :rgate :o-pre :o-gated :o :rms :logits :probs])
+
+(defn- param-size ^long [k ^long V ^long di ^long dk ^long dv ^long K]
+  (case k
+    :E (* V di)
+    :conv-k (* di K)
+    :conv-b di
+    :Wq (* dk di)
+    :Wk (* dk di)
+    :Wv (* dv di)
+    :Wg (* dk di)
+    :bg dk
+    :Wz (* dv di)
+    :bz dv
+    :Wr (* dv di)
+    :br dv
+    :rms-g dv
+    :Wo (* V dv)
+    :bo V))
+
+(defn- param-layout [V di dk dv K]
+  (loop [ks param-keys offs {} off 0]
+    (if (seq ks)
+      (let [k (first ks)
+            sz (param-size k V di dk dv K)]
+        (recur (next ks) (assoc offs k off) (+ off sz)))
+      [offs off])))
+
+(defn- buf-size ^long [k ^long V ^long di ^long dk ^long dv ^long T]
+  (case k
+    :emb (* T di)
+    :e (* T di)
+    :q (* T dk)
+    :k (* T dk)
+    :v (* T dv)
+    :z (* T dk)
+    :g (* T dk)
+    :zg (* T dv)
+    :sil (* T dv)
+    :S (* T dk dv)
+    :rgate (* T dv)
+    :o-pre (* T dv)
+    :o-gated (* T dv)
+    :o (* T dv)
+    :rms T
+    :logits (* T V)
+    :probs (* T V)))
+
+(defn- buf-layout [V di dk dv T]
+  (loop [ks buf-keys offs {} off 0]
+    (if (seq ks)
+      (let [k (first ks)
+            sz (buf-size k V di dk dv T)]
+        (recur (next ks) (assoc offs k off) (+ off sz)))
+      [offs off])))
+
+(defn- pack-params ^doubles [offsets total params]
+  (let [a (double-array total)]
+    (doseq [k param-keys]
+      (let [^doubles src (get params k)]
+        (System/arraycopy src 0 a (long (get offsets k)) (alength src))))
+    a))
+
+(defn- forward-region
+  "Flat-buffer GLA forward over tokens. Reads packed parameters P, writes
+  activations into B and returns the summed cross-entropy loss."
+  [^long V ^long di ^long dk ^long dv ^long K ^long T
+   ^longs toks ^longs tgts ^doubles P ^doubles B]
+  (native ^{:specialize [V di dk dv K T] :max-variants 16}
+           [^long V ^long di ^long dk ^long dv ^long K ^long T
+            ^longs toks ^longs tgts ^doubles P ^doubles B]
+    (let [dkdv (* dk dv)
+          oE 0
+          oConvK (* V di)
+          oConvB (+ oConvK (* di K))
+          oWq (+ oConvB di)
+          oWk (+ oWq (* dk di))
+          oWv (+ oWk (* dk di))
+          oWg (+ oWv (* dv di))
+          oBg (+ oWg (* dk di))
+          oWz (+ oBg dk)
+          oBz (+ oWz (* dv di))
+          oWr (+ oBz dv)
+          oBr (+ oWr (* dv di))
+          oRms (+ oBr dv)
+          oWo (+ oRms dv)
+          oBo (+ oWo (* V dv))
+          bEmb 0
+          bE (+ bEmb (* T di))
+          bQ (+ bE (* T di))
+          bK (+ bQ (* T dk))
+          bV (+ bK (* T dk))
+          bZ (+ bV (* T dv))
+          bG (+ bZ (* T dk))
+          bZg (+ bG (* T dk))
+          bSil (+ bZg (* T dv))
+          bS (+ bSil (* T dv))
+          bRgate (+ bS (* T dkdv))
+          bOPre (+ bRgate (* T dv))
+          bOGated (+ bOPre (* T dv))
+          bONorm (+ bOGated (* T dv))
+          bRms (+ bONorm (* T dv))
+          bLogits (+ bRms T)
+          bProbs (+ bLogits (* T V))]
+      (loop [t 0 loss 0.0]
+        (if (< t T)
+          (let [tok (aget toks t)
+                toff (* tok di)
+                eoff (* t di)
+                dkoff (* t dk)
+                dvoff (* t dv)
+                dkdvoff (* t dkdv)
+                voff (* t V)]
+            (dotimes [i di]
+              (aset B (+ bEmb eoff i) (aget P (+ oE toff i))))
+            (dotimes [i di]
+              (let [base (* i K)]
+                (loop [l 0 acc (aget P (+ oConvB i))]
+                  (if (< l K)
+                    (let [t2 (- t l)]
+                      (if (>= t2 0)
+                        (let [pt (aget toks t2)
+                              pv (aget P (+ oE (* pt di) i))]
+                          (recur (inc l)
+                                 (+ acc (* (aget P (+ oConvK base l)) pv))))
+                        (recur (inc l) acc)))
+                    (aset B (+ bE eoff i) acc)))))
+            (dotimes [j dk]
+              (let [off (* j di)]
+                (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
+                  (if (< i di)
+                    (let [ei (aget B (+ bE eoff i))]
+                      (recur (inc i)
+                             (+ aq (* (aget P (+ oWq off i)) ei))
+                             (+ ak (* (aget P (+ oWk off i)) ei))
+                             (+ aw (* (aget P (+ oWg off i)) ei))))
+                    (let [zval (+ aw (aget P (+ oBg j)))]
+                      (aset B (+ bQ dkoff j) aq)
+                      (aset B (+ bK dkoff j) ak)
+                      (aset B (+ bZ dkoff j) zval)
+                      (aset B (+ bG dkoff j) (native-sigmoid zval)))))))
+            (dotimes [l dv]
+              (let [off (* l di)]
+                (loop [i 0 av 0.0 az 0.0 ar 0.0]
+                  (if (< i di)
+                    (let [ei (aget B (+ bE eoff i))]
+                      (recur (inc i)
+                             (+ av (* (aget P (+ oWv off i)) ei))
+                             (+ az (* (aget P (+ oWz off i)) ei))
+                             (+ ar (* (aget P (+ oWr off i)) ei))))
+                    (let [zl (+ az (aget P (+ oBz l)))
+                          sg (native-sigmoid zl)]
+                      (aset B (+ bV dvoff l) av)
+                      (aset B (+ bZg dvoff l) zl)
+                      (aset B (+ bSil dvoff l) (* zl sg))
+                      (aset B (+ bRgate dvoff l)
+                            (native-sigmoid (+ ar (aget P (+ oBr l))))))))))
+            (dotimes [j dk]
+              (let [gj (aget B (+ bG dkoff j))
+                    kj (aget B (+ bK dkoff j))
+                    roff (* j dv)]
+                (dotimes [l dv]
+                  (let [rl (aget B (+ bRgate dvoff l))
+                        old (if (> t 0)
+                              (aget B (+ bS (- dkdvoff dkdv) roff l))
+                              0.0)]
+                    (aset B (+ bS dkdvoff roff l)
+                          (+ (* (* gj rl) old)
+                             (* kj (aget B (+ bV dvoff l)))))))))
+            (dotimes [l dv]
+              (let [val (loop [j 0 acc 0.0]
+                          (if (< j dk)
+                            (recur (inc j)
+                                   (+ acc (* (aget B (+ bQ dkoff j))
+                                             (aget B (+ bS dkdvoff (* j dv) l)))))
+                            acc))]
+                (aset B (+ bOPre dvoff l) val)
+                (aset B (+ bOGated dvoff l) (* val (aget B (+ bSil dvoff l))))))
+            (let [sq (loop [l 0 s 0.0]
+                       (if (< l dv)
+                         (let [vv (aget B (+ bOGated dvoff l))]
+                           (recur (inc l) (+ s (* vv vv))))
+                         s))
+                  rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))]
+              (aset B (+ bRms t) rms)
+              (dotimes [l dv]
+                (aset B (+ bONorm dvoff l)
+                      (* (aget P (+ oRms l))
+                         (/ (aget B (+ bOGated dvoff l)) rms))))
+              (dotimes [c V]
+                (let [off (* c dv)]
+                  (loop [l 0 acc (aget P (+ oBo c))]
+                    (if (< l dv)
+                      (recur (inc l)
+                             (+ acc (* (aget P (+ oWo off l))
+                                       (aget B (+ bONorm dvoff l)))))
+                      (aset B (+ bLogits voff c) acc)))))
+              (let [mx (loop [i 0 m (aget B (+ bLogits voff))]
+                         (if (< i V)
+                           (let [v (aget B (+ bLogits voff i))]
+                             (recur (inc i) (if (> v m) v m)))
+                           m))
+                    total (loop [i 0 s 0.0]
+                            (if (< i V)
+                              (let [ev (Math/exp (- (aget B (+ bLogits voff i)) mx))]
+                                (aset B (+ bProbs voff i) ev)
+                                (recur (inc i) (+ s ev)))
+                              s))]
+                (dotimes [i V]
+                  (aset B (+ bProbs voff i)
+                        (/ (aget B (+ bProbs voff i)) total))))
+              (let [target (aget tgts t)
+                    loss (if (>= target 0)
+                           (let [p (aget B (+ bProbs voff target))
+                                 clamped (if (> p 1e-300) p 1e-300)]
+                             (+ loss (- (Math/log clamped))))
+                           loss)]
+                (recur (inc t) loss))))
+          loss)))))
+
+(defn- arr-slice ^doubles [^doubles buf ^long off ^long len]
+  (let [a (double-array len)]
+    (System/arraycopy buf off a 0 len)
+    a))
+
 (defn forward
   "Forward pass over a token sequence. Returns {:cache :loss :n-pred
   :final-state} where :loss is the sum of next-token cross-entropies
@@ -116,381 +352,502 @@
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         toks (if (instance? (Class/forName "[J") tokens) tokens (long-array (map long tokens)))
         T (alength toks)
-        ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
-        ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles bg (:bg params)
-        ^doubles Wz (:Wz params) ^doubles bz (:bz params) ^doubles Wr (:Wr params) ^doubles br (:br params)
-        ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params) ^doubles bo (:bo params)
-        S (zeros (* dk dv))
-        cache (transient [])
-        loss (loop [t 0 loss 0.0]
-               (if (< t T)
-                 (let [tok (aget toks t)
-                       emb (double-array di)
-                       _ (System/arraycopy E (* tok di) emb 0 di)
-                       e (double-array di)]
-                   ;; causal depthwise conv over raw embeddings at lags 0..K-1
-                   (dotimes [i di]
-                     (let [base (* (long i) K)]
-                       (loop [l 0 acc (aget conv-b i)]
-                         (if (< l K)
-                           (let [t2 (- (long t) (long l))
-                                 acc (if (>= t2 0)
-                                       (let [pt (aget toks t2)
-                                             pv (aget E (+ (* pt di) (long i)))]
-                                         (+ acc (* (aget conv-k (+ base l)) pv)))
-                                       acc)]
-                             (recur (inc l) acc))
-                           (aset e i acc)))))
-                   (let [q (double-array dk) kk (double-array dk) v (double-array dv)
-                         z (double-array dk) g (double-array dk)
-                         zg (double-array dv) sil (double-array dv) rgate (double-array dv)]
-                     (dotimes [j dk]
-                       (let [off (* (long j) di)]
-                         (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
-                           (if (< i di)
-                             (let [ei (aget e i)]
-                               (recur (inc i)
-                                      (+ aq (* (aget Wq (+ off i)) ei))
-                                      (+ ak (* (aget Wk (+ off i)) ei))
-                                      (+ aw (* (aget Wg (+ off i)) ei))))
-                             (do
-                               (aset q j aq)
-                               (aset kk j ak)
-                               (aset z j (+ aw (aget bg j)))
-                               (aset g j (sigmoid (+ aw (aget bg j)))))))))
-                     (dotimes [l dv]
-                       (let [off (* (long l) di)]
-                         (loop [i 0 av 0.0 az 0.0 ar 0.0]
-                           (if (< i di)
-                             (let [ei (aget e i)]
-                               (recur (inc i)
-                                      (+ av (* (aget Wv (+ off i)) ei))
-                                      (+ az (* (aget Wz (+ off i)) ei))
-                                      (+ ar (* (aget Wr (+ off i)) ei))))
-                             (do
-                               (aset v l av)
-                               (let [zl (+ az (aget bz l))
-                                     sg (sigmoid zl)]
-                                 (aset zg l zl)
-                                 (aset sil l (* zl sg)))
-                               (aset rgate l (sigmoid (+ ar (aget br l)))))))))
-                     (let [Snew (zeros (* dk dv))]
-                       (dotimes [j dk]
-                         (let [gj (aget g j) kj (aget kk j) off (* (long j) dv)]
-                           (dotimes [l dv]
-                             (aset Snew (+ off l)
-                                   (+ (* gj (aget rgate l) (aget S (+ off l)))
-                                      (* kj (aget v l)))))))
-                       (let [o-pre (double-array dv)
-                             o (double-array dv)]
-                         (dotimes [l dv]
-                           (let [val (loop [j 0 acc 0.0]
-                                       (if (< j dk)
-                                         (recur (inc j) (+ acc (* (aget q j) (aget Snew (+ (* (long j) dv) l)))))
-                                         acc))]
-                             (aset o-pre l val)
-                             (aset o l (* val (aget sil l)))))
-                         (let [sq (loop [l 0 s 0.0]
-                                    (if (< l dv)
-                                      (let [v (aget o l)] (recur (inc l) (+ s (* v v))))
-                                      s))
-                               rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))
-                               o-norm (double-array dv)]
-                           (dotimes [l dv] (aset o-norm l (* (aget rms-g l) (/ (aget o l) rms))))
-                           (let [logits (double-array V)]
-                             (dotimes [c V]
-                               (let [off (* (long c) dv)]
-                                 (loop [l 0 acc (aget bo c)]
-                                   (if (< l dv)
-                                     (recur (inc l) (+ acc (* (aget Wo (+ off l)) (aget o-norm l))))
-                                     (aset logits c acc)))))
-                             (let [probs (softmax logits)
-                                   target (if (< (inc t) T) (aget toks (inc t)) -1)
-                                   step-loss (if (>= target 0)
-                                               (- (Math/log (Math/max 1e-300 (aget probs target))))
-                                               0.0)]
-                               (conj! cache {:token tok :target target :emb emb :e e
-                                             :q q :k kk :v v :z z :g g :zg zg :sil sil
-                                             :S Snew :rgate rgate :o-pre o-pre :o-gated o :rms rms
-                                             :o o-norm :logits logits :probs probs})
-                               (System/arraycopy Snew 0 S 0 (alength Snew))
-                               (recur (inc t) (+ loss step-loss)))))))
-                     ))
-                 loss))]
-    {:cache (persistent! cache)
-     :loss loss
-     :n-pred (max 0 (dec T))
-     :final-state S}))
+        [poffs ptotal] (param-layout V di dk dv K)
+        [boffs btotal] (buf-layout V di dk dv T)
+        P (pack-params poffs ptotal params)
+        B (zeros btotal)
+        targets (let [a (long-array T)]
+                  (dotimes [i T]
+                    (aset a i (if (< (inc i) T) (aget toks (inc i)) -1)))
+                  a)
+        loss (forward-region V di dk dv K T toks targets P B)
+        cache (if (pos? T)
+                (let [^doubles ^:private B B]
+                  (loop [t 0 acc (transient [])]
+                    (if (< t T)
+                      (let [eoff (* t di) dkoff (* t dk) dvoff (* t dv)
+                            dkdvoff (* t dk dv) voff (* t V)
+                            step {:token (aget toks t)
+                                  :target (if (< (inc t) T) (aget toks (inc t)) -1)
+                                  :emb (arr-slice B (+ (long (:emb boffs)) eoff) di)
+                                  :e (arr-slice B (+ (long (:e boffs)) eoff) di)
+                                  :q (arr-slice B (+ (long (:q boffs)) dkoff) dk)
+                                  :k (arr-slice B (+ (long (:k boffs)) dkoff) dk)
+                                  :v (arr-slice B (+ (long (:v boffs)) dvoff) dv)
+                                  :z (arr-slice B (+ (long (:z boffs)) dkoff) dk)
+                                  :g (arr-slice B (+ (long (:g boffs)) dkoff) dk)
+                                  :zg (arr-slice B (+ (long (:zg boffs)) dvoff) dv)
+                                  :sil (arr-slice B (+ (long (:sil boffs)) dvoff) dv)
+                                  :S (arr-slice B (+ (long (:S boffs)) dkdvoff) (* dk dv))
+                                  :rgate (arr-slice B (+ (long (:rgate boffs)) dvoff) dv)
+                                  :o-pre (arr-slice B (+ (long (:o-pre boffs)) dvoff) dv)
+                                  :o-gated (arr-slice B (+ (long (:o-gated boffs)) dvoff) dv)
+                                  :rms (aget B (+ (long (:rms boffs)) t))
+                                  :o (arr-slice B (+ (long (:o boffs)) dvoff) dv)
+                                  :logits (arr-slice B (+ (long (:logits boffs)) voff) V)
+                                  :probs (arr-slice B (+ (long (:probs boffs)) voff) V)}]
+                        (recur (inc t) (conj! acc step)))
+                      (persistent! acc))))
+                [])
+        final-state (let [a (zeros (* dk dv))]
+                      (when (pos? T)
+                        (System/arraycopy B (+ (long (:S boffs)) (* (dec T) dk dv))
+                                          a 0 (* dk dv)))
+                      a)]
+    (with-meta
+      {:cache cache
+       :loss loss
+       :n-pred (max 0 (dec T))
+       :final-state final-state}
+      {::tokens toks ::targets targets ::buffers B})))
+
+(defn- stream-region
+  "One-token streaming GLA step. Reads packed parameters P and recurrent
+  state Sold; writes Snew, probs, using scratch for activations."
+  [^long V ^long di ^long dk ^long dv ^long K ^long nrec ^long tok
+   ^longs rec ^doubles P ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
+  (native ^{:specialize [V di dk dv K] :max-variants 16}
+           [^long V ^long di ^long dk ^long dv ^long K ^long nrec ^long tok
+            ^longs rec ^doubles P ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
+    (let [dkdv (* dk dv)
+          oE 0
+          oConvK (* V di)
+          oConvB (+ oConvK (* di K))
+          oWq (+ oConvB di)
+          oWk (+ oWq (* dk di))
+          oWv (+ oWk (* dk di))
+          oWg (+ oWv (* dv di))
+          oBg (+ oWg (* dk di))
+          oWz (+ oBg dk)
+          oBz (+ oWz (* dv di))
+          oWr (+ oBz dv)
+          oBr (+ oWr (* dv di))
+          oRms (+ oBr dv)
+          oWo (+ oRms dv)
+          oBo (+ oWo (* V dv))
+          sE 0
+          sQ (+ sE di)
+          sK (+ sQ dk)
+          sG (+ sK dk)
+          sV (+ sG dk)
+          sZg (+ sV dv)
+          sSil (+ sZg dv)
+          sRgate (+ sSil dv)
+          sOGated (+ sRgate dv)
+          sONorm (+ sOGated dv)
+          toff (* tok di)]
+      ;; causal conv
+      (dotimes [i di]
+        (let [base (* i K)]
+          (loop [l 0 acc (aget P (+ oConvB i))]
+            (if (< l K)
+              (let [acc (if (= l 0)
+                          (+ acc (* (aget P (+ oConvK base l))
+                                    (aget P (+ oE toff i))))
+                          (if (<= l nrec)
+                            (let [pt (aget rec (- nrec l))]
+                              (+ acc (* (aget P (+ oConvK base l))
+                                        (aget P (+ oE (* pt di) i)))))
+                            acc))]
+                (recur (inc l) acc))
+              (aset scratch (+ sE i) acc)))))
+      ;; projections
+      (dotimes [j dk]
+        (let [off (* j di)]
+          (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
+            (if (< i di)
+              (let [ei (aget scratch (+ sE i))]
+                (recur (inc i)
+                       (+ aq (* (aget P (+ oWq off i)) ei))
+                       (+ ak (* (aget P (+ oWk off i)) ei))
+                       (+ aw (* (aget P (+ oWg off i)) ei))))
+              (do
+                (aset scratch (+ sQ j) aq)
+                (aset scratch (+ sK j) ak)
+                (aset scratch (+ sG j) (native-sigmoid (+ aw (aget P (+ oBg j))))))))))
+      (dotimes [l dv]
+        (let [off (* l di)]
+          (loop [i 0 av 0.0 az 0.0 ar 0.0]
+            (if (< i di)
+              (let [ei (aget scratch (+ sE i))]
+                (recur (inc i)
+                       (+ av (* (aget P (+ oWv off i)) ei))
+                       (+ az (* (aget P (+ oWz off i)) ei))
+                       (+ ar (* (aget P (+ oWr off i)) ei))))
+              (let [zl (+ az (aget P (+ oBz l)))
+                    sg (native-sigmoid zl)]
+                (aset scratch (+ sV l) av)
+                (aset scratch (+ sZg l) zl)
+                (aset scratch (+ sSil l) (* zl sg))
+                (aset scratch (+ sRgate l)
+                      (native-sigmoid (+ ar (aget P (+ oBr l))))))))))
+      ;; recurrence
+      (dotimes [j dk]
+        (let [gj (aget scratch (+ sG j))
+              kj (aget scratch (+ sK j))
+              off (* j dv)]
+          (dotimes [l dv]
+            (aset Snew (+ off l)
+                  (+ (* (* gj (aget scratch (+ sRgate l)))
+                        (aget Sold (+ off l)))
+                     (* kj (aget scratch (+ sV l))))))))
+      (let [silm (aget scratch sSil)]
+        (dotimes [l dv]
+          (let [val (loop [j 0 acc 0.0]
+                      (if (< j dk)
+                        (recur (inc j)
+                               (+ acc (* (aget scratch (+ sQ j))
+                                         (aget Snew (+ (* j dv) l)))))
+                        acc))]
+            (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
+        (let [sq (loop [l 0 s 0.0]
+                   (if (< l dv)
+                     (let [vv (aget scratch (+ sOGated l))]
+                       (recur (inc l) (+ s (* vv vv))))
+                     s))
+              rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))]
+          (dotimes [l dv]
+            (aset scratch (+ sONorm l)
+                  (* (aget P (+ oRms l))
+                     (/ (aget scratch (+ sOGated l)) rms))))
+          (dotimes [c V]
+            (let [off (* c dv)]
+              (loop [l 0 acc (aget P (+ oBo c))]
+                (if (< l dv)
+                  (recur (inc l)
+                         (+ acc (* (aget P (+ oWo off l))
+                                   (aget scratch (+ sONorm l)))))
+                  (aset probs c acc)))))
+          (let [mx (loop [i 0 m (aget probs 0)]
+                     (if (< i V)
+                       (let [v (aget probs i)]
+                         (recur (inc i) (if (> v m) v m)))
+                       m))
+                total (loop [i 0 s 0.0]
+                        (if (< i V)
+                          (let [ev (Math/exp (- (aget probs i) mx))]
+                            (aset probs i ev)
+                            (recur (inc i) (+ s ev)))
+                          s))]
+            (dotimes [i V]
+              (aset probs i (/ (aget probs i) total)))))))))
 
 (defn init-stream-state
   "Fresh inference state for streaming next-token probabilities (no prefix).
   Carries the recurrent state, recent token ids for the causal conv, and the
   last token's softmax; each new token is processed once in O(1) memory."
-  [{:keys [^long vocab ^long d-k ^long d-v]}]
+  [{:keys [^long vocab ^long d-k ^long d-v ^long conv-kernel params] :as model}]
   (let [V (long vocab)
+        di (long (or (:d-in model) 0))
+        dk (long d-k) dv (long d-v)
+        K (long (or conv-kernel 3))
         p (double-array V)
         u (/ 1.0 (double V))]
     (dotimes [i V] (aset p i u))
-    {:S (zeros (* d-k d-v))
-     :recent []
-     :probs p}))
+    (let [[poffs ptotal] (param-layout V di dk dv K)]
+      {:S (zeros (* d-k d-v))
+       :recent []
+       :probs p
+       :packed-params (pack-params poffs ptotal params)
+       :packed-step (:step model)})))
 
 (defn stream-advance
   "Process one token `tok` on streaming inference state `state`, returning
   the next state whose :probs are the next-token distribution after `tok`.
   Equivalent to `next-probs` over the accumulated prefix but without
   recomputing the prefix."
-  [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params]} state ^long tok]
+  [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params] :as model}
+   state ^long tok]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
-        ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles bg (:bg params)
-        ^doubles Wz (:Wz params) ^doubles bz (:bz params) ^doubles Wr (:Wr params) ^doubles br (:br params)
-        ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params) ^doubles bo (:bo params)
+        P (if (= (:packed-step state) (:step model))
+            (:packed-params state)
+            (let [[poffs ptotal] (param-layout V di dk dv K)]
+              (pack-params poffs ptotal params)))
         ^doubles S (:S state)
         recent (:recent state)
         nrec (count recent)
-        e (double-array di)]
-    (dotimes [i di]
-      (let [base (* (long i) K)]
-        (loop [l 0 acc (aget conv-b i)]
-          (if (< l K)
-            (let [acc (cond
-                        (zero? l) (+ acc (* (aget conv-k (+ base l)) (aget E (+ (* tok di) (long i)))))
-                        (<= l nrec) (let [pt (long (nth recent (- nrec l)))]
-                                      (+ acc (* (aget conv-k (+ base l)) (aget E (+ (* pt di) (long i))))))
-                        :else acc)]
-              (recur (inc l) acc))
-            (aset e i acc)))))
-    (let [q (double-array dk) kk (double-array dk) v (double-array dv)
-          g (double-array dk) zg (double-array dv) sil (double-array dv) rgate (double-array dv)]
-      (dotimes [j dk]
-        (let [off (* (long j) di)]
-          (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
-            (if (< i di)
-              (let [ei (aget e i)]
-                (recur (inc i)
-                       (+ aq (* (aget Wq (+ off i)) ei))
-                       (+ ak (* (aget Wk (+ off i)) ei))
-                       (+ aw (* (aget Wg (+ off i)) ei))))
-              (do (aset q j aq)
-                  (aset kk j ak)
-                  (aset g j (sigmoid (+ aw (aget bg j)))))))))
-      (dotimes [l dv]
-        (let [off (* (long l) di)]
-          (loop [i 0 av 0.0 az 0.0 ar 0.0]
-            (if (< i di)
-              (let [ei (aget e i)]
-                (recur (inc i)
-                       (+ av (* (aget Wv (+ off i)) ei))
-                       (+ az (* (aget Wz (+ off i)) ei))
-                       (+ ar (* (aget Wr (+ off i)) ei))))
-              (do (aset v l av)
-                  (let [zl (+ az (aget bz l))
-                        sg (sigmoid zl)]
-                    (aset zg l zl)
-                    (aset sil l (* zl sg)))
-                  (aset rgate l (sigmoid (+ ar (aget br l)))))))))
-      (let [Snew (zeros (* dk dv))]
-        (dotimes [j dk]
-          (let [gj (aget g j) kj (aget kk j) off (* (long j) dv)]
+        rec (let [a (long-array nrec)]
+              (dotimes [i nrec] (aset a i (long (nth recent i))))
+              a)
+        Snew (zeros (* dk dv))
+        probs (zeros V)
+        scratch (zeros (+ di (* 3 dk) (* 6 dv)))]
+    (stream-region V di dk dv K nrec tok rec P S Snew probs scratch)
+    {:S Snew
+     :recent (if (> K 1)
+               (vec (take-last (dec K) (conj recent tok)))
+               [])
+     :probs probs
+     :packed-params P
+     :packed-step (:step model)}))
+
+(defn- backward-region
+  "Backprop through the flat forward buffer B. Accumulates gradients into
+  the packed gradient array G; dsA/dsB are alternating scratch buffers for
+  the recurrent state gradient carry."
+  [^long V ^long di ^long dk ^long dv ^long K ^long T ^double inv-n
+   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry]
+  (native ^{:specialize [V di dk dv K T] :max-variants 16}
+           [^long V ^long di ^long dk ^long dv ^long K ^long T ^double inv-n
+            ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry]
+    (let [dkdv (* dk dv)
+          oE 0
+          oConvK (* V di)
+          oConvB (+ oConvK (* di K))
+          oWq (+ oConvB di)
+          oWk (+ oWq (* dk di))
+          oWv (+ oWk (* dk di))
+          oWg (+ oWv (* dv di))
+          oBg (+ oWg (* dk di))
+          oWz (+ oBg dk)
+          oBz (+ oWz (* dv di))
+          oWr (+ oBz dv)
+          oBr (+ oWr (* dv di))
+          oRms (+ oBr dv)
+          oWo (+ oRms dv)
+          oBo (+ oWo (* V dv))
+          bEmb 0
+          bE (+ bEmb (* T di))
+          bQ (+ bE (* T di))
+          bK (+ bQ (* T dk))
+          bV (+ bK (* T dk))
+          bZ (+ bV (* T dv))
+          bG (+ bZ (* T dk))
+          bZg (+ bG (* T dk))
+          bSil (+ bZg (* T dv))
+          bS (+ bSil (* T dv))
+          bRgate (+ bS (* T dkdv))
+          bOPre (+ bRgate (* T dv))
+          bOGated (+ bOPre (* T dv))
+          bONorm (+ bOGated (* T dv))
+          bRms (+ bONorm (* T dv))
+          bLogits (+ bRms T)
+          bProbs (+ bLogits (* T V))
+          do (double-array dv)
+          rgate (double-array dv)
+          dS-prev (double-array dkdv)
+          do-pre (double-array dv)
+          dgate-z (double-array dv)
+          dq (double-array dk)
+          dg (double-array dk)
+          dk-vec (double-array dk)
+          dv-vec (double-array dv)
+          dr (double-array dv)
+          dz (double-array dk)
+          dzr (double-array dv)
+          d-e (double-array di)
+          dS (double-array dkdv)]
+      (loop [t (dec T)]
+        (if (>= t 0)
+          (let [dkoff (* t dk)
+                dvoff (* t dv)
+                dkdvoff (* t dkdv)
+                voff (* t V)
+                eoff (* t di)
+                target (aget tgts t)
+                prevSoff (+ bS (- dkdvoff dkdv))]
             (dotimes [l dv]
-              (aset Snew (+ off l)
-                    (+ (* gj (aget rgate l) (aget S (+ off l)))
-                       (* kj (aget v l)))))))
-        (let [o (double-array dv)]
-          (dotimes [l dv]
-            (let [val (loop [j 0 acc 0.0]
-                        (if (< j dk)
-                          (recur (inc j) (+ acc (* (aget q j) (aget Snew (+ (* (long j) dv) l)))))
-                          acc))]
-              (aset o l (* val (aget sil l)))))
-          (let [sq (loop [l 0 s 0.0]
-                     (if (< l dv)
-                       (let [vv (aget o l)] (recur (inc l) (+ s (* vv vv))))
-                       s))
-                rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))
-                o-norm (double-array dv)]
-            (dotimes [l dv] (aset o-norm l (* (aget rms-g l) (/ (aget o l) rms))))
-            (let [logits (double-array V)]
-              (dotimes [c V]
-                (let [off (* (long c) dv)]
-                  (loop [l 0 acc (aget bo c)]
+              (aset dv-vec l 0.0)
+              (aset dr l 0.0))
+            (dotimes [i di]
+              (aset d-e i 0.0))
+            (dotimes [l dv]
+              (aset rgate l (aget B (+ bRgate dvoff l))))
+            ;; readout gradients
+            (if (>= target 0)
+              (do
+                (dotimes [c V]
+                  (let [p (aget B (+ bProbs voff c))
+                        dl (if (= c target)
+                             (* inv-n (- p 1.0))
+                             (* inv-n p))]
+                    (aset G (+ oBo c) (+ (aget G (+ oBo c)) dl))
+                    (if (not= dl 0.0)
+                      (let [off (* c dv)]
+                        (dotimes [l dv]
+                          (aset G (+ oWo off l)
+                                (+ (aget G (+ oWo off l))
+                                   (* dl (aget B (+ bONorm dvoff l))))))))))
+                (dotimes [l dv]
+                  (loop [c 0 acc 0.0]
+                    (if (< c V)
+                      (let [p (aget B (+ bProbs voff c))
+                            dl (if (= c target)
+                                 (* inv-n (- p 1.0))
+                                 (* inv-n p))]
+                        (recur (inc c)
+                               (+ acc (* dl (aget P (+ oWo (* c dv) l))))))
+                      (aset do l acc)))))
+              (dotimes [l dv] (aset do l 0.0)))
+            ;; RMSNorm backward
+            (let [rms (aget B (+ bRms t))
+                  inv-r (/ 1.0 rms)
+                  dot (loop [j 0 s 0.0]
+                        (if (< j dv)
+                          (recur (inc j)
+                                 (+ s (* (aget do j) (aget rms-g j)
+                                         (aget B (+ bOGated dvoff j)))))
+                          s))]
+              (dotimes [l dv]
+                (let [og (aget B (+ bOGated dvoff l))]
+                  (aset G (+ oRms l)
+                        (+ (aget G (+ oRms l)) (* (aget do l) og inv-r)))
+                  (aset do l
+                        (- (* (aget rms-g l) inv-r (aget do l))
+                           (/ (* og dot) (* (double dv) (double rms) (double rms) (double rms))))))))
+            ;; silu backward
+            (dotimes [l dv]
+              (let [zl (aget B (+ bZg dvoff l))
+                    sg (native-sigmoid zl)]
+                (aset do-pre l (* (aget do l) (aget B (+ bSil dvoff l))))
+                (let [dzl (* (* (* (aget do l) (aget B (+ bOPre dvoff l))) sg)
+                             (+ 1.0 (* zl (- 1.0 sg))))]
+                  (aset dgate-z l dzl)
+                  (aset G (+ oBz l) (+ (aget G (+ oBz l)) dzl)))))
+            ;; recurrence backward
+            (let [soff (+ bS dkdvoff)]
+              (dotimes [j dk]
+                (let [qj (aget B (+ bQ dkoff j))
+                      off (* j dv)]
+                  (loop [l 0 acc 0.0]
                     (if (< l dv)
-                      (recur (inc l) (+ acc (* (aget Wo (+ off l)) (aget o-norm l))))
-                      (aset logits c acc)))))
-              (let [probs (softmax logits)
-                    recent' (if (> K 1)
-                              (vec (take-last (dec K) (conj recent tok)))
-                              [])]
-                {:S Snew :recent recent' :probs probs}))))))))
+                      (let [sl (aget B (+ soff off l))
+                            dp (aget do-pre l)]
+                        (aset dS (+ off l)
+                              (+ (aget dS-carry (+ off l)) (* qj dp)))
+                        (recur (inc l) (+ acc (* dp sl))))
+                      (aset dq j acc))))))
+              (dotimes [j dk]
+                (let [off (* j dv)
+                      gj (aget B (+ bG dkoff j))
+                      kj (aget B (+ bK dkoff j))]
+                  (loop [l 0 a-g 0.0 a-k 0.0]
+                    (if (< l dv)
+                      (let [ds (aget dS (+ off l))
+                            rl (aget rgate l)
+                            sp (if (> t 0)
+                                 (aget B (+ prevSoff off l))
+                                 0.0)]
+                        (aset dv-vec l (+ (aget dv-vec l) (* ds kj)))
+                        (aset dr l (+ (aget dr l) (* (* ds gj) sp)))
+                        (recur (inc l)
+                               (+ a-g (* (* ds rl) sp))
+                               (+ a-k (* ds (aget B (+ bV dvoff l))))))
+                      (do (aset dg j a-g)
+                          (aset dk-vec j a-k))))))
+              (dotimes [j dk]
+                (let [off (* j dv)
+                      gj (aget B (+ bG dkoff j))]
+                  (dotimes [l dv]
+                    (let [val (* gj (aget rgate l) (aget dS (+ off l)))]
+                      (aset dS-prev (+ off l) val)))))
+            ;; gate derivatives
+            (dotimes [j dk]
+              (let [gj (aget B (+ bG dkoff j))
+                    dzj (* (* (aget dg j) gj) (- 1.0 gj))]
+                (aset dz j dzj)
+                (aset G (+ oBg j) (+ (aget G (+ oBg j)) dzj))))
+            (dotimes [l dv]
+              (let [rl (aget rgate l)
+                    dzrl (* (* (aget dr l) rl) (- 1.0 rl))]
+                (aset dzr l dzrl)
+                (aset G (+ oBr l) (+ (aget G (+ oBr l)) dzrl))))
+            ;; input projections backward
+            (dotimes [j dk]
+              (let [off (* j di)
+                    dqj (aget dq j)
+                    dkj (aget dk-vec j)
+                    dzj (aget dz j)]
+                (dotimes [i di]
+                  (let [ei (aget B (+ bE eoff i))]
+                    (aset G (+ oWq off i) (+ (aget G (+ oWq off i)) (* dqj ei)))
+                    (aset G (+ oWk off i) (+ (aget G (+ oWk off i)) (* dkj ei)))
+                    (aset G (+ oWg off i) (+ (aget G (+ oWg off i)) (* dzj ei)))
+                    (aset d-e i
+                          (+ (+ (+ (aget d-e i)
+                                   (* (aget P (+ oWq off i)) dqj))
+                                (* (aget P (+ oWk off i)) dkj))
+                             (* (aget P (+ oWg off i)) dzj)))))))
+            (dotimes [l dv]
+              (let [off (* l di)
+                    dvl (aget dv-vec l)
+                    dzl (aget dgate-z l)
+                    dzrl (aget dzr l)]
+                (dotimes [i di]
+                  (let [ei (aget B (+ bE eoff i))]
+                    (aset G (+ oWv off i) (+ (aget G (+ oWv off i)) (* dvl ei)))
+                    (aset G (+ oWz off i) (+ (aget G (+ oWz off i)) (* dzl ei)))
+                    (aset G (+ oWr off i) (+ (aget G (+ oWr off i)) (* dzrl ei)))
+                    (aset d-e i
+                          (+ (+ (+ (aget d-e i)
+                                   (* (aget P (+ oWv off i)) dvl))
+                                (* (aget P (+ oWz off i)) dzl))
+                             (* (aget P (+ oWr off i)) dzrl)))))))
+            ;; causal conv backward
+            (dotimes [i di]
+              (let [dei (aget d-e i)]
+                (aset G (+ oConvB i) (+ (aget G (+ oConvB i)) dei))
+                (dotimes [l K]
+                  (let [t2 (- t l)]
+                    (if (>= t2 0)
+                      (let [past-tok (aget toks t2)
+                            pv (aget P (+ oE (* past-tok di) i))]
+                        (aset G (+ oConvK (* i K) l)
+                              (+ (aget G (+ oConvK (* i K) l)) (* dei pv)))
+                        (aset G (+ oE (* past-tok di) i)
+                              (+ (aget G (+ oE (* past-tok di) i))
+                                 (* dei (aget P (+ oConvK (* i K) l))))))
+                      nil)))))
+            (dotimes [idx dkdv]
+              (aset dS-carry idx (aget dS-prev idx)))
+            (recur (dec t)))
+          nil)))))
 
 (defn backward
   "Gradients of the mean cross-entropy loss w.r.t. every parameter."
   [{:keys [vocab d-in d-k d-v conv-kernel params]} fwd]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        cache (:cache fwd)
-        T (count cache)
+        fmeta (meta fwd)
+        toks (::tokens fmeta)
+        tgts (::targets fmeta)
+        T (alength ^longs toks)
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
-        ^doubles E (:E params) ^doubles conv-k (:conv-k params)
-        ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params) ^doubles Wr (:Wr params)
-        ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params)
-        grads {:E (zeros (* V di))
-               :conv-k (zeros (* di K)) :conv-b (zeros di)
-               :Wq (zeros (* dk di)) :Wk (zeros (* dk di))
-               :Wv (zeros (* dv di)) :Wg (zeros (* dk di))
-               :bg (zeros dk)
-               :Wz (zeros (* dv di)) :bz (zeros dv)
-               :Wr (zeros (* dv di)) :br (zeros dv)
-               :rms-g (zeros dv)
-               :Wo (zeros (* V dv)) :bo (zeros V)}
-        ^doubles dE (:E grads) ^doubles dConvK (:conv-k grads) ^doubles dConvB (:conv-b grads)
-        ^doubles dWq (:Wq grads) ^doubles dWk (:Wk grads) ^doubles dWv (:Wv grads)
-        ^doubles dWg (:Wg grads) ^doubles dbg (:bg grads)
-        ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads)
-        ^doubles dWr (:Wr grads) ^doubles dbr (:br grads) ^doubles drms (:rms-g grads)
-        ^doubles dWo (:Wo grads) ^doubles dbo (:bo grads)
-        zero-state (zeros (* dk dv))]
-    (loop [t (dec T) ^doubles dS-carry zero-state]
-      (if (>= t 0)
-        (let [step (nth cache t)
-              token (long (:token step))
-              target (long (:target step))
-              ^doubles e (:e step) ^doubles q (:q step) ^doubles kk (:k step)
-              ^doubles v (:v step) ^doubles g (:g step) ^doubles S (:S step)
-              ^doubles o-pre (:o-pre step) ^doubles o (:o step) ^doubles probs (:probs step)
-              ^doubles o-gated (:o-gated step) ^doubles rms (:rms step)
-              ^doubles zg (:zg step) ^doubles sil (:sil step) ^doubles rgate (:rgate step)
-              ^doubles Sprev (if (pos? t) ^doubles (:S (nth cache (dec t))) zero-state)
-              ^doubles dlogits
-              (let [a (double-array V)]
-                (when (>= target 0)
-                  (dotimes [c V] (aset a c (* inv-n (aget probs c))))
-                  (aset a target (* inv-n (- (aget probs target) 1.0))))
-                a)
-              _ (dotimes [c V] (aset dbo c (+ (aget dbo c) (aget dlogits c))))
-              ^doubles do (double-array dv)
-              _ (dotimes [c V]
-                  (let [dl (aget dlogits c)]
-                    (when (not= dl 0.0)
-                      (let [off (* (long c) dv)]
-                        (dotimes [l dv]
-                          (aset dWo (+ off l) (+ (aget dWo (+ off l)) (* dl (aget o l)))))))))
-              _ (dotimes [l dv]
-                  (loop [c 0 acc 0.0]
-                    (if (< c V)
-                      (recur (inc c) (+ acc (* (aget dlogits c) (aget Wo (+ (* (long c) dv) l)))))
-                      (aset do l acc))))
-              ;; RMSNorm backward (from readout gradient do to gated output)
-              _ (let [inv-r (/ 1.0 (double rms))
-                      dot (loop [j 0 s 0.0]
-                            (if (< j dv)
-                              (recur (inc j) (+ s (* (aget do j) (aget rms-g j) (aget o-gated j))))
-                              s))]
-                  (dotimes [l dv]
-                    (let [og (aget o-gated l)]
-                      (aset drms l (+ (aget drms l) (* (aget do l) og inv-r)))
-                      ;; reuse do array in place for gradient wrt gated output
-                      (aset do l (- (* (aget rms-g l) inv-r (aget do l))
-                                    (/ (* og dot) (* (double dv) (double rms) (double rms) (double rms))))))))
-              ;; silu output gate backward
-              ^doubles do-pre (double-array dv)
-              ^doubles dgate-z (double-array dv)
-              _ (dotimes [l dv]
-                  (let [zl (aget zg l) sg (sigmoid zl)]
-                    (aset do-pre l (* (aget do l) (aget sil l)))
-                    (aset dgate-z l (* (aget do l) (aget o-pre l) sg (+ 1.0 (* zl (- 1.0 sg))))))
-                  (aset dbz l (+ (aget dbz l) (aget dgate-z l))))
-              ^doubles dq (double-array dk)
-              ^doubles dS (double-array (* dk dv))
-              _ (dotimes [j dk]
-                  (let [qj (aget q j) off (* (long j) dv)]
-                    (loop [l 0 acc 0.0]
-                      (if (< l dv)
-                        (let [sl (aget S (+ off l))]
-                          (aset dS (+ off l) (+ (aget dS-carry (+ off l)) (* qj (aget do-pre l))))
-                          (recur (inc l) (+ acc (* (aget do-pre l) sl))))
-                        (aset dq j acc)))))
-              ^doubles dg (double-array dk)
-              ^doubles dk-vec (double-array dk)
-              ^doubles dv-vec (double-array dv)
-              ^doubles dr (double-array dv)
-              _ (dotimes [j dk]
-                  (let [off (* (long j) dv) gj (aget g j)]
-                    (loop [l 0 a-g 0.0 a-k 0.0]
-                      (if (< l dv)
-                        (let [ds (aget dS (+ off l))
-                              rl (aget rgate l)
-                              sp (aget Sprev (+ off l))]
-                          (aset dv-vec l (+ (aget dv-vec l) (* ds (aget kk j))))
-                          (aset dr l (+ (aget dr l) (* ds gj sp)))
-                          (recur (inc l)
-                                 (+ a-g (* ds rl sp))
-                                 (+ a-k (* ds (aget v l)))))
-                        (do
-                          (aset dg j a-g)
-                          (aset dk-vec j a-k))))))
-              ^doubles dS-prev (zeros (* dk dv))
-              _ (dotimes [j dk]
-                  (let [off (* (long j) dv) gj (aget g j)]
-                    (dotimes [l dv]
-                      (aset dS-prev (+ off l) (* gj (aget rgate l) (aget dS (+ off l)))))))
-              ^doubles dz (double-array dk)
-              _ (dotimes [j dk]
-                  (let [gj (aget g j)]
-                    (aset dz j (* (aget dg j) gj (- 1.0 gj)))
-                    (aset dbg j (+ (aget dbg j) (aget dz j)))))
-              ^doubles dzr (double-array dv)
-              _ (dotimes [l dv]
-                  (let [rl (aget rgate l)]
-                    (aset dzr l (* (aget dr l) rl (- 1.0 rl)))
-                    (aset dbr l (+ (aget dbr l) (aget dzr l)))))
-              ^doubles d-e (double-array di)]
-          (dotimes [j dk]
-            (let [off (* (long j) di)
-                  dqj (aget dq j) dkj (aget dk-vec j) dzj (aget dz j)]
-              (dotimes [i di]
-                (let [ei (aget e i)]
-                  (aset dWq (+ off i) (+ (aget dWq (+ off i)) (* dqj ei)))
-                  (aset dWk (+ off i) (+ (aget dWk (+ off i)) (* dkj ei)))
-                  (aset dWg (+ off i) (+ (aget dWg (+ off i)) (* dzj ei)))
-                  (aset d-e i (+ (aget d-e i)
-                                 (* (aget Wq (+ off i)) dqj)
-                                 (* (aget Wk (+ off i)) dkj)
-                                 (* (aget Wg (+ off i)) dzj)))))))
-          (dotimes [l dv]
-            (let [off (* (long l) di) dvl (aget dv-vec l) dzl (aget dgate-z l) dzrl (aget dzr l)]
-              (dotimes [i di]
-                (let [ei (aget e i)]
-                  (aset dWv (+ off i) (+ (aget dWv (+ off i)) (* dvl ei)))
-                  (aset dWz (+ off i) (+ (aget dWz (+ off i)) (* dzl ei)))
-                  (aset dWr (+ off i) (+ (aget dWr (+ off i)) (* dzrl ei)))
-                  (aset d-e i (+ (aget d-e i)
-                                 (* (aget Wv (+ off i)) dvl)
-                                 (* (aget Wz (+ off i)) dzl)
-                                 (* (aget Wr (+ off i)) dzrl)))))))
-          ;; conv backward: to conv params and to raw embeddings at t, t-1, ...
-          (let [^doubles emb (double-array di)]
-            (System/arraycopy ^doubles (:emb step) 0 emb 0 di)
-            (dotimes [i di]
-              (aset dConvB i (+ (aget dConvB i) (aget d-e i)))
-              (dotimes [l K]
-                (let [t2 (- (long t) (long l))]
-                  (when (>= t2 0)
-                    (let [past (nth cache t2)
-                          past-token (long (:token past))
-                          ^doubles past-emb (:emb past)
-                          pv (aget past-emb i)]
-                      (aset dConvK (+ (* (long i) K) l)
-                            (+ (aget dConvK (+ (* (long i) K) l))
-                               (* (aget d-e i) pv)))
-                      (aset dE (+ (* past-token di) i)
-                            (+ (aget dE (+ (* past-token di) i))
-                               (* (aget d-e i) (aget conv-k (+ (* (long i) K) l)))))))))))
-          (recur (dec t) dS-prev))
-        grads))))
+        [poffs ptotal] (param-layout V di dk dv K)
+        P (pack-params poffs ptotal params)
+        B (::buffers fmeta)
+        G (zeros ptotal)
+        rms-g (:rms-g params)
+        dS-carry (zeros (* dk dv))]
+    (backward-region V di dk dv K T inv-n toks tgts P B G rms-g dS-carry)
+    (let [grads (transient {})]
+      (doseq [k param-keys]
+        (let [sz (param-size k V di dk dv K)
+              off (long (get poffs k))
+              a (zeros sz)]
+          (System/arraycopy G off a 0 sz)
+          (conj! grads [k a])))
+      (persistent! grads))))
+
+(defn- adam-kernel!
+  [^long n ^double lr ^double beta1 ^double beta2 ^double b1t ^double b2t
+   ^double eps ^double wd ^boolean decay ^doubles p ^doubles gr ^doubles m ^doubles v]
+  (native ^:hold-gc [^long n ^double lr ^double beta1 ^double beta2 ^double b1t ^double b2t
+                     ^double eps ^double wd ^boolean decay ^doubles p ^doubles gr ^doubles m ^doubles v]
+    (let [om1 (- 1.0 beta1)
+          om2 (- 1.0 beta2)
+          lrwd (- 1.0 (* lr wd))]
+      (dotimes [i n]
+        (let [g (aget gr i)
+              mi (+ (* beta1 (aget m i)) (* om1 g))
+              vi (+ (* beta2 (aget v i)) (* om2 g g))]
+          (aset m i mi)
+          (aset v i vi)
+          (let [mh (/ mi b1t)
+                vh (/ vi b2t)
+                p1 (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))]
+            (if (and decay (> wd 0.0))
+              (aset p i (* p1 lrwd))
+              (aset p i p1))))))))
 
 (defn- adam-step!
   [{:keys [params opt] :as model} grads
@@ -506,22 +863,9 @@
       (let [^doubles p (get params k)
             ^doubles gr (get grads k)
             ^doubles m (get-in opt [k :m])
-            ^doubles v (get-in opt [k :v])
-            n (alength p)
-            decay? (contains? decay-keys k)]
-        (dotimes [i n]
-          (let [g (aget gr i)
-                mi (+ (* b1 (aget m i)) (* (- 1.0 b1) g))
-                vi (+ (* b2 (aget v i)) (* (- 1.0 b2) g g))]
-            (aset m i mi)
-            (aset v i vi)
-            (let [mh (/ mi b1t)
-                  vh (/ vi b2t)
-                  p1 (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))
-                  p2 (if (and decay? (pos? wd))
-                       (* p1 (- 1.0 (* lr wd)))
-                       p1)]
-              (aset p i p2))))))
+            ^doubles v (get-in opt [k :v])]
+        (adam-kernel! (alength p) lr b1 b2 b1t b2t eps wd
+                      (contains? decay-keys k) p gr m v)))
     (assoc model :step t)))
 
 (defn- argmax ^long [^doubles p]
