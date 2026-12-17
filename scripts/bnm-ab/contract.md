@@ -133,40 +133,61 @@ link on every node (w 0.2). Full structure has 42 candidate directed links =
 removes parents/children but keeps neighbours. Changepoint multiplies
 `r/leaf3` channel 1 baseline by 3.0 from bin 500 (true post-shift mean 4.05).
 
-## Stage 1b protocol (GDELT early subset)
+## Stage 1b protocol (GDELT early subset, raw and normalized contracts)
 
 Source: `/Users/yogthos/src/bayesian-news-model/data/bins/gdelt.tsv` (4.35 GB,
 152.5M weekly records). Selection: bins `469..768` (300 bins, 1978-12-28 to
-1984-09-23), extracted once with `run.sh stage1b-filter` (awk exits after bin
-768): 1,739,437 records, 44 MB. Structure built once from first-52-bin
-volumes (bins 469..520) with `bnm.structure/build`:
-`{:max-dyads 80 :min-dyad-volume 500.0 :max-actors 20 :min-actor-volume 500.0
-:max-pairs 10 :min-pair-volume 500.0 :max-provinces 0 :min-province-volume
-1e9 :min-country-volume 1000.0 :neighbors 3}` -> 265 nodes (46 dyads, 1 pair,
-87 rest, 20 actors, 87 countries, 18 subregions, 5 regions, 1 world; full
-structure committed in `results/gdelt-subset-structure.edn` and embedded in
+1984-09-23), extracted once with `run.sh stage1b-filter`: 1,739,437 records,
+44 MB. Structure built once from first-52-bin volumes (bins 469..520) with
+`bnm.structure/build` opts `{:max-dyads 80 :min-dyad-volume 500.0
+:max-actors 20 :min-actor-volume 500.0 :max-pairs 10 :min-pair-volume 500.0
+:max-provinces 0 :min-province-volume 1e9 :min-country-volume 1000.0
+:neighbors 3}` -> 265 nodes (46 dyads, 1 pair, 87 rest, 20 actors, 87
+countries, 18 subregions, 5 regions, 1 world; structure in
+`results/gdelt-subset-structure.edn` and embedded with per-bin exposures in
 `results/gdelt-subset-manifest.edn`). Channels 0..5 are bnm ontology
 `[:verbal-coop :material-coop :verbal-conflict :protest :coercion :violence]`.
 
-Raw weekly counts per node/channel generated with `bnm.events/nodes` over the
-fixed structure (337,764 nonzero entries in `subset.raw.tsv`, not committed;
-manifest and hashes pinned). Burn-in bins 469..668 (200), held-out eval bins
-669..768 (100), 159,000 evaluation rows (265 x 6 x 100). One fixed forecast MC
-seed (1), sims 64 for both models; baselines use 64 Poisson samples from a
-deterministic stream for distributional metrics and exact Poisson log score at
-their point mean.
+`stage1b-prep` produces two tensors for the same 265 nodes/channels over the
+300 bins using `bnm.events/nodes` (337,764 nonzero entries each):
+- `subset.raw.tsv`: raw weekly event counts. Both models get this identical
+  tensor; bnm `:exposure` empty (`unit=1.0`), same direct-observe contract as
+  Stage 0/1a; scored raw events per weekly bin.
+- `subset.norm.tsv`: bnm.series normalization — per-bin source exposure EMA
+  (`series/update-exposure`, rate 0.08) over the full GDELT early source,
+  `e_t`; factor `1000/e_t`; normalized counts `y_t = raw_t * 1000/e_t`. Both
+  models get the identical normalized tensors and score normalized y. For
+  bnm, before observing bin t its `:exposure` is set to `{"gdelt" e_t}`, so
+  `unit = 1000/e_t` matches production bnm.series during learning; forecasts
+  for bin t are issued before observe with the previous bin's exposure
+  `e_{t-1}` state (production ordering). holon receives the same normalized
+  tensor (it has no exposure mechanism, so its Gamma*Poisson draws operate on
+  normalized units as given); this contract tests the normalized target and
+  bnm's production unit handling. No raw/normalized mixing occurs inside a
+  contract.
 
-Units/scoring target: raw events per weekly bin per node/channel; bnm
-`:exposure` empty (`unit=1.0`), same as Stage 0/1a. Caveat: bnm's production
-`bnm.series` workflow normalizes by a source exposure EMA and tracks exposure
-for dispersion/raw-scale draws; this A/B deliberately keeps both models and
-all baselines in one raw count unit rather than mixing normalized observations
-with raw scoring. High-volume raw series make absolute log scores/CRPS larger
-than Stage 1a and dominate weighted means; results are reported as raw units
-only.
+Burn-in bins 469..668 (200), held-out eval bins 669..768 (100), 159,000
+evaluation rows (265 x 6 x 100). Raw contract: one forecast MC seed (1), sims
+64. Normalized contract: two nested forecast MC seeds `[1 2]` (paired between
+models and paired within baselines), sims 64; distributional metrics aggregate
+318,000 row-seeds, point log score over 159,000 rows (identical across MC
+seeds). Baselines on the same rows: persistence (last bin's count), 3-bin
+mean, running climatology (expanding mean of all previous bins including
+burn-in); their exceedance Brier, CRPS and 80% coverage use 64 Poisson draws
+at the point mean with a deterministic RNG per MC seed, and their log score
+is exact Poisson at the point mean. Metrics are reported micro, macro
+(equal-weight per-series mean; identical numerically here because every
+series is observed every bin), and by burn-in volume terciles (low/mid/high,
+530 series each; cutoffs recorded in the result EDN). High-volume series
+dominate the absolute raw/normalized log score and CRPS means; strata tables
+show this explicitly. Stage 1b is a single early window with a static
+structure (no yearly restructure); full bnm.train --every 13 backtesting
+remains Stage 3.
 
-Baselines on the same rows: persistence (last bin's count), 3-bin mean,
-running climatology (expanding mean of all previous bins including burn-in).
+Caveat: raw contract bypasses bnm.series exposure normalization entirely;
+normalized contract also feeds normalized fractional counts to holon's
+Poisson forecast draws. Both are labelled side by side; neither is a claim
+about full workflow parity.
 
 ## Reproduce
 
@@ -187,25 +208,30 @@ runs worlds 1..12; reference included in pinned run).
 
 ## Pinned sha256 hashes (current)
 
+Stage 1a multiworld result has `:ms` timing keys stripped so it is
+reproducible (timings still print to stdout during a run).
+
 ```
 6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
-c56c64cd20294716b1e4532d81355a49f55a8085d97400951d0d4e8394b4cc2d  src/bnm_ab/report_1b.clj
+0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
 025ed6f5bb195e88a8c2007315dd3f5ba400829ef72ce4fe08eb0ff14b15e20a  src/bnm_ab/report_mw.clj
 435e307759294db04c4778489b98054430552c2d2bd611fe6b5923a2dfb9cf20  src/bnm_ab/report.clj
 6f09b0299fdf928d040c8c892d6f98452e0cea2fa15c26d63d29f5ae82396d79  src/bnm_ab/stage0.clj
-5d36f3dca3df2d87aba495047eaed7249c434b5aaa600ae14a6d1f26532012df  src/bnm_ab/stage1a_mw.clj
+8657fe7b92ab4174600a3689940eda7160ecdd5c588c927ea401f91cbe4dbf75  src/bnm_ab/stage1a_mw.clj
 57931b125a2606dc13d190d4890b71a42f5f85403dcc3bae8c2ace473b9a3651  src/bnm_ab/stage1a.clj
-b50e382901828293b9c1f589359937c0241f021761a85c16284bc273cc9f9d89  src/bnm_ab/stage1b_prep.clj
-9648360c0bc90b434f034f2bac4edf23b50746ff7d1208318a88b9ef671ac814  src/bnm_ab/stage1b.clj
+5c89f6938c26f911075f33e9a13d9dac85b5b524f3a313a9671a2a7e4b07012f  src/bnm_ab/stage1b_prep.clj
+801302a30a1cf9aac600eb157dca8df5046e5d4fdb76c3dc8050925307eb0248  src/bnm_ab/stage1b.clj
 62e18e0e80d9142f0f34b00b8834995516633f30b91844ab72bc9a2f6594a114  src/bnm_ab/world.clj
-93ad85ce1b1c2dde06bbd91a9257022f2c244f513dfd29667d3798bf4eda5cd4  run.sh
+bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
-4faeca879c7f03f07b1b0ff1d2af4043d3001c35595f6c6d875c514a2e8c6946  results/stage1a-multiworld.edn
-b9324cd36bf4df8c4bba79e10ab4e59051891b73ae3b699105d91234755e0e8b  results/stage1b.edn
-ac8fd465220f619dc9abe5a0a9aec9b806be3810a413f16a7c04e4b0b1b0f188  results/gdelt-subset-manifest.edn
+886de10b5ddc454dbe9006ebb6bc6553949d3d3c15277c989b3b58f252683f5d  results/stage1a-multiworld.edn
+c840fd8f80b837a50e7560d5ffa11e7170ec3b95c5bcee9fbd9f668d8d3ee75e  results/stage1b.edn (raw)
+718c889a3804ba859de5a716f8ae946dd3338e22ed93cc19d6b718bd5992363d  results/stage1b-normalized.edn
+e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  results/gdelt-subset-structure.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv
+b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937  subset.norm.tsv
 ```

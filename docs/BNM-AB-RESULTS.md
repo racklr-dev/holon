@@ -178,31 +178,43 @@ log; CUSUM helps partially and is reported as a labelled ablation.
 - Observations: raw weekly event counts per node/channel, aggregated with
   `bnm.events/nodes` over the selected structure (`subset.raw.tsv`, 337,764
   nonzero entries, sha256
-  `ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73`).
-  Both models receive the identical 265-node x 6-channel tensor each bin.
-- Burn-in bins 469..668 (200); held-out eval bins 669..768 (100); 159,000
-  evaluation rows (265 nodes x 6 channels x 100 bins). One fixed forecast MC
-  seed (1), sims 64 for both models; baselines use Poisson samples with the
-  same 64 draws from a deterministic RNG stream for distributional metrics;
-  log score for baselines is exact Poisson at point mean.
-- Units/scoring target: raw events per weekly bin per node/channel. bnm
-  `:exposure` is empty and `bnm.model/unit = 1.0` (same direct-`observe!`
-  contract as Stage 0/1a); `bnm.series` exposure normalization is **not**
-  applied. Caveat: bnm's production workflow (`bnm.series`) normalizes counts
-  by a source exposure EMA and tracks exposure for its dispersion/raw-scale
-  draws; this A/B deliberately keeps both models and all baselines in one raw
-  count unit rather than mixing normalized observations with raw scoring.
-  Raw counts at large nodes are high-volume, so absolute log scores/CRPS are
-  larger than Stage 1a's synthetic counts and are dominated by high-volume
-  series.
+  `ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73`), and
+  bnm.series-normalized tensors (`subset.norm.tsv`, same nonzero shape,
+  per-bin source exposure EMA rate 0.08 over the full early GDELT source,
+  scale 1000, sha256
+  `b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937`;
+  per-bin exposures in the manifest). Both models receive the identical
+  265-node x 6-channel tensor each bin in each contract.
+- Burn-in bins 469..668 (200), held-out eval bins 669..768 (100); 159,000
+  evaluation rows (265 nodes x 6 channels x 100 bins). Raw contract: one
+  forecast MC seed (1). Normalized contract: two nested forecast MC seeds
+  `[1 2]`, paired between models (318,000 distributional row-seeds; point log
+  score over 159,000 rows). Sims 64 for both models; baselines use Poisson
+  draws with a deterministic RNG per MC seed for distributional metrics and
+  exact Poisson log score at point mean. Metrics are reported micro, macro
+  (equal-weight per-series mean; identical numerically here because every
+  series is observed each bin) and by burn-in-volume terciles (low/mid/high,
+  530 series each).
+- Units/scoring target: two labelled contracts, never mixed. Raw: raw events
+  per weekly bin per node/channel; bnm `:exposure` is empty and
+  `bnm.model/unit = 1.0` (same direct-`observe!` contract as Stage 0/1a).
+  Normalized: events per 1000 source events (bnm.series EMA exposure 0.08),
+  y_t = raw_t * 1000/e_t; both models receive identical normalized tensors
+  and bnm `:exposure` is set to `{"gdelt" e_t}` before observe so its
+  production `unit=1000/e_t` matches during learning (forecast at bin t sees
+  the previous bin's exposure state). Caveat: raw bypasses bnm.series
+  exposure normalization entirely; normalized also feeds fractional
+  normalized counts to holon's Poisson forecast draws (holon has no exposure
+  mechanism). High-volume raw series dominate absolute raw log/CRPS means;
+  strata show this.
 
-### Results (159,000 paired node/origin/channel rows; log nats, raw counts)
+### Raw-count contract results (159,000 paired node/origin/channel rows; log nats, raw counts)
 
 | method | log score | exceedance Brier | CRPS | 80% coverage | ECE |
 |---|---:|---:|---:|---:|---:|
-| persistence (last bin) | 19.64702 | 0.17125 | 15.27317 | 0.4355 | 0.1528 |
-| 3-bin mean | 9.96413 | 0.13606 | 14.40063 | 0.4852 | 0.1090 |
-| running climatology | 11.16679 | 0.13582 | 19.05377 | 0.4929 | 0.1201 |
+| persistence (last bin) | 19.64702 | 0.17125 | 15.27802 | 0.4358 | 0.1526 |
+| 3-bin mean | 9.96413 | 0.13607 | 14.39722 | 0.4853 | 0.1093 |
+| running climatology | 11.16679 | 0.13590 | 19.05504 | 0.4935 | 0.1201 |
 | bnm | 7.02630 | 0.10883 | 11.18727 | 0.8642 | 0.0114 |
 | holon | 7.18448 | 0.13260 | 12.83092 | 0.5237 | 0.1194 |
 
@@ -216,6 +228,52 @@ versus holon coverage 0.524 and ECE 0.119. Both models beat persistence/3-bin
 mean/climatology on log score and CRPS; bnm beats all baselines on Brier and
 ECE as well, while holon's interval under-coverage and exceedance calibration
 are clear Stage 1b gaps.
+
+### Normalized-unit contract results (production bnm exposure state)
+
+Normalized contract, two nested forecast MC seeds `[1 2]` (159,000 point
+rows; 318,000 distributional row-seeds):
+
+| method | log score | exceedance Brier | CRPS | 80% coverage | ECE |
+|---|---:|---:|---:|---:|---:|
+| persistence | 2.02545 | 0.26313 | 0.96141 | 0.7346 | 0.3140 |
+| 3-bin mean | 1.38534 | 0.23646 | 0.91138 | 0.7909 | 0.2917 |
+| running climatology | 1.41925 | 0.20070 | 1.16525 | 0.8158 | 0.2393 |
+| bnm | 1.18861 | 0.10961 | 0.80924 | 0.8636 | 0.0209 |
+| holon | 1.20808 | 0.21273 | 0.85365 | 0.8451 | 0.2683 |
+
+Paired holon - bnm (n-log 159,000, n-dist 318,000): log mean `+0.01946`
+(holon lower on 75,704 rows), Brier mean `+0.10312`, CRPS mean `+0.04441`
+(holon lower on 86,229 Brier rows and 134,275 CRPS row-seeds); bnm is better
+on every metric, with holon coverage 0.845 and ECE 0.268 vs bnm 0.864 and
+0.021. Both models beat persistence/3-bin/climatology on log score and CRPS;
+bnm also beats all baselines on Brier and ECE, while holon's Brier/ECE are
+worse than running climatology's (0.2007/0.2393).
+
+Macro averages equal the micro values here because each series has the same
+number of eval rows. Volume-stratum table (low / mid / high burn-in-volume
+terciles; normalized contract, mean per method):
+
+| method | low log / Brier / CRPS / cov | mid log / Brier / CRPS / cov | high log / Brier / CRPS / cov |
+|---|---|---|---|
+| persistence | 1.349 / 0.309 / 0.124 / 0.771 | 1.934 / 0.398 / 0.402 / 0.748 | 2.793 / 0.083 / 2.358 / 0.684 |
+| 3-bin mean | 0.654 / 0.296 / 0.117 / 0.804 | 1.016 / 0.356 / 0.374 / 0.834 | 2.486 / 0.057 / 2.243 / 0.735 |
+| climatology | 0.355 / 0.299 / 0.117 / 0.867 | 0.965 / 0.286 / 0.396 / 0.919 | 2.938 / 0.017 / 2.983 / 0.661 |
+| bnm | 0.329 / 0.193 / 0.094 / 0.898 | 0.870 / 0.125 / 0.302 / 0.876 | 2.366 / 0.011 / 2.032 / 0.817 |
+| holon | 0.334 / 0.290 / 0.111 / 0.847 | 0.883 / 0.313 / 0.356 / 0.913 | 2.407 / 0.035 / 2.094 / 0.776 |
+
+High-volume strata carry the large absolute log/CRPS values; on low-volume
+strata bnm/holon log scores are close (0.329 vs 0.334) while Brier/CRPS/
+calibration remain clearly better for bnm. Raw-contract macro equals micro
+too; its high-volume raw strata dominate absolute log/CRPS: bnm low/mid/high
+log 2.38/5.06/13.64, Brier 0.193/0.125/0.0087, CRPS 1.28/4.09/28.19,
+coverage 0.912/0.880/0.801; holon log 2.41/5.13/14.01, Brier
+0.242/0.148/0.0083, CRPS 1.42/4.62/32.45, coverage 0.774/0.482/0.315. The
+full low/mid/high table for all five methods is in
+`scripts/bnm-ab/results/stage1b-report.txt` and
+`stage1b-normalized-report.txt`. Raw/normalized baseline numbers use the
+updated MC-stream baseline RNG, so legacy single-seed values shift only at
+the fourth decimal.
 
 ## Gaps and go/no-go (updated after multi-world Stage 1a + Stage 1b)
 
@@ -249,11 +307,18 @@ Exact gaps:
 4. **Decoy log/CRPS cost.** Decoy Brier cost is within target, but holon has
    positive mean log cost +0.00122 and CRPS cost +0.00135 across worlds and
    never zeroes base decoys; bnm's log cost is slightly negative.
-5. **Stage 1b (real early GDELT raw subset):** bnm dominates holon on every
-   metric (log 7.026 vs 7.184, Brier 0.1088 vs 0.1326, CRPS 11.187 vs 12.831,
-   coverage 0.864 vs 0.524, ECE 0.011 vs 0.119); holon beats the three simple
-   baselines on log/CRPS but not on calibration/Brier vs bnm. Caveat: raw
-   direct-observe contract rather than bnm's normalized exposure workflow.
+5. **Stage 1b (real early GDELT subset, raw and normalized contracts):** bnm
+   dominates holon on every metric in both contracts. Raw: log 7.026 vs
+   7.184, Brier 0.1088 vs 0.1326, CRPS 11.187 vs 12.831, coverage 0.864 vs
+   0.524, ECE 0.011 vs 0.119. Normalized (two MC seeds): log 1.1886 vs
+   1.2081, Brier 0.1096 vs 0.2127, CRPS 0.8092 vs 0.8537, coverage 0.864 vs
+   0.845, ECE 0.021 vs 0.268. Holon beats the three simple baselines on
+   log/CRPS but not on Brier/ECE vs bnm (and in normalized, Brier/ECE are
+   worse than running climatology). Both Stage 1b contracts are single
+   early-window, static-structure bounded runs; full bnm.train --every 13
+   backtesting remains Stage 3. Raw bypasses exposure normalization;
+   normalized uses production bnm exposure state but feeds fractional
+   normalized counts to holon's Poisson draws.
 
 Recommendation: **still no-go on claiming drop-in replacement**; the
 multi-world rerun confirms a credible targeted parity path (default
@@ -267,9 +332,11 @@ See `scripts/bnm-ab/contract.md` and
 `scripts/bnm-ab/results/gdelt-subset-hashes.txt`. Key result pins:
 
 ```
-4faeca879c7f03f07b1b0ff1d2af4043d3001c35595f6c6d875c514a2e8c6946  results/stage1a-multiworld.edn
-b9324cd36bf4df8c4bba79e10ab4e59051891b73ae3b699105d91234755e0e8b  results/stage1b.edn
-ac8fd465220f619dc9abe5a0a9aec9b806be3810a413f16a7c04e4b0b1b0f188  results/gdelt-subset-manifest.edn
+886de10b5ddc454dbe9006ebb6bc6553949d3d3c15277c989b3b58f252683f5d  results/stage1a-multiworld.edn
+c840fd8f80b837a50e7560d5ffa11e7170ec3b95c5bcee9fbd9f668d8d3ee75e  results/stage1b.edn (raw)
+718c889a3804ba859de5a716f8ae946dd3338e22ed93cc19d6b718bd5992363d  results/stage1b-normalized.edn
+e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT bins 469..768 source extract
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv
+b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937  subset.norm.tsv
 ```

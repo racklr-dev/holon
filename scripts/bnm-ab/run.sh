@@ -62,6 +62,9 @@ case "$MODE" in
   stage1a-mw)
     (cd "$WORK" && env ${BNM_AB_REFERENCE:+BNM_AB_REFERENCE=$BNM_AB_REFERENCE} ${BNM_AB_WORLDS:+BNM_AB_WORLDS=$BNM_AB_WORLDS} jolt -m bnm-ab.stage1a-mw)
     ;;
+  stage1b)
+    (cd "$WORK" && env BNM_AB_UNITS="${BNM_AB_UNITS:-raw}" BNM_AB_MC_SEEDS="${BNM_AB_MC_SEEDS:-1}" jolt -m bnm-ab.stage1b)
+    ;;
   *)
     (cd "$WORK" && jolt -m "bnm-ab.$MODE")
     ;;

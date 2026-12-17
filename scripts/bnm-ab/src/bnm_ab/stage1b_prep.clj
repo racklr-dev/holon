@@ -1,6 +1,7 @@
 (ns bnm-ab.stage1b-prep
-  "Builds the fixed GDELT early subset structure and raw weekly count
-  observation tensors (events per bin per node/channel) for bins 469..768."
+  "Builds the fixed GDELT early subset structure and observation tensors
+  (raw weekly counts and bnm.series-normalized counts: events per 1000 source
+  events with source exposure EMA rate 0.08) for bins 469..768."
   (:require [bnm.events :as ev]
             [bnm.geo :as geo]
             [bnm.series :as series]
@@ -52,26 +53,31 @@
               (.put cache k idxs)
               idxs))))))
 
-(defn- write-bin! [^java.io.Writer w bin bin-ids counts ^long n ^long C]
-  (let [nz (volatile! 0)]
+(defn- write-bin!
+  [^java.io.Writer raw-w ^java.io.Writer norm-w
+   bin bin-ids counts ^long n ^long C ^double exposure]
+  (let [f (/ scale exposure)
+        nz (volatile! 0)]
     (doseq [i (range n)
             :let [^doubles arr (aget counts i)
                   id (nth bin-ids i)]]
       (dotimes [c C]
         (let [v (aget arr c)]
           (when (> v 0.0)
-            (.write w (str bin "\t" id "\t" c "\t" v "\n"))
+            (.write raw-w (str bin "\t" id "\t" c "\t" v "\n"))
+            (.write norm-w (str bin "\t" id "\t" c "\t" (* v f) "\n"))
             (vswap! nz inc)))))
     (long @nz)))
 
-(defn prep-observations [path structure raw-path manifest-path]
+(defn prep-observations [path structure raw-path norm-path manifest-path]
   (let [bin-ids (mapv :id (:nodes structure))
         n (count bin-ids)
         C 6
         route (route-cache structure)
         zero-bin (fn [] (object-array (repeatedly n #(double-array C))))]
     (io/make-parents raw-path)
-    (with-open [w (io/writer raw-path)
+    (with-open [raw-w (io/writer raw-path)
+                norm-w (io/writer norm-path)
                 r (io/reader path)]
       (loop [lines (line-seq r)
              cur-bin nil
@@ -95,10 +101,10 @@
                     (aset arr c (+ (aget arr c) (double nval)))))
                 (recur (rest lines) cb cs (+ (double total) (double nval))
                        exposure stats (inc rows)))
-              (let [nz (write-bin! w cur-bin bin-ids counts n C)
-                    exposure' (series/update-exposure exposure total)
+              (let [exposure' (series/update-exposure exposure total)
+                    nz (write-bin! raw-w norm-w cur-bin bin-ids counts n C exposure')
                     stats' (conj stats {:bin cur-bin :total total
-                                        :exposure-note exposure' :nonzero nz})
+                                        :exposure exposure' :nonzero nz})
                     cs (zero-bin)]
                 (doseq [i (range (alength idxs))]
                   (let [^doubles arr (aget cs (aget idxs i))]
@@ -106,10 +112,10 @@
                 (recur (rest lines) b cs (double nval) exposure' stats' (inc rows)))))
           (let [[stats' exposure']
                 (if cur-bin
-                  (let [nz (write-bin! w cur-bin bin-ids counts n C)
-                        exposure' (series/update-exposure exposure total)]
+                  (let [exposure' (series/update-exposure exposure total)
+                        nz (write-bin! raw-w norm-w cur-bin bin-ids counts n C exposure')]
                     [(conj stats {:bin cur-bin :total total
-                                  :exposure-note exposure' :nonzero nz})
+                                  :exposure exposure' :nonzero nz})
                      exposure'])
                   [stats exposure])]
             (spit manifest-path
@@ -118,9 +124,10 @@
                            :bin-range [bin-start bin-end]
                            :volume-bin-range [vol-start vol-end]
                            :burn-in burn-bins
-                           :normalization {:kind :raw-counts
-                                           :units "raw events per weekly bin per node/channel"
-                                           :exposure-note "bnm.series exposure stats recorded for reference only; not applied"}
+                           :normalization {:raw "raw events per weekly bin per node/channel"
+                                           :normalized (str "events per " scale " source events; series/update-exposure rate " series/exposure-rate)
+                                           :scale scale
+                                           :exposure-rate series/exposure-rate}
                            :rows rows
                            :nonzero-rows (reduce + (map :nonzero stats'))
                            :bins stats'}))
@@ -140,4 +147,5 @@
              "tracked" (into {} (map (fn [[k v]] [k (count v)]) (:tracked structure))))
     (prep-observations early structure
                        (str base "/subset.raw.tsv")
+                       (str base "/subset.norm.tsv")
                        (str base "/subset-manifest.edn"))))

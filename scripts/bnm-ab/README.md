@@ -29,9 +29,10 @@ disk and never edited.
   mean, running climatology and bnm, report.
 - `contract.md` — contract note, configs verbatim, metrics, world/subset
   selection, commands and hashes.
-- `results/` — pinned raw outputs: `stage0.txt`, `stage1a.edn` (legacy
-  seed-12345 reference), `stage1a-multiworld.edn` + report,
-  `stage1b.edn` + report, `gdelt-subset-manifest.edn`,
+- `results/` — pinned outputs: `stage0.txt`, `stage1a.edn` (legacy
+  seed-12345 reference), `stage1a-multiworld.edn` + report (timings stripped),
+  `stage1b.edn` raw + report, `stage1b-normalized.edn` normalized + report,
+  `gdelt-subset-manifest.edn` (contains structure and exposures),
   `gdelt-subset-structure.edn`, `gdelt-subset-hashes.txt`.
 - `docs/BNM-AB-RESULTS.md` — result tables, gaps and go/no-go.
 
@@ -44,8 +45,10 @@ scripts/bnm-ab/run.sh stage1a-mw > /tmp/stage1a-mw.out
 scripts/bnm-ab/run.sh report-mw scripts/bnm-ab/results/stage1a-multiworld.edn
 scripts/bnm-ab/run.sh stage1b-filter
 scripts/bnm-ab/run.sh stage1b-prep
-scripts/bnm-ab/run.sh stage1b > /tmp/stage1b.out
+BNM_AB_UNITS=raw BNM_AB_MC_SEEDS=1 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-raw.out
+BNM_AB_UNITS=normalized BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-norm.out
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b.edn
+scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b-normalized.edn
 ```
 
 `BNM_AB_WORK` selects the Stage 1b work directory (default

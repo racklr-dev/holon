@@ -81,7 +81,7 @@
                  ms (Math/round (/ (- (System/nanoTime) t0) 1e6))
                  sr (summarize-run tag kind r structure links?)]
              (println "  world" ws (name tag) "done" ms "ms")
-             (assoc acc tag (assoc sr :ms ms))))
+             (assoc acc tag sr))))
          {} cases)]
     {:world-seed ws :runs runs}))
 

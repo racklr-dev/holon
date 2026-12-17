@@ -1,8 +1,14 @@
-contract {:bin-range [469 768], :sims 64, :structure-nodes 265, :eval-bins 100, :rows 159000, :eval-bin-range [669 768], :burn-bins 200, :units raw events per weekly bin per node/channel, :normalization raw counts fed directly to both models; bnm :exposure empty => unit 1.0}
-method | log | brier | crps | cover80 | ece
-persistence    19.64702 0.17125 15.27317 0.4355 0.1528
-three-bin-mean 9.96413 0.13606 14.40063 0.4852 0.1090
-climatology    11.16679 0.13582 19.05377 0.4929 0.1201
-bnm            7.02630 0.10883 11.18727 0.8642 0.0114
-holon          7.18448 0.13260 12.83092 0.5237 0.1194
-paired holon - bnm (n 159000 rows): {:crps-mean 1.643656577265524, :brier-sd 0.19156674079976832, :crps-wins 68714, :n 159000, :log-wins 81716, :brier-wins 76091, :log-mean 0.15818651361189232, :crps-sd 16.643901815161463, :brier-mean 0.023772566885318397}
+contract {:bin-range [469 768], :baseline-mc-seeds [1], :series 1590, :sims 64, :structure-nodes 265, :strata-volume-cutoffs [459.0 2527.0], :eval-bins 100, :mc-seeds [1], :rows-dist 159000, :eval-bin-range [669 768], :burn-bins 200, :units raw, :normalization raw weekly counts; bnm :exposure empty => unit 1.0, :strata-counts {:low 530, :mid 530, :high 530}, :rows-eval 159000, :rows-log 159000}
+method | log | macro-log | brier | crps | cover80 | ece
+persistence    19.64702 19.64702 0.17125 15.27802 0.4358 0.1526
+three-bin-mean 9.96413 9.96413 0.13607 14.39722 0.4853 0.1093
+climatology    11.16679 11.16679 0.13590 19.05504 0.4935 0.1201
+bnm            7.02630 7.02630 0.10883 11.18727 0.8642 0.0114
+holon          7.18448 7.18448 0.13260 12.83092 0.5237 0.1194
+volume strata (low / mid / high burn-in volume terciles):
+persistence    low[log 17.8532 brier 0.2941 crps 1.8243 cov 0.6509] mid[log 21.4159 brier 0.2048 crps 5.6940 cov 0.4047] high[log 19.6720 brier 0.0148 crps 38.3157 cov 0.2519]
+three-bin-mean low[log 7.3055 brier 0.2544 crps 1.6174 cov 0.7160] mid[log 7.2455 brier 0.1457 crps 5.0946 cov 0.4675] high[log 15.3414 brier 0.0081 crps 36.4797 cov 0.2723]
+climatology    low[log 2.8198 brier 0.2410 crps 1.4656 cov 0.8067] mid[log 6.5946 brier 0.1583 crps 5.2477 cov 0.4419] high[log 24.0860 brier 0.0083 crps 50.4518 cov 0.2319]
+bnm            low[log 2.3835 brier 0.1927 crps 1.2811 cov 0.9121] mid[log 5.0555 brier 0.1251 crps 4.0946 cov 0.8795] high[log 13.6399 brier 0.0087 crps 28.1861 cov 0.8011]
+holon          low[log 2.4085 brier 0.2418 crps 1.4232 cov 0.7741] mid[log 5.1305 brier 0.1477 crps 4.6156 cov 0.4818] high[log 14.0144 brier 0.0083 crps 32.4540 cov 0.3152]
+paired holon - bnm: {:crps-mean 1.643656577265524, :brier-sd 0.19156674079976832, :crps-wins 68714, :log-wins 81716, :brier-wins 76091, :n-log 159000, :log-mean 0.15818651361189232, :n-dist 159000, :crps-sd 16.643901815161463, :brier-mean 0.023772566885318397}
