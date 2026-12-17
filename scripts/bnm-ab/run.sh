@@ -14,7 +14,7 @@ fi
 
 MODE="${1:-}"
 case "$MODE" in
-  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|report|report-mw|report-1b) ;;
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|report|report-mw|report-1b) ;;
   *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
 
@@ -70,6 +70,9 @@ case "$MODE" in
     ;;
   stage2d-adapter)
     (cd "$WORK" && jolt -m bnm-ab.lattice-adapter-test)
+    ;;
+  stage2d-eval)
+    (cd "$WORK" && env BNM_AB_EVAL_MODE="${BNM_AB_EVAL_MODE:-parity}" ${BNM_AB_WORLDS:+BNM_AB_WORLDS=$BNM_AB_WORLDS} jolt -m bnm-ab.stage2d-eval)
     ;;
   *)
     (cd "$WORK" && jolt -m "bnm-ab.$MODE")

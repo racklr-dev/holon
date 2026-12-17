@@ -1,0 +1,5 @@
+=== stage2d eval stage1b raw periods 7 rows 11130
+holon periods 7 rows 11130 | crps 0.32052 (hist 0.35103 ) | err 0.44765 (persist 0.51522 clim 0.47454 ) | cov80 0.7336 PIT [9 9 10 9 10 8 8 10 9 16] | esc n 3500 pos 890 BSS raw   +16.1% cal   +16.2% hist    -7.4% AUC 0.75259 / 0.52562 AP 0.53719 / 0.26110 P@10 0.80000 / 0.28571 R@10 0.06292 / 0.02247 brier 0.16110 / 0.16087 / 0.20605 / 0.19191 mc 0.03997
+bnm   periods 7 rows 11130 | crps 0.33170 (hist 0.35103 ) | err 0.47364 (persist 0.51522 clim 0.47454 ) | cov80 0.7701 PIT [9 9 11 10 11 9 9 9 8 12] | esc n 3500 pos 890 BSS raw   +15.9% cal   +14.4% hist    -7.4% AUC 0.74074 / 0.52562 AP 0.51618 / 0.26110 P@10 0.80000 / 0.31429 R@10 0.06292 / 0.02472 brier 0.16149 / 0.16427 / 0.20605 / 0.19191 mc 0.04696
+holon coverage by period [655 651 718 765 791 772 783]
+bnm   coverage by period [758 735 759 785 784 782 787]

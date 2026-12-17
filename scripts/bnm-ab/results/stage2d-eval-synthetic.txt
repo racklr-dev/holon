@@ -1,0 +1,6 @@
+synthetic hierarchy nodes 25 periods/world 14 (bins 0..699, eval origins 507..676)
+=== stage2d eval synthetic hierarchy worlds [1 2 3 4 5 6 7 8 9 10 11 12] periods/world 168 rows 25200 escalations 3618
+holon periods 168 rows 25200 | crps 0.25790 (hist 0.26498 ) | err 0.35783 (persist 0.45413 clim 0.36994 ) | cov80 0.7713 PIT [8 8 10 8 10 10 11 12 9 12] | esc n 11424 pos 3618 BSS raw   +33.5% cal   +35.0% hist    -7.6% AUC 0.84924 / 0.43503 AP 0.73161 / 0.27354 P@10 0.95000 / 0.15714 R@10 0.03676 / 0.00608 brier 0.15225 / 0.14870 / 0.24625 / 0.22892 mc 0.04492
+bnm   periods 168 rows 25200 | crps 0.32161 (hist 0.26498 ) | err 0.41846 (persist 0.45413 clim 0.36994 ) | cov80 0.7552 PIT [6 6 8 7 9 9 9 14 13 16] | esc n 11424 pos 3618 BSS raw   +23.0% cal   +24.4% hist    -7.6% AUC 0.77861 / 0.43503 AP 0.65907 / 0.27354 P@10 0.97143 / 0.14286 R@10 0.03759 / 0.00553 brier 0.17618 / 0.17302 / 0.24625 / 0.22892 mc 0.04213
+holon coverage by period [790 733 754 742 772 761 777 773 776 784 772 770 787 807]
+bnm   coverage by period [767 718 740 737 746 747 761 763 768 760 748 762 760 796]

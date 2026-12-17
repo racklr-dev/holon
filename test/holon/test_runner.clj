@@ -17,6 +17,7 @@
             [holon.model.hybrid-test]
             [holon.lattice.ledger-test]
             [holon.lattice.calibrate-test]
+            [holon.lattice.eval-test]
             [holon.lattice.model-test]
             [holon.lattice.routing-test]
             [holon.scope.discover-test]
@@ -44,6 +45,7 @@
     holon.model.hybrid-test
     holon.lattice.ledger-test
     holon.lattice.calibrate-test
+    holon.lattice.eval-test
     holon.lattice.model-test
     holon.lattice.routing-test
     holon.scope.discover-test

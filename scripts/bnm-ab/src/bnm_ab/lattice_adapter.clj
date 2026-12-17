@@ -9,7 +9,10 @@
   harness. Normalization/routing state (exposure EMA, volumes) lives with
   the live adapter; this namespace owns structure kind annotation and
   construction wrappers."
-  (:require [bnm.geo :as geo]
+  (:require [augur.calibrate :as pcal]
+            [bnm.geo :as geo]
+            [holon.lattice.calibrate :as cal]
+            [holon.lattice.eval :as ev]
             [holon.lattice.model :as lat]))
 
 (def bnm-share
@@ -71,3 +74,47 @@
 
 (defn pool->data [pool] (lat/pool->data pool))
 (defn data->pool [data] (lat/data->pool data))
+
+
+;; --- D3 evaluation/calibration state (owned by adapter, not core model) --------------------
+
+(def bnm-spread-mode
+  "Default bnm forecast spread calibration mode."
+  :coverage)
+
+(defn eval-state
+  "Evaluation state owned by the bnm adapter: the holon model plus
+  escalation probability calibration, period spread calibration, spread
+  mode and live track state (see holon.lattice.track). holon.lattice.model
+  itself carries none of these."
+  ([model] (eval-state model {}))
+  ([model {:keys [calibration spread spread-mode track]}]
+   {:model model
+    :calibration (or calibration {})
+    :spread (or spread {})
+    :spread-mode (or spread-mode bnm-spread-mode)
+    :track (or track {})}))
+
+(defn prepare-forecast
+  "Prepare a holon forecast for holon.lattice.eval scoring using the
+  adapter state's calibration/spread/spread-mode."
+  [state fc opts]
+  (ev/prepare-forecast (:model state) fc
+                       (merge {:calibration (:calibration state)
+                               :spread (:spread state)
+                               :spread-mode (:spread-mode state)}
+                              opts)))
+
+(defn learn-period
+  "Update adapter evaluation state after a scored period: augur probability
+  calibration from outcomes and period spread calibration from rows under
+  the state's spread mode (plus learned shock when configured)."
+  [state rows outcomes]
+  (let [cfg (get-in state [:model :config] {})]
+    (cond-> state
+      (seq outcomes)
+      (assoc :calibration (pcal/learn (or (:calibration state) {}) outcomes cal/probability))
+      (seq rows)
+      (assoc :spread (cal/learn-by (or (:spread-mode state) bnm-spread-mode)
+                                   (or (:spread state) {}) rows
+                                   (cal/shock-learning cfg))))))

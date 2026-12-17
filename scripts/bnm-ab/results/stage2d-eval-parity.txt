@@ -1,0 +1,3 @@
+=== stage2d eval parity ===
+eval rows/score/spread/calibration parity true rows checked 120
+track/record parity {:calibration-equal true, :spread-equal true, :record-equal true, :hist-equal true, :clim-equal true, :ok true}

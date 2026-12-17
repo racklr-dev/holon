@@ -1,0 +1,202 @@
+(ns holon.lattice.eval-test
+  (:require [augur.calibrate :as pcal]
+            [augur.math :as m]
+            [clojure.test :refer [deftest is testing]]
+            [holon.lattice.calibrate :as cal]
+            [holon.lattice.eval :as ev]
+            [holon.lattice.model :as lat]
+            [holon.lattice.track :as tr]))
+
+(def C 6)
+
+(defn- samples [n & vals]
+  (let [per-ch (partition n (concat (mapcat #(repeat n (double %)) vals)
+                                    (repeat (* C n) 0.0)))]
+    (vec (map (fn [s] (double-array s)) (take C per-ch)))))
+
+(defn- prep [samples-map & {:as opts}]
+  (merge {:period 1 :horizon 2 :sims 8
+          :ids (vec (keys samples-map))
+          :samples samples-map
+          :kinds (into {} (map (fn [id] [id :country]) (keys samples-map)))
+          :calibration {} :spread {} :spread-mode :coverage
+          :channels ev/channels}
+         opts))
+
+(defn- hist-entry [& vals]
+  (double-array vals))
+
+(deftest strata-escalation-and-history-baselines
+  (is (ev/escalated? 16.0 10.0 13))
+  (is (not (ev/escalated? 1.35 0.9 13)) "needs the floor growth too")
+  (is (ev/escalated? 10.5 7.0 13) "ratio met and floor met")
+  (is (not (ev/escalated? 1.5 1.0 13)) "floor 0.52 blocks tiny-count noise")
+  (is (= :quiet (ev/stratum 0.5 13)))
+  (is (= :low (ev/stratum 2.0 13)))
+  (is (= :active (ev/stratum 13.0 13)))
+  (is (< (Math/abs (- 0.1 (ev/climate-rate {} :country :violence :active))) 1e-12))
+  (let [clim (ev/learn-climate {} [{:level :country :channel :violence :stratum :active :escalated true}
+                                   {:level :country :channel :violence :stratum :active :escalated false}])]
+    (is (< (Math/abs (- (/ 1.1 3.0) (ev/climate-rate clim :country :violence :active))) 1e-12)))
+  (is (< (Math/abs (- 0.625 (ev/history-rate [1.0 2.0 4.0] 1 0.25))) 1e-12))
+  (let [h (reduce (fn [h p] (ev/add-history h {"a" (double-array [(double p)])} 1))
+                  {} (range 8))
+        vs (mapv #(aget ^doubles % 0) (get h "a"))]
+    (is (= [2.0 3.0 4.0 5.0 6.0 7.0] vs) "history keeps last 6"))
+  (let [h (ev/add-history nil {"a" (double-array [1.0])} 1)]
+    (is (= 0.0 (aget ^doubles (first (get h "b" [(double-array [0.0])])) 0))
+        "missing nodes default to zero when added to history")))
+
+(deftest spread-calibration-preserves-mean-and-learns-coverage
+  (let [xs (double-array [1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0])
+        mean-of (fn [^doubles a] (/ (reduce + (vec a)) (double (alength a))))
+        m0 (mean-of xs)
+        w (cal/widen 2.0 xs)]
+    (is (< (Math/abs (- (mean-of w) m0)) 1e-9) "widen preserves the mean")
+    (is (every? #(>= (aget w %) 0.0) (range (alength w))))
+    (is (> (m/quantile w 0.9) (m/quantile xs 0.9)))
+    (let [ws (cal/widen-sides {:lo 1.5 :hi 2.5} xs)]
+      (is (< (Math/abs (- (mean-of ws) m0)) 1e-9))
+      (is (>= (aget ws 7) (aget w 7)))))
+  (let [inside (vec (repeat 20 {:level :country :channel :violence :stratum :active
+                                :q10 1.0 :q50 2.0 :q90 3.0 :actual 2.0}))
+        outside (vec (repeat 20 {:level :country :channel :violence :stratum :active
+                                 :q10 1.0 :q50 2.0 :q90 3.0 :actual 10.0}))
+        cov-in (cal/learn-coverage {} inside)
+        cov-out (cal/learn-coverage {} outside)]
+    (is (< (cal/coverage-factor cov-in [:country :violence :active]) 1.0)
+        "all inside shrinks the range")
+    (is (> (cal/coverage-factor cov-out [:country :violence :active]) 1.0)
+        "all outside widens the range")
+    (is (> (cal/coverage-factor (cal/learn-by :coverage {} outside) [:country :violence :active]) 1.0))
+    (let [side (cal/learn-coverage-sides {} (concat (repeat 15 {:level :country :channel :violence
+                                                                :stratum :static :q10 1.0 :q90 3.0 :actual 5.0})
+                                                     (repeat 5 {:level :country :channel :violence
+                                                                :stratum :static :q10 1.0 :q90 3.0 :actual 0.0})))
+          sf (cal/side-factors side [:country :violence :static])]
+      (is (> (:hi sf) (:lo sf)) "upper tail widening follows its own excess"))
+    (let [sp (cal/learn-spread {} outside)]
+      (is (seq sp))
+      (is (>= (:e2 (get sp [:country :violence :active])) 0.0))
+      (let [xf (cal/spread-factors sp [:country :violence :active])]
+        (is (pos? (:hi xf)))
+        (is (pos? (:lo xf)))))))
+
+(deftest eval-rows-score-aggregate-and-escalation
+  (let [viol (samples 8 2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0
+                      2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0
+                      2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0
+                      2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0
+                      2.0 2.0 2.0 2.0 2.0 2.0 2.0 2.0
+                      4.0 4.0 4.0 4.0 4.0 4.0 4.0 4.0)
+        fc (prep {"USA" viol})
+        ctx {:actual {"USA" (double-array [1.0 1.0 1.0 1.0 1.0 12.0])}
+             :hist {"USA" [(hist-entry 1.0 1.0 1.0 1.0 1.0 4.0)]}
+             :clim {}}
+        r (ev/score fc ctx)
+        rows (get-in r [:scored])
+        vrow (first (filter #(= :violence (:channel %)) (:rows r)))]
+    (is (= 6 (count (:rows r))))
+    (is (= 4 (count (:scored r))))
+    (is (= 4 (count (:outcomes r))))
+    (is (true? (:escalated vrow)) "12 >= 1.5*4 + 2*0.04")
+    (is (= :active (:stratum vrow)))
+    (is (< (Math/abs (- 0.1 (double (:p-clim vrow)))) 1e-12))
+    (is (<= (double (:q10 vrow)) (double (:q50 vrow)) (double (:q90 vrow))))
+    (is (<= 0.0 (double (:p-escalate vrow)) 1.0))
+    (is (= (double (:p-escalate vrow)) (double (:p-cal vrow)))
+        "no calibration table returns raw p")
+    (is (map? (get-in r [:totals [:country :violence]])))
+    (is (= 1 (:n (get-in r [:totals [:country :violence]]))))
+    ;; two-period aggregate and escalation pooling
+    (let [r2 (ev/score (assoc fc :period 2) ctx)
+          agg (ev/aggregate [r r2])
+          esc (ev/escalation-scores (:scored r))]
+      (is (= [1 2] (:periods agg)))
+      (is (= 1.0 (:n (get-in agg [:totals [:country :violence]]))))
+      (is (= 2 (get-in agg [:escalation [:country :violence :all] :n])))
+      (is (= 1 (:positives esc)))
+      (is (number? (:brier-model esc)))
+      (is (number? (:auc-model esc)))
+      (is (= 1.0 (get-in esc [:top-model :recall])))
+      (is (= 0.25 (get-in esc [:top-model :precision]))))))
+
+(deftest eval-rows-widen-with-learned-period-spread
+  (let [smap {"USA" (vec (for [c (range C)]
+                               (double-array [1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0])))}
+        fc (prep smap)
+        ctx {:actual {"USA" (double-array [0.0 0.0 0.0 0.0 0.0 0.0])}
+             :hist {"USA" [(hist-entry 1.0 1.0 1.0 1.0 1.0 1.0)]}
+             :clim {}}
+        r0 (ev/score fc ctx)
+        outside (vec (repeat 30 {:level :country :channel :violence :stratum :low
+                                 :q10 1.0 :q50 2.0 :q90 3.0 :actual 10.0}))
+        spread (cal/learn-by :coverage {} outside)
+        r1 (ev/score (assoc fc :spread spread) ctx)
+        w0 (get-in (first (filter #(= :violence (:channel %)) (:rows r0))) [:q90])
+        w1 (get-in (first (filter #(= :violence (:channel %)) (:rows r1))) [:q90])]
+    (is (> (double w1) (double w0)) "learned spread widens the scored range")))
+
+(deftest lookahead-free-forecast-preparation-and-track-register-record
+  (let [struct {:nodes [{:id "USA" :level 2 :kind :country}]}
+        m0 (lat/create struct {:channels C :period-bins 2})
+        g (m/rng 5)
+        bins (vec (for [t (range 60)]
+                    (let [a (double-array C)]
+                      (aset a 5 (double (+ 1 (mod t 5))))
+                      a)))
+        m (reduce (fn [mm t] (lat/observe! mm t {"USA" (get bins t)})) m0 (range 60))
+        fc (lat/forecast m {:horizon 2 :sims 8 :seed 3 :samples? true})
+        pf (ev/prepare-forecast m fc {:period 5 :horizon 2 :sims 8})
+        ctx {:actual {"USA" (double-array [0 0 0 0 0 8.0])}
+             :hist {"USA" [(hist-entry 0 0 0 0 0 4.0)]}
+             :clim {}}
+        scored (ev/score pf ctx)
+        vrow (first (filter #(= :violence (:channel %)) (:rows scored)))]
+    (is (= 1 (count (:ids pf))))
+    (is (= :country (get-in pf [:kinds "USA"])))
+    (is (<= 0.0 (double (:p-escalate vrow)) 1.0))
+    (is (<= (double (:q10 vrow)) (double (:q90 vrow))))
+    (is (seq (:outcomes scored)))
+    ;; live track: register on eve, observe period bins, close on next period
+    (let [rows [{:node "USA" :channel :violence :p-escalate 0.4 :sims 8
+                 :p-cal 0.35 :p-hist 0.3 :p-clim 0.2 :stratum :active
+                 :last 10.0 :low 5.0 :median 10.0 :high 15.0
+                 :bin 1 :horizon 2}]
+          state0 {:model (assoc (lat/create struct {:channels C :period-bins 2}) :bin 1)
+                  :calibration {} :spread {} :spread-mode :coverage :track {}}
+          mt (tr/register state0 rows)
+          _ (is (tr/registered? mt 1))
+          _ (is (tr/period-eve? state0))
+          _ (is (not (tr/period-eve? mt)))
+          obs1 (doto (double-array C) (aset 5 12.0))
+          obs2 (doto (double-array C) (aset 5 8.0))
+          mt1 (tr/observe mt 2 {"USA" obs1})
+          mt2 (tr/observe mt1 3 {"USA" obs2})
+          mt3 (tr/observe mt2 4 {"USA" (double-array C)})
+          hist (get-in mt3 [:track :hist "USA"])
+          rec (tr/record mt3)]
+      (is (= 1 (count hist)))
+      (is (= 20.0 (aget ^doubles (first hist) 5)))
+      (is (empty? (get-in mt3 [:track :forecasts])))
+      (is (seq (:calibration mt3)))
+      (is (seq (:spread mt3)))
+      (let [vrec (get rec [:country :violence])]
+        (is (= 1 (get vrec :n)))
+        (is (= 1 (get vrec :positives)))
+        (is (< (Math/abs (- 0.0 (double (get vrec :cover80)))) 1e-9)
+            "actual above high")
+        (is (< (Math/abs (- 0.36 (double (get vrec :brier-model)))) 1e-9)))
+      (let [part (tr/->part (:track mt3))
+            back (tr/<-part part)]
+        (is (= (mapv vec hist) (mapv vec (get-in back [:hist "USA"]))))
+        (is (every? #(instance? (Class/forName "[D") %) (get-in back [:hist "USA"]))))
+      ;; outlook produces scorable rows and registers at an eve
+      (let [mo {:model (assoc m :bin 61)
+                :calibration {} :spread {} :spread-mode :coverage
+                :track {:hist {"USA" [(hist-entry 0 0 0 0 0 4.0)]}}}
+            out (tr/outlook mo {:horizon 2 :sims 8 :seed 2 :min-rate 0.0})
+            vout (first (filter #(= :violence (:channel %)) out))]
+        (is (= 6 (count out)))
+        (is (<= 0.0 (double (:p-escalate vout)) 1.0))
+        (is (<= (double (:low vout)) (double (:median vout)) (double (:high vout))))))))

@@ -476,7 +476,47 @@ heavy leaf nodes active in the realistic case, and per-node observe cost is
 D4. Memory/time checks report `reasonable true`; full output is pinned at
 `scripts/bnm-ab/results/stage2d-live.txt`.
 
-## Gaps and go/no-go (updated after Stage 2 D2)
+## Stage 2 D3: evaluation workflow parity and period calibration
+
+D3 adds bnm.eval/bnm.calibrate/bnm.track-compatible scoring and live
+evaluation state, while keeping holon.lattice.model generic: period
+probability calibration, spread calibration and track state live in the
+adapter-owned evaluation state (`bnm-ab.lattice-adapter/eval-state`,
+`learn-period`, `prepare-forecast`), never on the core model.
+
+`run.sh stage2d-eval` parity mode compares holon.lattice.eval,
+holon.lattice.calibrate and holon.lattice.track against bnm.eval,
+bnm.calibrate and bnm.track on identical deterministic samples/context over
+5 periods and 120 rows: every row field, score totals, outcomes, escalation
+scores, sequential spread/calibration/history/climate updates, and track
+register/observe/close record/calibration/spread/history/climate match
+(`eval parity true rows checked 120`; track all `:ok true`).
+
+Paired multi-step workflow (horizon 13, sims 64, seed p, 13-bin periods,
+issued-before-outcome timing, history built from burn-in periods, spread and
+probability calibration learned per resolved period):
+
+| contract | model | CRPS | err (persist/clim) | cov80 | PIT | BSS raw/cal/hist | AUC model/hist | AP model/hist | P@10 / R@10 | Brier raw/cal/clim |
+|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| synthetic 12w x 14p (25,200 rows, 11,424 scored, 3,618 pos) | holon | 0.25790 | 0.35783 (0.45413/0.36994) | 0.7713 | 8 8 10 8 10 10 11 12 9 12 | +33.5%/+35.0%/-7.6% | 0.84924/0.43503 | 0.73161/0.27354 | 0.950/0.03676 | 0.15225/0.14870/0.22892 |
+| same | bnm | 0.32161 | 0.41846 (0.45413/0.36994) | 0.7552 | 6 6 8 7 9 9 9 14 13 16 | +23.0%/+24.4%/-7.6% | 0.77861/0.43503 | 0.65907/0.27354 | 0.97143/0.03759 | 0.17618/0.17302/0.22892 |
+| Stage 1b raw 7p (11,130 rows, 3,500 scored, 890 pos) | holon | 0.32052 | 0.44765 (0.51522/0.47454) | 0.7336 | 9 9 10 9 10 8 8 10 9 16 | +16.1%/+16.2%/-7.4% | 0.75259/0.52562 | 0.53719/0.26110 | 0.80000/0.06292 | 0.16110/0.16087/0.19191 |
+| same | bnm | 0.33170 | 0.47364 (0.51522/0.47454) | 0.7701 | 9 9 11 10 11 9 9 9 8 12 | +15.9%/+14.4%/-7.4% | 0.74074/0.52562 | 0.51618/0.26110 | 0.80000/0.06292 | 0.16149/0.16427/0.19191 |
+| Stage 1b normalized 7p | holon | 0.22007 | 0.30867 (0.34775/0.32910) | 0.7174 | 11 10 10 9 10 8 8 9 8 15 | +11.5%/+11.1%/-7.1% | 0.72848/0.53422 | 0.42575/0.21978 | 0.62857/0.06019 | 0.14794/0.14861/0.16721 |
+| same | bnm | 0.22450 | 0.32351 (0.34775/0.32910) | 0.7747 | 9 9 12 10 11 9 9 9 8 12 | +11.6%/+11.1%/-7.1% | 0.72400/0.53422 | 0.40454/0.21978 | 0.57143/0.05472 | 0.14789/0.14863/0.16721 |
+
+Holon beats bnm on CRPS and point error on all three contracts, and leads
+calibrated escalation Brier skill/AUC/AP on synthetic and raw (normalized BSS
+essentially tied) with PIT closer to uniform on synthetic. Period coverage
+learning directly addresses D1's GDELT multi-step undercoverage: raw rises
+from 0.6685 (uncalibrated D1) to 0.7336 (period coverage sequence 0.655,
+0.651, 0.718, 0.765, 0.791, 0.772, 0.783), normalized from 0.6403 to 0.7174
+(0.649, 0.638, 0.696, 0.730, 0.765, 0.760, 0.784); bnm reaches 0.7701/0.7747.
+Normalized coverage remains below bnm on this 7-period window, so no drop-in
+claim is made; D4/Perf Round 2/Stage 3 remain. Outputs:
+`results/stage2d-eval-{parity,raw,normalized,synthetic}.txt`.
+
+## Gaps and go/no-go (updated after Stage 2 D3)
 
 Stage 2 C adds a smoother baseline (`:level-discount 0.96`) and enables a
 dispersion-standardized CUSUM by default (`:cusum-enabled true`,
@@ -518,9 +558,9 @@ Addressed in Stage 2 C:
 Remaining gaps before drop-in claims:
 1. **Stage 2 D / full workflow parity** (D2 ingestion/structure lifecycle/
    pooling/restructure done; D3 evaluation workflow parity and period
-   calibration, D4 serialization/driver cleanup, then Stage 3 full
-   `bnm.train --every 13` real-data backtest remain). No drop-in replacement
-   claim is made.
+   calibration done; D4 serialization/driver cleanup and Perf Round 2, then
+   Stage 3 full `bnm.train --every 13` real-data backtest remain). No drop-in
+   replacement claim is made.
 2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
    lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
    ECE/coverage. Both Stage 1b contracts are single early-window,
@@ -551,4 +591,13 @@ c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  stage2d_live.clj (D2)
 678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  live.clj (D2)
 e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj (D1 fix + D2 generic kinds)
+D3 pins:
+e10d289fe334ba06a29657b8771dcec6f494c25d8fb797cd7cf48dee263b2de1  results/stage2d-eval-parity.txt
+b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
+ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
+c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
+07c39ce8c9c907f2848ec659b7aae40562dce0d3cdc1144e2cd29f2068f6a195  src/holon/lattice/calibrate.clj
+a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  src/holon/lattice/eval.clj
+fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  src/holon/lattice/track.clj
+ecddea92a22cf1f3e81284f7ad95bcbe6d2839149737404871a1ea8f0b881d01  stage2d_eval.clj
 ```

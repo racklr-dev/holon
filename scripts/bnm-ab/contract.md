@@ -188,6 +188,65 @@ quiet-node skipping (documented semantic difference; no zero update and no
 decay for inactive nodes). `run-train-stream` returns the model, routing
 state, restructures, origins and optional forecast summaries.
 
+Stage 2 D3 adds evaluation workflow parity:
+
+- `holon.lattice.calibrate` gains bnm.calibrate-compatible period spread
+  calibration alongside its existing online binary logistic calibrator:
+  `probability`/`forget` options, `spread-factor`/`spread-factors`/
+  `learn-spread`, `widen`/`widen-skewed`/`widen-sides`, `coverage-factor`/
+  `learn-coverage`/`side-factors`/`learn-coverage-sides`, `shock-scale`/
+  `shock-learning`/`learn-shock`, `widen-by`, `learn-by`. Spread is learned
+  from resolved period forecast rows (`:level :channel :stratum :q10 :q50
+  :q90 :actual`) and applied to sorted sampled period totals before scoring.
+- `holon.lattice.eval` is bnm.eval-compatible scoring: escalation threshold
+  (`escalated?` 1.5x last period and 0.04/horizon floor), log-normal tail
+  `escalation-p`, peak-rate `stratum` (`:quiet`/`:low`/`:active`),
+  `climate-rate`/`learn-climate`, `history-rate` (two pseudo-periods at
+  prior), `add-history` (last 6 periods), `prepare-forecast` (wraps a holon
+  `lat/forecast` with `:samples? true` plus explicit `:period :horizon :sims
+  :ids :samples :kinds :channels :calibration :spread :spread-mode`;
+  calibration/spread are supplied by the caller/state, not read from the
+  core model), `rows` (history/stratum, persistence last period, mean of
+  last 3 periods, sample CRPS of forecast and history, log-space CRPS/PIT,
+  80% coverage, p-escalate/p-cal/p-clim/p-hist, escalated), `score`
+  (`:rows :outcomes :scored :totals`), `outcomes`, `escalation-scores`
+  (Brier raw/calibrated/history/climatology, ROC AUC, average precision,
+  top-10 precision/recall per period, Monte Carlo standard error), `total-scores`,
+  `aggregate`, `slim`, and scored-row disk I/O. Node kinds come from the
+  prepared forecast's `:kinds` map (explicit `:kind`/`:kind-fn`/`:default`
+  from core, annotated by the bnm adapter); no bnm ids or imports in core.
+- `holon.lattice.track` implements bnm.track-compatible live scoring on a
+  generic evaluation state map `{:model :calibration :spread :spread-mode
+  :track}`: `baseline`, `outlook` (forecast rows with recent/expected/low/
+  median/high/stratum/p-escalate/p-cal/p-clim/p-hist/bin/horizon),
+  `register`/`registered?`/`period-eve?`, `observe` (accumulates period
+  actuals, closes and scores the prior period at a new period's start,
+  updates calibration/spread/climate/history/record; does not learn the
+  model itself), `record`, `->part`/`<-part`. `bnm-ab.lattice-adapter` owns
+  the concrete evaluation/calibration state: `eval-state` (model +
+  calibration/spread/spread-mode/track), `prepare-forecast`, `learn-period`
+  (augur probability calibration + period spread learning using bnm
+  calibration options). `holon.lattice.model` remains generic and carries
+  none of calibration/spread/track/exposure.
+- Period workflow (`scripts/bnm-ab/src/bnm_ab/stage2d_eval.clj`,
+  `run.sh stage2d-eval`): parity check against bnm.eval/calibrate/track on
+  identical deterministic samples/context (120 rows across 5 periods, all
+  fields/score/totals/outcomes/escalation scores and sequential spread/
+  calibration/history/climate updates match; track register/observe/close
+  record/calibration/spread/history/climate match bnm.track exactly), plus
+  paired multi-step period runs with the bnm.train issued-before-outcome
+  timing: 13-bin periods, horizon 13, sims 64, seed p, history accumulated
+  from every pre-eval period (zeros for absent nodes), at each period
+  boundary score the pending forecast with its origin calibration/spread/
+  climate, update augur probability calibration + spread (`:coverage`) +
+  climatology + history, then issue the next period's forecast. Stage 1b
+  raw/normalized use bins 0..299 with eval origins at bin 208..286 (7
+  periods; normalized bnm `:exposure` set to the current bin's e_t after
+  forecast/around observe like bnm.series); synthetic uses a 25-node
+  bnm.geo-kind hierarchy (countries/subregions/regions/world, dyads, actors)
+  with scheduled per-period surges, 700 bins, eval origins 507..676 (14
+  periods), worlds 1..12.
+
 ## Shared frozen metrics (`src/bnm_ab/metrics.clj`)
 
 Self-test throws on mismatch and passes:
@@ -307,6 +366,10 @@ BNM_AB_HORIZON_MODE=raw scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-raw
 BNM_AB_HORIZON_MODE=normalized scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-norm.out
 scripts/bnm-ab/run.sh stage2d-live > /tmp/stage2d-live.out
 scripts/bnm-ab/run.sh stage2d-adapter
+BNM_AB_EVAL_MODE=parity scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-parity.out
+BNM_AB_EVAL_MODE=raw scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-raw.out
+BNM_AB_EVAL_MODE=normalized scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-normalized.out
+BNM_AB_EVAL_MODE=synthetic scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-synthetic.out
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -316,9 +379,9 @@ runs worlds 1..12; reference included in pinned run).
 ## Pinned sha256 hashes (current)
 
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
-reproducible (timings still print to stdout during a run).
-
-Stage 2 D2 live adapter/scale (generic core kinds + bnm adapter):
+reproducible (timings still print to stdout during a run). Stage 2 D2/D3
+live and eval results contain machine-dependent timings only in
+stage2d-live.txt.
 
 ```
 3d9d4a9b74b5fcec413a336dc3c03f2a6718c3783da0e10b64c322e2e527e8da  src/bnm_ab/stage2d_horizon.clj
@@ -326,12 +389,21 @@ c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
 e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj
-deae6bf97cf7103b72452f68079fcb811435a8b9ee0d500011346466671886f1  src/bnm_ab/lattice_adapter.clj
+07c39ce8c9c907f2848ec659b7aae40562dce0d3cdc1144e2cd29f2068f6a195  holon/src/holon/lattice/calibrate.clj
+a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  holon/src/holon/lattice/eval.clj
+fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holon/lattice/track.clj
+1539a7ee9ec530055c031c022a419f50442c2ca397628928e65ce0415494517f  holon/test/holon/lattice/eval_test.clj
+e4b19f8d55c240f7b894c639262cc83ca64255fbdb0fd47f01b41595d0f9cf27  src/bnm_ab/lattice_adapter.clj
 e3f2d8b9c70b48f014c37412aa3a1c6422873938bae344b21db95745c82496e1  src/bnm_ab/lattice_adapter_test.clj
 678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
+ecddea92a22cf1f3e81284f7ad95bcbe6d2839149737404871a1ea8f0b881d01  src/bnm_ab/stage2d_eval.clj
 8ed5325297a39a992542adde8ad092fbd79c3346474420f273c750f63e446acc  results/stage2d-live.txt (timings machine-dependent)
-9f4a43f02492108fea7c19534805a74596ca2ad224074cae1785cee237479563  run.sh
+e10d289fe334ba06a29657b8771dcec6f494c25d8fb797cd7cf48dee263b2de1  results/stage2d-eval-parity.txt
+b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
+ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
+c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
+80f803096ace496739ad15fb5a7a97aa23baceb5c36a295dfd364d8261d32da1  run.sh
 d2a69d2e2d706592857bf44494b4c27de53928b953bd885b9b99f0119c5184bb  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
