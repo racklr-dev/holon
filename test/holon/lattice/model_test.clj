@@ -740,3 +740,22 @@
         (is (= (double (nth sorted (quot n 10))) (aget ^doubles (:lo s) c)))
         (is (= (double (nth sorted (quot (* 9 n) 10))) (aget ^doubles (:hi s) c)))
         (is (every? #(>= (aget arr %) 0.0) (range n)))))))
+
+
+(deftest default-priors-are-bnm-like-and-recover-a-planted-neighbor-link
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]})]
+    (is (= 0.5 (double (get-in m [:config :prior-weight]))))
+    (is (= {:mu 0.8 :self-same 0.6 :self-cross 0.01
+            :parent-same 0.05 :parent-cross 0.002
+            :neighbor-same 0.03 :neighbor-cross 0.001}
+           (get-in m [:config :share]))))
+  (let [spec {:channels 1
+              :nodes [{:id "src" :base [2.0]} {:id "dst" :base [0.25]}]
+              :links [{:from "src" :to "dst" :decay 0.5 :matrix [[1.2]]}]}
+        bins (:bins (hawkes/simulate spec 600 42))
+        structure {:nodes [{:id "src" :level 0}
+                           {:id "dst" :level 0 :neighbors ["src"]}]}
+        m (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                  (lat/create structure {:channels 1}) (range 600))]
+    (is (> (lat/source-weight m "dst" "src" 0 0) 0.01))
+    (is (< (aget ^doubles (:lam (lat/node m "dst")) 0) 2.0))))

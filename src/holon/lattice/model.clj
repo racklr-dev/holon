@@ -11,7 +11,10 @@
   where h_j are the source's fast and slow exponential histories. Sources
   are declared as :self, :parent (top-down context) or :neighbor (lateral
   interaction); each kind has its own prior share, so a link is bought with
-  evidence. Learning is online EM: observed counts are split among the
+  evidence. Default prior shares follow bnm.model's sparse hierarchical
+  priors (:mu 0.8, :self-same 0.6, :parent-same 0.05, :neighbor-same 0.03
+  with the matching cross shares) and :prior-weight 0.5; all are config
+  overridable. Learning is online EM: observed counts are split among the
   baseline and sources in proportion to their contributions (E step), and
   enough statistics are discounted by :forget before mu and alpha are
   recomputed as posterior means under centred scale-free Gamma priors
@@ -51,11 +54,11 @@
    :decays [0.5 0.93]
    :forget 0.98
    :level-discount 0.95
-   :prior-weight 0.02
-   :share {:mu 0.5
-           :self-same 0.1 :self-cross 0.01
-           :parent-same 0.2 :parent-cross 0.002
-           :neighbor-same 0.4 :neighbor-cross 0.001}
+   :prior-weight 0.5
+   :share {:mu 0.8
+           :self-same 0.6 :self-cross 0.01
+           :parent-same 0.05 :parent-cross 0.002
+           :neighbor-same 0.03 :neighbor-cross 0.001}
    :scale-split [0.85 0.15]
    :max-growth 20.0
    :max-branching 0.95

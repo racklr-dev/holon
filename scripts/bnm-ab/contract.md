@@ -29,10 +29,10 @@ holon `holon.lattice.model/create` with `{:channels 6}` (merged config):
 
 ```clojure
 {:channels 6 :decays [0.5 0.93] :forget 0.98 :level-discount 0.95
- :prior-weight 0.02
- :share {:mu 0.5 :self-same 0.1 :self-cross 0.01
-         :parent-same 0.2 :parent-cross 0.002
-         :neighbor-same 0.4 :neighbor-cross 0.001}
+ :prior-weight 0.5
+ :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+         :parent-same 0.05 :parent-cross 0.002
+         :neighbor-same 0.03 :neighbor-cross 0.001}
  :scale-split [0.85 0.15] :max-growth 20.0 :max-branching 0.95
  :blend-forget 0.95 :alpha-l1 1.0
  :cusum-enabled false :cusum-warmup 10 :cusum-k 0.5 :cusum-h 8.0
@@ -53,9 +53,12 @@ bnm `bnm.model/create` with `{}` (merged config):
  :spread-mode :coverage :scale 1000.0}
 ```
 
-The labelled parameter ablations replace only holon's `:share` map with bnm's
-share map (Stage 1a), and holon CUSUM (`:cusum-enabled true`) on the
-changepoint variant; they are reported separately from base configs.
+The Stage 2 A holon defaults use bnm's sparse hierarchical share map and
+`:prior-weight 0.5`. The labelled legacy-default ablation restores the old
+holon share map (`:mu 0.5 :self-same 0.1 :parent-same 0.2 :neighbor-same 0.4`
+with cross shares) and `:prior-weight 0.02`; holon CUSUM
+(`:cusum-enabled true`) is the labelled changepoint variant. Ablations are
+reported separately from base configs.
 
 ## Units, observations and forecast timing
 
@@ -117,8 +120,8 @@ seed. One fixed forecast MC seed `[1]` per world, paired between holon and
 bnm, sims 64. Eval window bins 500..699 after 500 burn-in bins; online
 observations continue during eval after scoring. Ten online runs per world:
 base-full holon/bnm, base-flat holon/bnm, base-clean holon/bnm, changepoint
-holon/bnm, changepoint holon+CUSUM (labelled), holon share-only ablation
-(labelled). `:reference` in `results/stage1a-multiworld.edn` is the same
+holon/bnm, changepoint holon+CUSUM (labelled), holon legacy-default
+ablation (labelled; old share map + `:prior-weight 0.02`). `:reference` in `results/stage1a-multiworld.edn` is the same
 protocol at world seed 12345. The earlier `results/stage1a.edn` (single world
 seed 12345, forecast seeds 1..12, no CRPS) is retained as the pinned
 seed-12345 reference from the previous harness commit.
@@ -215,10 +218,10 @@ reproducible (timings still print to stdout during a run).
 6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
-025ed6f5bb195e88a8c2007315dd3f5ba400829ef72ce4fe08eb0ff14b15e20a  src/bnm_ab/report_mw.clj
+97d019e384b8501e9dadfc4ad8f31bd2fa60fd5c92fff1d57548d32ecd36a5f7  src/bnm_ab/report_mw.clj
 435e307759294db04c4778489b98054430552c2d2bd611fe6b5923a2dfb9cf20  src/bnm_ab/report.clj
 6f09b0299fdf928d040c8c892d6f98452e0cea2fa15c26d63d29f5ae82396d79  src/bnm_ab/stage0.clj
-8657fe7b92ab4174600a3689940eda7160ecdd5c588c927ea401f91cbe4dbf75  src/bnm_ab/stage1a_mw.clj
+0beaadaa700de556dab21bfbc9f0d1cd820dd83cdd7aa82c9ebce31069413274  src/bnm_ab/stage1a_mw.clj
 57931b125a2606dc13d190d4890b71a42f5f85403dcc3bae8c2ace473b9a3651  src/bnm_ab/stage1a.clj
 5c89f6938c26f911075f33e9a13d9dac85b5b524f3a313a9671a2a7e4b07012f  src/bnm_ab/stage1b_prep.clj
 801302a30a1cf9aac600eb157dca8df5046e5d4fdb76c3dc8050925307eb0248  src/bnm_ab/stage1b.clj
@@ -226,9 +229,9 @@ eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/met
 bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
-886de10b5ddc454dbe9006ebb6bc6553949d3d3c15277c989b3b58f252683f5d  results/stage1a-multiworld.edn
-c840fd8f80b837a50e7560d5ffa11e7170ec3b95c5bcee9fbd9f668d8d3ee75e  results/stage1b.edn (raw)
-718c889a3804ba859de5a716f8ae946dd3338e22ed93cc19d6b718bd5992363d  results/stage1b-normalized.edn
+4603c11c8874ba1b3c532a910073b9bfe35ddf592eb0b08063b8019b07d59bb7  results/stage1a-multiworld.edn
+b566a1b4cf5b71107154e1574722762d9764d1ae43754e7165386d6b08a57bcc  results/stage1b.edn (raw)
+4fe9efbc922146f273e13459d420cee5646cf33d82842959310388cdd4d6023c  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  results/gdelt-subset-structure.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768

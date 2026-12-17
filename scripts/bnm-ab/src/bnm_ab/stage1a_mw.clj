@@ -56,10 +56,11 @@
          [:base-flat-bnm :bnm flat base-obs nil false false]
          [:base-clean-holon :holon clean base-obs nil false false]
          [:base-clean-bnm :bnm clean base-obs nil false false]
-         [:share-ablation-holon :holon full base-obs
-          {:share {:mu 0.8 :self-same 0.6 :self-cross 0.01
-                   :parent-same 0.05 :parent-cross 0.002
-                   :neighbor-same 0.03 :neighbor-cross 0.001}} false true]
+         [:legacy-default-holon :holon full base-obs
+          {:share {:mu 0.5 :self-same 0.1 :self-cross 0.01
+                   :parent-same 0.2 :parent-cross 0.002
+                   :neighbor-same 0.4 :neighbor-cross 0.001}
+           :prior-weight 0.02} false true]
          [:changepoint-holon :holon full cusp-obs nil true false]
          [:changepoint-bnm :bnm full cusp-obs nil true false]
          [:changepoint-cusum-holon :holon full cusp-obs {:cusum-enabled true} true false]]
@@ -81,7 +82,7 @@
                  ms (Math/round (/ (- (System/nanoTime) t0) 1e6))
                  sr (summarize-run tag kind r structure links?)]
              (println "  world" ws (name tag) "done" ms "ms")
-             (assoc acc tag sr))))
+             (assoc acc tag sr)))
          {} cases)]
     {:world-seed ws :runs runs}))
 

@@ -22,7 +22,7 @@
     (edn/read-string line)))
 
 (def all-tags [:base-full-holon :base-full-bnm :base-flat-holon :base-flat-bnm
-               :base-clean-holon :base-clean-bnm :share-ablation-holon
+               :base-clean-holon :base-clean-bnm :legacy-default-holon
                :changepoint-holon :changepoint-bnm :changepoint-cusum-holon])
 
 (defn run-of [world tag] (get-in world [:runs tag]))
@@ -65,7 +65,7 @@
       (print-dist (format "  %s" (name m)) (values-across worlds tag f) d))
     (when (= tag :base-full-holon) nil))
   (println "-- link recovery across worlds --")
-  (doseq [tag [:base-full-holon :base-full-bnm :share-ablation-holon]]
+  (doseq [tag [:base-full-holon :base-full-bnm :legacy-default-holon]]
     (println (str tag))
     (doseq [[k d] [[:auroc 4] [:auprc 4] [:precision-at-top-k 4]
                    [:zeroed-fraction-below-0.02 4] [:true-mean 5]
@@ -76,7 +76,7 @@
   (doseq [[label ta tb] [["base-full" :base-full-holon :base-full-bnm]
                          ["base-flat" :base-flat-holon :base-flat-bnm]
                          ["base-clean" :base-clean-holon :base-clean-bnm]
-                         ["share-ablation vs bnm" :share-ablation-holon :base-full-bnm]]]
+                         ["legacy-default vs bnm" :legacy-default-holon :base-full-bnm]]]
     (print-paired worlds (str label " log") ta tb :log-score true 5)
     (print-paired worlds (str label " brier") ta tb :brier true 5)
     (print-paired worlds (str label " crps") ta tb :crps true 5)
@@ -84,7 +84,7 @@
     (print-paired worlds (str label " ece") ta tb :ece true 4))
   (println "-- link paired (holon - bnm; positive = holon higher) --")
   (doseq [[label ta tb] [["base-full" :base-full-holon :base-full-bnm]
-                         ["share-ablation vs bnm" :share-ablation-holon :base-full-bnm]]]
+                         ["legacy-default vs bnm" :legacy-default-holon :base-full-bnm]]]
     (doseq [[k d] [[:auroc 4] [:auprc 4] [:precision-at-top-k 4]
                    [:zeroed-fraction-below-0.02 4] [:true-mean 5] [:decoy-mean 5]]]
       (print-paired worlds (str label " " (name k)) ta tb #(get-in % [:links k]) false d)))
