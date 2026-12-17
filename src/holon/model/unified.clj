@@ -7,9 +7,10 @@
   Each token step:
   1. the hybrid issues a calibrated mixture over the next token; temperature
      comes from the previous emergent disagreement, normalized outcome
-     surprise and growth state (not from forecast interval width; lattice
-     forecasts are write-only), TM burst rate warms it, and the controller
-     selects the active expert set and internal sweeps;
+     surprise and growth state (not from forecast interval width or values;
+     only coverage/miss resolution scores can feed growth), TM burst rate
+     warms it, and the controller selects the active expert set and internal
+     sweeps;
   2. on learning steps the hybrid experts, pool and calibrator update;
   3. the token's pre-observation scope path is resolved first, so any pending
      lattice forecast for that scope is checked against this token's surprise
@@ -22,9 +23,9 @@
   5. the controller routes the top active lattice node(s) for this scope
      (default budget 1), emergent parent features feed the sweep/forecast
      budget, and a Monte Carlo lattice forecast is issued for those nodes and
-     kept write-only for later outcome scoring; emergent disagreement, the
-     current normalized outcome surprise and growth set the next token mixture
-     temperature;
+     kept for later outcome scoring without being read back as state;
+     emergent disagreement, the current normalized outcome surprise and growth
+     set the next token mixture temperature;
   6. a forecast-ledger entry for the hybrid top-1 prediction is issued and
      resolved.
 

@@ -9,7 +9,7 @@
 
 Run A used 300 GLA pretraining epochs; run B used 600. In both, the lattice node count equals the discovered fine and coarse scopes, every token ran exactly two experts, and the scopes were created during the stream rather than predeclared. Run B has lower accuracy because the vocabulary and sequence set are harder for the tiny GLA model; it is a smoke test of the loop, not a quality result.
 
-The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed emergent disagreement, normalized outcome surprise and growth into the next token's mixture temperature (forecast interval width is not read back; forecasts stay write-only), score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
+The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed emergent disagreement, normalized outcome surprise and growth into the next token's mixture temperature (forecast values are not read back as state; only coverage/miss resolution scores can influence growth and its temperature bonus), score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
 
 
 ## Pool temper sweep (U6)
@@ -165,7 +165,9 @@ structured task but degraded random-byte calibration. We therefore removed
 the forecast-width coupling. The next temperature is now
 `clamp(1 + 0.25*min(1, emergent-disagreement) + 0.25*min(1, normalized-surprise) + (grow? 0.2), 0.75, 2.0)`:
 emergent disagreement and growth come from model state and policy, normalized
-surprise is the current token's outcome, and the Monte Carlo forecast is only
-written to pending/ledger entries and scored later. `forecast-relative-width`
-is gone; `test/holon/model/unified_test.clj` checks that width is positive on
-issued forecasts and does not enter the next temperature.
+surprise is the current token's outcome. Forecast values are never read back
+as state; resolving a pending Monte Carlo forecast against the later outcome
+yields only a coverage/miss score, which can feed controller growth (and its
+small temperature bonus). `forecast-relative-width` is gone;
+`test/holon/model/unified_test.clj` checks that width is positive on issued
+forecasts and does not enter the next temperature.
