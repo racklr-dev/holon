@@ -4,7 +4,10 @@
   (:require [bnm-ab.lattice-adapter :as la]
             [bnm.model :as bnm]
             [clojure.test :as t :refer [deftest is testing]]
-            [holon.lattice.model :as lat]))
+            [clojure.java.io :as io]
+            [holon.lattice.model :as lat]
+            [holon.lattice.track :as tr]
+            [holon.store :as store]))
 
 (deftest bnm-geo-kind-mapping
   (doseq [[id kind] [["world" :world]
@@ -76,6 +79,65 @@
   (let [m (lat/create {:nodes [{:id "x" :level 0}]}
                       {:channels 1 :kind-fn (fn [id] (if (= id "x") :thing :other))})]
     (is (= :thing (:kind (lat/node m "x"))))))
+
+(deftest state-save-load-round-trip
+  (let [s0 {:nodes [{:id "USA" :level 2 :kind :country}
+                    {:id "USA|FRA" :level 0 :kind :dyad :parents ["USA" "FRA"]}]}
+        s1 {:nodes [{:id "USA" :level 2 :kind :country}
+                    {:id "USA|FRA" :level 0 :kind :dyad :parents ["USA" "FRA"]}]}
+        m0 (la/create-holon s0 {:channels 6 :period-bins 2})
+        m (reduce (fn [mm t]
+                    (let [a (double-array (for [c (range 6)] (+ 0.2 (double (mod (+ t c) 3)))))
+                          b (double-array (for [c (range 6)] (if (= c 5) (double (+ 1 (mod t 4))) 0.0)))]
+                      (lat/observe! mm t {"USA" a "USA|FRA" b})))
+                  m0 (range 12))
+        rows [{:node "USA" :channel :violence :p-escalate 0.4 :sims 8
+               :p-cal 0.35 :p-hist 0.3 :p-clim 0.2 :stratum :active
+               :last 10.0 :low 5.0 :median 10.0 :high 15.0
+               :bin 1 :horizon 2}]
+        st0 (la/eval-state m {:calibration {:k {:pos [0.0] :n [1.0]}}
+                              :spread {[:country :violence :active] {:k 1.2}}
+                              :spread-mode :coverage
+                              :track {:hist {"USA" [(double-array [0 0 0 0 0 4.0])]}
+                                      :clim {[:country :violence :active] [1.5 2.0]}}})
+        st (-> st0 (assoc :model (assoc m :bin 1))
+               (tr/register rows)
+               (tr/observe 2 {"USA|FRA" (doto (double-array 6) (aset 5 8.0))})
+               (tr/observe 4 {"USA|FRA" (double-array 6)}))
+        s (store/memory-store)
+        _ (la/save-state! s st)
+        back (la/load-state s)]
+    (is (some? back))
+    (is (= :coverage (:spread-mode back)))
+    (is (= (:calibration st) (:calibration back)))
+    (is (= (:spread st) (:spread back)))
+    (is (= (tr/->part (:track st)) (tr/->part (:track back))))
+    (is (= (mapv :id (:nodes (:model back)))
+           (mapv :id (:nodes (:model st)))))
+    (let [fa (lat/forecast (:model st) {:sims 16 :seed 3 :horizon 2 :samples? true})
+          fb (lat/forecast (:model back) {:sims 16 :seed 3 :horizon 2 :samples? true})]
+      (is (= (set (keys fa)) (set (keys fb))))
+      (doseq [id (keys fa) c (range 6)]
+        (is (= (vec (get-in fa [id :samples c]))
+               (vec (get-in fb [id :samples c]))))))
+    ;; continue after load matches continuing the original
+    (let [obs (doto (double-array 6) (aset 5 3.0))
+          st2 (update st :model lat/observe! 16 {"USA" obs "USA|FRA" obs})
+          back2 (assoc back :model (lat/observe! (:model back) 16 {"USA" obs "USA|FRA" obs}))]
+      (is (= (tr/->part (:track st2)) (tr/->part (:track back2))))
+      (is (= (aget ^doubles (:lam (lat/node (:model st2) "USA")) 5)
+             (aget ^doubles (:lam (lat/node (:model back2) "USA")) 5)))))
+  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-adapter-state-test.bin")
+        _ (io/delete-file path true)]
+    (try
+      (let [st (la/eval-state (la/create-holon {:nodes [{:id "USA" :level 2 :kind :country}]}
+                                               {:channels 6}))
+            _ (la/save-state! (store/file-store path) st)
+            back (la/load-state (store/file-store path))]
+        (is (some? back))
+        (is (= :country (:kind (lat/node (:model back) "USA")))))
+      (finally (io/delete-file path true)
+               (io/delete-file (str path ".part") true)))))
 
 (defn -main [& _]
   (let [r (t/run-tests 'bnm-ab.lattice-adapter-test)]

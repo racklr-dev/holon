@@ -487,10 +487,17 @@ adapter-owned evaluation state (`bnm-ab.lattice-adapter/eval-state`,
 `run.sh stage2d-eval` parity mode compares holon.lattice.eval,
 holon.lattice.calibrate and holon.lattice.track against bnm.eval,
 bnm.calibrate and bnm.track on identical deterministic samples/context over
-5 periods and 120 rows: every row field, score totals, outcomes, escalation
-scores, sequential spread/calibration/history/climate updates, and track
-register/observe/close record/calibration/spread/history/climate match
-(`eval parity true rows checked 120`; track all `:ok true`).
+5 periods and 120 rows per mode: every row field, score totals, outcomes,
+escalation scores, sequential spread/calibration/history/climate updates,
+and track register/observe/close record/calibration/spread/history/climate
+match across all four spread modes `:coverage :coverage-sides :sides
+:symmetric` with direct widen-by array parity (`eval parity true rows
+checked 480 spread modes [:coverage :coverage-sides :sides :symmetric]
+widen parity true`; track all `:ok true`). A follow-up fixed a `learn-spread`
+variable-shadowing bug (q10/q90 log bounds were replaced by spread factors
+in the denominator); a numeric formula test now pins sd/e2/v, decayed prior
+counts and spread-factor clamping. Full suite after D3 fix + D4: 204
+tests/13246 assertions (eval tests 6/79).
 
 Paired multi-step workflow (horizon 13, sims 64, seed p, 13-bin periods,
 issued-before-outcome timing, history built from burn-in periods, spread and
@@ -516,7 +523,35 @@ Normalized coverage remains below bnm on this 7-period window, so no drop-in
 claim is made; D4/Perf Round 2/Stage 3 remain. Outputs:
 `results/stage2d-eval-{parity,raw,normalized,synthetic}.txt`.
 
-## Gaps and go/no-go (updated after Stage 2 D3)
+## Stage 2 D4: lattice ModelStore serialization and driver cleanup
+
+`holon.lattice.store` saves/loads a holon lattice model through
+holon.store/ModelStore. Header keeps config (runtime `:kind-fn` omitted;
+resolved node `:kind` stored in row links), bin, stats and pool data; each
+row stores node link metadata and `encode-arrays-mixed` bytes of every
+learned/state array, specifically including dispersion (`:disp`),
+exceedance/coverage calibration (`:cal-n :cal-pos :cal-scale :frac
+:res-hist :res-scale :res-total`) and CUSUM/regime fields (`:cusum-pos
+:cusum-neg :regime-strength`, long `:regime-flag :regime-last`), plus
+sufficient statistics, running means, priors and derived parameters.
+Loading validates format/key sets/shapes/source links and refreshes
+mu/alpha; saving deletes node ids dropped by restructure. Calibration,
+spread and track remain adapter-owned evaluation state and
+`bnm-ab.lattice-adapter/save-state!`/`load-state` persists them in the
+`:eval-state` part in the same store transaction.
+
+Tests: `holon.lattice.store-test` 3 tests/39 assertions cover bit-exact
+round-trip (including nonzero calibration/dispersion/CUSUM from a shift
+stream), identical horizon-4 forecast samples, bit-exact continuation over
+6 further bins and restructure, file-store round-trip, dropped-node
+deletion, kind-fn fallback with preserved resolved kinds, and rejection of
+bad format, corrupt blobs and row blobs from a different model shape.
+Adapter tests are 5 tests/65 assertions including state save/load and
+continuation in memory/file stores. Driver cleanup removed dead workflow
+helpers and unused bindings. Full suite after D3 fix + D4: 204 tests/13246
+assertions.
+
+## Gaps and go/no-go (updated after Stage 2 D4)
 
 Stage 2 C adds a smoother baseline (`:level-discount 0.96`) and enables a
 dispersion-standardized CUSUM by default (`:cusum-enabled true`,
@@ -558,9 +593,9 @@ Addressed in Stage 2 C:
 Remaining gaps before drop-in claims:
 1. **Stage 2 D / full workflow parity** (D2 ingestion/structure lifecycle/
    pooling/restructure done; D3 evaluation workflow parity and period
-   calibration done; D4 serialization/driver cleanup and Perf Round 2, then
-   Stage 3 full `bnm.train --every 13` real-data backtest remain). No drop-in
-   replacement claim is made.
+   calibration done; D4 serialization/driver cleanup done; Perf Round 2 and
+   then Stage 3 full `bnm.train --every 13` real-data backtest remain). No
+   drop-in replacement claim is made.
 2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
    lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
    ECE/coverage. Both Stage 1b contracts are single early-window,
@@ -592,12 +627,16 @@ c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2
 678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  live.clj (D2)
 e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj (D1 fix + D2 generic kinds)
 D3 pins:
-e10d289fe334ba06a29657b8771dcec6f494c25d8fb797cd7cf48dee263b2de1  results/stage2d-eval-parity.txt
+4c8c9316642122ef499b0cb42ba3b6eefa68c61fa42e89746a23aa1f5ed8084d  results/stage2d-eval-parity.txt
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
-07c39ce8c9c907f2848ec659b7aae40562dce0d3cdc1144e2cd29f2068f6a195  src/holon/lattice/calibrate.clj
+d83d53e6fac5a30b7dde562e7aeff87cd594833b22f6892af26679aab28282fd  src/holon/lattice/calibrate.clj
 a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  src/holon/lattice/eval.clj
 fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  src/holon/lattice/track.clj
-ecddea92a22cf1f3e81284f7ad95bcbe6d2839149737404871a1ea8f0b881d01  stage2d_eval.clj
+e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  stage2d_eval.clj
+D4 pins:
+9a4b007ec54a12c6e2c9e748fdb604d8411d9894c2cb6cbfd350be0b85444388  src/holon/lattice/store.clj
+e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  store_test.clj
+b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  lattice_adapter.clj
 ```

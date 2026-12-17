@@ -19,6 +19,7 @@
             [holon.lattice.calibrate-test]
             [holon.lattice.eval-test]
             [holon.lattice.model-test]
+            [holon.lattice.store-test]
             [holon.lattice.routing-test]
             [holon.scope.discover-test]
             [holon.scope.runtime-test]
@@ -47,6 +48,7 @@
     holon.lattice.calibrate-test
     holon.lattice.eval-test
     holon.lattice.model-test
+    holon.lattice.store-test
     holon.lattice.routing-test
     holon.scope.discover-test
     holon.scope.runtime-test

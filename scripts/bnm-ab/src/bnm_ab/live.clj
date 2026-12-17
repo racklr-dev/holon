@@ -213,7 +213,7 @@
         structure-opts (or structure-opts (:structure-opts cfg) {})
         bin-days (long (:bin-days cfg))
         [r1 s1] (open-stream data-dir sources bins)
-        [vols y0] (first-year-volumes s1 bin-days from)]
+        [vols _y0] (first-year-volumes s1 bin-days from)]
     (doseq [r (vals r1)] (.close ^java.io.Reader r))
     (when-not vols
       (throw (ex-info "no bins in stream at or after from" {:from from :data-dir data-dir})))

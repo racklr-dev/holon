@@ -1,0 +1,163 @@
+(ns holon.lattice.store-test
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
+            [holon.lattice.model :as lat]
+            [holon.lattice.store :as lst]
+            [holon.store :as store]))
+
+(defn- test-structure []
+  {:nodes [{:id "p" :kind :country :level 1 :children ["c1" "c2"] :neighbors []}
+           {:id "c1" :kind :dyad :level 0 :neighbors ["c2"]}
+           {:id "c2" :kind :dyad :level 0 :neighbors ["c1"]}]})
+
+(defn- observe-train [m n start]
+  (reduce (fn [mm t]
+            (let [a (double-array [(+ 0.5 (double (mod t 3))) (+ 1.0 (double (mod t 4)))
+                                   (if (zero? (mod t 5)) 2.0 0.5) 0.0 1.0 2.0])
+                  b (double-array [(double (+ 1 (mod t 2))) 0.0 0.0 0.0 0.0 0.5])
+                  c (double-array [(double (mod t 3)) (double (+ 1 (mod t 3))) 0.0 0.0 0.0 1.0])]
+              (lat/observe! mm t {"p" a "c1" b "c2" c})))
+          m (range start (+ start n))))
+
+(defn- bit-equal ^boolean [a b]
+  (cond
+    (and (instance? (Class/forName "[D") a) (instance? (Class/forName "[D") b))
+    (and (= (alength ^doubles a) (alength ^doubles b))
+         (every? true? (for [i (range (alength ^doubles a))]
+                         (= (Double/doubleToLongBits (aget ^doubles a i))
+                            (Double/doubleToLongBits (aget ^doubles b i))))))
+    (and (instance? (Class/forName "[J") a) (instance? (Class/forName "[J") b))
+    (and (= (alength ^longs a) (alength ^longs b))
+         (every? true? (for [i (range (alength ^longs a))]
+                         (= (aget ^longs a i) (aget ^longs b i)))))
+    (and (instance? (Class/forName "[I") a) (instance? (Class/forName "[I") b))
+    (and (= (alength ^ints a) (alength ^ints b))
+         (every? true? (for [i (range (alength ^ints a))]
+                         (= (aget ^ints a i) (aget ^ints b i)))))
+    :else
+    (if (and (some? a) (some? b)) (= a b) (and (nil? a) (nil? b)))))
+
+(defn- map-arrays-equal? [a b]
+  (and (= (set (keys a)) (set (keys b)))
+       (every? (fn [k] (bit-equal (get a k) (get b k))) (keys a))))
+
+(defn- forecast-bit-equal? [a b]
+  (and (= (set (keys a)) (set (keys b)))
+       (every? (fn [id] (map-arrays-equal? (get a id) (get b id))) (keys a))))
+
+(defn- models-bit-equal? [a b]
+  (and (= (:bin a) (:bin b))
+       (= (:stats a) (:stats b))
+       (= (:config a) (:config b))
+       (= (mapv :id (:nodes a)) (mapv :id (:nodes b)))
+       (every? true?
+               (for [x (:nodes a) y (:nodes b) :when (= (:id x) (:id y))]
+                 (every? (fn [k] (bit-equal (get x k) (get y k)))
+                         (concat [:id :kind :level :parents :neighbors :children
+                                  :sources :kinds :k]
+                                 lst/saved-double-keys lst/saved-long-keys
+                                 [:src :child-idx]))))
+       (or (nil? (:pool a)) (nil? (:pool b))
+           (and (= (:mu a) (:mu b))
+                (= (set (keys (:shares a))) (set (keys (:shares b))))
+                (every? true? (for [k (keys (:shares a))]
+                                (bit-equal (get-in a [:pool :shares k])
+                                           (get-in b [:pool :shares k]))))))))
+
+(deftest store-round-trip-includes-calibration-dispersion-cusum-and-continues
+  (let [m0 (lat/create (test-structure) {:channels 6 :cusum-enabled true :cusum-h 2.0 :cusum-disp-power 0.0})
+        ;; first ten bins train, then a shift to trigger CUSUM and
+        ;; fractional channels fill exceedance/coverage calibration
+        m (observe-train m0 12 0)
+        m (reduce (fn [mm t]
+                    (let [a (double-array [4.0 3.5 2.0 1.0 1.0 3.0])
+                          b (double-array [10.0 0.5 0.5 0.0 0.0 1.0])
+                          c (double-array [6.0 1.5 0.5 0.0 0.0 2.0])]
+                      (lat/observe! mm t {"p" a "c1" b "c2" c})))
+                  m (range 12 42))
+        n-p (lat/node m "p")
+        _ (is (some #(pos? (aget ^doubles (:cal-n (lat/node m %)) 0)) ["p" "c1" "c2"]))
+        _ (is (some #(> (aget ^doubles (:res-total (lat/node m %)) 0) 0.0) ["p" "c1" "c2"]))
+        _ (is (some #(not= 1.0 (aget ^doubles (:disp (lat/node m %)) 0)) ["p" "c1" "c2"]))
+        _ (is (some #(or (>= (aget ^longs (:regime-flag (lat/node m %)) 0) 0)
+                         (pos? (aget ^doubles (:regime-strength (lat/node m %)) 0)))
+                    ["p" "c1" "c2"]))
+        s (store/memory-store)
+        _ (lst/save-model! s m)
+        back (lst/load-model s)]
+    (is (models-bit-equal? m back) "learned arrays round-trip bit-exact")
+    (is (= (aget ^doubles (:mu (lat/node m "p")) 0)
+           (aget ^doubles (:mu (lat/node back "p")) 0)))
+    (testing "forecast is identical after round-trip"
+      (let [fa (lat/forecast m {:sims 32 :seed 7 :horizon 4 :samples? true})
+            fb (lat/forecast back {:sims 32 :seed 7 :horizon 4 :samples? true})]
+        (is (= (set (keys fa)) (set (keys fb))))
+        (doseq [id (keys fa) c (range 6)]
+          (is (bit-equal (get-in fa [id :samples c]) (get-in fb [id :samples c]))))))
+    (testing "continuing after load matches continuing the original bit-exact"
+      (let [m1 (observe-train m 6 42)
+            b1 (observe-train back 6 42)]
+        (is (models-bit-equal? m1 b1))
+        (let [fa (lat/forecast m1 {:sims 16 :seed 3 :horizon 2})
+              fb (lat/forecast b1 {:sims 16 :seed 3 :horizon 2})]
+          (is (forecast-bit-equal? fa fb))))
+      (testing "restructure carries saved pool/state and saves cleanly"
+        (let [new-st {:nodes [{:id "p" :kind :country :level 1 :children ["c1"] :neighbors []}
+                              {:id "c1" :kind :dyad :level 0 :neighbors []}]}
+              m2 (lat/restructure m new-st)
+              b2 (lat/restructure back new-st)]
+          (is (models-bit-equal? m2 b2)))))))
+
+(deftest store-file-and-dropped-node-deletion
+  (let [m (observe-train (lat/create (test-structure) {:channels 6}) 10 0)
+        path (str (System/getProperty "java.io.tmpdir") "/holon-lattice-store-test.bin")
+        _ (io/delete-file path true)]
+    (try
+      (lst/save-model! (store/file-store path) m)
+      (let [back (lst/load-model (store/file-store path))]
+        (is (models-bit-equal? m back)))
+      (let [m2 (lat/restructure m {:nodes [{:id "p" :kind :country :level 1 :children ["c1"] :neighbors []}
+                                           {:id "c1" :kind :dyad :level 0 :neighbors []}
+                                           {:id "new" :kind :dyad :level 0 :neighbors []}]})
+            s (store/file-store path)]
+        (lst/save-model! s m2)
+        (is (= #{"p" "c1" "new"} (set (store/node-ids s))))
+        (is (nil? (lst/load-model (store/memory-store))) "empty store loads nil")
+        (is (models-bit-equal? m2 (lst/load-model s))))
+      (finally
+        (io/delete-file path true)
+        (io/delete-file (str path ".part") true)))))
+
+(deftest store-kind-fn-and-malformed-inputs
+  (let [m (observe-train
+           (lat/create (test-structure)
+                       {:channels 6 :kind-fn (fn [id] (if (clojure.string/starts-with? id "c") :dyad :country))})
+           4 0)
+        s (store/memory-store)]
+    (lst/save-model! s m)
+    (let [back (lst/load-model s)]
+      (is (= :country (:kind (lat/node back "p"))))
+      (is (= :dyad (:kind (lat/node back "c1"))))
+      (is (not (contains? (:config back) :kind-fn)))
+      (is (models-bit-equal? (assoc m :config (dissoc (:config m) :kind-fn))
+                             back))))
+  (testing "corrupt header or row is rejected"
+    (let [s (store/memory-store)]
+      (store/write! s {:header {:format 99}} [] [])
+      (is (thrown? Exception (lst/load-model s))))
+    (let [s (store/memory-store)
+          m (lat/create (test-structure) {:channels 6})]
+      (lst/save-model! s m)
+      (let [row (first (store/read-nodes s nil))
+            bad (update row :data (fn [^bytes b] (java.util.Arrays/copyOf b 12)))]
+        (store/write! s {} [bad] [])
+        (is (thrown? Exception (lst/load-model s))))))
+  (testing "row blob from another shape is rejected"
+    (let [s (store/memory-store)
+          m (lat/create (test-structure) {:channels 6})
+          other (lat/create {:nodes [{:id "p" :kind :country :level 1 :neighbors [] :children []}]}
+                            {:channels 2})
+          other-row (first (lst/rows other))]
+      (lst/save-model! s m)
+      (store/write! s {} [(assoc other-row :id "p")] [])
+      (is (thrown? Exception (lst/load-model s))))))

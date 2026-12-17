@@ -13,7 +13,10 @@
             [bnm.geo :as geo]
             [holon.lattice.calibrate :as cal]
             [holon.lattice.eval :as ev]
-            [holon.lattice.model :as lat]))
+            [holon.lattice.model :as lat]
+            [holon.lattice.store :as lst]
+            [holon.lattice.track :as track]
+            [holon.store :as store]))
 
 (def bnm-share
   "bnm.model's sparse hierarchical prior share map, mirrored by holon's
@@ -118,3 +121,33 @@
       (assoc :spread (cal/learn-by (or (:spread-mode state) bnm-spread-mode)
                                    (or (:spread state) {}) rows
                                    (cal/shock-learning cfg))))))
+
+
+(def eval-part :eval-state)
+
+(defn save-state!
+  "Save the adapter evaluation state (model via holon.lattice.store plus
+  calibration/spread/spread-mode/track as the :eval-state part) to a
+  holon.store/ModelStore in one transaction. Returns the state."
+  ([store state] (save-state! store state nil))
+  ([store state extra-parts]
+   (let [m (lst/save-model!
+            store (:model state)
+            (merge {eval-part {:calibration (or (:calibration state) {})
+                               :spread (or (:spread state) {})
+                               :spread-mode (:spread-mode state)
+                               :track (when (seq (:track state))
+                                        (track/->part (:track state)))}}
+                   extra-parts))]
+     (assoc state :model m))))
+
+(defn load-state
+  "The adapter evaluation state saved in `store`, or nil when empty."
+  [store]
+  (when-let [m (lst/load-model store)]
+    (let [p (or (store/read-part store eval-part) {})
+          tr (track/<-part (:track p))]
+      (eval-state m {:calibration (or (:calibration p) {})
+                     :spread (or (:spread p) {})
+                     :spread-mode (:spread-mode p)
+                     :track (or tr {})}))))

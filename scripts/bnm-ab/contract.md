@@ -215,6 +215,12 @@ Stage 2 D3 adds evaluation workflow parity:
   `aggregate`, `slim`, and scored-row disk I/O. Node kinds come from the
   prepared forecast's `:kinds` map (explicit `:kind`/`:kind-fn`/`:default`
   from core, annotated by the bnm adapter); no bnm ids or imports in core.
+- learn-spread keeps q10/q90 log bounds (`lo`/`hi`) distinct from the
+  spread factors (`klo`/`khi`) after a shadowing bug fix; a numeric formula
+  test pins the sd/e2/v/decayed-prior values and spread-factor clamp, and
+  parity exercises all spread modes. Full suite after D3 fix + D4: 204
+  tests/13246 assertions (eval tests 6/79).
+
 - `holon.lattice.track` implements bnm.track-compatible live scoring on a
   generic evaluation state map `{:model :calibration :spread :spread-mode
   :track}`: `baseline`, `outlook` (forecast rows with recent/expected/low/
@@ -230,10 +236,12 @@ Stage 2 D3 adds evaluation workflow parity:
   none of calibration/spread/track/exposure.
 - Period workflow (`scripts/bnm-ab/src/bnm_ab/stage2d_eval.clj`,
   `run.sh stage2d-eval`): parity check against bnm.eval/calibrate/track on
-  identical deterministic samples/context (120 rows across 5 periods, all
-  fields/score/totals/outcomes/escalation scores and sequential spread/
-  calibration/history/climate updates match; track register/observe/close
-  record/calibration/spread/history/climate match bnm.track exactly), plus
+  identical deterministic samples/context (480 rows across 5 periods and
+  all four spread modes `:coverage :coverage-sides :sides :symmetric`;
+  all fields/score/totals/outcomes/escalation scores, sequential spread/
+  calibration/history/climate updates and direct `widen-by` arrays match;
+  track register/observe/close record/calibration/spread/history/climate
+  match bnm.track exactly), plus
   paired multi-step period runs with the bnm.train issued-before-outcome
   timing: 13-bin periods, horizon 13, sims 64, seed p, history accumulated
   from every pre-eval period (zeros for absent nodes), at each period
@@ -246,6 +254,42 @@ Stage 2 D3 adds evaluation workflow parity:
   bnm.geo-kind hierarchy (countries/subregions/regions/world, dyads, actors)
   with scheduled per-period surges, 700 bins, eval origins 507..676 (14
   periods), worlds 1..12.
+
+Stage 2 D4 adds lattice ModelStore serialization and driver cleanup:
+
+- `holon.lattice.store` stores a holon lattice model through any
+  holon.store/ModelStore (memory/file/sqlite): header part `{:format 1
+  :config (dissoc config :kind-fn) :bin :stats :pool (pool->data pool)}` and
+  one row per node `{:id :level :links :data}`. `:links` is EDN
+  `{:kind :parents :neighbors :children :sources :order}` (the resolved node
+  :kind is stored so a runtime :kind-fn is not needed on load); `:data` is
+  `store/encode-arrays-mixed` of all learned/state arrays: sufficient
+  statistics and running means (`:h :obs :ybar :smu :tmu :sa :ta :kappa :sk
+  :tk :loss-own :loss-ch`), derived/source parameters (`:prior :mu-share :mu
+  :alpha :r :lam-own :lam :calib-pred :lam-ch :chsum`), dispersion `:disp`,
+  exceedance/coverage calibration (`:cal-n :cal-pos :cal-scale :frac
+  :res-hist :res-scale :res-total`) and CUSUM/regime state (`:cusum-pos
+  :cusum-neg :regime-strength`, long arrays `:regime-flag :regime-last`
+  decoded through store/decode-arrays-typed). `load-model` rejects unknown
+  format, missing/extra array keys, shape mismatches, corrupt blobs and
+  source-link mismatches, then refreshes mu/alpha from the restored
+  statistics. `save-model!` writes header + all rows + deletes ids dropped
+  from the structure (optional extra parts in the same transaction).
+  Config :kind-fn is runtime-only and not serialized; node kinds are
+  preserved explicitly. Calibration/spread/track evaluation state stays
+  adapter-owned: `bnm-ab.lattice-adapter/save-state!` and `load-state` write
+  and restore the `:eval-state` part `{:calibration :spread :spread-mode
+  :track (track/->part track)}` alongside the model via the same store.
+- Round-trip/continue tests in `test/holon/lattice/store_test.clj` (3 tests/
+  39 assertions): bit-exact learned arrays including nonzero calibration,
+  dispersion and CUSUM/regime state; identical forecasts; bit-exact
+  continuation across further observations and restructure; file-store
+  round-trip; dropped-node deletion; kind-fn model preserving resolved kinds;
+  malformed format/blob/shape rejection. Adapter test 5/65 assertions covers
+  `save-state!`/`load-state` round-trip of model + calibration/spread/track in
+  memory and file stores and continuation. Driver cleanup removes dead
+  workflow helpers and unused bindings while keeping the driver on adapter
+  `eval-state`/`prepare-forecast`/`learn-period`.
 
 ## Shared frozen metrics (`src/bnm_ab/metrics.clj`)
 
@@ -389,17 +433,19 @@ c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
 e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj
-07c39ce8c9c907f2848ec659b7aae40562dce0d3cdc1144e2cd29f2068f6a195  holon/src/holon/lattice/calibrate.clj
+d83d53e6fac5a30b7dde562e7aeff87cd594833b22f6892af26679aab28282fd  holon/src/holon/lattice/calibrate.clj
 a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  holon/src/holon/lattice/eval.clj
 fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holon/lattice/track.clj
-1539a7ee9ec530055c031c022a419f50442c2ca397628928e65ce0415494517f  holon/test/holon/lattice/eval_test.clj
-e4b19f8d55c240f7b894c639262cc83ca64255fbdb0fd47f01b41595d0f9cf27  src/bnm_ab/lattice_adapter.clj
-e3f2d8b9c70b48f014c37412aa3a1c6422873938bae344b21db95745c82496e1  src/bnm_ab/lattice_adapter_test.clj
-678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
+9a4b007ec54a12c6e2c9e748fdb604d8411d9894c2cb6cbfd350be0b85444388  holon/src/holon/lattice/store.clj
+5c20409ed32fb112035fa80973656b49111fb5b50b27bc09945b1b2e2137e8d4  holon/test/holon/lattice/eval_test.clj
+e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  holon/test/holon/lattice/store_test.clj
+b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  src/bnm_ab/lattice_adapter.clj
+37f71eece16912d37a92aff3fbc6f094ce5dc38e06541e780b78d9f7ebeca980  src/bnm_ab/lattice_adapter_test.clj
+77cb0cc76e2999df6903d56dd39507bce90ccb0bfc2a1e47e6a19ad1169f023d  src/bnm_ab/live.clj
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
-ecddea92a22cf1f3e81284f7ad95bcbe6d2839149737404871a1ea8f0b881d01  src/bnm_ab/stage2d_eval.clj
+e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/stage2d_eval.clj
 8ed5325297a39a992542adde8ad092fbd79c3346474420f273c750f63e446acc  results/stage2d-live.txt (timings machine-dependent)
-e10d289fe334ba06a29657b8771dcec6f494c25d8fb797cd7cf48dee263b2de1  results/stage2d-eval-parity.txt
+4c8c9316642122ef499b0cb42ba3b6eefa68c61fa42e89746a23aa1f5ed8084d  results/stage2d-eval-parity.txt
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
