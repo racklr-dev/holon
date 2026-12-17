@@ -9,3 +9,8 @@ Holon ports algorithms, data layouts and tests from existing projects. Their lic
 ## SpikingBrain-7B (BICLab)
 
 `src/holon/spiking.clj` ports adaptive-threshold spiking from `hf_7B_model` and `W8ASpike/quant_linear.py:dynamic_spikes`, and binary, ternary and bitwise spike coding from `W8ASpike/Int2Spike/neuron.py`. `test/holon/spiking_test.clj` follows `Int2Spike/test.py`.
+
+
+## Comportex (htm-community, AGPL-3.0)
+
+`src/holon/columns/spatial_pooler.clj` ports the spatial pooler mechanics from `org.nfrac.comportex` (`topography.cljc`, `inhibition.cljc`, `homeostasis.cljc`, `synapses.cljc` proximal graph/segment alterations and the spatial-pooling pieces of `layer.cljc` and `layer/params.cljc`), adapted to Jolt primitive arrays over `holon.columns.connections` with native overlap and global top-k inhibition kernels. `test/holon/columns/spatial_pooler_test.clj` adapts the spatial-pooling acceptance checks from `test/org/nfrac/comportex/spatial_pooling_test.cljc` (deterministic input generator and no `clojure.spec`/`test.check` dependencies), plus determinism, checkpoint and helper tests. Provenance is also noted in the namespace docstring. The existing temporal-memory learning rule remains the htmresearch apical-tiebreak port, not comportex's older single-winner TM.

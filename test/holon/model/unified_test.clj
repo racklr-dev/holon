@@ -224,3 +224,18 @@
     (is (some true? (mapv #(> (- (double (:with-width %)) (double (:actual %))) 0.005)
                           visible))
         "forecast interval width does not enter the next temperature")))
+
+
+(deftest unified-accepts-optional-spatial-pooler
+  (let [u0 (unified/make-unified
+            {:hybrid-opts {:vocab 6 :seed 61 :column-count 32 :sym-width 6}
+             :spatial-pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5
+                              :activation-level 0.15
+                              :proximal {:stimulus-threshold 1 :learn-threshold 1}}
+             :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+             :lattice-cfg {:channels 1}})
+        [u1 info] (unified/step! u0 0 true)]
+    (is (seq (:spatial-columns info)))
+    (is (every? #(<= 0 (long %) 31) (:spatial-columns info)))
+    (is (= 1 (long (:timestep (:spatial-pooler-state (get-in u1 [:hybrid]))))))
+    (is (number? (:loss info)))))

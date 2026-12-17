@@ -284,3 +284,31 @@
         [_ info-b] (hybrid/step-token h1b 1 [0 1] 3 true)]
     (is (= expected (:apical-input info-a)))
     (is (= expected (:apical-input info-b)))))
+
+
+(deftest spatial-pooler-default-path-and-optional-wiring
+  (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
+              [0 1 2 4 5 3 0 1 2 4 5 3]]
+        run (fn [h] (reduce (fn [hh s] (first (hybrid/run-sequence hh s true))) h seqs))
+        h1 (run (hybrid/make-hybrid {:vocab 6 :seed 61}))
+        h2 (run (hybrid/make-hybrid {:vocab 6 :seed 61 :spatial-pooler nil}))]
+    (is (nil? (:spatial-pooler-state h1)))
+    (is (= (vec (:mix (second (hybrid/step-token h1 5 [0 1 2 3 4] 0 false))))
+           (vec (:mix (second (hybrid/step-token h2 5 [0 1 2 3 4] 0 false)))))
+        "nil spatial pooler keeps the default random-SDR path identical")
+    (let [sp-opts {:ff-potential-radius 1.0 :ff-init-frac 0.5
+                   :activation-level 0.15
+                   :proximal {:stimulus-threshold 1 :learn-threshold 1}}
+          h0 (hybrid/make-hybrid {:vocab 6 :seed 61 :column-count 32 :sym-width 6
+                                  :spatial-pooler sp-opts})
+          [h3 sc3] (hybrid/run-sequence h0 [0 1 2 3 4 5 0 1 2 3 4 5] true)
+          [h4 info] (hybrid/step-token h3 5 [0 1 2 3 4] 0 true)]
+      (is (seq (:spatial-columns info)))
+      (is (every? #(<= 0 (long %) 31) (:spatial-columns info)))
+      (is (> (:timestep (:spatial-pooler-state h4)) 0))
+      (is (number? (:hybrid-loss sc3)))
+      (is (thrown? Exception
+                   (hybrid/make-hybrid {:vocab 6 :spatial-pooler
+                                        {:column-dimensions [99] :input-size 128}})))
+      (is (thrown? Exception
+                   (hybrid/make-hybrid {:vocab 6 :spatial-pooler {:input-size 10}}))))))

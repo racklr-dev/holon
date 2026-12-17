@@ -53,14 +53,17 @@
   (defaults to a fresh holon.lattice.calibrate/make-calibrator),
   :lattice-max-active (controller budget for lattice forecast routing,
   default 1), :apical-input-size (optional shorthand for the hybrid TM apical
-  input width, default 0 = off). When the TM apical width is positive, the
+  input width, default 0 = off), :spatial-pooler (optional shorthand for the
+  hybrid's holon.columns.spatial-pooler options; default nil leaves the
+  random-SDR path bit-identical). When the TM apical width is positive, the
   unified loop supplies a compact SDR derived from the previous token and its
   scope/lattice path before processing the current token; it is reset per
   sequence."
   [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active
-           apical-input-size]}]
+           apical-input-size spatial-pooler]}]
   (let [hopts (cond-> (or hybrid-opts {})
-                (some? apical-input-size) (assoc :apical-input-size apical-input-size))
+                (some? apical-input-size) (assoc :apical-input-size apical-input-size)
+                (some? spatial-pooler) (assoc :spatial-pooler spatial-pooler))
         ctrl (or controller (:controller hopts) (ctl/make-controller {}))
         calib (or calibrator (:calibrator hopts) (cal/make-calibrator {}))
         hybrid (hybrid/make-hybrid (assoc hopts

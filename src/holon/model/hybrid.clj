@@ -24,6 +24,7 @@
   the whole system, each expert learns locally and the pool decides how much
   to trust each by track record."
   (:require [holon.columns.metrics :as metrics]
+            [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
             [holon.experts.blend :as blend]
@@ -285,8 +286,11 @@
   :cells-per-column :seed :temp (delta readout temperature) :readout-lr
   :delta-beta :calibrator (optional online confidence calibrator) :gla
   :controller :burst-temperature? :pool-temper and :pool-discount (blend pool
-  update options, defaults 1.0 and 0.995)."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source]
+  update options, defaults 1.0 and 0.995). Optional :spatial-pooler map of
+  holon.columns.spatial-pooler params projects each token's base symbol SDR
+  through a learned proximal k-WTA pooler before the TM; default nil keeps
+  the existing random-SDR paths bit-identical."
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source spatial-pooler]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
@@ -308,6 +312,19 @@
         ;; basal segments during inference
         mat (if (pos? apo) 4 6)
         rbt (if (pos? apo) 4 6)
+        sp-state (when (some? spatial-pooler)
+                   (let [opts (merge {:column-dimensions [n]
+                                      :input-size n
+                                      :random-seed seed}
+                                     spatial-pooler)
+                         p (sp/make-sp opts)]
+                     (when-not (= n (:n-columns p))
+                       (throw (ex-info "spatial-pooler column count must equal :column-count"
+                                       {:expected n :got (:n-columns p)})))
+                     (when (< (long (:n-inputs p)) n)
+                       (throw (ex-info "spatial-pooler :input-size must be >= :column-count"
+                                       {:column-count n :input-size (:n-inputs p)})))
+                     p))
         tm-model (tm/sequence-memory
                   {:column-count n :cells-per-column cpc
                    :min-threshold mat :activation-threshold 6 :reduced-basal-threshold rbt
@@ -332,7 +349,8 @@
                                            :pool-temper pool-temper}))
      :temp (double temp)
      :readout-lr (double readout-lr)
-     :delta-beta (double delta-beta)}))
+     :delta-beta (double delta-beta)
+     :spatial-pooler-state sp-state}))
 
 (defn- delta-forecast ^doubles [{:keys [^long vocab ^doubles temp] :as h} prev]
   (if (nil? prev)
@@ -386,6 +404,11 @@
                        (blend/pool-probs (:pool h) expert-probs))))
          _ (when (and controller learn?)
              (blend/observe! (:pool h) expert-probs x))
+         sp-pair (when-let [p (:spatial-pooler-state h)]
+                   (sp/step! p (nth symbols x) learn?))
+         sym (if sp-pair
+               (:active-columns (second sp-pair))
+               (nth symbols x))
          input-temp (double (or (:mix-temperature opts) 1.0))
          ;; optional TM burst-rate warmth: a surprising context flattens it
          burst-mult (if (:burst-temperature? h)
@@ -407,6 +430,7 @@
          sweeps (if controller (ctl/allocate-sweeps controller uncertainty) 1)
          calibrator' (when calibrator
                        (if learn? (cal/observe! calibrator pre-cal-conf correct) calibrator))
+         h (if sp-pair (assoc h :spatial-pooler-state (first sp-pair)) h)
          h (if learn?
              (-> h
                  (assoc :readout (do (dotimes [_ sweeps]
@@ -417,11 +441,11 @@
                                  (delta/observe! (:delta h) (onehot V (long prev))
                                                  (onehot V x) (:delta-beta h) 1.0)))
                  (assoc :tm (if (pos? apo)
-                              (tm/compute (:tm h) (nth symbols x) apical apical true)
-                              (tm/compute (:tm h) (nth symbols x) nil nil true))))
+                              (tm/compute (:tm h) sym apical apical true)
+                              (tm/compute (:tm h) sym nil nil true))))
              (assoc h :tm (if (pos? apo)
-                            (tm/compute (:tm h) (nth symbols x) apical apical false)
-                            (tm/compute (:tm h) (nth symbols x) nil nil false))))
+                            (tm/compute (:tm h) sym apical apical false)
+                            (tm/compute (:tm h) sym nil nil false))))
          h (if calibrator (assoc h :calibrator calibrator') h)
          h (if gla
              (assoc h :gla-state
@@ -435,7 +459,8 @@
                     :calibrated-confidence calibrated-conf
                     :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
                     :correct correct :selected selected :surprise loss-h
-                    :uncertainty uncertainty :sweeps sweeps}]
+                    :uncertainty uncertainty :sweeps sweeps}
+               info (if sp-pair (assoc info :spatial-columns sym) info)]
           (if (pos? apo) (assoc info :apical-input (vec apical)) info))])))
 
 (defn run-sequence

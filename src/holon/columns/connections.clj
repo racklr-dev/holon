@@ -752,6 +752,69 @@
                 (aset ssc id cnt)))))))
   conn)
 
+(defn add-synapses
+  "Add synapses to segment `id` in `conn` from `pre-ids` with permanences
+  `perms` (parallel sequences, same length), skipping any presynaptic id
+  already present on the segment. Mutates arrays in `conn`; returns the
+  updated connections (only the returned value is valid afterwards)."
+  [conn id pre-ids perms]
+  (let [id (long id)
+        n (count pre-ids)
+        ^longs sc (:seg-cell conn)]
+    (if (or (zero? n) (< (aget sc id) 0))
+      conn
+      (let [^longs sh0 (:seg-head conn)
+            ^longs sp0 (:syn-pre conn)
+            ^longs sn0 (:syn-next conn)
+            existing (loop [e (aget sh0 id) s #{}]
+                       (if (>= e 0)
+                         (recur (aget sn0 e) (conj s (aget sp0 e)))
+                         s))
+            picked (loop [i 0 out []]
+                     (if (< i n)
+                       (let [pre (long (nth pre-ids i))]
+                         (if (contains? existing pre)
+                           (recur (inc i) out)
+                           (recur (inc i) (conj out [pre (double (nth perms i))]))))
+                       out))
+            k (count picked)]
+        (if (zero? k)
+          conn
+          (let [start (long (:syn-count conn))
+                conn (ensure-syn-capacity conn (+ start k))
+                ^longs sp (:syn-pre conn)
+                ^doubles sper (:syn-perm conn)
+                ^longs sn (:syn-next conn)
+                ^longs sh (:seg-head conn)
+                ^longs ssc (:seg-syn-count conn)
+                ^longs sseg (:syn-seg conn)
+                ^longs spn (:syn-pre-next conn)
+                ^longs phead (:pre-head conn)
+                ^longs fh (:syn-free-head conn)
+                head0 (aget sh id)
+                [next-new head]
+                (loop [i 0 next-new start head head0]
+                  (if (< i k)
+                    (let [pair (nth picked i)
+                          pre (long (nth pair 0))
+                          perm (double (nth pair 1))
+                          fhv (aget fh 0)
+                          e (if (>= fhv 0)
+                              (do (aset fh 0 (aget sn fhv)) fhv)
+                              next-new)
+                          next-new (if (>= fhv 0) next-new (inc next-new))]
+                      (aset sp e pre)
+                      (aset sper e (f32 perm))
+                      (aset sn e head)
+                      (aset sseg e id)
+                      (aset spn e (aget phead pre))
+                      (aset phead pre e)
+                      (aset sh id e)
+                      (aset ssc id (inc (aget ssc id)))
+                      (recur (inc i) next-new e))
+                    [next-new head]))]
+            (assoc conn :syn-count next-new)))))))
+
 (defn- grow-one
   "Add up to max-new synapses on segment id to distinct growth candidates not
   already present, at initial-permanence. Reuses destroyed synapse slots when
