@@ -443,27 +443,38 @@
         (is (= 1.0 (aget ^doubles (:obs b) 0)) "b was observed even though not listed in :active")
         (is (pos? (aget ^doubles (:ybar b) 0)))))))
 
-(deftest sparse-mode-counts-only-active-children
+(deftest sparse-mode-keeps-child-rates-fresh-like-dense
   (let [struct {:nodes [{:id "c1" :level 0} {:id "c2" :level 0}
                         {:id "p" :level 1 :children ["c1" "c2"]}]}
-        m0 (lat/create struct (cfg {}))
-        m1 (reduce (fn [m t]
-                     (lat/observe! m t {"p" (double-array [50.0])
-                                        "c1" (double-array [50.0])}
-                                   {:active ["p" "c1"]}))
-                   m0 (range 5))
-        m2 (reduce (fn [m t]
-                     (lat/observe! m t {"p" (double-array [2.0])
-                                        "c2" (double-array [2.0])}
-                                   {:active ["p" "c2"]}))
-                   m1 (range 60))
-        c1-lam (aget ^doubles (:lam (lat/node m2 "c1")) 0)
-        chsum (aget ^doubles (:chsum (lat/node m2 "p")) 0)
-        pred (aget ^doubles (get (lat/predict-rates m2 ["p"]) "p") 0)]
-    (is (> c1-lam 10.0) "inactive c1 keeps its last rate")
-    (is (< chsum 6.0) "parent child-sum ignores the inactive child's stale rate")
-    (is (< pred 6.0) "predict-rates uses the same active child set as training")
-    (is (> chsum 0.5) "the active child still contributes")))
+        run (fn [sparse?]
+              (let [m0 (lat/create struct (cfg {}))
+                    step (fn [m vals]
+                           (if sparse?
+                             (lat/observe! m 0 vals {:active ["p" "c1"]})
+                             (lat/observe! m 0 vals)))]
+                (let [m1 (reduce step m0
+                                 (repeat 5 {"p" (double-array [50.0])
+                                            "c1" (double-array [50.0])
+                                            "c2" (double-array [50.0])}))]
+                  (reduce (fn [m _]
+                            (step m {"p" (double-array [2.0])
+                                     "c1" (double-array [2.0])}))
+                          m1 (range 30)))))
+        ms (run false)
+        mp (run true)
+        c2-lam-s (aget ^doubles (:lam (lat/node ms "c2")) 0)
+        c2-lam-p (aget ^doubles (:lam (lat/node mp "c2")) 0)
+        chsum-s (aget ^doubles (:chsum (lat/node ms "p")) 0)
+        chsum-p (aget ^doubles (:chsum (lat/node mp "p")) 0)
+        pred-s (aget ^doubles (get (lat/predict-rates ms ["p"]) "p") 0)
+        pred-p (aget ^doubles (get (lat/predict-rates mp ["p"]) "p") 0)]
+    (is (< (Math/abs (- c2-lam-s c2-lam-p)) 1e-9)
+        "absent child c2 decays to the same fresh rate in sparse and dense mode")
+    (is (< (Math/abs (- chsum-s chsum-p)) 1e-9)
+        "parent child-sum matches dense mode")
+    (is (< (Math/abs (- pred-s pred-p)) 1e-9)
+        "predict-rates agrees with training-time blending")
+    (is (< c2-lam-p 10.0) "the formerly high inactive child decayed")))
 
 (deftest noncausal-copy-is-shrunk-across-seeds
   (let [spec {:channels 1

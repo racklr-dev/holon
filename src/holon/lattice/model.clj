@@ -21,8 +21,9 @@
   level-discount keeps the baseline a local level. `predict-rates` caps
   excitation at :max-branching times the typical rate (excess moved to the
   baseline), and `forecast` draws parameters from approximate Gamma posteriors
-  and counts from Poisson. Sparse observation (:active) updates only active
-  nodes and blends only children active in that bin."
+  and counts from Poisson. Sparse observation (:active) updates the requested
+  and observed nodes plus their descendants (absent children get zero
+  observations) so child sums stay fresh and match dense blending."
   (:require [augur.math :as m]))
 
 (set! *unchecked-math* true)
@@ -397,11 +398,10 @@
 (defn- blend-node!
   "Fill :chsum, :lam-ch and :lam for one node from its own rate and its
   children's already-computed blended rates: leaves use capped own, parents
-  blend own with kappa * children sum by recent loss (bnm.model blend!). In
-  sparse mode `active-set` (node indices updated this bin) restricts the
-  child sum to active children so inactive children's stale rates are never
-  counted."
-  [model node active-set]
+  blend own with kappa * children sum by recent loss (bnm.model blend!).
+  Sparse observation expands the active set to descendants and feeds absent
+  children zero observations, so every child's rate is fresh here."
+  [model node]
   (let [cfg (:config model)
         C (long (:channels cfg))
         max-growth (double (:max-growth cfg))
@@ -427,11 +427,8 @@
           (aset chsum c
                 (loop [j 0 acc 0.0]
                   (if (< j nch)
-                    (let [ci (long (aget ch j))]
-                      (if (and active-set (not (contains? active-set ci)))
-                        (recur (inc j) acc)
-                        (let [^doubles cl (:lam (nodes ci))]
-                          (recur (inc j) (+ acc (aget cl c))))))
+                    (let [^doubles cl (:lam (nodes (aget ch j)))]
+                      (recur (inc j) (+ acc (aget cl c))))
                     acc))))
         (dotimes [c C]
           (let [l1 (aget lo c) l2 (aget lc c)
@@ -450,14 +447,12 @@
   ([model] (predict-all! model nil))
   ([model active-idxs]
    (if active-idxs
-     (let [nodes (:nodes model)
-           active-set (set (map long active-idxs))]
+     (let [nodes (:nodes model)]
        (doseq [i active-idxs] (own-rate! model (nodes (long i))))
-       (doseq [i active-idxs]
-         (blend-node! model (nodes (long i)) active-set)))
+       (doseq [i active-idxs] (blend-node! model (nodes (long i)))))
      (do
        (doseq [node (:nodes model)] (own-rate! model node))
-       (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i) nil))))))
+       (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i)))))))
 
 (defn- validate-observation!
   [model obs]
@@ -507,21 +502,30 @@
          sparse? (some? active-ids)
          active-idxs
          (if sparse?
-           (let [seen (java.util.HashSet.)
-                 out (java.util.ArrayList.)]
+           (let [seeds (java.util.ArrayList.)]
              (doseq [id active-ids]
                (when-not (contains? index id)
                  (throw (ex-info "unknown active node id" {:id id})))
-               (let [i (long (index id))]
-                 (when (.add seen (int i))
-                   (.add out (int i)))))
+               (.add seeds (long (index id))))
              ;; never silently discard an observation: any observed node is
-             ;; included in the active set even if not listed in :active
+             ;; included even if not listed in :active
              (doseq [id (keys obs)]
-               (let [i (long (index id))]
-                 (when (.add seen (int i))
-                   (.add out (int i)))))
-             (vec out))
+               (.add seeds (long (index id))))
+             ;; expand to all descendant children so absent children get zero
+             ;; observations and their rates/child sums stay fresh (matching
+             ;; dense blending and predict-rates)
+             (let [seen (java.util.HashSet.)
+                   out (java.util.ArrayList.)]
+               (loop [stack (vec seeds)]
+                 (if (empty? stack)
+                   (vec out)
+                   (let [i (long (peek stack))
+                         stack (pop stack)]
+                     (if (.add seen (int i))
+                       (let [^ints ch (:child-idx (nodes i))]
+                         (.add out (int i))
+                         (recur (into stack (map long ch))))
+                       (recur stack)))))))
            (vec (range n)))
          active-idxs (if sparse?
                        (let [rank (:rank model)]
@@ -634,8 +638,6 @@
        (doseq [i active-idxs] (refresh-node! model (nodes (long i))))
        (assoc model
               :bin bin
-              :sparse? sparse?
-              :active-set (when sparse? active-set)
               :stats (-> (:stats model)
                          (update :bins inc)
                          (update :se + se)
@@ -729,7 +731,6 @@
                                                ids)))]
                     vs))
          memo (java.util.HashMap.)
-         sparse-active (when (:sparse? model) (:active-set model))
          rate-of
          (fn rate-of [i]
            (let [i (int i)
@@ -752,12 +753,8 @@
                          (dotimes [c C]
                            (let [cs (loop [j 0 acc 0.0]
                                       (if (< j nch)
-                                        (let [ci (long (aget ch j))]
-                                          (if (and sparse-active
-                                                   (not (contains? sparse-active ci)))
-                                            (recur (inc j) acc)
-                                            (let [^doubles cl (rate-of ci)]
-                                              (recur (inc j) (+ acc (aget cl c))))))
+                                        (let [^doubles cl (rate-of (aget ch j))]
+                                          (recur (inc j) (+ acc (aget cl c))))
                                         acc))
                                  l1 (aget lo c) l2 (aget lc c)
                                  widx (/ l2 (+ l1 l2 1e-12))
