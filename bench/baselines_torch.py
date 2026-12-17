@@ -24,7 +24,7 @@ def read_bytes(path, limit=200000):
         return list(f.read(limit))
 
 
-def val_sequences(tokens, val_start, seq_len=32, n=32):
+def val_sequences(tokens, val_start, seq_len=32, n=256):
     return [tokens[val_start + i * seq_len: val_start + (i + 1) * seq_len] for i in range(n)]
 
 
@@ -150,7 +150,7 @@ def train_baseline(model, tokens, train_end, steps, lr, seq_len=32, seed=2, ever
     return model
 
 
-def run(path, steps=800, lr=0.01, seed=1, every=0, mode="small"):
+def run(path, steps=800, lr=0.01, seed=1, every=0, mode="small", val_seqs=256):
     tokens = read_bytes(path, limit=1000000)
     n = len(tokens)
     if mode == "large":
@@ -159,7 +159,7 @@ def run(path, steps=800, lr=0.01, seed=1, every=0, mode="small"):
     else:
         seq_len, d_model, n_heads, mlp, d_inner = 32, 16, 2, 32, 32
         train_end, val_start = min(120000, n - 20000), n - 10000
-    seqs = val_sequences(tokens, val_start, seq_len=seq_len)
+    seqs = val_sequences(tokens, val_start, seq_len=seq_len, n=val_seqs)
     for name, ctor in (("transformer", lambda: TinyTransformer(d_model=d_model, n_heads=n_heads, mlp=mlp, max_len=seq_len)),
                        ("mamba-lite", lambda: MambaLite(d_model=d_model, d_inner=d_inner, d_state=8, d_conv=3, dt_rank=4))):
         torch.manual_seed(seed)
@@ -177,6 +177,7 @@ if __name__ == "__main__":
     lr = float(sys.argv[3]) if len(sys.argv) > 3 else 0.01
     seeds = [int(x) for x in sys.argv[4].split(",")] if len(sys.argv) > 4 else [1]
     mode = sys.argv[5] if len(sys.argv) > 5 else "small"
+    val_seqs = int(sys.argv[6]) if len(sys.argv) > 6 else 256
     for seed in seeds:
-        print("==", path, "seed", seed, "mode", mode)
-        run(path, steps=steps, lr=lr, seed=seed, mode=mode)
+        print("==", path, "seed", seed, "mode", mode, "val_seqs", val_seqs)
+        run(path, steps=steps, lr=lr, seed=seed, mode=mode, val_seqs=val_seqs)

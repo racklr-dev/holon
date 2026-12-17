@@ -38,10 +38,13 @@
   (let [outcome (long outcome)]
     (when-not (or (= outcome 0) (= outcome 1))
       (throw (ex-info "binary outcome must be 0 or 1" {:outcome outcome})))
-    (let [idx (first (keep-indexed (fn [i e] (when (= (:id e) (long id)) i)) (:entries ledger)))]
-      (when (nil? idx)
+    (let [entries (:entries ledger)
+          idx (dec (long id))
+          e (when (and (>= idx 0) (< idx (count entries)))
+              (nth entries idx))]
+      (when (or (nil? e) (not= (:id e) (long id)))
         (throw (ex-info "no such forecast" {:id id})))
-      (let [e (nth (:entries ledger) idx)]
+      (let [e e]
         (when (some? (:outcome e))
           (throw (ex-info "forecast already resolved (ledger is write-once)" {:id id})))
         (let [p (double (:prob e))

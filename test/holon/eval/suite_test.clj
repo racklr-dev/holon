@@ -4,10 +4,10 @@
             [holon.eval.suite :as suite]))
 
 (defn- cfg []
-  {:channels 1 :decays [0.5 0.93] :forget 0.995 :level-discount 0.95 :prior-weight 6.0
-   :share {:mu 0.8 :self-same 0.6 :self-cross 0.01 :parent-same 0.05 :parent-cross 0.002
-           :neighbor-same 0.08 :neighbor-cross 0.001}
-   :scale-split [0.6 0.4] :max-branching 0.95})
+  {:channels 1 :decays [0.5 0.93] :forget 0.98 :level-discount 0.95 :prior-weight 0.02
+   :share {:mu 0.5 :self-same 0.1 :self-cross 0.01 :parent-same 0.2 :parent-cross 0.002
+           :neighbor-same 0.4 :neighbor-cross 0.001}
+   :scale-split [0.85 0.15] :max-branching 0.95})
 
 (defn- shifted-bins
   "Build bins with an extra placebo node whose counts are `src` shifted by
@@ -21,7 +21,6 @@
   (let [spec {:channels 1
               :nodes [{:id "src" :base [2.0]} {:id "dst" :base [0.25]}]
               :links [{:from "src" :to "dst" :decay 0.5 :matrix [[1.2]]}]}
-        bins (shifted-bins (:bins (hawkes/simulate spec 900 42)) "src" 400)
         nested {:nodes [{:id "src" :level 0}
                         {:id "placebo" :level 0}
                         {:id "dst" :level 0}]}
@@ -31,21 +30,25 @@
         placebo {:nodes [{:id "src" :level 0}
                          {:id "placebo" :level 0}
                          {:id "dst" :level 0 :neighbors ["placebo"]}]}
-        opts {:structure-nested nested :structure-full full :structure-placebo placebo
-              :cfg (cfg) :bins bins :target "dst" :channel 0 :burnin 200}
-        res (suite/nested-placebo opts)]
-    (testing "the real link passes nested and beats its placebo"
-      (is (> (:nested-gain res) 1e-4)
-          (str "nested gain " (:nested-gain res) " full " (:brier (:full res))
-               " nested " (:brier (:nested res))))
-      (is (> (- (:nested-gain res) (:placebo-gain res)) 1e-4)
-          (str "nested gain " (:nested-gain res) " placebo gain " (:placebo-gain res)))
-      (is (:pass? res)))
+        opts-for (fn [seed]
+                   (let [bins (shifted-bins (:bins (hawkes/simulate spec 900 seed)) "src" 400)]
+                     {:structure-nested nested :structure-full full :structure-placebo placebo
+                      :cfg (cfg) :bins bins :target "dst" :channel 0 :burnin 200}))]
+    (testing "the real link passes nested and beats its placebo across seeds"
+      (doseq [seed [42 43 44 45 46 47 48 49 50 51 52 53]]
+        (let [res (suite/nested-placebo (opts-for seed))]
+          (is (:pass? res)
+              (str "seed " seed " nested " (:nested-gain res) " placebo " (:placebo-gain res)))
+          (is (> (:nested-gain res) 1e-4)
+              (str "seed " seed " nested gain " (:nested-gain res)))
+          (is (> (- (:nested-gain res) (:placebo-gain res)) 1e-4)
+              (str "seed " seed " nested " (:nested-gain res) " placebo " (:placebo-gain res))))))
     (testing "swapping the real link for the placebo fails the same test"
-      (let [res2 (suite/nested-placebo (assoc opts
+      (let [res2 (suite/nested-placebo (assoc (opts-for 42)
                                               :structure-full placebo
                                               :structure-placebo full))]
         (is (not (:pass? res2))
             (str "nested gain " (:nested-gain res2) " placebo gain " (:placebo-gain res2)))))
     (testing "the ledger has one resolved forecast per bin"
-      (is (= 900 (:n (:ledger-scores (:full res))))))))
+      (let [res (suite/nested-placebo (opts-for 42))]
+        (is (= 900 (:n (:ledger-scores (:full res)))))))))

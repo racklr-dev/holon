@@ -25,22 +25,78 @@
 
 (def defaults
   {:channels 6
-   :decays [0.6 0.97]
-   :forget 0.99
+   :decays [0.5 0.93]
+   :forget 0.98
    :level-discount 0.95
-   :prior-weight 8.0
-   :share {:mu 0.8
-           :self-same 0.6 :self-cross 0.01
-           :parent-same 0.05 :parent-cross 0.002
-           :neighbor-same 0.03 :neighbor-cross 0.001}
-   :scale-split [0.4 0.6]
+   :prior-weight 0.02
+   :share {:mu 0.5
+           :self-same 0.1 :self-cross 0.01
+           :parent-same 0.2 :parent-cross 0.002
+           :neighbor-same 0.4 :neighbor-cross 0.001}
+   :scale-split [0.85 0.15]
    :max-growth 20.0
    :max-branching 0.95
-   :blend-forget 0.95
-   :shock-sd 0.0})
+   :blend-forget 0.95})
+
+(defn- finite? [x]
+  (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
+
+(defn- integral? [x]
+  (and (finite? x) (== (double x) (Math/floor (double x)))))
+
+(defn- validate-config [cfg]
+  (let [C (:channels cfg)
+        decays (:decays cfg)
+        shares (:share cfg)
+        split (:scale-split cfg)]
+    (when-not (and (integral? C) (pos? (long C)))
+      (throw (ex-info "lattice :channels must be a positive integer" {:channels C})))
+    (when-not (and (sequential? decays) (seq decays))
+      (throw (ex-info "lattice :decays must be a non-empty sequence" {:decays decays})))
+    (doseq [d decays]
+      (when-not (and (finite? d) (<= 0.0 (double d)) (< (double d) 1.0))
+        (throw (ex-info "lattice decay must be in [0,1)" {:decay d}))))
+    (when-not (and (sequential? split) (= (count split) (count decays)))
+      (throw (ex-info "lattice :scale-split must have one entry per decay"
+                      {:scale-split split :decays decays})))
+    (doseq [w split]
+      (when-not (and (finite? w) (>= (double w) 0.0))
+        (throw (ex-info "lattice :scale-split entries must be non-negative" {:scale-split split}))))
+    (when-not (pos? (reduce + (map double split)))
+      (throw (ex-info "lattice :scale-split must have positive total" {:scale-split split})))
+    (when-not (and (finite? (:forget cfg)) (< 0.0 (double (:forget cfg)) 1.0))
+      (throw (ex-info "lattice :forget must be in (0,1)" {:forget (:forget cfg)})))
+    (when-not (and (finite? (:level-discount cfg))
+                   (< 0.0 (double (:level-discount cfg)) 1.0000000001))
+      (throw (ex-info "lattice :level-discount must be in (0,1]" {:level-discount (:level-discount cfg)})))
+    (when-not (and (finite? (:prior-weight cfg)) (pos? (double (:prior-weight cfg))))
+      (throw (ex-info "lattice :prior-weight must be positive" {:prior-weight (:prior-weight cfg)})))
+    (when-not (and (finite? (:max-growth cfg)) (pos? (double (:max-growth cfg))))
+      (throw (ex-info "lattice :max-growth must be positive" {:max-growth (:max-growth cfg)})))
+    (when-not (and (finite? (:max-branching cfg)) (pos? (double (:max-branching cfg))))
+      (throw (ex-info "lattice :max-branching must be positive" {:max-branching (:max-branching cfg)})))
+    (when-not (and (finite? (:blend-forget cfg)) (< 0.0 (double (:blend-forget cfg)) 1.0))
+      (throw (ex-info "lattice :blend-forget must be in (0,1)" {:blend-forget (:blend-forget cfg)})))
+    (when-not (map? shares)
+      (throw (ex-info "lattice :share must be a map" {:share shares})))
+    (doseq [k [:mu :self-same :self-cross :parent-same :parent-cross :neighbor-same :neighbor-cross]]
+      (let [v (get shares k)]
+        (when-not (and (finite? v) (<= 0.0 (double v) 1.0))
+          (throw (ex-info "lattice share must be in [0,1]" {:key k :value v})))))
+    cfg))
 
 (defn- merge-config [config]
-  (merge-with (fn [a b] (if (and (map? a) (some? b)) (merge a b) b)) defaults config))
+  (let [merged (merge-with (fn [a b] (if (and (map? a) (some? b)) (merge a b) b))
+                           defaults (or config {}))
+        merged (if (and (contains? config :decays)
+                        (not (contains? config :scale-split))
+                        (not= (count (:scale-split merged)) (count (:decays merged))))
+                 (let [n (count (:decays merged))
+                       raw (mapv (fn [i] (Math/pow 0.5 (double i))) (range n))
+                       tot (reduce + raw)]
+                   (assoc merged :scale-split (mapv (fn [w] (/ (double w) tot)) raw)))
+                 merged)]
+    (validate-config merged)))
 
 (defn- kind-shares [cfg kind]
   (let [s (:share cfg)]
@@ -105,7 +161,7 @@
               :prior (double-array (* C k sc))
               :mu-share (double-array C)
               :h (double-array sc)
-              :last (double-array C)
+              :obs (double-array C)
               :ybar (double-array C)
               :mu (double-array C)
               :smu (double-array C)
@@ -122,13 +178,79 @@
               :sk (double-array C)
               :tk (double-array C)
               :loss-own (ones C)
-              :loss-ch (ones C)
-              :disp (double-array C)}]
+              :loss-ch (ones C)}]
     (fill-prior! node cfg C S sc)
     node))
 
-(defn- sort-order [nodes]
-  (vec (sort-by (fn [i] [(long (:level (nth nodes i))) (long i)]) (range (count nodes)))))
+(defn- normalize-structure
+  "Normalize a structure's parent/child links so both directions agree.
+  A parent listing a child and a child listing a parent are equivalent;
+  links to unknown node ids are ignored."
+  [structure]
+  (let [nodes (vec (:nodes structure))
+        ids (mapv :id nodes)
+        index (into {} (map-indexed (fn [i id] [id i]) ids))
+        n (count nodes)
+        ps0 (mapv (fn [nd] (set (filter index (:parents nd)))) nodes)
+        cs0 (mapv (fn [nd] (set (filter index (:children nd)))) nodes)
+        ps1 (reduce (fn [ps [pi ch-set]]
+                      (reduce (fn [ps cid]
+                                (update ps (index cid) conj (nth ids pi)))
+                              ps ch-set))
+                    ps0 (map-indexed vector cs0))
+        cs1 (reduce (fn [cs [ci p-set]]
+                      (reduce (fn [cs pid]
+                                (let [pi (index pid)]
+                                  (update cs pi conj (nth ids ci))))
+                              cs p-set))
+                    cs0 (map-indexed vector ps1))]
+    (mapv (fn [i nd]
+            (assoc nd
+                   :parents (vec (sort (nth ps1 i)))
+                   :children (vec (sort (nth cs1 i)))))
+          (range n) nodes)))
+
+(defn- sort-order
+  "Topological order with children before parents, derived from :children
+  links (not from :level). Ties break by node index. Throws on cycles."
+  [nodes]
+  (let [n (count nodes)
+        id->idx (into {} (map-indexed (fn [i nd] [(:id nd) i]) nodes))
+        children (mapv (fn [nd]
+                         (vec (distinct (keep id->idx (:children nd)))))
+                       nodes)
+        indeg (int-array n)
+        dependents (reduce
+                    (fn [d parent]
+                      (reduce (fn [d ci]
+                                (aset indeg parent (inc (aget indeg parent)))
+                                (update d ci (fnil conj []) parent))
+                              d (children parent)))
+                    {} (range n))]
+    (loop [done (int-array n) order (transient []) left n]
+      (if (zero? left)
+        (persistent! order)
+        (let [pick (loop [i 0]
+                     (cond
+                       (= i n) -1
+                       (and (zero? (aget done i)) (zero? (aget indeg i))) i
+                       :else (recur (inc i))))]
+          (if (neg? pick)
+            (throw (ex-info "cycle in lattice structure links"
+                            {:nodes (mapv :id nodes)}))
+            (do
+              (aset done pick 1)
+              (doseq [p (get dependents pick [])]
+                (aset indeg (long p) (dec (aget indeg (long p)))))
+              (recur done (conj! order pick) (dec left)))))))))
+
+(defn- apply-order
+  "Attach topological order and an index -> rank lookup to `model`."
+  [model nodes]
+  (let [order (sort-order nodes)
+        rank (int-array (count nodes))]
+    (dotimes [r (count order)] (aset rank (long (nth order r)) (int r)))
+    (assoc model :nodes nodes :order order :rank rank)))
 
 (defn create
   "A fresh model over `structure`:
@@ -139,11 +261,14 @@
          C (long (:channels cfg))
          S (count (:decays cfg))
          sc (* S C)
-         nodes (vec (:nodes structure))
+         nodes (normalize-structure structure)
          index (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
+         _ (when-not (= (count index) (count nodes))
+             (throw (ex-info "duplicate node ids in lattice structure" {:nodes (mapv :id nodes)})))
          built (mapv (fn [i n] (make-node n index cfg C S sc)) (range) nodes)
-         model {:config cfg :index index :nodes built :order (sort-order built) :bin -1
-                :stats {:bins 0 :se 0.0 :points 0}}]
+         model (apply-order {:config cfg :index index :nodes built :bin -1
+                             :stats {:bins 0 :se 0.0 :points 0}}
+                            built)]
      (refresh! model)
      model)))
 
@@ -174,7 +299,8 @@
                              nd))
                          old-nodes)
             all-nodes (conj nodes' node)
-            model' (assoc model :index index' :nodes all-nodes :order (sort-order all-nodes))]
+            model' (-> (assoc model :index index')
+                       (apply-order all-nodes))]
         (refresh-node! model' node)
         model'))))
 
@@ -222,17 +348,15 @@
   (doseq [node (:nodes model)] (refresh-node! model node))
   model)
 
-(defn- histories [model]
-  (mapv :h (:nodes model)))
-
 (defn- own-rate!
   "Fill :lam-own of one node from its baseline and its sources' histories."
-  [model node hs]
+  [model node]
   (let [cfg (:config model)
         C (long (:channels cfg))
         sc (* (count (:decays cfg)) C)
         k (long (:k node))
         src (:src node)
+        nodes (:nodes model)
         ^doubles alpha (:alpha node)
         ^doubles mu (:mu node)
         ^doubles out (:lam-own node)]
@@ -240,7 +364,7 @@
       (let [base (* (long c) k sc)]
         (loop [j 0 acc (aget mu c)]
           (if (< j k)
-            (let [^doubles sh (nth hs (aget src j))
+            (let [^doubles sh (:h (nth nodes (aget src j)))
                   off (+ base (* (long j) sc))]
               (recur (inc j)
                      (loop [q 0 acc acc]
@@ -252,8 +376,8 @@
 
 (defn- blend-node!
   "Fill :chsum, :lam-ch and :lam for one node from its own rate and its
-  children's already-computed blended rates: leaves use own, parents blend
-  own with kappa * children sum by recent loss (bnm.model blend!)."
+  children's already-computed blended rates: leaves use capped own, parents
+  blend own with kappa * children sum by recent loss (bnm.model blend!)."
   [model node]
   (let [cfg (:config model)
         C (long (:channels cfg))
@@ -271,8 +395,10 @@
         nch (alength ch)]
     (if (zero? nch)
       (do
-        (dotimes [c C] (aset chsum c 0.0))
-        (System/arraycopy own 0 lam 0 C))
+        (dotimes [c C]
+          (aset chsum c 0.0)
+          (let [cap (* max-growth (+ 1.0 (aget ybar c)))]
+            (aset lam c (Math/min (Math/max 0.0 (aget own c)) cap)))))
       (do
         (dotimes [c C]
           (aset chsum c
@@ -292,122 +418,189 @@
     node))
 
 (defn- predict-all!
-  "Fill :lam-own, :chsum, :lam-ch and :lam for every node, children before
-  parents in :order."
-  [model hs]
-  (doseq [node (:nodes model)] (own-rate! model node hs))
-  (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i))))
+  "Fill :lam-own, :chsum, :lam-ch and :lam for every node, or only the
+  active node indices in `active-idxs` (already sorted children-before-parents
+  by rank), without scanning inactive nodes."
+  ([model] (predict-all! model nil))
+  ([model active-idxs]
+   (if active-idxs
+     (let [nodes (:nodes model)]
+       (doseq [i active-idxs] (own-rate! model (nodes (long i))))
+       (doseq [i active-idxs] (blend-node! model (nodes (long i)))))
+     (do
+       (doseq [node (:nodes model)] (own-rate! model node))
+       (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i)))))))
+
+(defn- validate-observation!
+  [model obs]
+  (when-not (map? obs)
+    (throw (ex-info "lattice observation must be a map of node id -> double-array" {:obs obs})))
+  (let [C (long (:channels (:config model)))
+        index (:index model)]
+    (doseq [[id arr] obs]
+      (when-not (contains? index id)
+        (throw (ex-info "unknown lattice node id in observation" {:id id})))
+      (when-not (instance? (Class/forName "[D") arr)
+        (throw (ex-info "observation value must be a double-array" {:id id :type (some-> arr type)})))
+      (when-not (= C (alength ^doubles arr))
+        (throw (ex-info "observation array has wrong channel count"
+                        {:id id :length (alength ^doubles arr) :channels C})))
+      (dotimes [c C]
+        (let [v (aget ^doubles arr c)]
+          (when-not (and (>= v 0.0) (< (Math/abs v) Double/POSITIVE_INFINITY) (= v v))
+            (throw (ex-info "observation values must be finite and non-negative"
+                            {:id id :channel c :value v}))))))))
 
 (defn observe!
   "Feed one bin: `obs` maps node id -> double-array of per-channel counts
   (values for channels are normalized or raw, consistently). Nodes absent
-  saw zero. Predicts, learns by online EM, advances histories and refreshes.
-  Returns the model (arrays updated in place)."
-  [model ^long bin obs]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        S (count (:decays cfg))
-        sc (* S C)
-        nodes (:nodes model)
-        index (:index model)
-        n (count nodes)
-        zeros (double-array C)
-        ys (object-array n)
-        _ (do (doseq [[id arr] obs]
-                (when-let [i (index id)] (aset ys i arr)))
-              (dotimes [i n] (when (nil? (aget ys i)) (aset ys i zeros))))
-        hs (histories model)
-        rho (double (:forget cfg))
-        level-rho (double (:level-discount cfg))
-        decays (:decays cfg)]
-    ;; predictions before update
-    (predict-all! model hs)
-    ;; learn each node from fixed inputs into its own arrays
-    (let [se (loop [i 0 se 0.0]
-               (if (< i n)
-                 (let [node (nodes i)
-                       ^doubles y (aget ys i)
-                       ^doubles own (:lam-own node)
-                       ^doubles r (:r node)
-                       ^doubles alpha (:alpha node)
-                       ^doubles sa (:sa node)
-                       ^doubles ta (:ta node)
-                       ^ints src (:src node)
-                       k (long (:k node))
-                       ^doubles smu (:smu node)
-                       ^doubles tmu (:tmu node)
-                       ^doubles mu (:mu node)
-                       ^doubles ybar (:ybar node)]
-                   (dotimes [c C]
-                     (aset r c (/ (aget y c) (Math/max 1e-9 (aget own c)))))
-                   ;; baseline E step
-                   (dotimes [c C]
-                     (aset smu c (+ (* level-rho (aget smu c)) (* (aget r c) (aget mu c))))
-                     (aset tmu c (+ (* level-rho (aget tmu c)) 1.0)))
-                   ;; source E steps
-                   (dotimes [j k]
-                     (let [^doubles sh (nth hs (aget src j))
-                           joff (* j sc)]
-                       (dotimes [q sc]
-                         (let [hq (aget sh q)]
-                           (aset ta (+ joff q) (+ (* rho (aget ta (+ joff q))) hq))
-                           (when (not= hq 0.0)
-                             (dotimes [c C]
-                               (let [idx (+ (* (long c) k sc) joff q)]
-                                 (aset sa idx (+ (* rho (aget sa idx))
-                                                 (* (aget r c) (aget alpha idx) hq))))))))))
-                   ;; running mean
-                   (dotimes [c C]
-                     (aset ybar c (+ (* rho (aget ybar c)) (* (- 1.0 rho) (aget y c)))))
-                   ;; bottom-up blend track record (only nodes with children)
-                   (let [^ints ch (:child-idx node)
-                         nch (alength ch)]
-                     (when (pos? nch)
-                       (let [^doubles lm-ch (:lam-ch node)
-                             ^doubles chsum (:chsum node)
-                             ^doubles lo (:loss-own node)
-                             ^doubles lc (:loss-ch node)
-                             ^doubles kappa (:kappa node)
-                             ^doubles sk (:sk node)
-                             ^doubles tk (:tk node)
-                             rb (double (:blend-forget cfg))
-                             wp (double (:prior-weight cfg))]
-                         (dotimes [c C]
-                           (let [eo (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget own c))))
-                                 ec (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget lm-ch c))))]
-                             (aset lo c (+ (* rb (aget lo c)) (* eo eo)))
-                             (aset lc c (+ (* rb (aget lc c)) (* ec ec))))
-                           (aset sk c (+ (* rho (aget sk c)) (aget y c)))
-                           (aset tk c (+ (* rho (aget tk c)) (aget chsum c)))
-                           (aset kappa c (/ (+ (* wp 1.0) (aget sk c))
-                                            (+ (* wp 1.0) (aget tk c))))))))
-                   (let [e (loop [c 0 acc 0.0]
-                             (if (< c C)
-                               (let [diff (- (Math/log1p (aget y c))
-                                             (Math/log1p (Math/max 0.0 (aget own c))))]
-                                 (recur (inc c) (+ acc (* diff diff))))
-                               acc))]
-                     (recur (inc i) (+ se e))))
-                 se))]
-      ;; advance histories only after every node has learned from the old ones
-      (dotimes [i n]
-        (let [node (nodes i)
-              ^doubles y (aget ys i)
-              ^doubles h (:h node)]
-          (dotimes [s S]
-            (let [d (double (nth decays s))
-                  off (* s C)]
-              (dotimes [c C]
-                (aset h (+ off c)
-                      (+ (* d (aget h (+ off c))) (* (- 1.0 d) (aget y c)))))))
-          (System/arraycopy y 0 ^doubles (:last node) 0 C)))
-      (refresh! model)
-      (assoc model
-             :bin bin
-             :stats (-> (:stats model)
-                        (update :bins inc)
-                        (update :se + se)
-                        (update :points + (* n C)))))))
+  from `obs` saw zero. Predicts, learns by online EM, advances histories and
+  refreshes. Returns the model (arrays updated in place).
+
+  Options:
+    :active  collection of node ids to update sparsely. When omitted every
+             node is updated (dense mode); when given only those nodes are
+             predicted, learned and have histories/evidence advanced, which
+             keeps streaming scope lattices from touching every node per token."
+  ([model bin obs] (observe! model bin obs nil))
+  ([model ^long bin obs opts]
+   (validate-observation! model obs)
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         S (count (:decays cfg))
+         sc (* S C)
+         nodes (:nodes model)
+         index (:index model)
+         n (count nodes)
+         active-ids (:active opts)
+         sparse? (some? active-ids)
+         active-idxs
+         (if sparse?
+           (let [seen (java.util.HashSet.)
+                 out (java.util.ArrayList.)]
+             (doseq [id active-ids]
+               (when-not (contains? index id)
+                 (throw (ex-info "unknown active node id" {:id id})))
+               (let [i (long (index id))]
+                 (when (.add seen (int i))
+                   (.add out (int i)))))
+             (vec out))
+           (vec (range n)))
+         active-idxs (if sparse?
+                       (let [rank (:rank model)]
+                         (vec (sort-by (fn [i] (aget ^ints rank (long i))) active-idxs)))
+                       active-idxs)
+         m (count active-idxs)
+         active-set (when sparse? (set active-idxs))
+         pos (when sparse? (into {} (map-indexed (fn [slot idx] [idx slot]) active-idxs)))
+         zeros (double-array C)
+         ys (object-array m)
+         _ (dotimes [slot m] (aset ys slot zeros))
+         _ (doseq [[id arr] obs]
+             (let [idx (index id)]
+               (when (or (nil? active-set) (contains? active-set idx))
+                 (aset ys (if sparse? (long (get pos idx)) (long idx)) arr))))
+         rho (double (:forget cfg))
+         level-rho (double (:level-discount cfg))
+         decays (:decays cfg)]
+     ;; predictions before update
+     (predict-all! model (when sparse? active-idxs))
+     ;; learn each active node from fixed inputs into its own arrays
+     (let [se (loop [slot 0 se 0.0]
+                (if (< slot m)
+                  (let [node (nodes (long (nth active-idxs slot)))
+                        ^doubles y (aget ys slot)
+                        ^doubles own (:lam-own node)
+                        ^doubles r (:r node)
+                        ^doubles alpha (:alpha node)
+                        ^doubles sa (:sa node)
+                        ^doubles ta (:ta node)
+                        ^ints src (:src node)
+                        k (long (:k node))
+                        ^doubles smu (:smu node)
+                        ^doubles tmu (:tmu node)
+                        ^doubles mu (:mu node)
+                        ^doubles ybar (:ybar node)
+                        ^doubles obs-count (:obs node)]
+                    (dotimes [c C]
+                      (aset obs-count c (+ (aget obs-count c) 1.0))
+                      (aset r c (/ (aget y c) (Math/max 1e-9 (aget own c)))))
+                    ;; baseline E step
+                    (dotimes [c C]
+                      (aset smu c (+ (* level-rho (aget smu c)) (* (aget r c) (aget mu c))))
+                      (aset tmu c (+ (* level-rho (aget tmu c)) 1.0)))
+                    ;; source E steps
+                    (dotimes [j k]
+                      (let [^doubles sh (:h (nth nodes (aget src j)))
+                            joff (* j sc)]
+                        (dotimes [q sc]
+                          (let [hq (aget sh q)]
+                            (aset ta (+ joff q) (+ (* rho (aget ta (+ joff q))) hq))
+                            (when (not= hq 0.0)
+                              (dotimes [c C]
+                                (let [idx (+ (* (long c) k sc) joff q)]
+                                  (aset sa idx (+ (* rho (aget sa idx))
+                                                  (* (aget r c) (aget alpha idx) hq))))))))))
+                    ;; running mean
+                    (dotimes [c C]
+                      (aset ybar c (+ (* rho (aget ybar c)) (* (- 1.0 rho) (aget y c)))))
+                    ;; bottom-up blend track record (only nodes with children)
+                    (let [^ints ch (:child-idx node)
+                          nch (alength ch)]
+                      (when (pos? nch)
+                        (let [^doubles lm-ch (:lam-ch node)
+                              ^doubles lo (:loss-own node)
+                              ^doubles lc (:loss-ch node)
+                              ^doubles kappa (:kappa node)
+                              ^doubles sk (:sk node)
+                              ^doubles tk (:tk node)
+                              rb (double (:blend-forget cfg))
+                              wp (double (:prior-weight cfg))
+                              obs-ch (double-array C)]
+                          ;; observed child sums feed kappa (not predicted child sums)
+                          (dotimes [j nch]
+                            (let [child-id (:id (nodes (aget ch j)))
+                                  child-y (get obs child-id)]
+                              (when child-y
+                                (let [^doubles cy child-y]
+                                  (dotimes [c C]
+                                    (aset obs-ch c (+ (aget obs-ch c) (aget cy c))))))))
+                          (dotimes [c C]
+                            (let [eo (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget own c))))
+                                  ec (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget lm-ch c))))]
+                              (aset lo c (+ (* rb (aget lo c)) (* eo eo)))
+                              (aset lc c (+ (* rb (aget lc c)) (* ec ec))))
+                            (aset sk c (+ (* rho (aget sk c)) (aget y c)))
+                            (aset tk c (+ (* rho (aget tk c)) (aget obs-ch c)))
+                            (aset kappa c (/ (+ (* wp 1.0) (aget sk c))
+                                             (+ (* wp 1.0) (aget tk c))))))))
+                    (let [e (loop [c 0 acc 0.0]
+                              (if (< c C)
+                                (let [diff (- (Math/log1p (aget y c))
+                                              (Math/log1p (Math/max 0.0 (aget own c))))]
+                                  (recur (inc c) (+ acc (* diff diff))))
+                                acc))]
+                      (recur (inc slot) (+ se e))))
+                  se))]
+       ;; advance histories only after every active node has learned from old ones
+       (dotimes [slot m]
+         (let [node (nodes (long (nth active-idxs slot)))
+               ^doubles y (aget ys slot)
+               ^doubles h (:h node)]
+           (dotimes [s S]
+             (let [d (double (nth decays s))
+                   off (* s C)]
+               (dotimes [c C]
+                 (aset h (+ off c)
+                       (+ (* d (aget h (+ off c))) (* (- 1.0 d) (aget y c)))))))))
+       ;; refresh only active nodes
+       (doseq [i active-idxs] (refresh-node! model (nodes (long i))))
+       (assoc model
+              :bin bin
+              :stats (-> (:stats model)
+                         (update :bins inc)
+                         (update :se + se)
+                         (update :points + (* m C))))))))
 
 (defn- project-node
   "Projected [mu-copy alpha-copy] for one node: excitation capped at
@@ -451,19 +644,19 @@
 (defn- own-rate-projected
   "Projected own rate of one node for the next bin, from projected [mu alpha]
   and current source histories, clipped at max-growth times its typical rate."
-  [model node pair hs ^long C ^long sc ^double max-growth]
-  (let [pair-pair pair
-        ^doubles mu-c (nth pair-pair 0)
-        ^doubles alpha-c (nth pair-pair 1)
+  [model node pair ^long C ^long sc ^double max-growth]
+  (let [^doubles mu-c (nth pair 0)
+        ^doubles alpha-c (nth pair 1)
         k (long (:k node))
         ^ints src (:src node)
+        nodes (:nodes model)
         ^doubles ybar (:ybar node)
         out (double-array C)]
     (dotimes [c C]
       (let [base (* (long c) k sc)
             v (loop [j 0 acc (aget mu-c c)]
                 (if (< j k)
-                  (let [^doubles sh (nth hs (aget src j))
+                  (let [^doubles sh (:h (nth nodes (aget src j)))
                         off (+ base (* (long j) sc))]
                     (recur (inc j)
                            (loop [q 0 acc acc]
@@ -478,48 +671,62 @@
 (defn predict-rates
   "Projected one-step-ahead rates for every node, map id -> double-array,
   blending each parent's own rate with kappa * sum of children's rates by
-  recent accuracy (children before parents)."
-  [model]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        sc (* (count (:decays cfg)) C)
-        nodes (:nodes model)
-        n (count nodes)
-        max-growth (double (:max-growth cfg))
-        hs (histories model)
-        projected (mapv (fn [node] (project-node model node)) nodes)
-        own-rates (object-array n)
-        lam-rates (object-array n)]
-    (dotimes [i n]
-      (aset own-rates i (own-rate-projected model (nodes i) (nth projected i) hs C sc max-growth)))
-    (doseq [i (:order model)]
-      (let [node (nodes i)
-            ^doubles own (aget own-rates i)
-            ^ints ch (:child-idx node)
-            nch (alength ch)]
-        (if (zero? nch)
-          (let [cp (double-array C)]
-            (System/arraycopy own 0 cp 0 C)
-            (aset lam-rates i cp))
-          (let [^doubles kappa (:kappa node)
-                ^doubles lo (:loss-own node)
-                ^doubles lc (:loss-ch node)
-                ^doubles ybar (:ybar node)
-                out (double-array C)]
-            (dotimes [c C]
-              (let [cs (loop [j 0 acc 0.0]
-                         (if (< j nch)
-                           (let [^doubles cl (aget lam-rates (aget ch j))]
-                             (recur (inc j) (+ acc (aget cl c))))
-                           acc))
-                    l1 (aget lo c) l2 (aget lc c)
-                    widx (/ l2 (+ l1 l2 1e-12))
-                    b (* (aget kappa c) cs)
-                    v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
-                    cap (* max-growth (+ 1.0 (aget ybar c)))]
-                (aset out c (Math/min (Math/max 0.0 v) cap))))
-            (aset lam-rates i out)))))
-    (into {} (for [i (range n)] [(:id (nodes i)) (aget lam-rates i)]))))
+  recent accuracy (children before parents). With `ids`, only those nodes
+  and their child closure are evaluated, so sparse streaming work does not
+  scan the whole lattice."
+  ([model] (predict-rates model nil))
+  ([model ids]
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         sc (* (count (:decays cfg)) C)
+         nodes (:nodes model)
+         n (count nodes)
+         max-growth (double (:max-growth cfg))
+         index (:index model)
+         wanted (when (some? ids)
+                  (let [vs (vec (distinct (map (fn [id]
+                                                 (or (index id)
+                                                     (throw (ex-info "predict-rates requested unknown node id" {:id id}))))
+                                               ids)))]
+                    vs))
+         memo (java.util.HashMap.)
+         rate-of
+         (fn rate-of [i]
+           (let [i (int i)
+                 cached (.get memo i)]
+             (if (some? cached)
+               cached
+               (let [node (nodes i)
+                     projected (project-node model node)
+                     own (own-rate-projected model node projected C sc max-growth)
+                     ^ints ch (:child-idx node)
+                     nch (alength ch)
+                     out
+                     (if (zero? nch)
+                       own
+                       (let [^doubles kappa (:kappa node)
+                             ^doubles lo (:loss-own node)
+                             ^doubles lc (:loss-ch node)
+                             ^doubles ybar (:ybar node)
+                             res (double-array C)]
+                         (dotimes [c C]
+                           (let [cs (loop [j 0 acc 0.0]
+                                      (if (< j nch)
+                                        (let [^doubles cl (rate-of (aget ch j))]
+                                          (recur (inc j) (+ acc (aget cl c))))
+                                        acc))
+                                 l1 (aget lo c) l2 (aget lc c)
+                                 widx (/ l2 (+ l1 l2 1e-12))
+                                 b (* (aget kappa c) cs)
+                                 v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
+                                 cap (* max-growth (+ 1.0 (aget ybar c)))]
+                             (aset res c (Math/min (Math/max 0.0 v) cap))))
+                         res))]
+                 (.put memo i out)
+                 out))))]
+     (if wanted
+       (into {} (for [i wanted] [(:id (nodes i)) (rate-of i)]))
+       (into {} (for [i (range n)] [(:id (nodes i)) (rate-of i)]))))))
 
 (defn emergent-features
   "Features that exist only at a parent (nodes with children), computed from
@@ -527,19 +734,36 @@
   (std across children), :breadth (fraction of children above their own
   typical rate) and :disagreement (dispersion / mean). Returns a map node id ->
   {:child-sum double-array :dispersion .. :breadth .. :disagreement ..} for
-  nodes that have children."
-  [model]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        nodes (:nodes model)
-        rates (predict-rates model)]
-    (into {}
-          (for [node nodes
-                :let [^ints ch (:child-idx node)]
-                :when (pos? (alength ch))]
+  nodes that have children. With `ids`, only computes those parent nodes."
+  ([model] (emergent-features model nil))
+  ([model ids]
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         nodes0 (:nodes model)
+         nodes (if (some? ids)
+                 (let [wanted (set ids)
+                       selected (filterv (fn [nd] (contains? wanted (:id nd))) nodes0)]
+                   (when-not (= (count wanted) (count selected))
+                     (throw (ex-info "emergent-features requested unknown node ids"
+                                     {:requested (vec wanted)})))
+                   selected)
+                 nodes0)
+         needed-ids (if (some? ids)
+                      (vec (distinct (concat ids
+                                             (mapcat (fn [node]
+                                                       (let [ch (:child-idx node)]
+                                                         (for [j (range (alength ch))]
+                                                           (:id (nodes0 (aget ch j))))))
+                                                     nodes))))
+                      nil)
+         rates (predict-rates model needed-ids)]
+     (into {}
+           (for [node nodes
+                 :let [^ints ch (:child-idx node)]
+                 :when (pos? (alength ch))]
             (let [nch (alength ch)
-                  child-rates (mapv (fn [j] ^doubles (get rates (:id (nodes (aget ch j))))) (range nch))
-                  child-ybars (mapv (fn [j] ^doubles (:ybar (nodes (aget ch j)))) (range nch))
+                  child-rates (mapv (fn [j] ^doubles (get rates (:id (nodes0 (aget ch j))))) (range nch))
+                  child-ybars (mapv (fn [j] ^doubles (:ybar (nodes0 (aget ch j)))) (range nch))
                   sums (double-array C) disp (double-array C)
                   breadth (double-array C) disagree (double-array C)]
               (dotimes [c C]
@@ -561,12 +785,89 @@
                   (aset disp c (Math/sqrt (Math/max 0.0 var)))
                   (aset breadth c (/ (double above) (double nch)))
                   (aset disagree c (/ (Math/sqrt (Math/max 0.0 var)) (Math/max 1e-9 mean)))))
-              [(:id node) {:child-sum sums :dispersion disp :breadth breadth :disagreement disagree}])))))
+              [(:id node) {:child-sum sums :dispersion disp :breadth breadth :disagreement disagree}]))))))
 
 (defn node
   "The node map for `id`."
   [model id]
   (get (:nodes model) ((:index model) id)))
+
+(defn- add-parent-source
+  "Return `node` with a new :parent source id appended, preserving old
+  sufficient statistics and re-normalizing priors for the new source count."
+  [model node parent-id]
+  (if (some #{parent-id} (:sources node))
+    node
+    (let [cfg (:config model)
+          C (long (:channels cfg))
+          S (count (:decays cfg))
+          sc (* S C)
+          k0 (long (:k node))
+          k1 (inc k0)
+          old-row (* k0 sc)
+          new-row (* k1 sc)
+          ^doubles old-alpha (:alpha node)
+          ^doubles old-sa (:sa node)
+          ^doubles old-ta (:ta node)
+          new-alpha (double-array (* C k1 sc))
+          new-sa (double-array (* C k1 sc))
+          new-prior (double-array (* C k1 sc))
+          new-ta (double-array (* k1 sc))
+          ^ints old-src (:src node)
+          new-src (int-array k1)]
+      (dotimes [c C]
+        (System/arraycopy old-alpha (+ (* c old-row)) new-alpha (+ (* c new-row)) old-row)
+        (System/arraycopy old-sa (+ (* c old-row)) new-sa (+ (* c new-row)) old-row))
+      (System/arraycopy old-ta 0 new-ta 0 (alength old-ta))
+      (System/arraycopy old-src 0 new-src 0 (alength old-src))
+      (aset new-src k0 (int (get (:index model) parent-id)))
+      (let [node' (assoc node
+                         :k k1
+                         :src new-src
+                         :sources (conj (vec (:sources node)) parent-id)
+                         :kinds (conj (vec (:kinds node)) :parent)
+                         :alpha new-alpha
+                         :sa new-sa
+                         :prior new-prior
+                         :ta new-ta)]
+        (fill-prior! node' cfg C S sc)
+        node'))))
+
+(defn link-child!
+  "Declare a parent -> child link in the lattice, adding both the parent's
+  child entry and (if missing) the parent as a :parent source of the child.
+  Idempotent. Expands the child's arrays so learned weights for old sources
+  survive. Returns the updated model."
+  [model parent-id child-id]
+  (let [pidx (get (:index model) parent-id)
+        cidx (get (:index model) child-id)]
+    (when (or (nil? pidx) (nil? cidx))
+      (throw (ex-info "link-child! requires existing nodes"
+                      {:parent parent-id :child child-id})))
+    (when (= pidx cidx)
+      (throw (ex-info "a node cannot be its own child" {:id parent-id})))
+    (let [nodes (:nodes model)
+          pnode (nth nodes pidx)
+          cnode (nth nodes cidx)
+          cnode' (if (some #{parent-id} (:parents cnode))
+                   cnode
+                   (-> (add-parent-source model cnode parent-id)
+                       (update :parents (fn [ps] (vec (sort (conj (set ps) parent-id)))))))
+          pnode' (if (some #{child-id} (:children pnode))
+                   pnode
+                   (let [kids (vec (sort (conj (set (:children pnode)) child-id)))]
+                     (assoc pnode
+                            :children kids
+                            :child-idx (int-array (keep #(get (:index model) %) kids)))))
+          nodes' (mapv (fn [i nd]
+                         (cond
+                           (= i pidx) pnode'
+                           (= i cidx) cnode'
+                           :else nd))
+                       (range) nodes)
+          model' (apply-order model nodes')]
+      (refresh-node! model' cnode')
+      model')))
 
 (defn source-weight
   "Total learned excitation from `source-id` to node `id` on channel pair
@@ -594,21 +895,33 @@
   :p-any [C P(count>0)] :lo [..] :hi [..]}. Draws a Gamma rate multiplier
   (shape = evidence, mean 1) and a Poisson count per simulation."
   ([model] (forecast model {}))
-  ([model {:keys [sims seed] :or {sims 200 seed 1}}]
+  ([model {:keys [sims seed nodes] :or {sims 200 seed 1}}]
+   (when-not (and (integral? sims) (pos? (long sims)))
+     (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
    (let [cfg (:config model)
          C (long (:channels cfg))
-         rates (predict-rates model)
+         forecast-nodes
+         (if (some? nodes)
+           (let [wanted (set nodes)
+                 selected (filterv (fn [nd] (contains? wanted (:id nd))) (:nodes model))]
+             (when-not (= (count wanted) (count selected))
+               (throw (ex-info "forecast requested unknown node ids" {:requested (vec wanted)})))
+             selected)
+           (:nodes model))
+         rates (if (some? nodes)
+                 (predict-rates model (mapv :id forecast-nodes))
+                 (predict-rates model))
          g (m/rng seed)
          sims (long sims)]
      (into {}
-           (for [node (:nodes model)]
+           (for [node forecast-nodes]
              (let [id (:id node)
                    ^doubles lam (get rates id)
-                   ^doubles tmu (:tmu node)
+                   ^doubles obs-count (:obs node)
                    w (double (:prior-weight cfg))
                    samples (object-array C)]
                (dotimes [c C]
-                 (let [evidence (Math/max 1.0 (+ w (aget tmu c)))
+                 (let [evidence (Math/max 1.0 (+ w (aget obs-count c)))
                        arr (double-array sims)]
                    (dotimes [k sims]
                      (let [mult (m/gamma! g evidence (/ 1.0 evidence))

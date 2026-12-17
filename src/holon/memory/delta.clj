@@ -70,27 +70,29 @@
      ;; decay
      (when (not= gamma 1.0)
        (dotimes [i (alength state)] (aset state i (* gamma (aget state i)))))
-     (when (and (pos? beta) (> knorm 1e-12))
-       (let [coef (/ beta knorm)
-             err (double-array value-dim)]
-         ;; err = value - S k
-         (dotimes [i value-dim]
-           (let [off (* (long i) key-dim)
-                 pred (loop [j 0 acc 0.0]
-                        (if (< (long j) key-dim)
-                          (recur (inc j) (+ acc (* (aget state (+ off j)) (aget key j))))
-                          acc))]
-             (aset err i (- (aget value i) pred))))
-         ;; rank-one update
-         (dotimes [i value-dim]
-           (let [off (* (long i) key-dim)
-                 e (aget err i)]
-             (when (not= e 0.0)
-               (let [scale (* coef e)]
-                 (dotimes [j key-dim]
-                   (aset state (+ off j) (+ (aget state (+ off j)) (* scale (aget key j))))))))))))
-   (let [^longs wr (:writes mem)]
-     (aset wr 0 (inc (aget wr 0))))
+     (if (and (pos? beta) (> knorm 1e-12))
+       (do
+         (let [coef (/ beta knorm)
+               err (double-array value-dim)]
+           ;; err = value - S k
+           (dotimes [i value-dim]
+             (let [off (* (long i) key-dim)
+                   pred (loop [j 0 acc 0.0]
+                          (if (< (long j) key-dim)
+                            (recur (inc j) (+ acc (* (aget state (+ off j)) (aget key j))))
+                            acc))]
+               (aset err i (- (aget value i) pred))))
+           ;; rank-one update
+           (dotimes [i value-dim]
+             (let [off (* (long i) key-dim)
+                   e (aget err i)]
+               (when (not= e 0.0)
+                 (let [scale (* coef e)]
+                   (dotimes [j key-dim]
+                     (aset state (+ off j) (+ (aget state (+ off j)) (* scale (aget key j))))))))))
+         (let [^longs wr (:writes mem)]
+           (aset wr 0 (inc (aget wr 0)))))
+       nil))
    mem))
 
 (defn squared-error

@@ -99,8 +99,11 @@
        (< (long (:growths controller)) (long growth-budget))))
 
 (defn grow!
-  "Consume one growth budget unit and reset the surprise streak."
-  [controller]
-  (-> controller
-      (update :growths inc)
-      (assoc :surprise-streak 0)))
+  "Consume one growth budget unit and reset the surprise streak. Does nothing
+  once the growth budget is exhausted."
+  [{:keys [growths growth-budget] :as controller}]
+  (if (< (long growths) (long growth-budget))
+    (-> controller
+        (update :growths inc)
+        (assoc :surprise-streak 0))
+    controller))

@@ -20,7 +20,7 @@ The design notes live in [docs/PROPOSAL.md](docs/PROPOSAL.md). The test suite co
 - `holon.readout`: online softmax classifier over sparse inputs (Cui, Ahmad and Hawkins 2016, eqs. 3.6-3.8). Tested on next-symbol prediction from temporal-memory predictions.
 - `holon.bench.sequences`: the high-order noisy sequence stream from `sequence_simulations.py`.
 
-The temporal-memory tests port every shared case from `sequence_memory_test_base.py` (B1, B3-B9, B11, H1-H5, H9, H10), the apical-tiebreak pair tests, and benchmark tests for online learning, rule-switch recovery, branching predictions, and cell-death drop and recovery. At 40% cell death accuracy barely moves, which matches what htmresearch reports; at 60% it drops and recovers.
+The temporal-memory tests port every shared case from `sequence_memory_test_base.py` (B1, B3-B9, B11, H1-H5, H9, H10), the apical-tiebreak pair tests, and benchmark tests for online learning, rule-switch recovery, branching predictions, and cell-death drop and recovery. The 40% cell-death test asserts a sharp drop in next-step prediction hits followed by recovery as the remaining cells relearn; the benchmark-stream test checks a 60% drop and recovery. Max-synapses-per-segment, zero-permanence synapse destruction and slot reuse, tie-breaking, and kill-cells replacement are covered directly.
 
 ### Compressed memory and experts
 
@@ -44,13 +44,13 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 - `holon.eval.suite`: nested and placebo evaluation over the forecast ledger. A candidate link is compared with the same model without it and with the same model using a time-shifted placebo input. The link passes only if its nested gain is positive and beats the placebo gain.
 - `holon.bench.hawkes` and `holon.bench.baselines`: synthetic coupled multi-channel Hawkes worlds and an online bigram baseline.
 
-The lattice tests cover learned neighbour excitation against climatology and a flat model, a noise neighbour shrinking and not helping, parent context improving a child's forecasts, base-rate shifts, bottom-up children learning `kappa` near 1, emergent features existing only at parents, forecast determinism, ledger and calibrator invariants, scope hierarchy, controller routing and growth, and nested/placebo pass and fail cases.
+The lattice tests cover planted neighbour-weight recovery, non-causal shifted copies getting much less weight, noise-neighbour cost, parent context improving a child's forecasts, base-rate shifts, bottom-up children learning `kappa` from observed child sums, emergent features existing only at parents, forecast determinism and validation, multi-channel and three-scale models, code/unit ordering independent of `:level`, dynamic parent-child linking, sparse active-node updates, ledger and calibrator invariants, scope caps, controller routing and growth, and nested/placebo pass cases across 12 seeds plus a swapped-link failure case. `holon.model.unified` wires controller growth, active-node routing, Monte Carlo lattice forecasts, emergent features, forecast-ledger scoring, online calibration, TM burst-rate channels and sparse lattice updates into the streaming loop.
 
 ## Real-text LM runs
 
 `holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
 
-[LM-RESULTS.md](docs/LM-RESULTS.md) has the numbers. At 2,000 steps on 200 KB slices, GLA (7.4k params, mean of seeds 1-3) reaches 3.064 bpb on TinyStories, about level with Mamba-lite at 3.074, and 4.228 on enwik8 against Mamba-lite's 4.050. Both beat the bigram and matched Transformer. On 1 MB slices with about 12k parameters, GLA reaches 2.646 and 3.466 bpb; Mamba-lite is at 2.560 and 3.404 and the Transformer at 3.366 and 3.854. Whole 1,024-token passages score 2.628 and 3.469 bpb.
+[LM-RESULTS.md](docs/LM-RESULTS.md) has the numbers. At 2,000 steps on 200 KB slices, GLA (7,360 params, mean of seeds 1-3) reaches 3.064 bpb on TinyStories, about level with Mamba-lite at 3.074, and 4.228 on enwik8 against Mamba-lite's 4.050. Both beat the bigram and matched Transformer. On 1 MB slices with about 13k parameters (seed 1 only), GLA reaches 2.646 and 3.466 bpb; Mamba-lite is at 2.560 and 3.404 and the Transformer at 3.366 and 3.854. Whole 1,024-token passages score 2.628 and 3.469 bpb on 16,384 validation bytes (same-passage run); see [LM-RESULTS.md](docs/LM-RESULTS.md) for the validation-set caveat and the scripted reruns.
 
 ## Tests
 
@@ -60,7 +60,7 @@ jolt -M:test
 jolt test
 ```
 
-For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then run `jolt -A:test -m holon.bench.lm`. `docs/LM-RESULTS.md` has the matching baseline commands via `uv run --with torch`.
+For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then run `jolt -A:test -m holon.bench.lm`, or `scripts/run-lm-bench.sh small|large|long` for the scripted comparisons including the torch baselines via `uv run --with torch`. `docs/LM-RESULTS.md` describes the splits and validation-set caveats.
 
 ## Still to do
 

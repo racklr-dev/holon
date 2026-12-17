@@ -63,3 +63,16 @@
     (is (> (:accuracy ev) 0.9) (str "accuracy " (:accuracy ev)))
     (is (<= (:hybrid-loss ev) (+ (:gla-loss ev) 1e-9))
         (str "hybrid " (:hybrid-loss ev) " gla " (:gla-loss ev)))))
+
+(deftest controller-sweeps-scale-with-prediction-uncertainty
+  (let [controller (ctl/make-controller {:max-sweeps 3 :sweep-threshold 0.2})
+        h0 (hybrid/make-hybrid {:vocab 6 :seed 61 :controller controller})
+        [_ info] (hybrid/step-token h0 nil [] 0 false)
+        sweeps (:sweeps info)]
+    (is (<= 1 sweeps 3))
+    (is (pos? (:uncertainty info)))
+    (is (> sweeps 1) (str "uniform early prediction spends extra sweeps: " sweeps))
+    (let [h1 (hybrid/train h0 [[0 1 2 3 4 5 0 1 2 3 4 5]] 20)
+          [_ info2] (hybrid/step-token h1 nil [] 0 false)]
+      (is (<= 1 (:sweeps info2) 3))
+      (is (<= 1 (:sweeps info2) (long (:max-sweeps controller)))))))

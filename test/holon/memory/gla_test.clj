@@ -3,35 +3,118 @@
             [holon.bench.baselines :as base]
             [holon.memory.gla :as gla]))
 
-(defn- check-gradient [model tokens]
+(defn- loss-of [model tokens]
+  (let [f (gla/forward model tokens)]
+    (/ (double (:loss f)) (double (max 1 (long (:n-pred f)))))))
+
+(defn- gradient-statistics [model tokens]
   (let [fwd (gla/forward model tokens)
         grads (gla/backward model fwd)
         eps 1e-5
-        loss (fn []
-               (let [f (gla/forward model tokens)]
-                 (/ (double (:loss f)) (double (max 1 (long (:n-pred f)))))))]
-    (doseq [k (keys (:params model))]
-      (let [^doubles p (get (:params model) k)
-            ^doubles gr (get grads k)
-            n (alength p)]
-        (dotimes [i n]
-          (let [orig (aget p i)]
-            (aset p i (+ orig eps))
-            (let [lp (loss)]
-              (aset p i (- orig eps))
-              (let [lm (loss)
-                    num (/ (- lp lm) (* 2.0 eps))
-                    ana (aget gr i)
-                    ok (< (Math/abs (- num ana)) (+ 2e-5 (* 2e-3 (Math/abs ana))))]
-                (when-not ok
-                  (is false (str "gradient mismatch " k "[" i "]: analytic " ana " numeric " num)))
-                (aset p i orig)))))))))
+        mismatches
+        (vec
+         (for [k (sort (keys (:params model)))
+               :let [^doubles p (get (:params model) k)
+                     ^doubles gr (get grads k)
+                     n (alength p)]
+               i (range n)
+               :let [orig (aget p i)
+                     _ (aset p i (+ orig eps))
+                     lp (loss-of model tokens)
+                     _ (aset p i (- orig eps))
+                     lm (loss-of model tokens)
+                     _ (aset p i orig)
+                     num (/ (- lp lm) (* 2.0 eps))
+                     ana (aget gr i)
+                     tol (+ 1e-7 (* 1e-5 (Math/abs ana)))]
+               :when (>= (Math/abs (- num ana)) tol)]
+           [k i ana num]))
+        max-grads
+        (into {} (for [k (keys (:params model))]
+                   [k (let [^doubles gr (get grads k)]
+                        (loop [i 0 m 0.0]
+                          (if (< i (alength gr))
+                            (recur (inc i) (max m (Math/abs (aget gr i))))
+                            m)))]))]
+    {:mismatches mismatches :max-grads max-grads :grads grads}))
 
 (deftest gradients-match-finite-differences
-  (let [model (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3})
-        tokens [1 2 0 4]]
-    (check-gradient model tokens)
-    (is true)))
+  (testing "a trained model with a wider causal conv has accurate, non-trivial
+            gradients on every parameter array, including gate and norm paths"
+    (let [seqs [[0 1 2 3 4 0 1 2 3 4]
+                [1 3 0 2 4 1 3 0 2 4]
+                [4 2 1 0 3 4 2 1 0 3]]
+          model (reduce (fn [m _]
+                          (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05}))) m seqs))
+                        (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4})
+                        (range 20))
+          {:keys [mismatches max-grads]} (gradient-statistics model [1 2 0 4])]
+      (is (empty? mismatches)
+          (str "gradient mismatches (first 5): " (pr-str (take 5 mismatches))))
+      (doseq [[k mx] max-grads]
+        (is (> mx 1e-3) (str "gradient array " k " is effectively zero: max " mx))))))
+
+(deftest convolution-matches-reference-for-any-kernel
+  (doseq [K [1 2 3 4 5]]
+    (testing (str "kernel " K)
+      (let [spec {:vocab 5 :d-in 3 :d-k 2 :d-v 2 :seed 7 :conv-kernel K}
+            m (gla/init-model spec)
+            toks [1 3 0 2 4]
+            f (gla/forward m toks)
+            E ^doubles (:E (:params m))
+            ck ^doubles (:conv-k (:params m))
+            cb ^doubles (:conv-b (:params m))
+            ref (fn [t i]
+                  (loop [l 0 acc (aget cb i)]
+                    (if (< l K)
+                      (recur (inc l)
+                             (if (>= (- t l) 0)
+                               (+ acc (* (aget ck (+ (* (long i) K) l))
+                                         (aget E (+ (* (long (nth toks (- t l))) 3) i))))
+                               acc))
+                      acc)))]
+        (doseq [t (range (count toks))]
+          (let [^doubles e (:e (nth (:cache f) t))]
+            (dotimes [i 3]
+              (is (< (Math/abs (- (aget e i) (ref t i))) 1e-12)
+                  (str "K " K " t " t " i " i))))))))
+  (testing "invalid kernel and dimensions are rejected"
+    (is (thrown? Exception (gla/init-model {:vocab 5 :d-in 4 :conv-kernel 0})))
+    (is (thrown? Exception (gla/init-model {:vocab 5 :d-in 0})))
+    (is (thrown? Exception (gla/init-model {:vocab 5 :d-k -1})))))
+
+(deftest weight-decay-skips-biases-and-rms-gain
+  (let [m (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :seed 2})
+        params (:params m)
+        set-param! (fn [k idx v] (let [^doubles a (get params k)] (aset a idx v)))
+        get-param (fn [k idx] (let [^doubles a (get params k)] (aget a idx)))]
+    ;; a one-token sequence has no next-token loss, so gradients are zero
+    (set-param! :bo 0 1.0)
+    (set-param! :bg 0 -0.75)
+    (set-param! :bz 0 0.5)
+    (set-param! :br 0 0.25)
+    (set-param! :conv-b 0 0.9)
+    (set-param! :rms-g 0 2.0)
+    (set-param! :Wo 0 0.5)
+    (let [m' (:model (gla/train-step! m [1] {:lr 0.1 :weight-decay 1.0}))
+          params' (:params m')]
+      (doseq [[k idx] [[:bo 0] [:bg 0] [:bz 0] [:br 0] [:conv-b 0] [:rms-g 0]]]
+        (let [^doubles a (get params' k)]
+          (is (= (get-param k idx) (aget a idx)) (str "non-decayed param changed: " k))))
+      (let [^doubles wo (get params' :Wo)]
+        (is (< (Math/abs (aget wo 0)) (Math/abs 0.5)) "matrix weight is decayed")))))
+
+(deftest init-is-deterministic
+  (let [spec {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :seed 11}
+        a (gla/init-model spec)
+        b (gla/init-model spec)
+        c (gla/init-model (assoc spec :seed 12))]
+    (doseq [k (keys (:params a))]
+      (is (= (vec ^doubles (get (:params a) k))
+             (vec ^doubles (get (:params b) k)))
+          (str "same seed differs for " k)))
+    (is (not= (vec ^doubles (get (:params a) :E))
+              (vec ^doubles (get (:params c) :E))))))
 
 (deftest training-beats-bigram-on-context-dependent-sequences
   (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
@@ -73,3 +156,23 @@
     (is (= (:loss (gla/score-stream model passage))
            (:loss (gla/evaluate model [passage]))))
     (is (< (:loss (gla/score-stream model passage)) 2.0))))
+
+(deftest streaming-next-probs-matches-prefix-scoring
+  (doseq [K [1 3 4]]
+    (let [model (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel K})
+          tokens [1 2 0 4 5 3]
+          st0 (gla/init-stream-state model)]
+      (is (= (vec (gla/next-probs model [])) (vec (:probs st0))))
+      (loop [prefix [] st st0]
+        (let [expected (gla/next-probs model prefix)
+              got ^doubles (:probs st)]
+          (dotimes [i 6]
+            (is (< (Math/abs (- (aget expected i) (aget got i))) 1e-12)
+                (str "K " K " prefix " prefix " class " i)))
+          (when (< (count prefix) (count tokens))
+            (let [tok (long (nth tokens (count prefix)))]
+              (recur (conj prefix tok) (gla/stream-advance model st tok)))))))))
+
+(deftest parameter-counts-match-documented-shapes
+  (is (= 7360 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12}))))
+  (is (= 12960 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3})))))

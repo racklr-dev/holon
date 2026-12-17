@@ -78,7 +78,6 @@
              :basal (conn/empty-connections (* cc cpc) basal-size)
              :apical (conn/empty-connections (* cc cpc) (long (or (:apical-input-size p) 0)))
              :dead #{}
-             :iteration 0
              :zombie-permutation nil}
             (empty-activity))]
     (if (= mode :sequence)
@@ -263,7 +262,9 @@
           max-syn (long (param tm :max-synapses-per-segment))
           initial (double (param tm :initial-permanence))
           n-growth (count (vec growth-input))
-          ;; max new synapses per segment, computed before growing (like Python)
+          ;; adjust first: destroyed zero-permanence synapses free capacity for
+          ;; growth in the same learning step (as in SparseMatrixConnections)
+          conn (conn/adjust-synapses conn seg-ids reinforce-input inc (- dec))
           max-news (reduce (fn [m id]
                              (let [id (long id)
                                    pot (agetl overlaps id)
@@ -276,7 +277,6 @@
                                            (min base (- max-syn cnt)))]
                                (assoc m id (max 0 (long reach)))))
                            {} seg-ids)
-          conn (conn/adjust-synapses conn seg-ids reinforce-input inc (- dec))
           conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input max-news initial)]
       (assoc tm conn-key conn))))
 
@@ -295,7 +295,7 @@
           num-new (count (vec growth-input))
           num-new (if (= sample-size -1) num-new (min num-new sample-size))
           num-new (if (= max-syn -1) num-new (min num-new max-syn))
-          [conn _] (conn/create-and-grow-segments conn (:rng tm) new-cells growth-input (max 1 num-new) initial)]
+          [conn _] (conn/create-and-grow-segments conn (:rng tm) new-cells growth-input (max 0 num-new) initial)]
       (assoc tm conn-key conn))))
 
 ;; --- activate -------------------------------------------------------------------------------
@@ -402,8 +402,7 @@
     (assoc tm'
            :active-cells new-active
            :winner-cells learning-cells
-           :predicted-active-cells correct
-           :iteration (inc (long (:iteration tm))))))
+           :predicted-active-cells correct)))
 
 ;; --- compute --------------------------------------------------------------------------------
 
@@ -511,7 +510,6 @@
         perm (or (:zombie-permutation tm) (rng/permutation rng n))
         k (max 0 (min n k))
         dead (set (take k (vec perm)))
-        dead (into dead (:dead tm))
         tm (assoc tm :zombie-permutation perm :dead dead)
         ;; destroy segments of every dead cell in both connection matrices
         basal (conn/destroy-segments-for-cells (:basal tm) dead)

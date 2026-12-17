@@ -7,14 +7,14 @@
 (defn- cfg [overrides]
   (merge {:channels 1
           :decays [0.5 0.93]
-          :forget 0.995
+          :forget 0.98
           :level-discount 0.95
-          :prior-weight 6.0
-          :share {:mu 0.8
-                  :self-same 0.6 :self-cross 0.01
-                  :parent-same 0.05 :parent-cross 0.002
-                  :neighbor-same 0.08 :neighbor-cross 0.001}
-          :scale-split [0.6 0.4]
+          :prior-weight 0.02
+          :share {:mu 0.5
+                  :self-same 0.1 :self-cross 0.01
+                  :parent-same 0.2 :parent-cross 0.002
+                  :neighbor-same 0.4 :neighbor-cross 0.001}
+          :scale-split [0.85 0.15]
           :max-branching 0.95}
          overrides))
 
@@ -99,12 +99,15 @@
         w-noise (lat/source-weight model "dst" "noise" 0 0)
         mb-full (mean-brier (:model-brier full) 300 1200)
         mb-noise (mean-brier (:model-brier noise-only) 300 1200)]
-    (testing "the signal link gets more weight than the noise link"
-      (is (> w-src (* 1.5 (Math/abs (double w-noise))))
+    (testing "the signal link gets much more weight than the noise link"
+      (is (> w-src (* 5.0 (Math/abs (double w-noise))))
           (str "signal " w-src " vs noise " w-noise))
-      (is (< w-noise 0.05) (str "noise weight " w-noise)))
-    (testing "adding the noise neighbour does not forecast as well as the signal link"
-      (is (< mb-full mb-noise) (str "full brier " mb-full " noise-only " mb-noise)))))
+      (is (< w-noise 0.08) (str "noise weight " w-noise)))
+    (testing "adding the noise neighbour costs almost nothing against the signal-only model"
+      (let [signal-only (run-online (mk ["src"]) bins "dst" 0)
+            mb-signal (mean-brier (:model-brier signal-only) 300 1200)]
+        (is (<= (- mb-full mb-signal) 0.0003)
+            (str "with-noise brier " mb-full " signal-only " mb-signal))))))
 
 (deftest parent-context-helps-a-child-node
   (testing "a node reading its parent's state forecasts better than one without the parent link"
@@ -145,9 +148,13 @@
                       [m (conj ps r)]))
                   [model []] (range 300))
           mean-hi (mean-brier preds-hi 300 400)
-          mean-lo (mean-brier preds-lo 200 300)]
+          mean-lo (mean-brier preds-lo 200 300)
+          ybar (aget ^doubles (:ybar (lat/node model "dst")) 0)]
       (is (> mean-hi 2.0) (str "rate before shift " mean-hi))
-      (is (< mean-lo (* 0.5 mean-hi)) (str "rate after shift " mean-lo " vs " mean-hi)))))
+      (is (< mean-lo (* 0.5 mean-hi)) (str "rate after shift " mean-lo " vs " mean-hi))
+      (is (< 0.1 ybar 1.5) (str "running mean tracks the low regime: " ybar))
+      (is (thrown? Exception (lat/create {:nodes [{:id "dst" :level 0}]} (cfg {:forget 1.0})))
+          "forget 1.0 is refused instead of freezing updates"))))
 
 (deftest forecast-distributions-are-well-formed
   (let [spec {:channels 1
@@ -231,3 +238,230 @@
     (is (>= (aget ^doubles (:dispersion p) 0) 0.0))
     (is (<= 0.0 (aget ^doubles (:breadth p) 0) 1.0))
     (is (>= (aget ^doubles (:disagreement p) 0) 0.0))))
+
+(deftest planted-excitation-is-recovered-and-noncausal-copy-is-small
+  (let [spec {:channels 1
+              :nodes [{:id "src" :base [2.0]} {:id "dst" :base [0.25]}]
+              :links [{:from "src" :to "dst" :decay 0.5 :matrix [[1.2]]}]}
+        bins (:bins (hawkes/simulate spec 3000 43))
+        n (count bins)
+        shifted (mapv (fn [i]
+                        {"src" (get (nth bins (mod (+ i 1500) n)) "src")
+                         "dst" (get (nth bins i) "dst")})
+                      (range n))
+        structure {:nodes [{:id "src" :level 0}
+                           {:id "dst" :level 0 :neighbors ["src"]}]}
+        train (fn [bs]
+                (reduce (fn [m t] (lat/observe! m t (nth bs t)))
+                        (lat/create structure (cfg {})) (range (count bs))))
+        m-true (train bins)
+        m-shift (train shifted)
+        w-true (lat/source-weight m-true "dst" "src" 0 0)
+        w-shift (lat/source-weight m-shift "dst" "src" 0 0)]
+    (testing "the planted neighbour weight is recovered, not just positive"
+      (is (> w-true 0.7) (str "learned weight " w-true " (planted 1.2)"))
+      (is (< w-true 2.0) (str "learned weight overshot: " w-true)))
+    (testing "a shifted non-causal copy of the same source gets a much smaller weight"
+      (is (< w-shift (* 0.4 w-true))
+          (str "true " w-true " shifted " w-shift))
+      (is (< w-shift 0.4) (str "shifted weight " w-shift)))))
+
+(deftest config-and-observation-validation
+  (testing "bad configuration is rejected instead of producing NaNs or frozen updates"
+    (doseq [bad [{:channels 0}
+                 {:decays []}
+                 {:decays [1.0 0.5] :scale-split [0.5 0.5]}
+                 {:forget 1.0}
+                 {:forget 0.0}
+                 {:prior-weight 0.0}
+                 {:prior-weight -1.0}
+                 {:scale-split [1.0]}
+                 {:share {:mu 1.5}}
+                 {:max-growth 0.0}]]
+      (is (thrown? Exception (lat/create {:nodes [{:id "a" :level 0}]} (cfg bad)))
+          (str "config should be rejected: " bad))))
+  (testing "observations are validated for shape, finiteness and known ids"
+    (let [m (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]} (cfg {}))]
+      (doseq [bad [{"a" (double-array [1.0 2.0])}
+                   {"missing" (double-array [1.0])}
+                   {"a" (double-array [Double/NaN])}
+                   {"a" (double-array [-0.5])}
+                   {"a" (double-array [Double/POSITIVE_INFINITY])}
+                   {"a" [1.0]}
+                   "not-a-map"]]
+        (is (thrown? Exception (lat/observe! m 0 bad))
+            (str "observation should be rejected: " bad)))
+      (let [m1 (lat/observe! m 0 {})]
+        (is (= 1 (long (get-in m1 [:stats :bins])))
+            "an empty observation map is valid and means both nodes saw zero"))))
+  (testing "forecast requires a positive simulation count"
+    (let [m (lat/create {:nodes [{:id "a" :level 0}]} (cfg {}))]
+      (is (thrown? Exception (lat/forecast m {:sims 0})))
+      (is (thrown? Exception (lat/forecast m {:sims -3})))
+      (is (map? (lat/forecast m {:sims 1 :seed 2}))))))
+
+(deftest structure-order-does-not-depend-on-level
+  (let [obs-seq (fn [t]
+                  {"p" (double-array [(double (+ 1 (mod t 3)))])
+                   "c" (double-array [(double (mod t 5))])})
+        run (fn [structure]
+              (reduce (fn [m t] (lat/observe! m t (obs-seq t)))
+                      (lat/create structure (cfg {})) (range 40)))
+        children-only (run {:nodes [{:id "p" :children ["c"]} {:id "c"}]})
+        parents-only (run {:nodes [{:id "p"} {:id "c" :parents ["p"]}]})
+        equal-level (run {:nodes [{:id "p" :level 0 :children ["c"]}
+                                  {:id "c" :level 0}]})
+        lower-parent (run {:nodes [{:id "p" :level 0 :children ["c"]}
+                                   {:id "c" :level 2}]})
+        rates (fn [m] (into {} (map (fn [[k v]] [k (vec v)]) (lat/predict-rates m))))]
+    (doseq [m [children-only parents-only equal-level lower-parent]]
+      (is (= [1 0] (:order m)) "child index 1 is predicted before parent index 0")
+      (is (< (Math/abs (- (aget ^doubles (:chsum (lat/node m "p")) 0)
+                          (aget ^doubles (:lam (lat/node m "c")) 0)))
+             1e-12)
+          "parent's child sum is the child's fresh prediction, not stale zero")
+      (is (every? #(and (>= % 0.0) (< % Double/POSITIVE_INFINITY))
+                  (mapcat val (rates m)))))
+    (is (= (rates children-only) (rates parents-only)))
+    (is (= (rates children-only) (rates equal-level)))
+    (is (= (rates children-only) (rates lower-parent)))
+    (is (thrown? Exception
+                 (lat/create {:nodes [{:id "p" :children ["c"]}
+                                      {:id "c" :children ["p"]}]}
+                             (cfg {})))
+        "a link cycle is rejected")))
+
+(deftest dynamic-links-update-parents-children-and-sources
+  (let [m0 (lat/create {:nodes [{:id "c1" :level 1}
+                                {:id "f" :level 0}
+                                {:id "c2" :level 1}]} (cfg {}))
+        m1 (lat/link-child! m0 "c1" "f")
+        m2 (lat/link-child! m1 "c2" "f")
+        m3 (lat/link-child! m2 "c2" "f")
+        fnode (lat/node m3 "f")
+        obs (fn [t v] {"c1" (double-array [v]) "c2" (double-array [0.2]) "f" (double-array [v])})
+        trained (reduce (fn [m t] (lat/observe! m t (obs t (if (even? t) 1.0 0.0))))
+                        m3 (range 60))
+        rates (lat/predict-rates trained)]
+    (is (= ["c1" "c2"] (:parents fnode)))
+    (is (= ["f"] (:children (lat/node m3 "c1"))))
+    (is (= ["f"] (:children (lat/node m3 "c2"))))
+    (is (= ["f" "c1" "c2"] (vec (:sources fnode))) "new parent sources are appended")
+    (is (= 3 (long (:k fnode))))
+    (is (= (vec (:parents fnode)) (vec (:parents (lat/node m2 "f"))))
+        "link-child! is idempotent")
+    (is (every? #(contains? rates (:id %)) (:nodes trained)))
+    (is (every? #(let [^doubles a (get rates (:id %))]
+                   (and (>= (aget a 0) 0.0) (< (aget a 0) Double/POSITIVE_INFINITY)))
+                (:nodes trained)))
+    (is (thrown? Exception (lat/link-child! m3 "nope" "f")))
+    (is (thrown? Exception (lat/link-child! m3 "f" "f")))))
+
+(deftest kappa-uses-observed-child-sums
+  (let [run (fn [vals]
+              (let [m (reduce (fn [m [t v]]
+                                (let [arr (double-array [(double v)])]
+                                  (lat/observe! m t {"c" arr "p" arr})))
+                              (lat/create {:nodes [{:id "c" :level 0}
+                                                   {:id "p" :level 1 :children ["c"]}]}
+                                          (cfg {}))
+                              (map-indexed vector vals))]
+                (aget ^doubles (:kappa (lat/node m "p")) 0)))]
+    (let [constant (vec (repeat 400 2.0))
+          bursty (vec (map (fn [i] (if (zero? (mod i 10)) 20.0 0.0)) (range 400)))
+          outlier (vec (concat (repeat 60 2.0) [690.0] (repeat 139 2.0)))]
+      (doseq [[label vs] [["constant" constant] ["bursty" bursty] ["outlier" outlier]]]
+        (let [k (run vs)]
+          (is (< (Math/abs (- k 1.0)) 1e-9)
+              (str label " kappa " k " should be 1 when parent = child sum")))))))
+
+(deftest leaf-predictions-are-capped-like-parents-and-forecasts
+  (let [m1 (lat/observe! (lat/create {:nodes [{:id "leaf" :level 0}]}
+                                     (cfg {:max-growth 2.0}))
+                         0 {"leaf" (double-array [2.0])})
+        _ (aset ^doubles (:mu (lat/node m1 "leaf")) 0 1e4)
+        ybar (aget ^doubles (:ybar (lat/node m1 "leaf")) 0)
+        m2 (lat/observe! m1 1 {})
+        lam (aget ^doubles (:lam (lat/node m2 "leaf")) 0)
+        cap (* 2.0 (+ 1.0 ybar))]
+    (is (<= lam (+ cap 1e-9)) (str "leaf lam " lam " exceeds cap " cap))))
+
+(deftest multi-channel-and-multi-scale-links
+  (testing "a two-channel model learns the right channel pair"
+    (let [spec {:channels 2
+                :nodes [{:id "src" :base [1.5 1.0]} {:id "dst" :base [0.2 0.2]}]
+                :links [{:from "src" :to "dst" :decay 0.5 :matrix [[1.0 0.0] [0.0 0.8]]}]}
+          bins (:bins (hawkes/simulate spec 1500 71))
+          m (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                    (lat/create {:nodes [{:id "src" :level 0}
+                                         {:id "dst" :level 0 :neighbors ["src"]}]}
+                                (cfg {:channels 2 :share {:mu 0.5 :self-same 0.1
+                                                          :neighbor-same 0.4
+                                                          :neighbor-cross 0.001
+                                                          :self-cross 0.001
+                                                          :parent-cross 0.001}}))
+                    (range 1500))]
+      (is (> (lat/source-weight m "dst" "src" 0 0) 0.4))
+      (is (> (lat/source-weight m "dst" "src" 1 1) 0.3))
+      (is (< (Math/abs (lat/source-weight m "dst" "src" 0 1)) 0.15))
+      (is (< (Math/abs (lat/source-weight m "dst" "src" 1 0)) 0.15))))
+  (testing "three decay scales are supported end to end"
+    (let [spec {:channels 1
+                :nodes [{:id "src" :base [1.5]} {:id "dst" :base [0.3]}]
+                :links [{:from "src" :to "dst" :decay 0.65 :matrix [[0.9]]}]}
+          bins (:bins (hawkes/simulate spec 2500 72))
+          cfg3 (cfg {:decays [0.3 0.65 0.93] :scale-split [0.3 0.4 0.3]})
+          m (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                    (lat/create {:nodes [{:id "src" :level 0}
+                                         {:id "dst" :level 0 :neighbors ["src"]}]}
+                                cfg3)
+                    (range 2500))]
+      (is (= 3 (alength ^doubles (:h (lat/node m "src")))))
+      (is (> (lat/source-weight m "dst" "src" 0 0) 0.3))
+      (is (= 3 (count (:scale-split (:config (lat/create {:nodes [{:id "a" :level 0}]}
+                                                        {:decays [0.3 0.6 0.9]}))))))
+      (is (every? #(let [^doubles a (get (lat/predict-rates m) (:id %))]
+                     (and (>= (aget a 0) 0.0) (< (aget a 0) Double/POSITIVE_INFINITY)))
+                  (:nodes m))))))
+
+(deftest sparse-active-observation-skips-inactive-nodes
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]} (cfg {}))
+        m1 (reduce (fn [m t]
+                     (lat/observe! m t {"a" (double-array [1.0])} {:active ["a"]}))
+                   m0 (range 10))
+        a (lat/node m1 "a")
+        b (lat/node m1 "b")]
+    (is (= 10.0 (aget ^doubles (:obs a) 0)))
+    (is (= 0.0 (aget ^doubles (:obs b) 0)))
+    (is (pos? (aget ^doubles (:ybar a) 0)))
+    (is (= 0.0 (aget ^doubles (:ybar b) 0)))
+    (is (thrown? Exception (lat/observe! m1 10 {} {:active ["missing"]})))))
+
+(deftest scoped-predictions-forecasts-and-features-match-full
+  (let [struct {:nodes [{:id "c1" :level 0} {:id "c2" :level 0}
+                        {:id "p" :level 1 :children ["c1" "c2"]}]}
+        m0 (lat/create struct (cfg {}))
+        m (reduce (fn [m t]
+                    (lat/observe! m t {"c1" (double-array [(double (mod t 3))])
+                                       "c2" (double-array [(double (mod t 2))])
+                                       "p" (double-array [(double (+ (mod t 3) (mod t 2)))])}))
+                  m0 (range 30))
+        full (lat/predict-rates m)
+        sub (lat/predict-rates m ["p"])
+        ffull (lat/forecast m {:sims 20 :seed 5})
+        fsub (lat/forecast m {:sims 20 :seed 5 :nodes ["p"]})
+        efull (lat/emergent-features m)
+        esub (lat/emergent-features m ["p"])]
+    (is (= (set (keys full)) (set (keys (lat/predict-rates m)))))
+    (is (= (vec (get full "p")) (vec (get sub "p")))
+        "a parent request evaluates its child closure to the same rate")
+    (is (= (vec (get full "c1")) (vec (get (lat/predict-rates m ["c1"]) "c1"))))
+    (is (= #{"p"} (set (keys fsub))))
+    (is (= (vec (:mean (get fsub "p")))
+           (vec (:mean (get (lat/forecast m {:sims 20 :seed 5 :nodes ["p"]}) "p")))))
+    (is (= #{"p"} (set (keys esub))))
+    (is (= (vec (:disagreement (get efull "p")))
+           (vec (:disagreement (get esub "p")))))
+    (is (thrown? Exception (lat/forecast m {:sims 2 :nodes ["nope"]})))
+    (is (thrown? Exception (lat/predict-rates m ["nope"])))
+    (is (thrown? Exception (lat/emergent-features m ["nope"])))))

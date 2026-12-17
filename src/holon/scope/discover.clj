@@ -14,18 +14,21 @@
 
 (set! *unchecked-math* true)
 
-(defn- make-level [^long n ^double threshold ^double alpha]
-  {:n n :threshold threshold :alpha alpha :centroids []})
+(defn- make-level [^long n ^double threshold ^double alpha max-centroids]
+  {:n n :threshold threshold :alpha alpha :max max-centroids :centroids [] :capped 0})
 
 (defn make-scope
   "A two-level online scope discoverer. Options: :n SDR width (bits),
   :fine-threshold (default 0.7), :coarse-threshold (default 0.25),
-  :alpha centroid smoothing (default 0.1)."
-  [{:keys [n fine-threshold coarse-threshold alpha]
-    :or {n 128 fine-threshold 0.7 coarse-threshold 0.25 alpha 0.1}}]
+  :alpha centroid smoothing (default 0.1), :max-fine / :max-coarse
+  maximum centroid counts (defaults 2048 / 256). When full, a novel SDR
+  folds into the nearest existing centroid instead of growing without bound."
+  [{:keys [n fine-threshold coarse-threshold alpha max-fine max-coarse]
+    :or {n 128 fine-threshold 0.7 coarse-threshold 0.25 alpha 0.1
+         max-fine 2048 max-coarse 256}}]
   {:n (long n)
-   :fine (make-level n (double fine-threshold) (double alpha))
-   :coarse (make-level n (double coarse-threshold) (double alpha))
+   :fine (make-level n (double fine-threshold) (double alpha) (long max-fine))
+   :coarse (make-level n (double coarse-threshold) (double alpha) (long max-coarse))
    :fine-parents {}
    :observations 0})
 
@@ -52,7 +55,7 @@
 
 (defn- observe-level
   "Assign one SDR to a level. Returns [level' {:id :similarity :created?}]."
-  [{:keys [^long n :threshold :alpha :centroids] :as level} ^longs bits]
+  [{:keys [^long n :threshold :alpha :centroids :max] :as level} ^longs bits]
   (let [thr (double threshold)
         alpha (double alpha)
         nc (count centroids)
@@ -61,17 +64,76 @@
           (if (< i nc)
             (let [s (similarity (nth centroids i) bits)]
               (if (> s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
-            [bi bs]))]
-    (if (and (>= best-id 0) (>= best-sim thr))
+            [bi bs]))
+        max-n (when max (long max))]
+    (cond
+      (and (>= best-id 0) (>= best-sim thr))
       (do
         (update-centroid! (nth centroids best-id) bits alpha n)
         [level {:id best-id :similarity best-sim :created? false}])
+
+      (and max-n (>= nc max-n) (>= best-id 0))
+      (do
+        (update-centroid! (nth centroids best-id) bits alpha n)
+        [(update level :capped inc)
+         {:id best-id :similarity (if (neg? best-sim) 0.0 best-sim)
+          :created? false :capped? true}])
+
+      :else
       (let [c (double-array n)]
         (dotimes [i (alength bits)]
           (let [b (aget bits i)]
             (when (and (>= b 0) (< b n)) (aset c b 1.0))))
         [(update level :centroids conj c)
          {:id nc :similarity (if (neg? best-sim) 0.0 best-sim) :created? true}]))))
+
+(defn- force-level
+  "Allocate a new centroid for `bits` regardless of threshold (unless at
+  capacity, in which case fold into the nearest). Used on persistent surprise
+  growth."
+  [{:keys [^long n :alpha :centroids :max] :as level} ^longs bits]
+  (let [alpha (double alpha)
+        nc (count centroids)
+        [best-id best-sim]
+        (loop [i 0 bi -1 bs -1.0]
+          (if (< i nc)
+            (let [s (similarity (nth centroids i) bits)]
+              (if (> s bs) (recur (inc i) i s) (recur (inc i) bi bs)))
+            [bi bs]))
+        max-n (when max (long max))]
+    (cond
+      (and max-n (>= nc max-n) (>= best-id 0))
+      (do
+        (update-centroid! (nth centroids best-id) bits alpha n)
+        [(update level :capped inc) {:id best-id :similarity (if (neg? best-sim) 0.0 best-sim)
+                                      :created? false :capped? true}])
+      :else
+      (let [c (double-array n)]
+        (dotimes [i (alength bits)]
+          (let [b (aget bits i)]
+            (when (and (>= b 0) (< b n)) (aset c b 1.0))))
+        [(update level :centroids conj c)
+         {:id nc :similarity (if (neg? best-sim) 0.0 best-sim) :created? true :capped? false}]))))
+
+(defn force-observe!
+  "Like observe!, but allocates fresh fine and coarse centroids on surprise
+  growth even if the SDR is above the similarity threshold. Returns
+  [scope' result] with the same shape as observe!."
+  [{:keys [fine coarse] :as scope} bits]
+  (let [^longs bits (if (instance? (Class/forName "[J") bits) bits (long-array (map long bits)))
+        [fine' fres] (force-level fine bits)
+        [coarse' cres] (force-level coarse bits)
+        c-id (:id cres) f-id (:id fres)]
+    [(-> scope
+         (assoc :fine fine' :coarse coarse')
+         (update :observations inc)
+         (update-in [:fine-parents f-id] (fnil conj #{}) c-id))
+     {:path [c-id f-id]
+      :created [(boolean (:created? cres)) (boolean (:created? fres))]
+      :capped [(boolean (:capped? cres)) (boolean (:capped? fres))]
+      :fine-similarity (:similarity fres)
+      :coarse-similarity (:similarity cres)
+      :forced? true}]))
 
 (defn observe!
   "Observe one SDR (sorted long-array of active bits). Returns [scope' result]
@@ -87,7 +149,8 @@
            (update :observations inc)
            (update-in [:fine-parents f-id] (fnil conj #{}) c-id))
        {:path [c-id f-id]
-        :created [(:created? cres) (:created? fres)]
+        :created [(boolean (:created? cres)) (boolean (:created? fres))]
+        :capped [(boolean (:capped? cres)) (boolean (:capped? fres))]
         :fine-similarity (:similarity fres)
         :coarse-similarity (:similarity cres)}])))
 

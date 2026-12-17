@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.lattice.model :as lat]
             [holon.rng :as rng]
+            [holon.scope.discover :as scope]
             [holon.scope.runtime :as rt]))
 
 (defn- cfg
@@ -52,3 +53,45 @@
       (is (= (set (map :id (:nodes model))) (set (keys rates))))
       (is (every? #(>= (aget ^doubles (get rates (:id %)) 0) 0.0) (:nodes model)))
       (is (every? #(> (aget ^doubles (:ybar % 0) 0) 0.0) (:nodes model))))))
+
+(deftest runtime-links-existing-fine-scope-under-new-coarse-parent
+  (let [r0 (rt/make-runtime {:n 128 :fine-threshold 0.2 :coarse-threshold 0.95 :alpha 0.05}
+                            (cfg {}))
+        a (long-array (range 20))
+        b (long-array (concat (range 18) [100 101])) ;; fine matches, coarse novel
+        obs (double-array [0.5])
+        step (fn [r sdr] (first (rt/observe! r sdr obs)))
+        r1 (step r0 a)   ;; coarse 0, fine 0
+        r2 (step r1 b)   ;; coarse 1, same fine 0
+        r3 (step r2 a)
+        model (:model r3)
+        coarse (filter #(= 1 (:level %)) (:nodes model))
+        fine (filter #(= 0 (:level %)) (:nodes model))]
+    (is (= 2 (count coarse)))
+    (is (= 1 (count fine)) "the same fine cluster is reused")
+    (is (every? #(seq (:children %)) coarse)
+        "both coarse parents link to the existing fine child")
+    (is (= 2 (count (:parents (first fine)))) "the fine node gains both coarse parents")
+    (is (= 3 (long (:k (first fine)))) "self plus both parent sources")
+    (is (every? #(contains? (lat/predict-rates model) (:id %)) (:nodes model)))
+    (is (every? #(pos? (aget ^doubles (:obs %) 0)) (:nodes model))
+        "active nodes were updated when their scopes appeared")))
+
+(deftest force-new-observation-allocates-fresh-linked-scopes
+  (let [r0 (rt/make-runtime {:n 128 :fine-threshold 0.01 :coarse-threshold 0.01 :alpha 0.01}
+                            (cfg {}))
+        sdr (long-array (range 20))
+        obs (double-array [1.0])
+        r1 (first (rt/observe! r0 sdr obs))
+        r2 (first (rt/observe! r1 sdr obs {:force-new? true}))
+        model (:model r2)
+        sc (:scope r2)
+        coarse (filter #(= 1 (:level %)) (:nodes model))
+        fine (filter #(= 0 (:level %)) (:nodes model))]
+    (is (= 2 (scope/fine-count sc)))
+    (is (= 2 (scope/coarse-count sc)))
+    (is (= 2 (count coarse)))
+    (is (= 2 (count fine)))
+    (is (every? #(seq (:children %)) coarse))
+    (is (every? #(seq (:parents %)) fine))
+    (is (= (count fine) (reduce + (map #(count (:children %)) coarse))))))

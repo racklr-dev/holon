@@ -13,3 +13,18 @@
     (is (pos? (:bpb b)))
     (is (< (:loss (:final g)) (:loss (:initial g)))
         (str "initial " (:loss (:initial g)) " final " (:loss (:final g))))))
+
+(deftest long-passage-run-scores-identical-bytes
+  (let [tokens (vec (take 420 (cycle (map int "the quick brown fox jumps over the lazy dog "))))
+        res (lm/run-long-passage {:tokens tokens :train-end 260 :val-start 300
+                                  :seq-len 8 :train-steps 2 :lr 0.05
+                                  :dims {:vocab 123 :d-in 4 :d-k 3 :d-v 2}
+                                  :passage-len 16 :passage-count 4 :seed 1 :log-every nil})]
+    (is (= 4 (:passages res)))
+    (is (= 64 (:bytes res)))
+    (is (= 300 (:val-start res)))
+    (is (= 4 (count (:gla-passages res))))
+    (is (pos? (:gla-bpb res)))
+    (is (pos? (:bigram-bpb res)))
+    (is (= 4 (count (:gla-passages res))))
+    (is (= (:bytes res) (* (:passage-len res) (:passages res))))))

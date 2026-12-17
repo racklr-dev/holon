@@ -40,10 +40,14 @@
   [{:keys [^double a ^double b ^double lr] :as cal} ^double p ^long y]
   (let [z (logit p)
         q (sigmoid (+ (* a z) b))
-        err (- q (double y))]
+        err (- q (double y))
+        ;; keep the slope positive so recalibration never inverts the ranking
+        ;; of forecasts (a negative slope maps high p to low q)
+        a' (max 0.05 (min 10.0 (- a (* lr err z))))
+        b' (max -20.0 (min 20.0 (- b (* lr err))))]
     (assoc cal
-           :a (- a (* lr err z))
-           :b (- b (* lr err))
+           :a a'
+           :b b'
            :updates (inc (long (:updates cal))))))
 
 (defn brier

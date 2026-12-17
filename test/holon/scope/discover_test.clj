@@ -43,3 +43,19 @@
       (let [sc1 (first (scope/observe! sc same))
             res2 (second (scope/observe! sc1 same))]
         (is (> (:fine-similarity res2) 0.9))))))
+
+(deftest scope-caps-bound-cluster-counts-by-folding-into-nearest
+  (let [sc0 (scope/make-scope {:n 64 :fine-threshold 0.99 :coarse-threshold 0.99
+                               :max-fine 4 :max-coarse 2})
+        observe (fn [sc i]
+                  (let [bits (vec (range (* i 3) (+ (* i 3) 3)))]
+                    (scope/observe! sc (long-array bits))))
+        [sc results] (reduce (fn [[sc rs] i]
+                               (let [[sc' res] (observe sc i)]
+                                 [sc' (conj rs res)]))
+                             [sc0 []] (range 30))]
+    (is (= 4 (scope/fine-count sc)))
+    (is (= 2 (scope/coarse-count sc)))
+    (is (some #(or (first (:capped %)) (second (:capped %))) results)
+        "novel inputs past the cap fold into the nearest centroid")
+    (is (every? #(<= 0 (second (:path %)) 3) results))))

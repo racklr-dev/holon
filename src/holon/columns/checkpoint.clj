@@ -19,9 +19,11 @@
    :prev-predicted-cells :prev-apical-input :prev-apical-growth-candidates
    :zombie-permutation])
 
+(def checkpoint-version 1)
+
 (def conn-long-keys
   [:seg-cell :seg-head :seg-syn-count :syn-pre :syn-next :syn-seg
-   :syn-pre-next :pre-head :cell-seg-count :mask :stamp])
+   :syn-pre-next :pre-head :cell-seg-count :mask :stamp :syn-free-head])
 
 (def conn-double-keys [:syn-perm])
 
@@ -64,20 +66,174 @@
                                (longs->doubles a))]))
         arrays (merge tm-arrays conn-arrays)
         meta {:params (:params tm)
-              :iteration (:iteration tm)
               :dead (vec (:dead tm))
+              :version checkpoint-version
               :rng (vec (:rng tm))
-              :has-zombie? (some? (:zombie-permutation tm))
-              :has-prev? (some? (:prev-predicted-cells tm))
               :conn-meta (into {}
                                (for [side [:basal :apical]]
                                  [side (select-keys (get tm side) conn-scalar-keys)]))}]
     {:meta meta :data (store/encode-arrays arrays)}))
 
+(defn- bad! [msg data]
+  (throw (ex-info msg data)))
+
+(defn- integral? [x]
+  (and (number? x) (== (double x) (Math/floor (double x)))))
+
+(defn- validate-meta
+  "Validate the checkpoint meta map and return normalized connection scalars
+  per side. Throws on missing or inconsistent fields instead of inventing
+  zero capacities (which used to make capacity growth loop forever)."
+  [meta]
+  (when-not (map? meta)
+    (bad! "checkpoint meta must be a map" {:type (some-> meta type)}))
+  (when-not (= checkpoint-version (:version meta))
+    (bad! "unsupported or missing holon TM checkpoint version"
+          {:version (:version meta) :supported checkpoint-version}))
+  (let [params (:params meta)]
+    (when-not (map? params)
+      (bad! "checkpoint meta missing :params" {}))
+    (doseq [k [:column-count :cells-per-column :basal-input-size :apical-input-size]]
+      (let [v (get params k)]
+        (when-not (integral? v)
+          (bad! "checkpoint param must be an integer" {:key k :value v}))))
+    (let [cc (long (:column-count params))
+          cpc (long (:cells-per-column params))
+          mode (:mode params)]
+      (when-not (and (pos? cc) (pos? cpc))
+        (bad! "checkpoint column/cell counts must be positive" {:column-count cc :cells-per-column cpc}))
+      (when-not (contains? #{:pair :sequence} mode)
+        (bad! "checkpoint :mode must be :pair or :sequence" {:mode mode}))
+      (when-not (map? (:conn-meta meta))
+        (bad! "checkpoint meta missing :conn-meta" {}))
+      (let [num-cells (* cc cpc)
+            rng (:rng meta)]
+        (when-not (and (sequential? rng) (= 1 (count rng)) (number? (first rng)))
+          (bad! "checkpoint :rng must be a one-element state vector" {:rng rng}))
+        (when-not (sequential? (:dead meta))
+          (bad! "checkpoint :dead must be a sequence" {:dead (:dead meta)}))
+        (let [dead (mapv long (:dead meta))]
+          (when (or (some neg? dead) (some #(>= % num-cells) dead))
+            (bad! "checkpoint :dead contains invalid cell ids" {:dead dead :num-cells num-cells})))
+        (into {}
+              (for [side [:basal :apical]]
+                (let [cm (get-in meta [:conn-meta side])]
+                  (when-not (map? cm)
+                    (bad! "checkpoint :conn-meta missing side" {:side side :conn-meta cm}))
+                  (doseq [k conn-scalar-keys]
+                    (when-not (integral? (get cm k))
+                      (bad! "checkpoint connection scalar missing or non-integer"
+                            {:side side :key k :value (get cm k)})))
+                  (let [ncell (long (:num-cells cm))
+                        inp (long (:input-size cm))
+                        seg-cap (long (:seg-cap cm))
+                        seg-count (long (:seg-count cm))
+                        syn-cap (long (:syn-cap cm))
+                        syn-count (long (:syn-count cm))
+                        expected-input (long (if (= side :basal)
+                                               (:basal-input-size params)
+                                               (:apical-input-size params)))]
+                    (when (or (neg? ncell) (neg? inp) (neg? seg-count) (neg? syn-count))
+                      (bad! "checkpoint connection scalar is negative" {:side side :conn-meta cm}))
+                    (when-not (and (pos? seg-cap) (pos? syn-cap))
+                      (bad! "checkpoint capacities must be positive" {:side side :seg-cap seg-cap :syn-cap syn-cap}))
+                    (when (or (> seg-count seg-cap) (> syn-count syn-cap))
+                      (bad! "checkpoint counts exceed capacities"
+                            {:side side :seg-count seg-count :seg-cap seg-cap
+                             :syn-count syn-count :syn-cap syn-cap}))
+                    (when-not (= ncell num-cells)
+                      (bad! "checkpoint cell count disagrees with params"
+                            {:side side :num-cells ncell :expected num-cells}))
+                    (when-not (= inp expected-input)
+                      (bad! "checkpoint input size disagrees with params"
+                            {:side side :input-size inp :expected expected-input}))
+                    [side {:num-cells ncell :input-size inp :seg-cap seg-cap
+                           :seg-count seg-count :syn-cap syn-cap :syn-count syn-count}]))))))))
+
+(defn- expected-conn-length ^long [k scalar]
+  (case k
+    (:seg-cell :seg-head :seg-syn-count) (long (:seg-cap scalar))
+    (:syn-pre :syn-next :syn-seg :syn-pre-next :syn-perm) (long (:syn-cap scalar))
+    (:pre-head :mask) (max 1 (long (:input-size scalar)))
+    :cell-seg-count (long (:num-cells scalar))
+    (:stamp :syn-free-head) 1
+    (bad! "unknown connection array key" {:key k})))
+
+(defn- validate-arrays!
+  "Check every packed array exists and has the exact length its scalar
+  metadata implies, before building mutable connections."
+  [arrays params scalars]
+  (doseq [side [:basal :apical]
+          k (concat conn-long-keys conn-double-keys)]
+    (let [ak (conn-array-key side k)
+          d (get arrays ak)
+          expect (expected-conn-length k (get scalars side))]
+      (when-not (instance? (Class/forName "[D") d)
+        (bad! "checkpoint missing connection array" {:key ak}))
+      (when-not (= (alength ^doubles d) expect)
+        (bad! "checkpoint connection array has wrong length"
+              {:key ak :length (alength ^doubles d) :expected expect}))))
+  (let [cc (long (:column-count params))
+        cpc (long (:cells-per-column params))
+        num-cells (* cc cpc)
+        basal-segs (long (get-in scalars [:basal :seg-count]))
+        apical-segs (long (get-in scalars [:apical :seg-count]))
+        apical-in (long (:apical-input-size params))
+        required [:active-cells :winner-cells :predicted-cells :predicted-active-cells
+                  :active-basal-segments :active-apical-segments
+                  :matching-basal-segments :matching-apical-segments
+                  :basal-potential-overlaps :apical-potential-overlaps]]
+    (doseq [k required]
+      (let [d (get arrays (keyword (str "tm-" (name k))))]
+        (when-not (instance? (Class/forName "[D") d)
+          (bad! "checkpoint missing TM array" {:key k}))))
+    (doseq [k [:active-cells :winner-cells :predicted-cells :predicted-active-cells
+               :prev-predicted-cells]
+            :let [d (get arrays (keyword (str "tm-" (name k))))]
+            :when d]
+      (when (> (alength ^doubles d) num-cells)
+        (bad! "checkpoint cell array too long"
+              {:key k :length (alength ^doubles d) :max num-cells})))
+    (doseq [k [:active-basal-segments :matching-basal-segments]
+            :let [d (get arrays (keyword (str "tm-" (name k))))]
+            :when d]
+      (when (> (alength ^doubles d) basal-segs)
+        (bad! "checkpoint basal segment array too long"
+              {:key k :length (alength ^doubles d) :max basal-segs})))
+    (doseq [k [:active-apical-segments :matching-apical-segments]
+            :let [d (get arrays (keyword (str "tm-" (name k))))]
+            :when d]
+      (when (> (alength ^doubles d) apical-segs)
+        (bad! "checkpoint apical segment array too long"
+              {:key k :length (alength ^doubles d) :max apical-segs})))
+    (when-let [d (get arrays :tm-basal-potential-overlaps)]
+      (when (> (alength ^doubles d) basal-segs)
+        (bad! "checkpoint basal overlap array too long"
+              {:length (alength ^doubles d) :max basal-segs})))
+    (when-let [d (get arrays :tm-apical-potential-overlaps)]
+      (when (> (alength ^doubles d) apical-segs)
+        (bad! "checkpoint apical overlap array too long"
+              {:length (alength ^doubles d) :max apical-segs})))
+    (doseq [k [:prev-apical-input :prev-apical-growth-candidates]
+            :let [d (get arrays (keyword (str "tm-" (name k))))]
+            :when d]
+      (when (> (alength ^doubles d) apical-in)
+        (bad! "checkpoint apical input/growth array too long"
+              {:key k :length (alength ^doubles d) :max apical-in})))
+    (when-let [d (get arrays :tm-zombie-permutation)]
+      (when-not (= (alength ^doubles d) num-cells)
+        (bad! "checkpoint zombie permutation length mismatch"
+              {:length (alength ^doubles d) :expected num-cells}))))
+  arrays)
+
 (defn decode-tm
-  "Rebuild a TM from `meta` and packed `data` produced by `encode-tm`."
+  "Rebuild a TM from `meta` and packed `data` produced by `encode-tm`.
+  Validates the checkpoint version, connection metadata and array lengths."
   [meta ^bytes data]
-  (let [arrays (store/decode-arrays data)
+  (let [scalars (validate-meta meta)
+        arrays (store/decode-arrays data)
+        params (:params meta)
+        _ (validate-arrays! arrays params scalars)
         tm (into {}
                  (keep (fn [k]
                          (when-let [d (get arrays (keyword (str "tm-" (name k))))]
@@ -86,9 +242,7 @@
         conns (into {}
                     (for [side [:basal :apical]]
                       [side
-                       (let [base (merge {:num-cells 0 :input-size 0 :seg-cap 0 :seg-count 0
-                                          :syn-cap 0 :syn-count 0}
-                                         (get-in meta [:conn-meta side]))
+                       (let [base (get scalars side)
                              with-longs (into base
                                               (keep (fn [k]
                                                       (when-let [d (get arrays (conn-array-key side k))]
@@ -105,15 +259,13 @@
                          with-doubles)]))
         rng (let [st (long-array (count (:rng meta)))]
               (dotimes [i (count (:rng meta))] (aset st i (long (nth (:rng meta) i))))
-              st)
-        tm (assoc tm
-                  :params (:params meta)
-                  :rng rng
-                  :basal (:basal conns)
-                  :apical (:apical conns)
-                  :dead (set (:dead meta))
-                  :iteration (:iteration meta))]
-    tm))
+              st)]
+    (assoc tm
+           :params params
+           :rng rng
+           :basal (:basal conns)
+           :apical (:apical conns)
+           :dead (set (:dead meta)))))
 
 (defn save-tm!
   "Save `tm` as row `id` in `store` (a holon.store/ModelStore)."

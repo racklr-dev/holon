@@ -59,3 +59,17 @@
         (is (= (count (:nodes struct)) (count (:nodes model))))
         (let [sel (routing/active-nodes (ctl/make-controller {:max-experts 1}) model)]
           (is (= 1 (count (:selected sel)))))))))
+
+(deftest uncertainty-keeps-falling-past-the-level-discount-window
+  (let [spec {:channels 1 :nodes [{:id "a" :base [1.0]}]}
+        bins (:bins (hawkes/simulate spec 400 73))
+        structure {:nodes [{:id "a" :level 0}]}
+        short (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                      (lat/create structure (cfg {})) (range 5))
+        long (reduce (fn [m t] (lat/observe! m t (nth bins t)))
+                     (lat/create structure (cfg {})) (range 400))
+        unc-of (fn [m]
+                 (:uncertainty (first (routing/node-candidates m))))]
+    (is (> (unc-of short) (unc-of long)))
+    (is (< (unc-of long) 0.01)
+        "after 400 observations uncertainty is far below the old 1/(1+20) floor")))

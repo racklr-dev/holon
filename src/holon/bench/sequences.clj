@@ -44,12 +44,13 @@
   "Flip each active bit with probability `percent`: deactivate it and activate
   a random bit in 0..n-1."
   [rng vectors percent n]
-  (mapv (fn [vec]
-          (let [s (reduce (fn [s bit]
+  (mapv (fn [bits]
+          (let [orig (vec bits)
+                s (reduce (fn [s bit]
                             (if (< (rng/next-double! rng) (double percent))
                               (conj (disj s bit) (rng/next-int! rng n))
                               s))
-                          (set (vec vec)) (vec vec))]
+                          (set orig) orig)]
             (vec (sort s))))
         vectors))
 

@@ -31,3 +31,17 @@
         a (:a c)]
     (is (< 0.35 a 0.65) (str "learned slope " a))
     (is (< calibrated raw) (str "calibrated " calibrated " raw " raw))))
+
+(deftest slope-stays-positive-and-ranking-preserved
+  (let [c0 (cal/make-calibrator {:learning-rate 0.5})
+        ;; adversarial labels try to push the slope negative
+        c (reduce (fn [c i]
+                    (let [p (if (even? i) 0.9 0.1)
+                          y (if (even? i) 0 1)]
+                      (cal/observe! c p y)))
+                  c0 (range 50))]
+    (is (pos? (:a c)) (str "slope stayed positive: " (:a c)))
+    (is (< (cal/calibrate c 0.05) (cal/calibrate c 0.5)))
+    (is (< (cal/calibrate c 0.5) (cal/calibrate c 0.95)))
+    (is (<= 0.0 (cal/calibrate c 0.0) 1.0))
+    (is (<= 0.0 (cal/calibrate c 1.0) 1.0))))

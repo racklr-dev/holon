@@ -69,3 +69,14 @@
           (delta/observe! mem (random-unit-key r d) (random-vector r d) 0.5 1.0))
         (is (= before (alength (:state mem))))
         (is (= 101 (delta/writes mem)))))))
+
+(deftest skipped-writes-do-not-increment-write-count
+  (let [mem (delta/make-delta-memory 3 2)
+        key (double-array [1.0 0.0 0.0])
+        val (double-array [1.0 2.0])]
+    (delta/observe! mem (double-array [0.0 0.0 0.0]) val 1.0 1.0)
+    (is (= 0 (delta/writes mem)) "a zero key skips the write")
+    (delta/observe! mem key val 0.0 1.0)
+    (is (= 0 (delta/writes mem)) "beta <= 0 skips the write")
+    (delta/observe! mem key val 1.0 1.0)
+    (is (= 1 (delta/writes mem)) "an applied write increments the count")))

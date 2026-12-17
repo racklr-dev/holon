@@ -85,3 +85,26 @@
         back (ck/load-tm s "tm-pair")]
     (is (= (state-summary m) (state-summary back)))
     (is (= (vec (:apical-potential-overlaps m)) (vec (:apical-potential-overlaps back))))))
+
+(deftest checkpoint-rejects-bad-versions-and-truncated-shapes
+  (let [s (store/memory-store)
+        m (trained-pair)
+        {:keys [meta data]} (ck/encode-tm m)]
+    (is (= ck/checkpoint-version (:version meta)))
+    (testing "version must be present and supported"
+      (is (thrown? Exception (ck/decode-tm (dissoc meta :version) data)))
+      (is (thrown? Exception (ck/decode-tm (assoc meta :version 999) data))))
+    (testing "missing connection metadata is refused instead of defaulting to zero capacity"
+      (is (thrown? Exception (ck/decode-tm (dissoc meta :conn-meta) data)))
+      (is (thrown? Exception (ck/decode-tm (update meta :conn-meta dissoc :basal) data)))
+      (is (thrown? Exception (ck/decode-tm (assoc-in meta [:conn-meta :basal :seg-cap] 0) data))))
+    (testing "inconsistent array lengths are refused"
+      (let [arrays (store/decode-arrays data)
+            short (assoc arrays :basal-cell-seg-count (double-array 1))]
+        (is (thrown? Exception (ck/decode-tm meta (store/encode-arrays short)))))
+      (let [arrays (store/decode-arrays data)
+            missing (dissoc arrays :basal-syn-perm)]
+        (is (thrown? Exception (ck/decode-tm meta (store/encode-arrays missing))))))
+    (testing "a bad rng/dead list is refused"
+      (is (thrown? Exception (ck/decode-tm (assoc meta :rng []) data)))
+      (is (thrown? Exception (ck/decode-tm (assoc meta :dead [999999]) data))))))

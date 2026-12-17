@@ -82,23 +82,44 @@
 
 (defn decode-arrays
   "Decode bytes made by `encode-arrays` into a map of keyword -> double-array.
-  Throws when the magic does not match."
+  Throws when the magic does not match or lengths are truncated/overlarge."
   [^bytes data]
+  (when-not (bytes? data)
+    (throw (ex-info "holon node blob must be bytes" {:type (some-> data type)})))
+  (when (< (alength data) 8)
+    (throw (ex-info "truncated holon node blob" {:length (alength data)})))
   (let [bb (java.nio.ByteBuffer/wrap data)]
     (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
     (when-not (= (.getInt bb) (unchecked-int blob-magic))
       (throw (ex-info "not a holon node blob" {})))
     (let [n (.getInt bb)]
-      (loop [i 0 out {}]
-        (if (< i n)
-          (let [nlen (.getInt bb)
-                nb (byte-array nlen)]
-            (.get bb nb)
-            (let [k (keyword (String. nb "UTF-8"))
-                  alen (.getInt bb)
-                  a (get-doubles! bb alen)]
-              (recur (inc i) (assoc out k a))))
-          out)))))
+      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 12)))
+        (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
+      (let [out (loop [i 0 out {}]
+                  (if (< i n)
+                    (do
+                      (when (< (.remaining bb) 4)
+                        (throw (ex-info "truncated array header in holon node blob" {:index i})))
+                      (let [nlen (.getInt bb)]
+                        (when (or (neg? nlen) (> (long nlen) (long (.remaining bb))))
+                          (throw (ex-info "invalid array name length in holon node blob"
+                                          {:index i :name-length nlen :remaining (.remaining bb)})))
+                        (let [nb (byte-array nlen)]
+                          (.get bb nb)
+                          (when (< (.remaining bb) 4)
+                            (throw (ex-info "truncated array length in holon node blob" {:index i})))
+                          (let [k (keyword (String. nb "UTF-8"))
+                                alen (.getInt bb)]
+                            (when (or (neg? alen)
+                                      (> (long alen) (quot (long (.remaining bb)) 8)))
+                              (throw (ex-info "array length exceeds holon node blob payload"
+                                              {:index i :key k :length alen :remaining (.remaining bb)})))
+                            (let [a (get-doubles! bb alen)]
+                              (recur (inc i) (assoc out k a)))))))
+                    out))]
+        (when (pos? (.remaining bb))
+          (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
+        out))))
 
 ;; --- in-memory store ------------------------------------------------------------------------
 
@@ -170,9 +191,12 @@
       (doseq [{:keys [id level links data]} (sort-by :id (vals rows))]
         (put-block! o (utf8 id))
         (put-block! o (utf8 (str level)))
-        (put-block! o (utf8 links))
-        (put-block! o data)))
-    (.renameTo (io/file tmp) (io/file path))))
+        (put-block! o (utf8 (or links "{}")))
+        (put-block! o (or data (byte-array 0)))))
+    (let [ok (.renameTo (io/file tmp) (io/file path))]
+      (when-not ok
+        (throw (ex-info "could not rename holon model file into place"
+                        {:from tmp :to path}))))))
 
 (defn file-store
   "A store in one binary file at `path`, read whole and written whole: for

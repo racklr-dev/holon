@@ -59,3 +59,22 @@
             (is (= 2 (:growths g2)))
             (let [t2 (-> g2 (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9) (ctl/note-surprise! 0.9))]
               (is (not (ctl/should-grow? t2))))))))))
+
+(deftest uncertainty-has-positive-sign-and-cost-penalizes
+  (let [c (ctl/make-controller {:max-experts 1 :uncertainty-weight 0.5 :cost-weight 0.5})
+        uncertain {:id 1 :weight 0.5 :uncertainty 0.9 :cost 0.0}
+        certain {:id 2 :weight 0.8 :uncertainty 0.0 :cost 0.0}
+        expensive {:id 3 :weight 1.2 :uncertainty 0.0 :cost 1.0}
+        sel-u (ctl/select-experts c [uncertain certain] nil)
+        sel-c (ctl/select-experts c [certain expensive] nil)]
+    (is (= [1] (:selected sel-u))
+        "higher uncertainty raises utility (utility = weight + 0.5*uncertainty)")
+    (is (= [2] (:selected sel-c))
+        "higher cost lowers utility (utility = weight - 0.5*cost)")))
+
+(deftest grow-does-not-exceed-budget
+  (let [c (ctl/make-controller {:growth-budget 1 :growth-streak 1})
+        g1 (ctl/grow! (ctl/note-surprise! c 0.9))
+        g2 (ctl/grow! (ctl/note-surprise! g1 0.9))]
+    (is (= 1 (:growths g1)))
+    (is (= 1 (:growths g2)) "grow! is a no-op once budget is used")))

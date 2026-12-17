@@ -56,14 +56,17 @@
 ;; --- spike coding (SpikingBrain Int2Spike/neuron.py) ---------------------------------------
 
 (defn net-spikes
-  "Signed sum over timesteps, for binary/ternary coding."
-  ^longs [spikes]
-  (let [n (if (seq spikes) (alength ^longs (first spikes)) 0)
-        acc (long-array n)]
-    (doseq [^longs s spikes]
-      (dotimes [i n]
-        (aset acc i (+ (aget acc i) (aget s i)))))
-    acc))
+  "Signed sum over timesteps, for binary/ternary coding. The optional arity
+  takes the element count explicitly so an empty spike train decodes to zeros."
+  (^longs [spikes]
+   (net-spikes spikes (if (seq spikes) (alength ^longs (first spikes)) 0)))
+  (^longs [spikes ^long n]
+   (let [acc (long-array n)]
+     (doseq [^longs s spikes]
+       (let [m (min n (alength s))]
+         (dotimes [i m]
+           (aset acc i (+ (aget acc i) (aget s i))))))
+     acc)))
 
 (defn binary-spikes
   "Spike-count-to-binary-spike-train: non-negative counts emit 1 each step
@@ -182,7 +185,7 @@
         out (long-array n)]
     (cond
       (or (= encoding :binary) (= encoding :ternary))
-      (let [s (net-spikes spikes)]
+      (let [s (net-spikes spikes n)]
         (dotimes [i n] (aset out i (aget s i)))
         out)
 
@@ -255,17 +258,23 @@
 
       y_j = sum_t scale_t * sum_i s_t[i] * w[j,i],
 
-  where scale_t is 1 for binary/ternary trains and 2^(T-1-t) for bitwise
-  trains (MSB first). The decoded counts of `encoded` times W equals the
-  dense result, so the sparse path replaces multiplications by additions and
-  skips silent events."
+  where scale_t is 1 for binary/ternary trains, 2^(T-1-t) for unsigned or
+  bidirectional bitwise trains, and negative 2^(T-1) for the sign bit of a
+  two's-complement train (then 2^(T-1-t) for the remaining bits). The decoded
+  counts of `encoded` times W equals the dense result for every encoding,
+  including two's complement, so the sparse path replaces multiplications by
+  additions and skips silent events."
   ^doubles [encoded ^doubles w ^long out-dim ^long in-dim]
-  (let [{:keys [encoding T spikes]} encoded
-        y (double-array out-dim)]
-    (dotimes [t (long T)]
-      (let [^longs s (nth spikes t)
+  (let [{:keys [encoding T spikes two-complement?]} encoded
+        y (double-array out-dim)
+        ^longs spikes spikes
+        T (long T)]
+    (dotimes [t T]
+      (let [^longs s (nth spikes (int t))
             weight (if (= encoding :bitwise)
-                     (bit-shift-left 1 (- (long T) 1 t))
+                     (if (and two-complement? (zero? t))
+                       (- (bit-shift-left 1 (dec T)))
+                       (bit-shift-left 1 (- T 1 t)))
                      1)]
         (dotimes [i in-dim]
           (let [v (aget s i)]

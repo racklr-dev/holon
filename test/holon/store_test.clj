@@ -102,3 +102,31 @@
     (is (= (slurp a) (slurp b)) "rows are written in a stable order")
     (io/delete-file a true)
     (io/delete-file b true)))
+
+(deftest decode-arrays-rejects-malformed-payloads
+  (testing "truncated or negative lengths do not allocate or read out of bounds"
+    (let [good (store/encode-arrays {:a (double-array [1.0 2.0])})]
+      (is (thrown? Exception (store/decode-arrays (java.util.Arrays/copyOf good 10))))
+      (is (thrown? Exception (store/decode-arrays (byte-array 0))))
+      (is (thrown? Exception (store/decode-arrays nil)))))
+  (testing "an array length larger than the remaining bytes is rejected"
+    (let [good (store/encode-arrays {:a (double-array [1.0])})
+          bad (java.util.Arrays/copyOf good (alength ^bytes good))]
+      ;; patch the array length field (last 8 bytes are payload, 4 before it length)
+      (let [bb (java.nio.ByteBuffer/wrap bad)]
+        (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+        (.putInt bb (- (.capacity bb) 12) 1000000000))
+      (is (thrown? Exception (store/decode-arrays bad))))))
+
+(deftest file-store-handles-nil-links
+  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-nil-links.bin")]
+    (io/delete-file path true)
+    (try
+      (let [s (store/file-store path)]
+        (store/write! s {} [{:id "n" :level 0 :links nil
+                             :data (store/encode-arrays {:a (double-array [1.0])})}] [])
+        (let [row (first (store/read-nodes s ["n"]))]
+          (is (= "n" (:id row)))
+          (is (= "{}" (:links row)))))
+      (finally (io/delete-file path true)
+               (io/delete-file (str path ".part") true)))))

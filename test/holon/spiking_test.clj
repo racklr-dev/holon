@@ -142,3 +142,31 @@
       (let [enc (spk/bitwise-spikes counts {:bidirectional? true})]
         (is (> (spk/sparsity enc) 0.5))
         (is (<= 0.0 (spk/firing-rate enc) 1.0))))))
+
+(deftest zero-counts-decode-to-zeros
+  (let [zeros (long-array [0 0 0 0])]
+    (doseq [enc [(spk/binary-spikes zeros) (spk/ternary-spikes zeros)
+                 (spk/bitwise-spikes zeros)]]
+      (is (= [0 0 0 0] (vec (spk/decode enc)))
+          (str "encoding " (:encoding enc) " T " (:T enc))))
+    (is (= [0 0 0 0] (vec (spk/decode (spk/binary-spikes zeros 5)))))
+    (is (= [0 0 0 0] (vec (spk/decode (spk/ternary-spikes zeros 5)))))
+    (is (= [0 0 0 0] (vec (spk/decode (spk/bitwise-spikes zeros {:bidirectional? true})))))))
+
+(deftest spike-accumulate-matches-two-complement-dense
+  (let [r (rng/make-rng 31)
+        in-dim 16
+        out-dim 6
+        counts (signed-counts r in-dim 100)
+        enc (spk/bitwise-spikes counts {:two-complement? true})
+        w (double-array (* out-dim in-dim))
+        _ (dotimes [i (* out-dim in-dim)] (aset w i (- (rng/next-double! r) 0.5)))
+        decoded (spk/decode enc)
+        dense (spk/linear-from-counts decoded w out-dim in-dim)
+        sparse (spk/spike-accumulate enc w out-dim in-dim)
+        scaled (spk/dequantized-linear enc w out-dim in-dim 2.0)]
+    (is (= (vec counts) (vec decoded)))
+    (dotimes [j out-dim]
+      (is (< (Math/abs (- (aget sparse j) (aget dense j))) 1e-9)
+          (str "two's complement accumulate mismatch at " j))
+      (is (< (Math/abs (- (aget scaled j) (* 2.0 (aget dense j)))) 1e-9)))))

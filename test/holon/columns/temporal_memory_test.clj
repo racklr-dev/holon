@@ -328,13 +328,40 @@
                                  (let [m (reduce (fn [m p] (seq-compute m p true)) m seq)]
                                    (tm/reset m)))
                                m sequences))
+          hit-fraction (fn [m sequence]
+                         (let [m (tm/reset m)
+                               [hits total]
+                               (loop [i 0 m m hits 0 total 0]
+                                 (if (< i (count sequence))
+                                   (let [m (seq-compute m (nth sequence i) false)
+                                         pred (cell-set (tm/get-predicted-cells m))
+                                         act (cell-set (tm/get-active-cells m))]
+                                     (if (pos? i)
+                                       (recur (inc i) m
+                                              (if (seq (set/intersection pred act)) (inc hits) hits)
+                                              (inc total))
+                                       (recur (inc i) m hits total)))
+                                   [hits total]))]
+                           (/ (double hits) (double (max 1 total)))))
           model (reduce (fn [m _] (train-pass m)) model (range 10))
-          model (tm/kill-cells! model 0.4)]
-      (loop [i 0 m (train-pass model)]
-        (if (< i 20)
-          (let [m (seq-compute m (nth (first sequences) i) false)]
-            (recur (inc i) m))
-          (is true))))))
+          before (hit-fraction model (first sequences))
+          killed (tm/kill-cells! model 0.4)
+          after-kill (hit-fraction killed (first sequences))
+          relearned (reduce (fn [m _] (train-pass m)) killed (range 10))
+          recovered (hit-fraction relearned (first sequences))
+          replay (reduce (fn [m p] (seq-compute m p false))
+                         (tm/reset relearned) (first sequences))
+          dead (:dead relearned)]
+      (is (> before 0.8) (str "prediction hit fraction before death " before))
+      (is (< after-kill (* 0.5 before))
+          (str "accuracy drops after 40% cell death: " after-kill " vs " before))
+      (is (> recovered (* 0.8 before))
+          (str "remaining cells relearn: " recovered " vs " before))
+      (is (pos? (long (count (tm/get-active-cells replay)))))
+      (is (empty? (set/intersection dead (cell-set (tm/get-active-cells replay))))
+          "dead cells never activate after fault injection")
+      (is (empty? (set/intersection dead (cell-set (tm/get-predicted-cells replay))))
+          "dead cells are never predicted after fault injection"))))
 
 ;; --- remaining shared htmresearch tests --------------------------------------------------
 
@@ -545,3 +572,115 @@
                                  (cell-set (tm/get-predicted-cells m))))))
             (recur (inc i) m))
           (is true))))))
+
+(deftest zero-permanence-synapses-are-destroyed-and-slots-reused
+  (testing "dead synapses are removed, ignored by activity and slots reused"
+    (let [c0 (holon.columns.connections/empty-connections 4 8)
+          [c1 ids] (holon.columns.connections/create-segments c0 [0])
+          sid (aget ^longs ids 0)
+          c2 (holon.columns.connections/grow-synapses-to-sample
+              c1 (rng/make-rng 1) (long-array [sid])
+              (long-array [0 1 2 3]) 4 0.5)
+          seg-syn-count (fn [c] (aget ^longs (:seg-syn-count c) sid))
+          syn-list (fn [c]
+                     (loop [e (aget ^longs (:seg-head c) sid) acc []]
+                       (if (>= e 0)
+                         (recur (aget ^longs (:syn-next c) e)
+                                (conj acc [(aget ^longs (:syn-pre c) e) (aget ^doubles (:syn-perm c) e)]))
+                         acc)))]
+      (is (= 4 (seg-syn-count c2)))
+      ;; learn with only [0 1] active: synapses to 2,3 decrement 0.5 -> clamped 0 and destroyed
+      (let [c3 (holon.columns.connections/adjust-synapses
+                c2 (long-array [sid]) (long-array [0 1]) 0.1 -0.5)
+            present (set (map first (syn-list c3)))]
+        (is (= 2 (seg-syn-count c3)))
+        (is (= #{0 1} present))
+        (testing "destroyed synapses no longer contribute to activity"
+          (let [act (holon.columns.connections/activity c3 (long-array [2 3]) 0.5)]
+            (is (= 0 (aget ^longs (:potential act) sid)))
+            (is (= 0 (aget ^longs (:connected act) sid)))))
+        (testing "destroyed synapses are unlinked from presynaptic posting lists"
+          (doseq [bit [2 3]]
+            (is (not (some (fn [[pre _]] (= pre bit)) (syn-list c3))))))
+        (testing "destroyed slots are reused when growing again"
+          (let [cap-before (long (:syn-count c3))
+                c4 (holon.columns.connections/grow-synapses-to-sample
+                    c3 (rng/make-rng 2) (long-array [sid])
+                    (long-array [2 3]) 2 0.4)]
+            (is (= 4 (seg-syn-count c4)))
+            (is (= cap-before (long (:syn-count c4)))
+                "free synapse slots were reused instead of bumping the high-water mark")))))))
+
+(deftest adjust-active-synapses-destroys-zero-permanence
+  (let [c0 (holon.columns.connections/empty-connections 4 8)
+        [c1 ids] (holon.columns.connections/create-segments c0 [0])
+        sid (aget ^longs ids 0)
+        c2 (holon.columns.connections/grow-synapses-to-sample
+            c1 (rng/make-rng 1) (long-array [sid]) (long-array [0 1]) 2 0.3)
+        c3 (holon.columns.connections/adjust-active-synapses
+            c2 (long-array [sid]) (long-array [0]) -0.5)]
+    (is (= 1 (aget ^longs (:seg-syn-count c3) sid)))
+    (is (= 0 (aget ^longs (:potential (holon.columns.connections/activity c3 (long-array [0]) 0.5)) sid)))
+    (is (= 1 (aget ^longs (:potential (holon.columns.connections/activity c3 (long-array [1]) 0.2)) sid)))))
+
+(deftest max-synapses-per-segment-is-enforced
+  (let [r (rng/make-rng 77)
+        model (tm/pair-memory {:column-count 4 :cells-per-column 2 :basal-input-size 12
+                               :apical-input-size 0 :min-threshold 2 :activation-threshold 2
+                               :reduced-basal-threshold 2 :sample-size 20
+                               :max-synapses-per-segment 3
+                               :initial-permanence 0.5 :connected-permanence 0.6
+                               :permanence-increment 0.1 :permanence-decrement 0.02
+                               :seed 3})
+        model (tm/compute-pair model [0] (long-array [0 1 2 3 4 5]) nil nil nil true)
+        c (:basal model)]
+    (is (= 3 (long (:syn-count c))) "new segment grows at most max-synapses-per-segment")
+    (let [model (reduce (fn [m _]
+                          (tm/compute-pair m [0] (long-array [6 7 8 9]) nil nil nil true))
+                        model (range 5))
+          c (:basal model)]
+      (is (<= (long (:syn-count c)) 6) "later growth never exceeds the per-segment cap")
+      (is (every? #(<= (long %) 3) (vec (:seg-syn-count c)))))))
+
+(deftest kill-cells-replaces-dead-set-and-tie-break-prefers-lowest-cell
+  (let [m (tm/sequence-memory (seq-params {:column-count 8 :cells-per-column 4 :seed 5}))
+        m1 (tm/kill-cells! m 0.5)
+        n1 (count (:dead m1))
+        m2 (tm/kill-cells! m1 0.25)]
+    (is (= 16 n1))
+    (is (= 8 (count (:dead m2))) "a later kill-cells call replaces the dead set, as upstream does")
+    (is (= (set (take 8 (vec (:zombie-permutation m2)))) (:dead m2))))
+  (let [c0 (holon.columns.connections/empty-connections 8 8)
+        [c1 ids] (holon.columns.connections/create-segments c0 [2 0])
+        ;; segments 0 (cell 2) and 1 (cell 0); give both overlap 2 from input [0 1]
+        c2 (holon.columns.connections/grow-synapses-to-sample
+            c1 (rng/make-rng 3) (long-array [0 1]) (long-array [0 1]) 2 0.6)
+        best (holon.columns.connections/choose-best-segment-per-column
+              c2 (long-array [0 2]) (long-array [0 1]) (long-array [2 2]) 4)]
+    (is (= [1] (vec best)) "equal overlap picks the lower cell, not the lower segment id")))
+
+(deftest new-segment-can-be-empty-when-max-synapses-is-zero
+  (let [model (tm/pair-memory {:column-count 4 :cells-per-column 2 :basal-input-size 8
+                               :apical-input-size 0 :min-threshold 2 :activation-threshold 2
+                               :reduced-basal-threshold 2 :sample-size 4
+                               :max-synapses-per-segment 0 :initial-permanence 0.5
+                               :connected-permanence 0.6 :permanence-increment 0.1
+                               :permanence-decrement 0.02 :seed 4})
+        model (tm/compute-pair model [0] (long-array [0 1 2]) nil nil nil true)]
+    (is (pos? (long (get-in model [:basal :seg-count]))))
+    (is (= 0 (long (get-in model [:basal :syn-count])))
+        "max-synapses-per-segment 0 creates no synapses on a new segment")))
+
+(deftest permanences-behave-as-float32-like-nupic-real32
+  (let [c0 (holon.columns.connections/empty-connections 4 8)
+        [c1 ids] (holon.columns.connections/create-segments c0 [0])
+        sid (aget ^longs ids 0)
+        c2 (holon.columns.connections/grow-synapses-to-sample
+            c1 (rng/make-rng 1) (long-array [sid]) (long-array [0 1]) 2 0.21)
+        p-before (vec (take 2 ^doubles (:syn-perm c2)))
+        _ (holon.columns.connections/adjust-synapses
+           c2 (long-array [sid]) (long-array [1]) 0.1 0.0)
+        p-after (vec (take 2 ^doubles (:syn-perm c2)))]
+    (is (= (vec (repeat 2 (double (float 0.21)))) p-before))
+    (is (= (double (float 0.31)) (nth p-after 0)))
+    (is (not= 0.31 (nth p-after 0)))))

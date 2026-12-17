@@ -35,8 +35,20 @@
             model (bench/new-benchmark-tm {:seed 99})
             {:keys [model]} (bench/run-stream model r2 1200 {:switchover 10000 :w 40 :n 2048})
             cpc (tm/get-cells-per-column model)
-            cols (fn [cells] (set (map #(quot (long %) cpc) (vec cells))))]
-        (is true)))))
+            cols (fn [cells] (set (map #(quot (long %) cpc) (vec cells))))
+            m (tm/reset model)
+            hits
+            (loop [i 0 m m hits []]
+              (if (< i (count seq))
+                (let [m (tm/compute m (nth seq i) (long-array 0) nil false)
+                      pred (cols (tm/get-next-predicted-cells m))]
+                  (if (< i (dec (count seq)))
+                    (recur (inc i) m
+                           (conj hits (set/subset? (set (vec (nth seq (inc i)))) pred)))
+                    (recur (inc i) m hits)))
+                hits))]
+        (is (>= (count (filter true? hits)) 4)
+            (str "replayed sequence transition predictions (XABCDE): " hits))))))
 
 (deftest T2-rule-switch-recovery
   (let [r (rng/make-rng 43)
@@ -117,3 +129,22 @@
       (is (< after (* 0.85 before)) (str "accuracy drops when 60% of cells die: " after " vs " before))
       (is (> recovered (* 0.75 before))
           (str "accuracy recovers with remaining cells: " recovered " vs " before)))))
+
+(deftest add-noise-works-and-stream-step-accepts-noise
+  (let [vecs [(long-array [0 2 4 6]) (long-array [1 3 5 7])]]
+    (testing "percent 0 leaves vectors unchanged"
+      (is (= (mapv vec vecs)
+             (mapv vec (bench/add-noise (rng/make-rng 1) vecs 0.0 16)))))
+    (testing "percent 1 replaces active bits with valid sorted unique bits"
+      (let [out (bench/add-noise (rng/make-rng 2) vecs 1.0 16)]
+        (is (= 2 (count out)))
+        (doseq [v out]
+          (is (every? #(<= 0 % 15) v))
+          (is (= (vec (sort (distinct v))) (vec v))))))
+    (testing "the stream step runs with noise enabled"
+      (let [r (rng/make-rng 3)
+            model (bench/new-benchmark-tm {:seed 3 :column-count 64 :cells-per-column 4
+                                           :w 4 :n 64})
+            res (bench/stream-step model r 3 {:switchover 100 :w 4 :n 64 :noise 0.5})]
+        (is (seq (:accuracies res)))
+        (is (every? #(<= 0.0 % 1.0) (:accuracies res)))))))

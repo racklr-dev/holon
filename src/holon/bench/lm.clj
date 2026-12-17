@@ -32,7 +32,7 @@
   :d-in :d-k :d-v} :seed :val-seqs :log-every."
   [{:keys [tokens train-end val-start seq-len steps lr dims seed val-seqs log-every]
     :or {train-end 120000 val-start 120000 seq-len 32 steps 400 lr 0.01
-         dims {:vocab 256 :d-in 12 :d-k 12 :d-v 12} seed 1 val-seqs 32 log-every 200}}]
+         dims {:vocab 256 :d-in 12 :d-k 12 :d-v 12} seed 1 val-seqs 256 log-every 200}}]
   (let [model (gla/init-model (merge {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :seed seed} dims))
         val-seqs* (validation-sequences tokens val-start seq-len val-seqs)
         r (rng/make-rng (inc (long seed)))
@@ -57,18 +57,55 @@
     {:initial (assoc init-metrics :bpb (nats->bits (:loss init-metrics)))
      :final final
      :log @log
-     :steps steps}))
+     :steps steps
+     :params (gla/param-count model)
+     :model model}))
 
 (defn run-bigram
   "Bigram baseline on the same split: trained on transitions in
   tokens[0..train-end), evaluated on the same validation sequences."
   [{:keys [tokens train-end val-start seq-len val-seqs]
-    :or {train-end 120000 val-start 120000 seq-len 32 val-seqs 32}}]
+    :or {train-end 120000 val-start 120000 seq-len 32 val-seqs 256}}]
   (let [train-seq (subvec tokens 0 train-end)
         val-seqs* (validation-sequences tokens val-start seq-len val-seqs)
         m (base/bigram-fit [train-seq] 256)
         ev (base/bigram-evaluate m val-seqs*)]
     (assoc ev :bpb (nats->bits (:loss ev)))))
+
+(defn run-long-passage
+  "Train GLA on `seq-len` training sequences, then compare it with an online
+  Laplace bigram on the exact same `passage-count` non-overlapping
+  `passage-len` validation passages. Both are scored with state reset per
+  passage. Returns GLA and bigram bpb on those identical bytes."
+  [{:keys [tokens train-end val-start seq-len train-steps lr dims seed
+           passage-len passage-count log-every]
+    :or {train-end 800000 seq-len 128 train-steps 1000 lr 0.01
+         dims {:vocab 256 :d-in 24 :d-k 16 :d-v 16} seed 1
+         passage-len 1024 passage-count 16 log-every nil}}]
+  (let [n (count tokens)
+        val-start (or val-start (max 0 (- n (* (long passage-len) (long passage-count)))))
+        passages (mapv (fn [i]
+                         (subvec tokens
+                                 (+ (long val-start) (* (long i) (long passage-len)))
+                                 (+ (long val-start) (* (inc (long i)) (long passage-len)))))
+                       (range passage-count))
+        trained (run-gla {:tokens tokens :train-end train-end :val-start 0
+                          :seq-len seq-len :steps train-steps :lr lr :dims dims
+                          :seed seed :val-seqs 1 :log-every log-every})
+        model (:model trained)
+        gla-per (mapv #(gla/score-stream model %) passages)
+        gla-bpb (/ (reduce + (map :bpb gla-per)) (double passage-count))
+        bmodel (base/bigram-fit [(subvec tokens 0 train-end)] 256)
+        b-ev (base/bigram-evaluate bmodel passages)]
+    {:gla-bpb gla-bpb
+     :bigram-bpb (nats->bits (:loss b-ev))
+     :gla-passages gla-per
+     :passage-len passage-len
+     :passages passage-count
+     :val-start val-start
+     :bytes (* (long passage-len) (long passage-count))
+     :steps train-steps
+     :params (gla/param-count model)}))
 
 (defn -main [& args]
   (let [files (if (seq args) args ["data/tinystories_valid_200k.txt" "data/enwik8_200k.txt"])]
@@ -81,7 +118,7 @@
             opts {:tokens tokens :train-end train-end :val-start val-start
                   :seq-len 32 :steps 800 :lr 0.01
                   :dims {:vocab 256 :d-in 12 :d-k 12 :d-v 12}
-                  :seed 1 :val-seqs 32 :log-every 200}
+                  :seed 1 :val-seqs 256 :log-every 200}
             g (run-gla opts)
             b (run-bigram opts)]
         (println "bigram  :" (select-keys b [:loss :bpb :accuracy]))

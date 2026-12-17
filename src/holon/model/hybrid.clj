@@ -118,6 +118,7 @@
      :readout (ro/make-readout V (* n cpc))
      :delta (delta/make-delta-memory V V)
      :gla gla
+     :gla-state (when gla (gla/init-stream-state gla))
      :controller controller
      :n-experts (if gla 3 2)
      :pool (blend/make-pool (if gla 3 2) {:discount 0.995 :temper 1.0})
@@ -145,7 +146,10 @@
         pred-cells (tm/get-next-predicted-cells (:tm h))
         p-tm (ro/predict (:readout h) pred-cells)
         p-delta (delta-forecast h prev)
-        p-gla (when gla (gla/next-probs gla ctx))
+        p-gla (when gla
+                (if-let [gs (:gla-state h)]
+                  ^double-array (:probs gs)
+                  (gla/next-probs gla ctx)))
         expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
         w (blend/weights (:pool h))
         selected (if controller
@@ -168,18 +172,28 @@
         loss-h (ll mix) loss-tm (ll p-tm) loss-d (ll p-delta)
         loss-g (if p-gla (ll p-gla) 0.0)
         correct (if (= (argmax mix) x) 1 0)
+        uncertainty (norm-entropy mix)
+        sweeps (if controller (ctl/allocate-sweeps controller uncertainty) 1)
         h (if learn?
             (-> h
-                (assoc :readout (do (ro/observe! (:readout h) pred-cells x (:readout-lr h))
+                (assoc :readout (do (dotimes [_ sweeps]
+                                     (ro/observe! (:readout h) pred-cells x (:readout-lr h)))
                                     (:readout h)))
                 (assoc :delta (if (nil? prev)
                                 (:delta h)
                                 (delta/observe! (:delta h) (onehot V (long prev))
                                                 (onehot V x) (:delta-beta h) 1.0)))
                 (assoc :tm (tm/compute (:tm h) (nth symbols x) nil nil true)))
-            (assoc h :tm (tm/compute (:tm h) (nth symbols x) nil nil false)))]
+            (assoc h :tm (tm/compute (:tm h) (nth symbols x) nil nil false)))
+        h (if gla
+            (assoc h :gla-state
+                   (gla/stream-advance gla
+                                       (or (:gla-state h) (gla/init-stream-state gla))
+                                       x))
+            h)]
     [h {:mix mix :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
-        :correct correct :selected selected :surprise loss-h}]))
+        :correct correct :selected selected :surprise loss-h
+        :uncertainty uncertainty :sweeps sweeps}]))
 
 (defn run-sequence
   "Run one token sequence through the hybrid predictor. With learn? true every
@@ -187,7 +201,8 @@
   with learn? false the state advances but no weights or memories change.
   Returns [hybrid' scores]."
   [{:keys [^long vocab] :as h} tokens learn?]
-  (let [h0 (assoc h :tm (tm/reset (:tm h)))
+  (let [h0 (cond-> (assoc h :tm (tm/reset (:tm h)))
+             (:gla h) (assoc :gla-state (gla/init-stream-state (:gla h))))
         [_ h _ acc]
         (reduce
          (fn [[prev h ctx acc] t]

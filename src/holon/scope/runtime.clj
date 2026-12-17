@@ -25,8 +25,11 @@
   clusters, creates any new coarse/fine lattice nodes, and feeds the
   observation to both the fine node and its coarse parent. Returns [runtime'
   info] with info {:path :node :coarse-node :created [coarse? fine?]}."
-  [{:keys [scope model] :as rt} sdr observation]
-  (let [[scope' res] (scope/observe! scope sdr)
+  ([rt sdr observation] (observe! rt sdr observation nil))
+  ([{:keys [scope model] :as rt} sdr observation opts]
+   (let [[scope' res] (if (:force-new? opts)
+                        (scope/force-observe! scope sdr)
+                        (scope/observe! scope sdr))
         [c-id f-id] (:path res)
         c-node (str "scope/c" c-id)
         f-node (str "scope/f" f-id)
@@ -34,10 +37,17 @@
         created-f? (nil? (lat/node model f-node))
         model (ensure-node model {:id c-node :level 1})
         model (ensure-node model {:id f-node :level 0 :parents [c-node]})
+        ;; Link every observed coarse/fine association, not only at creation:
+        ;; a fine scope seen under a new coarse parent gets the new parent
+        ;; source and the coarse node gets the child, so no coarse node stays
+        ;; childless after it gains an existing fine scope.
+        model (lat/link-child! model c-node f-node)
         bin (long (or (get-in model [:stats :bins]) 0))
-        model (lat/observe! model bin {f-node observation c-node observation})]
+        model (lat/observe! model bin {f-node observation c-node observation}
+                            {:active [f-node c-node]})]
     [(assoc rt :scope scope' :model model)
      {:path [c-id f-id]
       :node f-node
       :coarse-node c-node
-      :created [created-c? created-f?]}]))
+      :created [created-c? created-f?]
+      :forced? (boolean (:forced? res))}])))
