@@ -1,0 +1,8 @@
+contract {:bin-range [469 768], :sims 64, :structure-nodes 265, :eval-bins 100, :rows 159000, :eval-bin-range [669 768], :burn-bins 200, :units raw events per weekly bin per node/channel, :normalization raw counts fed directly to both models; bnm :exposure empty => unit 1.0}
+method | log | brier | crps | cover80 | ece
+persistence    19.64702 0.17125 15.27317 0.4355 0.1528
+three-bin-mean 9.96413 0.13606 14.40063 0.4852 0.1090
+climatology    11.16679 0.13582 19.05377 0.4929 0.1201
+bnm            7.02630 0.10883 11.18727 0.8642 0.0114
+holon          7.18448 0.13260 12.83092 0.5237 0.1194
+paired holon - bnm (n 159000 rows): {:crps-mean 1.643656577265524, :brier-sd 0.19156674079976832, :crps-wins 68714, :n 159000, :log-wins 81716, :brier-wins 76091, :log-mean 0.15818651361189232, :crps-sd 16.643901815161463, :brier-mean 0.023772566885318397}

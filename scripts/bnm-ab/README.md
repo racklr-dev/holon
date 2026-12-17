@@ -1,40 +1,58 @@
 # bnm.model A/B harness
 
-Reproducible Stage 0 contract and Stage 1a synthetic comparison between
-`bnm.model` (bayesian-news-model) and `holon.lattice.model`. The bnm checkout
-is read from disk and never edited. Stage 1b (GDELT subset) is not included
-yet.
+Reproducible Stage 0 contract, Stage 1a multi-world synthetic comparison and
+Stage 1b bounded GDELT early subset comparison between `bnm.model`
+(bayesian-news-model) and `holon.lattice.model`. The bnm checkout is read from
+disk and never edited.
 
 ## Layout
 
 - `run.sh` — builds a temporary Jolt `deps.edn` with holon + bnm + augur
-  v0.30.0 + dodeca v0.1.4 and runs `stage0`, `stage1a`, or `report`.
+  v0.30.0 + dodeca v0.1.4 and runs:
+  `stage0`, `stage1a`, `stage1a-mw`, `stage1b-filter`, `stage1b-prep`,
+  `stage1b`, `report`, `report-mw`, `report-1b`.
 - `src/bnm_ab/metrics.clj` — frozen shared metrics (Poisson log score,
-  exceedance Brier, 10/90 interval coverage, reliability/ECE, AUROC/AUPRC,
-  top-K/zeroed link metrics); includes self-test.
-- `src/bnm_ab/adapter.clj` — model adapters, common forecast summaries, link
-  strength, online evaluation loop.
+  exceedance Brier, empirical CRPS, 10/90 coverage, reliability/ECE,
+  AUROC/AUPRC, top-K/zeroed link metrics); includes self-test.
+- `src/bnm_ab/adapter.clj` — model adapters, forecast summaries with samples,
+  link strength, online evaluation loop.
 - `src/bnm_ab/world.clj` — deterministic 14-node planted hierarchical world
   (full/clean/flat structures and changepoint stream).
 - `src/bnm_ab/stage0.clj` — stationary one-node contract sanity check.
-- `src/bnm_ab/stage1a.clj` — Stage 1a runner (9 base runs + labelled
-  share ablation; seeds 1..12 vary forecast MC seeds only).
-- `src/bnm_ab/report.clj` — summary tables from the result EDN.
-- `contract.md` — Stage 0 contract note, configs verbatim, metrics, world
-  spec, hashes.
-- `results/stage0.txt`, `results/stage1a.edn` — pinned raw outputs.
+- `src/bnm_ab/stage1a.clj` — earlier single-world Stage 1a runner (kept for
+  reproducing the pinned seed-12345 reference).
+- `src/bnm_ab/stage1a_mw.clj`, `report_mw.clj` — primary 12-world Stage 1a with
+  CRPS, one paired forecast MC seed per world, labelled share/CUSUM ablations
+  and seed-12345 reference.
+- `src/bnm_ab/stage1b_prep.clj`, `stage1b.clj`, `report_1b.clj` — GDELT early
+  subset structure/raw-count preparation, one-step A/B vs persistence, 3-bin
+  mean, running climatology and bnm, report.
+- `contract.md` — contract note, configs verbatim, metrics, world/subset
+  selection, commands and hashes.
+- `results/` — pinned raw outputs: `stage0.txt`, `stage1a.edn` (legacy
+  seed-12345 reference), `stage1a-multiworld.edn` + report,
+  `stage1b.edn` + report, `gdelt-subset-manifest.edn`,
+  `gdelt-subset-structure.edn`, `gdelt-subset-hashes.txt`.
 - `docs/BNM-AB-RESULTS.md` — result tables, gaps and go/no-go.
 
 ## Commands
 
 ```bash
-BNM_DIR=/Users/yogthos/src/bayesian-news-model scripts/bnm-ab/run.sh stage0
-BNM_DIR=/Users/yogthos/src/bayesian-news-model scripts/bnm-ab/run.sh stage1a > /tmp/stage1a.out
-# put the EDN line after ===RESULT=== in /tmp/stage1a.edn, then:
-scripts/bnm-ab/run.sh report /tmp/stage1a.edn
+export BNM_DIR=/Users/yogthos/src/bayesian-news-model
+scripts/bnm-ab/run.sh stage0
+scripts/bnm-ab/run.sh stage1a-mw > /tmp/stage1a-mw.out
+scripts/bnm-ab/run.sh report-mw scripts/bnm-ab/results/stage1a-multiworld.edn
+scripts/bnm-ab/run.sh stage1b-filter
+scripts/bnm-ab/run.sh stage1b-prep
+scripts/bnm-ab/run.sh stage1b > /tmp/stage1b.out
+scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b.edn
 ```
 
-`BNM_DIR` defaults to `/Users/yogthos/src/bayesian-news-model`. `stage1a`
-takes a few minutes on the current machine; `stage0` takes about a second.
-Results tables and the go/no-go recommendation are in
+`BNM_AB_WORK` selects the Stage 1b work directory (default
+`scripts/bnm-ab/stage1b-work`). `stage1a-mw` runs data seeds 1..12 with one
+paired forecast MC seed per world; `BNM_AB_REFERENCE=1` also runs the
+seed-12345 reference. `stage1b-filter` extracts GDELT bins 469..768 with awk;
+`stage1b-prep` builds the 265-node structure from bins 469..520 and raw weekly
+observation tensors; `stage1b` scores 159,000 held-out rows. Results tables and
+the go/no-go recommendation are in
 [`docs/BNM-AB-RESULTS.md`](../../docs/BNM-AB-RESULTS.md).

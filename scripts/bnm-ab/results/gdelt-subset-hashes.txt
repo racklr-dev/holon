@@ -1,0 +1,6 @@
+# Stage 1b GDELT early subset hashes (sha256)
+186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/bnm_ab/stage1b/gdelt-469-768.tsv
+ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/bnm_ab/stage1b/subset.raw.tsv
+84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/bnm_ab/stage1b/subset-structure.edn
+ac8fd465220f619dc9abe5a0a9aec9b806be3810a413f16a7c04e4b0b1b0f188  /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/bnm_ab/stage1b/subset-manifest.edn
+b9324cd36bf4df8c4bba79e10ab4e59051891b73ae3b699105d91234755e0e8b  /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/bnm_ab/stage1b_result.edn

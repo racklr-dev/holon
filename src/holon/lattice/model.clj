@@ -1135,9 +1135,12 @@
 (defn forecast
   "One-step Monte Carlo forecast per node: map id -> {:mean [C means]
   :p-any [C P(count>0)] :lo [..] :hi [..]}. Draws a Gamma rate multiplier
-  (shape = evidence, mean 1) and a Poisson count per simulation."
+  (shape = evidence, mean 1) and a Poisson count per simulation. With
+  :samples? true each node map also has :samples, a vector of C double arrays
+  of length :sims in draw order (the same draws used for the summary); the
+  default false keeps the output unchanged."
   ([model] (forecast model {}))
-  ([model {:keys [sims seed nodes] :or {sims 200 seed 1}}]
+  ([model {:keys [sims seed nodes samples?] :or {sims 200 seed 1}}]
    (when-not (and (integral? sims) (pos? (long sims)))
      (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
    (let [cfg (:config model)
@@ -1194,4 +1197,5 @@
                      (aset p-any c (/ (double any) (double sims)))
                      (aset lo c (aget sorted (quot sims 10)))
                      (aset hi c (aget sorted (quot (* 9 sims) 10)))))
-                 [id {:mean means :p-any p-any :lo lo :hi hi}])))))))
+                 [id (cond-> {:mean means :p-any p-any :lo lo :hi hi}
+                       samples? (assoc :samples (vec (map #(aget samples %) (range C)))))])))))))

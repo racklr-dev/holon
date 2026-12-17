@@ -32,8 +32,6 @@
   (let [d-log (- (double (:log-score a)) (double (:log-score b)))
         d-brier (diff-vec (:brier a) (:brier b))
         d-cov (diff-vec (:coverage a) (:coverage b))
-        d-covabs (mapv (fn [x] (- (Math/abs (- (double x) 0.8))
-                                  (Math/abs (- (double (+ x 0.0)) 0.8)))) [])
         wins-brier (count (filter neg? d-brier))
         wins-log (if (neg? d-log) 1 0)]
     (println (format "%-12s log(a) %.5f log(b) %.5f diff %+.5f | brier a %.5f b %.5f diff %+.5f ±%.5f wins(a<b) %d/%d | cov a %.4f b %.4f diff %+.4f"

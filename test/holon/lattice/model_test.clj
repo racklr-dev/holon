@@ -705,3 +705,38 @@
                         (cfg {:cusum-enabled true :cusum-k 0.5 :cusum-h 8.0
                               :cusum-forget 0.85 :cusum-level-discount 0.3
                               :cusum-decay 0.85})))))
+
+
+(deftest forecast-samples-option-matches-summary-and-is-off-by-default
+  (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                       (cfg {:channels 2}))
+        m (reduce (fn [m t]
+                    (let [a (double-array 2)]
+                      (aset a 0 (double (mod t 4)))
+                      (aset a 1 (double (mod t 3)))
+                      (lat/observe! m t {"dst" a})))
+                  m0 (range 30))
+        f-default (lat/forecast m {:sims 40 :seed 7})
+        f-samples (lat/forecast m {:sims 40 :seed 7 :samples? true})
+        d (get f-default "dst")
+        s (get f-samples "dst")]
+    (is (not (contains? d :samples))
+        "default forecast output has no :samples key")
+    (is (= (vec (:mean d)) (vec (:mean s)))
+        "adding samples does not change the mean draws")
+    (is (= (vec (:p-any d)) (vec (:p-any s))))
+    (is (= (vec (:lo d)) (vec (:lo s))))
+    (is (= (vec (:hi d)) (vec (:hi s))))
+    (is (= 2 (count (:samples s))))
+    (dotimes [c 2]
+      (let [^doubles arr (nth (:samples s) c)
+            n (alength arr)
+            mean (/ (reduce + (map #(aget arr %) (range n))) (double n))
+            p-any (/ (double (count (filter #(pos? (aget arr %)) (range n)))) (double n))
+            sorted (sort (map #(aget arr %) (range n)))]
+        (is (= 40 n))
+        (is (< (Math/abs (- mean (aget ^doubles (:mean s) c))) 1e-12))
+        (is (< (Math/abs (- p-any (aget ^doubles (:p-any s) c))) 1e-12))
+        (is (= (double (nth sorted (quot n 10))) (aget ^doubles (:lo s) c)))
+        (is (= (double (nth sorted (quot (* 9 n) 10))) (aget ^doubles (:hi s) c)))
+        (is (every? #(>= (aget arr %) 0.0) (range n)))))))

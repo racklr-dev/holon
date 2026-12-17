@@ -58,6 +58,26 @@
            (if (< i n) (recur (inc i) (+ s (aget samples i))) s))
          (double n)))))
 
+(defn crps-samples
+  "Empirical CRPS of samples at outcome y (sorted formula):
+  mean_i |x_i - y| - (1/n^2) * sum over i of (2i - n + 1) * x_(i)."
+  ^double [^doubles samples ^double y]
+  (let [n (alength samples)]
+    (if (zero? n)
+      0.0
+      (let [a (aclone samples)]
+        (java.util.Arrays/sort a)
+        (let [term1 (loop [i 0 s 0.0]
+                      (if (< i n)
+                        (recur (inc i) (+ s (Math/abs (- (aget a i) (double y)))))
+                        (/ s (double n))))
+              term2 (loop [i 0 s 0.0]
+                      (if (< i n)
+                        (let [coeff (double (+ (* 2 i) (- 1 n)))]
+                          (recur (inc i) (+ s (* coeff (aget a i)))))
+                        (/ s (* (double n) (double n)))))]
+          (- term1 term2))))))
+
 ;; --- link metrics -------------------------------------------------------------
 
 (defn auroc
@@ -169,6 +189,11 @@
   ;; p-any and mean
   (assert (= 0.5 (p-any-samples (double-array [0.0 1.0 0.0 2.0]))))
   (assert (= 1.25 (sample-mean (double-array [0.0 1.0 2.0 2.0]))))
+  ;; empirical CRPS known cases: degenerate, two-point, symmetric
+  (assert (< (Math/abs (crps-samples (double-array [5.0]) 5.0)) 1e-12))
+  (assert (< (Math/abs (- (crps-samples (double-array [0.0 1.0]) 0.5) 0.25)) 1e-12))
+  (assert (< (Math/abs (- (crps-samples (double-array [0.0 2.0]) 1.0) 0.5)) 1e-12))
+  (assert (< (Math/abs (- (crps-samples (double-array [1.0 1.0 1.0]) 2.0) 1.0)) 1e-12))
   ;; AUROC/AP
   (let [perfect [{:score 0.9 :label true} {:score 0.8 :label true}
                  {:score 0.1 :label false} {:score 0.05 :label false}]

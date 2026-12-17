@@ -40,12 +40,12 @@
 
 (defn bnm-forecast-summary
   "One-step MC forecast summaries per node in the same shape as holon's
-  forecast: map id -> {:mean :p-any :lo :hi} double arrays C."
+  forecast with :samples? true: map id -> {:mean :p-any :lo :hi :samples}
+  with double arrays C and samples a vector of C double-array draws."
   [model seed sims]
   (let [fc (bnm/forecast model {:horizon 1 :sims (long sims) :seed (long seed)})
         ids (:ids fc)
-        totals (:totals fc)
-        buf (double-array sims)]
+        totals (:totals fc)]
     (into {}
           (map (fn [i]
                  (let [id (nth ids i)
@@ -53,21 +53,23 @@
                        means (double-array C)
                        pany (double-array C)
                        lo (double-array C)
-                       hi (double-array C)]
+                       hi (double-array C)
+                       samps (mapv (fn [_] (double-array sims)) (range C))]
                    (dotimes [c C]
-                     (dotimes [s sims]
-                       (aset buf s (aget tot (+ (* s C) c))))
-                     (aset means c (mt/sample-mean buf))
-                     (aset pany c (mt/p-any-samples buf))
-                     (let [[l h] (mt/interval-bounds buf)]
-                       (aset lo c l)
-                       (aset hi c h)))
-                   [id {:mean means :p-any pany :lo lo :hi hi}]))
+                     (let [^doubles arr (nth samps c)]
+                       (dotimes [s sims]
+                         (aset arr s (aget tot (+ (* s C) c))))
+                       (aset means c (mt/sample-mean arr))
+                       (aset pany c (mt/p-any-samples arr))
+                       (let [[l h] (mt/interval-bounds arr)]
+                         (aset lo c l)
+                         (aset hi c h))))
+                   [id {:mean means :p-any pany :lo lo :hi hi :samples samps}]))
                (range (count ids))))))
 
 (defn forecast-summary [kind model seed sims]
   (if (= kind :holon)
-    (lat/forecast model {:sims (long sims) :seed (long seed)})
+    (lat/forecast model {:sims (long sims) :seed (long seed) :samples? true})
     (bnm-forecast-summary model seed sims)))
 
 (defn source-index [node src]
@@ -178,9 +180,9 @@
       (recur (inc i)))))
 
 (defn- score-forecasts!
-  "Accumulate per-forecast-seed exceedance Brier, 80% coverage, pooled
-  reliability bins (and tracked-node versions) for one eval bin."
-  [ids n bin fsums seedv brier cov rel-c rel-p rel-o tbrier tcov
+  "Accumulate per-forecast-seed exceedance Brier, 80% coverage, empirical
+  CRPS, pooled reliability bins (and tracked-node versions) for one eval bin."
+  [ids n bin fsums seedv brier cov crps rel-c rel-p rel-o tbrier tcov tcrps
    track-id track-channel]
   (let [nseeds (count seedv)]
     (loop [si 0]
@@ -193,23 +195,28 @@
                     fmap (get fsum id)
                     ^doubles pany (:p-any fmap)
                     ^doubles lo (:lo fmap)
-                    ^doubles hi (:hi fmap)]
+                    ^doubles hi (:hi fmap)
+                    samps (:samples fmap)]
                 (loop [c 0]
                   (when (< c C)
                     (let [y (aget yarr c)
                           p (aget pany c)
                           br (mt/brier-exceedance p y)
                           cv (mt/coverage (aget lo c) (aget hi c) y)
+                          ^doubles sarr (nth samps c)
+                          cp (mt/crps-samples sarr y)
                           pp (double p)
                           b (max 0 (min 9 (int (* 10.0 pp))))]
                       (aset brier si (+ (aget brier si) br))
                       (aset cov si (+ (aget cov si) cv))
+                      (aset crps si (+ (aget crps si) cp))
                       (aset rel-c b (+ (aget rel-c b) 1.0))
                       (aset rel-p b (+ (aget rel-p b) pp))
                       (aset rel-o b (+ (aget rel-o b) (if (> y 0.0) 1.0 0.0)))
                       (when (and track-id (= id track-id) (= c track-channel))
                         (aset tbrier si (+ (aget tbrier si) br))
-                        (aset tcov si (+ (aget tcov si) cv))))
+                        (aset tcov si (+ (aget tcov si) cv))
+                        (aset tcrps si (+ (aget tcrps si) cp))))
                     (recur (inc c)))))
               (recur (inc i)))))
         (recur (inc si))))))
@@ -233,8 +240,10 @@
         track-log (volatile! 0.0)
         brier (double-array nseeds)
         cov (double-array nseeds)
+        crps (double-array nseeds)
         tbrier (double-array nseeds)
         tcov (double-array nseeds)
+        tcrps (double-array nseeds)
         rel-c (double-array 10)
         rel-p (double-array 10)
         rel-o (double-array 10)
@@ -254,8 +263,9 @@
                   (when (and track-id post-shift-true-mean)
                     (let [^doubles tp (get points track-id)]
                       (aset track-preds (- t eval-start) (aget tp track-channel))))
-                  (score-forecasts! ids n bin fsums seedv brier cov rel-c rel-p rel-o
-                                    tbrier tcov track-id track-channel)))
+                  (score-forecasts! ids n bin fsums seedv brier cov crps
+                                    rel-c rel-p rel-o tbrier tcov tcrps
+                                    track-id track-channel)))
               (recur (inc t) model'))
             model))
         rows (long @nrows)
@@ -280,12 +290,14 @@
      :log-score (if (pos? rows) (/ (double @log-sum) (double rows)) nil)
      :brier (mean-arr brier (double rows))
      :coverage (mean-arr cov (double rows))
+     :crps (mean-arr crps (double rows))
      :reliability {:n (long total-pairs) :ece ece :bins rel-bins}
      :tracked (when track-id
                 {:id track-id :channel track-channel :n track-n
                  :log-score (if (pos? track-n) (/ (double @track-log) (double track-n)) nil)
                  :brier (mean-arr tbrier (double track-n))
                  :coverage (mean-arr tcov (double track-n))
+                 :crps (mean-arr tcrps (double track-n))
                  :recovery-time (if (and post-shift-true-mean (>= eval-len 3))
                                   (recovery-time track-preds (double post-shift-true-mean))
                                   nil)

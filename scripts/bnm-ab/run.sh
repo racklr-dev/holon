@@ -4,16 +4,27 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 BNM_DIR="${BNM_DIR:-/Users/yogthos/src/bayesian-news-model}"
+BNM_AB_WORK="${BNM_AB_WORK:-$HERE/stage1b-work}"
+export BNM_DIR BNM_AB_WORK
 
 if [ ! -d "$BNM_DIR/src/bnm" ]; then
   echo "bnm source not found under BNM_DIR=$BNM_DIR (set BNM_DIR to the bayesian-news-model checkout)" >&2
   exit 2
 fi
 
-case "${1:-}" in
-  stage0|stage1a|report) MODE="$1" ;;
-  *) echo "usage: BNM_DIR=/path/to/bayesian-news-model $0 {stage0|stage1a|report}" >&2; exit 2 ;;
+MODE="${1:-}"
+case "$MODE" in
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b) ;;
+  *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
+
+if [ "$MODE" = "stage1b-filter" ]; then
+  mkdir -p "$BNM_AB_WORK"
+  awk -F'\t' '$1>768{exit} $1>=469' "$BNM_DIR/data/bins/gdelt.tsv" > "$BNM_AB_WORK/gdelt-469-768.tsv"
+  wc -l "$BNM_AB_WORK/gdelt-469-768.tsv"
+  shasum -a 256 "$BNM_AB_WORK/gdelt-469-768.tsv" | cut -d' ' -f1
+  exit 0
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/bnm-ab.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -32,10 +43,26 @@ cat > "$WORK/deps.edn" <<EOF2
          :git/sha "ef23763cd1f59437cbe26c2a628ebcba89842b14"}}}
 EOF2
 
-if [ "$MODE" = "report" ]; then
-  RESULT="${2:-$HERE/results/stage1a.edn}"
-  RESULT="$(cd "$(dirname "$RESULT")" && pwd)/$(basename "$RESULT")"
-  (cd "$WORK" && BNM_AB_STAGE1A="$RESULT" jolt -e "(require 'bnm-ab.report)")
-else
-  (cd "$WORK" && jolt -m "bnm-ab.$MODE")
-fi
+case "$MODE" in
+  report)
+    RESULT="${2:-$HERE/results/stage1a.edn}"
+    RESULT="$(cd "$(dirname "$RESULT")" && pwd)/$(basename "$RESULT")"
+    (cd "$WORK" && BNM_AB_STAGE1A="$RESULT" jolt -e "(require 'bnm-ab.report)")
+    ;;
+  report-mw)
+    RESULT="${2:-$HERE/results/stage1a-multiworld.edn}"
+    RESULT="$(cd "$(dirname "$RESULT")" && pwd)/$(basename "$RESULT")"
+    (cd "$WORK" && BNM_AB_MW="$RESULT" jolt -m bnm-ab.report-mw)
+    ;;
+  report-1b)
+    RESULT="${2:-$HERE/results/stage1b.edn}"
+    RESULT="$(cd "$(dirname "$RESULT")" && pwd)/$(basename "$RESULT")"
+    (cd "$WORK" && BNM_AB_STAGE1B="$RESULT" jolt -m bnm-ab.report-1b)
+    ;;
+  stage1a-mw)
+    (cd "$WORK" && env ${BNM_AB_REFERENCE:+BNM_AB_REFERENCE=$BNM_AB_REFERENCE} ${BNM_AB_WORLDS:+BNM_AB_WORLDS=$BNM_AB_WORLDS} jolt -m bnm-ab.stage1a-mw)
+    ;;
+  *)
+    (cd "$WORK" && jolt -m "bnm-ab.$MODE")
+    ;;
+esac
