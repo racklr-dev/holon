@@ -351,6 +351,10 @@
     (is (= 3 (long (:k fnode))))
     (is (= (vec (:parents fnode)) (vec (:parents (lat/node m2 "f"))))
         "link-child! is idempotent")
+    (is (identical? m2 m3) "an idempotent link returns the model unchanged")
+    (is (identical? (:order m2) (:order m3))
+        "an idempotent link does not rebuild the topological order")
+    (is (identical? (:rank m2) (:rank m3)))
     (is (every? #(contains? rates (:id %)) (:nodes trained)))
     (is (every? #(let [^doubles a (get rates (:id %))]
                    (and (>= (aget a 0) 0.0) (< (aget a 0) Double/POSITIVE_INFINITY)))

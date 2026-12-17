@@ -878,11 +878,18 @@
         (fill-prior! node' cfg C S sc)
         node'))))
 
+(defn- id-present? [ids id]
+  (loop [i 0 n (count ids)]
+    (if (< i n)
+      (if (= (nth ids i) id) true (recur (inc i) n))
+      false)))
+
 (defn link-child!
   "Declare a parent -> child link in the lattice, adding both the parent's
   child entry and (if missing) the parent as a :parent source of the child.
-  Idempotent. Expands the child's arrays so learned weights for old sources
-  survive. Returns the updated model."
+  Idempotent: an already-linked pair returns the model unchanged without
+  rebuilding the topological order. Expands the child's arrays so learned
+  weights for old sources survive. Returns the updated model."
   [model parent-id child-id]
   (let [pidx (get (:index model) parent-id)
         cidx (get (:index model) child-id)]
@@ -893,26 +900,29 @@
       (throw (ex-info "a node cannot be its own child" {:id parent-id})))
     (let [nodes (:nodes model)
           pnode (nth nodes pidx)
-          cnode (nth nodes cidx)
-          cnode' (if (some #{parent-id} (:parents cnode))
-                   cnode
-                   (-> (add-parent-source model cnode parent-id)
-                       (update :parents (fn [ps] (vec (sort (conj (set ps) parent-id)))))))
-          pnode' (if (some #{child-id} (:children pnode))
-                   pnode
-                   (let [kids (vec (sort (conj (set (:children pnode)) child-id)))]
-                     (assoc pnode
-                            :children kids
-                            :child-idx (int-array (keep #(get (:index model) %) kids)))))
-          nodes' (mapv (fn [i nd]
-                         (cond
-                           (= i pidx) pnode'
-                           (= i cidx) cnode'
-                           :else nd))
-                       (range) nodes)
-          model' (apply-order model nodes')]
-      (refresh-node! model' cnode')
-      model')))
+          cnode (nth nodes cidx)]
+      (if (and (id-present? (:parents cnode) parent-id)
+               (id-present? (:children pnode) child-id))
+        model
+        (let [cnode' (if (id-present? (:parents cnode) parent-id)
+                       cnode
+                       (-> (add-parent-source model cnode parent-id)
+                           (update :parents (fn [ps] (vec (sort (conj (set ps) parent-id)))))))
+              pnode' (if (id-present? (:children pnode) child-id)
+                       pnode
+                       (let [kids (vec (sort (conj (set (:children pnode)) child-id)))]
+                         (assoc pnode
+                                :children kids
+                                :child-idx (int-array (keep #(get (:index model) %) kids)))))
+              nodes' (mapv (fn [i nd]
+                             (cond
+                               (= i pidx) pnode'
+                               (= i cidx) cnode'
+                               :else nd))
+                           (range) nodes)
+              model' (apply-order model nodes')]
+          (refresh-node! model' cnode')
+          model')))))
 
 (defn source-weight
   "Total learned excitation from `source-id` to node `id` on channel pair
