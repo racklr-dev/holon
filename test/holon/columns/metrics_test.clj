@@ -46,3 +46,15 @@
           rate-high (aget ^doubles (get (lat/predict-rates m) "tm") 0)]
       (is (< rate-low 0.2) (str "learned low-burst rate " rate-low))
       (is (> rate-high 0.6) (str "learned high-burst rate " rate-high)))))
+
+(deftest native-burst-rate-matches-column-set-semantics
+  (let [tm {:params {:cells-per-column 2 :mode :pair}
+            :active-cells (long-array [0 1 5 7])
+            :predicted-cells (long-array [6])}]
+    (is (< (Math/abs (- (/ 2.0 3.0) (metrics/burst-rate tm))) 1e-15))
+    (is (< (Math/abs (- (/ 1.0 3.0) (metrics/predicted-active-fraction tm))) 1e-15)))
+  (let [tm {:params {:cells-per-column 4 :mode :pair}
+            :active-cells (long-array [])
+            :predicted-cells (long-array [1 2])}]
+    (is (= 0.0 (metrics/burst-rate tm)))
+    (is (= 1.0 (metrics/predicted-active-fraction tm)))))

@@ -30,19 +30,15 @@
 (def conn-scalar-keys
   [:num-cells :input-size :seg-cap :seg-count :syn-cap :syn-count])
 
-(defn- longs->doubles ^doubles [^longs a]
-  (let [n (alength a)
-        d (double-array n)]
-    (dotimes [i n] (aset d i (double (aget a i))))
-    d))
-
-(defn- doubles->longs ^longs [^doubles d]
-  (let [n (alength d)
-        a (long-array n)]
-    (dotimes [i n] (aset a i (long (aget d i))))
-    a))
-
 (defn- conn-array-key [side k] (keyword (str (name side) "-" (name k))))
+
+(def ^:private long-array-class (Class/forName "[J"))
+(def ^:private double-array-class (Class/forName "[D"))
+
+(def ^:private decode-long-keys
+  (into (set (map #(keyword (str "tm-" (name %))) tm-long-keys))
+        (for [side [:basal :apical] k conn-long-keys]
+          (conn-array-key side k))))
 
 (defn encode-tm
   "A TM as {:meta <EDN map> :data <bytes>}."
@@ -50,7 +46,7 @@
   (let [tm-arrays (into {}
                         (keep (fn [k]
                                 (when-let [a (get tm k)]
-                                  [(keyword (str "tm-" (name k))) (longs->doubles a)]))
+                                  [(keyword (str "tm-" (name k))) a]))
                               tm-long-keys))
         conn-arrays (into {}
                           (for [side [:basal :apical]
@@ -58,12 +54,7 @@
                                 :let [conn (get tm side)
                                       a (get conn k)]
                                 :when a]
-                            [(conn-array-key side k)
-                             (if (contains? (set conn-double-keys) k)
-                               (let [^doubles d a]
-                                 (let [c (double-array (alength d))]
-                                   (System/arraycopy d 0 c 0 (alength d)) c))
-                               (longs->doubles a))]))
+                            [(conn-array-key side k) a]))
         arrays (merge tm-arrays conn-arrays)
         meta {:params (:params tm)
               :dead (vec (:dead tm))
@@ -72,7 +63,7 @@
               :conn-meta (into {}
                                (for [side [:basal :apical]]
                                  [side (select-keys (get tm side) conn-scalar-keys)]))}]
-    {:meta meta :data (store/encode-arrays arrays)}))
+    {:meta meta :data (store/encode-arrays-mixed arrays)}))
 
 (defn- bad! [msg data]
   (throw (ex-info msg data)))
@@ -168,11 +159,15 @@
     (let [ak (conn-array-key side k)
           d (get arrays ak)
           expect (expected-conn-length k (get scalars side))]
-      (when-not (instance? (Class/forName "[D") d)
-        (bad! "checkpoint missing connection array" {:key ak}))
-      (when-not (= (alength ^doubles d) expect)
+      (let [want-double? (contains? (set conn-double-keys) k)
+            ok? (if want-double?
+                  (instance? double-array-class d)
+                  (instance? long-array-class d))]
+        (when-not ok?
+          (bad! "checkpoint missing connection array" {:key ak})))
+      (when-not (= (alength d) expect)
         (bad! "checkpoint connection array has wrong length"
-              {:key ak :length (alength ^doubles d) :expected expect}))))
+              {:key ak :length (alength d) :expected expect}))))
   (let [cc (long (:column-count params))
         cpc (long (:cells-per-column params))
         num-cells (* cc cpc)
@@ -185,45 +180,45 @@
                   :basal-potential-overlaps :apical-potential-overlaps]]
     (doseq [k required]
       (let [d (get arrays (keyword (str "tm-" (name k))))]
-        (when-not (instance? (Class/forName "[D") d)
+        (when-not (instance? long-array-class d)
           (bad! "checkpoint missing TM array" {:key k}))))
     (doseq [k [:active-cells :winner-cells :predicted-cells :predicted-active-cells
                :prev-predicted-cells]
             :let [d (get arrays (keyword (str "tm-" (name k))))]
             :when d]
-      (when (> (alength ^doubles d) num-cells)
+      (when (> (alength d) num-cells)
         (bad! "checkpoint cell array too long"
-              {:key k :length (alength ^doubles d) :max num-cells})))
+              {:key k :length (alength d) :max num-cells})))
     (doseq [k [:active-basal-segments :matching-basal-segments]
             :let [d (get arrays (keyword (str "tm-" (name k))))]
             :when d]
-      (when (> (alength ^doubles d) basal-segs)
+      (when (> (alength d) basal-segs)
         (bad! "checkpoint basal segment array too long"
-              {:key k :length (alength ^doubles d) :max basal-segs})))
+              {:key k :length (alength d) :max basal-segs})))
     (doseq [k [:active-apical-segments :matching-apical-segments]
             :let [d (get arrays (keyword (str "tm-" (name k))))]
             :when d]
-      (when (> (alength ^doubles d) apical-segs)
+      (when (> (alength d) apical-segs)
         (bad! "checkpoint apical segment array too long"
-              {:key k :length (alength ^doubles d) :max apical-segs})))
+              {:key k :length (alength d) :max apical-segs})))
     (when-let [d (get arrays :tm-basal-potential-overlaps)]
-      (when (> (alength ^doubles d) basal-segs)
+      (when (> (alength d) basal-segs)
         (bad! "checkpoint basal overlap array too long"
-              {:length (alength ^doubles d) :max basal-segs})))
+              {:length (alength d) :max basal-segs})))
     (when-let [d (get arrays :tm-apical-potential-overlaps)]
-      (when (> (alength ^doubles d) apical-segs)
+      (when (> (alength d) apical-segs)
         (bad! "checkpoint apical overlap array too long"
-              {:length (alength ^doubles d) :max apical-segs})))
+              {:length (alength d) :max apical-segs})))
     (doseq [k [:prev-apical-input :prev-apical-growth-candidates]
             :let [d (get arrays (keyword (str "tm-" (name k))))]
             :when d]
-      (when (> (alength ^doubles d) apical-in)
+      (when (> (alength d) apical-in)
         (bad! "checkpoint apical input/growth array too long"
-              {:key k :length (alength ^doubles d) :max apical-in})))
+              {:key k :length (alength d) :max apical-in})))
     (when-let [d (get arrays :tm-zombie-permutation)]
-      (when-not (= (alength ^doubles d) num-cells)
+      (when-not (= (alength d) num-cells)
         (bad! "checkpoint zombie permutation length mismatch"
-              {:length (alength ^doubles d) :expected num-cells}))))
+              {:length (alength d) :expected num-cells}))))
   arrays)
 
 (defn decode-tm
@@ -231,13 +226,13 @@
   Validates the checkpoint version, connection metadata and array lengths."
   [meta ^bytes data]
   (let [scalars (validate-meta meta)
-        arrays (store/decode-arrays data)
+        arrays (store/decode-arrays-typed data decode-long-keys)
         params (:params meta)
         _ (validate-arrays! arrays params scalars)
         tm (into {}
                  (keep (fn [k]
                          (when-let [d (get arrays (keyword (str "tm-" (name k))))]
-                           [k (doubles->longs d)]))
+                           [k d]))
                        tm-long-keys))
         conns (into {}
                     (for [side [:basal :apical]]
@@ -246,15 +241,12 @@
                              with-longs (into base
                                               (keep (fn [k]
                                                       (when-let [d (get arrays (conn-array-key side k))]
-                                                        [k (doubles->longs d)]))
+                                                        [k d]))
                                                     conn-long-keys))
                              with-doubles (into with-longs
                                                 (keep (fn [k]
                                                         (when-let [d (get arrays (conn-array-key side k))]
-                                                          [k (let [^doubles d d
-                                                                   out (double-array (alength d))]
-                                                               (System/arraycopy d 0 out 0 (alength d))
-                                                               out)]))
+                                                          [k d]))
                                                       conn-double-keys))]
                          with-doubles)]))
         rng (let [st (long-array (count (:rng meta)))]

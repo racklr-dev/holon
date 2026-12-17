@@ -31,6 +31,8 @@
 
 (set! *unchecked-math* true)
 
+(def ^:private double-array-class (Class/forName "[D"))
+
 (def defaults
   {:channels 6
    :decays [0.5 0.93]
@@ -466,7 +468,7 @@
     (doseq [[id arr] obs]
       (when-not (contains? index id)
         (throw (ex-info "unknown lattice node id in observation" {:id id})))
-      (when-not (instance? (Class/forName "[D") arr)
+      (when-not (instance? double-array-class arr)
         (throw (ex-info "observation value must be a double-array" {:id id :type (some-> arr type)})))
       (when-not (= C (alength ^doubles arr))
         (throw (ex-info "observation array has wrong channel count"
@@ -506,44 +508,51 @@
          sparse? (some? active-ids)
          active-idxs
          (if sparse?
-           (let [seeds (java.util.ArrayList.)]
-             (doseq [id active-ids]
-               (when-not (contains? index id)
-                 (throw (ex-info "unknown active node id" {:id id})))
-               (.add seeds (long (index id))))
-             ;; never silently discard an observation: any observed node is
-             ;; included even if not listed in :active
-             (doseq [id (keys obs)]
-               (.add seeds (long (index id))))
+           (let [seeds
+                 (loop [xs active-ids acc []]
+                   (if (seq xs)
+                     (let [id (first xs)
+                           idx (index id)]
+                       (when-not (some? idx)
+                         (throw (ex-info "unknown active node id" {:id id})))
+                       (recur (next xs) (conj acc (long idx))))
+                     acc))
+                 seeds (loop [xs (keys obs) acc seeds]
+                         (if (seq xs)
+                           (recur (next xs) (conj acc (long (index (first xs)))))
+                           acc))]
              ;; expand to all descendant children so absent children get zero
              ;; observations and their rates/child sums stay fresh (matching
              ;; dense blending and predict-rates)
-             (let [seen (java.util.HashSet.)
-                   out (java.util.ArrayList.)]
-               (loop [stack (vec seeds)]
-                 (if (empty? stack)
-                   (vec out)
-                   (let [i (long (peek stack))
-                         stack (pop stack)]
-                     (if (.add seen (int i))
-                       (let [^ints ch (:child-idx (nodes i))]
-                         (.add out (int i))
-                         (recur (into stack (map long ch))))
-                       (recur stack)))))))
+             (loop [stack seeds seen (long-array n) out (transient [])]
+               (if (seq stack)
+                 (let [i (long (peek stack))
+                       stack (pop stack)]
+                   (if-not (zero? (aget seen i))
+                     (recur stack seen out)
+                     (do
+                       (aset seen i 1)
+                       (let [^ints ch (:child-idx (nth nodes i))
+                             nch (alength ch)
+                             stack (loop [k 0 st stack]
+                                     (if (< k nch)
+                                       (recur (inc k) (conj st (long (aget ch k))))
+                                       st))]
+                         (recur stack seen (conj! out i))))))
+                 (persistent! out))))
            (vec (range n)))
          active-idxs (if sparse?
                        (let [rank (:rank model)]
                          (vec (sort-by (fn [i] (aget ^ints rank (long i))) active-idxs)))
                        active-idxs)
          m (count active-idxs)
-         active-set (when sparse? (set active-idxs))
          pos (when sparse? (into {} (map-indexed (fn [slot idx] [idx slot]) active-idxs)))
          zeros (double-array C)
          ys (object-array m)
          _ (dotimes [slot m] (aset ys slot zeros))
          _ (doseq [[id arr] obs]
              (let [idx (index id)]
-               (when (or (nil? active-set) (contains? active-set idx))
+               (when (or (nil? pos) (contains? pos idx))
                  (aset ys (if sparse? (long (get pos idx)) (long idx)) arr))))
          rho (double (:forget cfg))
          level-rho (double (:level-discount cfg))
@@ -785,21 +794,33 @@
    (let [cfg (:config model)
          C (long (:channels cfg))
          nodes0 (:nodes model)
+         index (:index model)
          nodes (if (some? ids)
                  (let [wanted (set ids)
-                       selected (filterv (fn [nd] (contains? wanted (:id nd))) nodes0)]
-                   (when-not (= (count wanted) (count selected))
-                     (throw (ex-info "emergent-features requested unknown node ids"
-                                     {:requested (vec wanted)})))
-                   selected)
+                       idxs (loop [xs wanted acc []]
+                              (if (seq xs)
+                                (let [id (first xs)
+                                      i (get index id)]
+                                  (when-not (some? i)
+                                    (throw (ex-info "emergent-features requested unknown node ids"
+                                                    {:requested (vec wanted)})))
+                                  (recur (next xs) (conj acc (long i))))
+                                acc))]
+                   (mapv (fn [^long i] (nodes0 i)) (sort idxs)))
                  nodes0)
          needed-ids (if (some? ids)
-                      (vec (distinct (concat ids
-                                             (mapcat (fn [node]
-                                                       (let [ch (:child-idx node)]
-                                                         (for [j (range (alength ch))]
-                                                           (:id (nodes0 (aget ch j))))))
-                                                     nodes))))
+                      (let [extra (loop [ns nodes acc []]
+                                    (if (seq ns)
+                                      (let [^ints ch (:child-idx (first ns))
+                                            nch (alength ch)
+                                            acc (loop [j 0 acc acc]
+                                                  (if (< j nch)
+                                                    (recur (inc j)
+                                                           (conj acc (:id (nodes0 (aget ch j)))))
+                                                    acc))]
+                                        (recur (next ns) acc))
+                                      acc))]
+                        (vec (distinct (concat ids extra))))
                       nil)
          rates (predict-rates model needed-ids)]
      (into {}
@@ -807,30 +828,38 @@
                  :let [^ints ch (:child-idx node)]
                  :when (pos? (alength ch))]
             (let [nch (alength ch)
-                  child-rates (mapv (fn [j] ^doubles (get rates (:id (nodes0 (aget ch j))))) (range nch))
-                  child-ybars (mapv (fn [j] ^doubles (:ybar (nodes0 (aget ch j)))) (range nch))
-                  sums (double-array C) disp (double-array C)
-                  breadth (double-array C) disagree (double-array C)]
-              (dotimes [c C]
-                (let [mean (/ (loop [j 0 s 0.0]
-                                (if (< j nch) (recur (inc j) (+ s (aget ^doubles (nth child-rates j) c))) s))
-                              (double nch))
-                      var (loop [j 0 s 0.0]
-                            (if (< j nch)
-                              (let [d (- (aget ^doubles (nth child-rates j) c) mean)]
-                                (recur (inc j) (+ s (* d d))))
-                              (/ s (double nch))))
-                      above (loop [j 0 cnt 0]
+                  child-rates (object-array nch)
+                  child-ybars (object-array nch)]
+              (dotimes [j nch]
+                (let [cnode (nodes0 (aget ch j))]
+                  (aset child-rates j ^doubles (get rates (:id cnode)))
+                  (aset child-ybars j ^doubles (:ybar cnode))))
+              (let [sums (double-array C) disp (double-array C)
+                    breadth (double-array C) disagree (double-array C)]
+                (dotimes [c C]
+                  (let [mean (/ (loop [j 0 s 0.0]
+                                  (if (< j nch)
+                                    (recur (inc j)
+                                           (+ s (aget ^doubles (aget child-rates j) c)))
+                                    s))
+                                (double nch))
+                        var (loop [j 0 s 0.0]
                               (if (< j nch)
-                                (let [r (aget ^doubles (nth child-rates j) c)
-                                      yb (aget ^doubles (nth child-ybars j) c)]
-                                  (recur (inc j) (if (> r yb) (inc cnt) cnt)))
-                                cnt))]
-                  (aset sums c (* mean (double nch)))
-                  (aset disp c (Math/sqrt (Math/max 0.0 var)))
-                  (aset breadth c (/ (double above) (double nch)))
-                  (aset disagree c (/ (Math/sqrt (Math/max 0.0 var)) (Math/max 1e-9 mean)))))
-              [(:id node) {:child-sum sums :dispersion disp :breadth breadth :disagreement disagree}]))))))
+                                (let [d (- (aget ^doubles (aget child-rates j) c) mean)]
+                                  (recur (inc j) (+ s (* d d))))
+                                (/ s (double nch))))
+                        above (loop [j 0 cnt 0]
+                                (if (< j nch)
+                                  (let [r (aget ^doubles (aget child-rates j) c)
+                                        yb (aget ^doubles (aget child-ybars j) c)]
+                                    (recur (inc j) (if (> r yb) (inc cnt) cnt)))
+                                  cnt))
+                        sd (Math/sqrt (Math/max 0.0 var))]
+                    (aset sums c (* mean (double nch)))
+                    (aset disp c sd)
+                    (aset breadth c (/ (double above) (double nch)))
+                    (aset disagree c (/ sd (Math/max 1e-9 mean)))))
+                [(:id node) {:child-sum sums :dispersion disp :breadth breadth :disagreement disagree}])))))))
 
 (defn node
   "The node map for `id`."
@@ -958,10 +987,18 @@
          forecast-nodes
          (if (some? nodes)
            (let [wanted (set nodes)
-                 selected (filterv (fn [nd] (contains? wanted (:id nd))) (:nodes model))]
-             (when-not (= (count wanted) (count selected))
-               (throw (ex-info "forecast requested unknown node ids" {:requested (vec wanted)})))
-             selected)
+                 index (:index model)
+                 all-nodes (:nodes model)
+                 idxs (loop [xs wanted acc []]
+                        (if (seq xs)
+                          (let [id (first xs)
+                                i (get index id)]
+                            (when-not (some? i)
+                              (throw (ex-info "forecast requested unknown node ids"
+                                              {:requested (vec wanted)})))
+                            (recur (next xs) (conj acc (long i))))
+                          acc))]
+             (mapv (fn [^long i] (all-nodes i)) (sort idxs)))
            (:nodes model))
          rates (if (some? nodes)
                  (predict-rates model (mapv :id forecast-nodes))

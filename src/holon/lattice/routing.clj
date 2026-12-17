@@ -20,15 +20,20 @@
    (let [cfg (:config model)
          C (long (:channels cfg))
          rates (if (some? ids) (lat/predict-rates model ids) (lat/predict-rates model))
+         nodes (:nodes model)
+         index (:index model)
          nodes (if (some? ids)
                  (let [wanted (set ids)
-                       selected (filterv (fn [nd] (contains? wanted (:id nd))) (:nodes model))]
-                   (when-not (= (count wanted) (count selected))
-                     (throw (ex-info "routing requested unknown node ids"
-                                     {:requested (vec wanted)
-                                      :known (mapv :id (:nodes model))})))
-                   selected)
-                 (:nodes model))]
+                       idxs (mapv (fn [id]
+                                    (let [i (get index id)]
+                                      (when-not (some? i)
+                                        (throw (ex-info "routing requested unknown node ids"
+                                                        {:requested (vec wanted)
+                                                         :known (mapv :id nodes)})))
+                                      (long i)))
+                                  wanted)]
+                   (mapv (fn [^long i] (nodes i)) (sort idxs)))
+                 nodes)]
      (vec
       (for [node nodes
             :let [id (:id node)
