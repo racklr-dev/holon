@@ -1,7 +1,7 @@
 (ns holon.lattice.model
   "A lattice of interacting dynamic-GLM nodes, learned online by EM with
-  forgetting under Gamma priors, adapted from bayesian-news-model's
-  bnm.model (AGPL-3.0) to arbitrary channels and scopes.
+  forgetting under Gamma priors, following the design of
+  bayesian-news-model's bnm.model, adapted to arbitrary channels and scopes.
 
   Every node has C channels and predicts its next-bin counts from
 

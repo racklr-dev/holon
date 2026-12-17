@@ -26,7 +26,7 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 
 - `holon.spiking`: SpikingBrain adaptive-threshold spiking, binary/ternary/bidirectional-bitwise/two's-complement spike coding, and event-driven `spike-accumulate` that matches dense linear layers while skipping zero spikes.
 - `holon.memory.delta`: gated delta-rule compressed associative memory with constant-size state, local test-time writes, and decay.
-- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, SiLU output gate and readout. Forward, backward and Adam are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs` and a spiking-coded readout path (`spiking-readout`) checked against dense logits.
+- `holon.memory.gla`: a tiny trainable Gated Linear Attention block with causal depthwise convolution (kernel 3), q/k/v/state-gate projections, gated matrix state, SiLU output gate, output RMSNorm and readout. Forward, backward and Adam are hand-written; gradients are checked against finite differences for every parameter. It also has `next-probs` and a spiking-coded readout path (`spiking-readout`) checked against dense logits.
 - `holon.experts.blend`: evidence-weighted online pooling of expert distributions in log space, with discount and tempering. Noise experts shrink to zero weight.
 - `holon.model.hybrid`: the vertical slice. It wires the temporal-memory plus readout expert, the delta-memory expert, and optionally a pretrained GLA expert through the blend pool. On context-dependent sequences the pool shifts weight to temporal memory and the hybrid beats the delta expert alone. An optional `:controller` restricts the active expert set per token by pool weight, uncertainty and cost; with budget 1 it keeps only the best expert and matches its accuracy.
 
@@ -50,7 +50,7 @@ The lattice tests cover learned neighbour excitation against climatology and a f
 
 `holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
 
-[LM-RESULTS.md](docs/LM-RESULTS.md) has the multi-seed numbers. At 2,000 steps on 200 KB slices, GLA v2 (7.2k params, mean of seeds 1-3) reaches 3.225 bpb on TinyStories and 4.218 on enwik8. That beats the bigram and the matched Transformer; Mamba-lite still leads at 3.074 and 4.050.
+[LM-RESULTS.md](docs/LM-RESULTS.md) has the multi-seed numbers. At 2,000 steps on 200 KB slices, GLA v2 (7.2k params, mean of seeds 1-3) reaches 3.119 bpb on TinyStories and 4.242 on enwik8. That beats the bigram and the matched Transformer; Mamba-lite still leads at 3.074 and 4.050. On a 1 MB slice with 12.5k parameters, GLA reaches 2.666 and 3.509 bpb against a bigram at 3.186 and 3.723; matched baselines were not rerun there.
 
 ## Tests
 
@@ -64,10 +64,10 @@ For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then
 
 ## Still to do
 
-- Larger real-text runs with full sequences and bigger models. The current numbers are 200 KB slices and about 7k parameters.
-- Close the remaining Mamba-lite gap in GLA. The next thing to test is selective, input-dependent state transitions.
+- Matched Transformer and Mamba-lite baselines on the 1 MB slice and larger models, and full-sequence runs instead of slices.
+- Close the remaining Mamba-lite gap on enwik8 in GLA. The next thing to test is selective, input-dependent state transitions.
 - Run the unified loop at scale and evaluate it against the capability tests.
 
 ## Sources and licenses
 
-The ports keep their origins in namespace docstrings; see `THIRD_PARTY_NOTICES.md`. htmresearch/NuPIC and bayesian-news-model are AGPL-3.0. SpikingBrain uses its own upstream license.
+The ports keep their origins in namespace docstrings; see `THIRD_PARTY_NOTICES.md`. htmresearch/NuPIC is AGPL-3.0; SpikingBrain uses its own upstream license.

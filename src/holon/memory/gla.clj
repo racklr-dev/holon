@@ -55,6 +55,7 @@
                   :bg (zeros dk)
                   :Wz (fill-uniform! (zeros (* dv di)) sc-in r)
                   :bz (zeros dv)
+                  :rms-g (let [g (double-array dv)] (dotimes [i dv] (aset g i 1.0)) g)
                   :Wo (fill-uniform! (zeros (* V dv)) sc-o r)
                   :bo (zeros V)}]
       {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :params params
@@ -93,7 +94,7 @@
         ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
         ^doubles Wg (:Wg params) ^doubles bg (:bg params)
-        ^doubles Wz (:Wz params) ^doubles bz (:bz params)
+        ^doubles Wz (:Wz params) ^doubles bz (:bz params) ^doubles rms-g (:rms-g params)
         ^doubles Wo (:Wo params) ^doubles bo (:bo params)
         S (zeros (* dk dv))
         cache (transient [])
@@ -158,23 +159,31 @@
                                          acc))]
                              (aset o-pre l val)
                              (aset o l (* val (aget sil l)))))
-                         (let [logits (double-array V)]
-                           (dotimes [c V]
-                             (let [off (* (long c) dv)]
-                               (loop [l 0 acc (aget bo c)]
-                                 (if (< l dv)
-                                   (recur (inc l) (+ acc (* (aget Wo (+ off l)) (aget o l))))
-                                   (aset logits c acc)))))
-                           (let [probs (softmax logits)
-                                 target (if (< (inc t) T) (aget toks (inc t)) -1)
-                                 step-loss (if (>= target 0)
-                                             (- (Math/log (Math/max 1e-300 (aget probs target))))
-                                             0.0)]
-                             (conj! cache {:token tok :target target :emb emb :e e
-                                           :q q :k kk :v v :z z :g g :zg zg :sil sil
-                                           :S Snew :o-pre o-pre :o o :logits logits :probs probs})
-                             (System/arraycopy Snew 0 S 0 (alength Snew))
-                             (recur (inc t) (+ loss step-loss) emb prev1)))))
+                         (let [sq (loop [l 0 s 0.0]
+                                    (if (< l dv)
+                                      (let [v (aget o l)] (recur (inc l) (+ s (* v v))))
+                                      s))
+                               rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))
+                               o-norm (double-array dv)]
+                           (dotimes [l dv] (aset o-norm l (* (aget rms-g l) (/ (aget o l) rms))))
+                           (let [logits (double-array V)]
+                             (dotimes [c V]
+                               (let [off (* (long c) dv)]
+                                 (loop [l 0 acc (aget bo c)]
+                                   (if (< l dv)
+                                     (recur (inc l) (+ acc (* (aget Wo (+ off l)) (aget o-norm l))))
+                                     (aset logits c acc)))))
+                             (let [probs (softmax logits)
+                                   target (if (< (inc t) T) (aget toks (inc t)) -1)
+                                   step-loss (if (>= target 0)
+                                               (- (Math/log (Math/max 1e-300 (aget probs target))))
+                                               0.0)]
+                               (conj! cache {:token tok :target target :emb emb :e e
+                                             :q q :k kk :v v :z z :g g :zg zg :sil sil
+                                             :S Snew :o-pre o-pre :o-gated o :rms rms
+                                             :o o-norm :logits logits :probs probs})
+                               (System/arraycopy Snew 0 S 0 (alength Snew))
+                               (recur (inc t) (+ loss step-loss) emb prev1))))))
                      ))
                  loss))]
     {:cache (persistent! cache)
@@ -191,19 +200,19 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         ^doubles E (:E params) ^doubles conv-k (:conv-k params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params)
+        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params) ^doubles rms-g (:rms-g params)
         ^doubles Wo (:Wo params)
         grads {:E (zeros (* V di))
                :conv-k (zeros (* di K)) :conv-b (zeros di)
                :Wq (zeros (* dk di)) :Wk (zeros (* dk di))
                :Wv (zeros (* dv di)) :Wg (zeros (* dk di))
                :bg (zeros dk)
-               :Wz (zeros (* dv di)) :bz (zeros dv)
+               :Wz (zeros (* dv di)) :bz (zeros dv) :rms-g (zeros dv)
                :Wo (zeros (* V dv)) :bo (zeros V)}
         ^doubles dE (:E grads) ^doubles dConvK (:conv-k grads) ^doubles dConvB (:conv-b grads)
         ^doubles dWq (:Wq grads) ^doubles dWk (:Wk grads) ^doubles dWv (:Wv grads)
         ^doubles dWg (:Wg grads) ^doubles dbg (:bg grads)
-        ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads)
+        ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads) ^doubles drms (:rms-g grads)
         ^doubles dWo (:Wo grads) ^doubles dbo (:bo grads)
         zero-state (zeros (* dk dv))]
     (loop [t (dec T) ^doubles dS-carry zero-state]
@@ -214,6 +223,7 @@
               ^doubles e (:e step) ^doubles q (:q step) ^doubles kk (:k step)
               ^doubles v (:v step) ^doubles g (:g step) ^doubles S (:S step)
               ^doubles o-pre (:o-pre step) ^doubles o (:o step) ^doubles probs (:probs step)
+              ^doubles o-gated (:o-gated step) ^doubles rms (:rms step)
               ^doubles zg (:zg step) ^doubles sil (:sil step)
               ^doubles Sprev (if (pos? t) ^doubles (:S (nth cache (dec t))) zero-state)
               ^doubles dlogits
@@ -235,6 +245,18 @@
                     (if (< c V)
                       (recur (inc c) (+ acc (* (aget dlogits c) (aget Wo (+ (* (long c) dv) l)))))
                       (aset do l acc))))
+              ;; RMSNorm backward (from readout gradient do to gated output)
+              _ (let [inv-r (/ 1.0 (double rms))
+                      dot (loop [j 0 s 0.0]
+                            (if (< j dv)
+                              (recur (inc j) (+ s (* (aget do j) (aget rms-g j) (aget o-gated j))))
+                              s))]
+                  (dotimes [l dv]
+                    (let [og (aget o-gated l)]
+                      (aset drms l (+ (aget drms l) (* (aget do l) og inv-r)))
+                      ;; reuse do array in place for gradient wrt gated output
+                      (aset do l (- (* (aget rms-g l) inv-r (aget do l))
+                                    (/ (* og dot) (* (double dv) (double rms) (double rms) (double rms))))))))
               ;; silu output gate backward
               ^doubles do-pre (double-array dv)
               ^doubles dgate-z (double-array dv)

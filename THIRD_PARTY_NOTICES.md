@@ -9,7 +9,3 @@ Holon ports algorithms, data layouts and tests from existing projects. Their lic
 ## SpikingBrain-7B (BICLab)
 
 `src/holon/spiking.clj` ports adaptive-threshold spiking from `hf_7B_model` and `W8ASpike/quant_linear.py:dynamic_spikes`, and binary, ternary and bitwise spike coding from `W8ASpike/Int2Spike/neuron.py`. `test/holon/spiking_test.clj` follows `Int2Spike/test.py`.
-
-## bayesian-news-model (Jolt, AGPL-3.0)
-
-`src/holon/store.clj` and `src/holon/store/sqlite.clj` follow `bnm.store`'s `ModelStore` protocol, packed-double rows, and its `memory-store` and `file-store` patterns, plus newsroom's SQLite world-model store. `src/holon/rng.clj` and the store tests follow bnm's conventions. `src/holon/lattice/model.clj` adapts the online-EM dynamic-GLM node from `bnm.model` to arbitrary channels and scopes, keeping the history kernels, centred Gamma priors, E/M updates, baseline level-discount and criticality projection.

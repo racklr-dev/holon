@@ -1,7 +1,7 @@
 (ns holon.store
   "Keeping a model somewhere: a database, a file, memory.
 
-  Ported from bayesian-news-model's bnm.store (AGPL-3.0). A model is stored
+  Follows the pattern of bayesian-news-model's bnm.store. A model is stored
   as a few named parts of plain data and one row per node:
 
     {:id \"UKR\" :level 1 :links \"{:parents [...]}\" :data <bytes>}
