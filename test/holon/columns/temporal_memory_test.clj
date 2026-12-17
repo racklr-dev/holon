@@ -716,4 +716,70 @@
       (is (= 0 (aget ^longs (:potential a-stale) sid))
           "out-of-range posting ids are skipped instead of reading past stale arrays")
       (is (= 1 (aget ^longs (:potential a-live) sid)))
-      (is (= 1 (aget ^longs (:connected a-live) sid))))))
+      (is (= 1 (aget ^longs (:connected a-live) sid)))))
+  (let [c0 (holon.columns.connections/empty-connections 4 8)
+        [c1 ids] (holon.columns.connections/create-segments c0 [0])
+        sid (aget ^longs ids 0)
+        c2 (holon.columns.connections/grow-synapses-to-sample
+            c1 (rng/make-rng 1) (long-array [sid]) (long-array [0]) 1 0.5)
+        stale-count (assoc c2 :syn-count 0)
+        act (holon.columns.connections/activity stale-count (long-array [0]) 0.5)]
+    (is (= 0 (aget ^longs (:potential act) sid)))
+    (is (= 0 (aget ^longs (:connected act) sid)))))
+
+(deftest inference-activation-matches-spec-and-skips-learning-side-effects
+  (let [params (seq-params {:column-count 16 :cells-per-column 4 :min-threshold 3
+                            :activation-threshold 3 :reduced-basal-threshold 3
+                            :sample-size 4 :seed 7})
+        pats (mapv #(long-array %) [[0 3 7 11] [1 4 8 12] [2 5 9 13] [3 6 10 14]])
+        train (fn []
+                (let [m0 (tm/sequence-memory params)]
+                  (reduce (fn [m _]
+                            (reduce (fn [m p] (tm/compute m p (long-array 0) nil true))
+                                    m pats))
+                          m0 (range 3))))
+        m (train)
+        prior-pred (vec (:predicted-cells m))
+        prior-rng (vec (:rng m))
+        syn-before (vec (:syn-perm (:basal m)))
+        seg-before (long (:seg-count (:basal m)))
+        active-cols (long-array [0 3 7 11])
+        out (tm/activate-cells m active-cols (long-array 0) (long-array 0)
+                               (long-array 0) (long-array 0) false)
+        prior-pred-set (set prior-pred)
+        correct (filterv #(contains? (set (vec active-cols)) (quot (long %) 4)) prior-pred)
+        pred-cols (set (map #(quot (long %) 4) prior-pred))
+        bursting (remove #(contains? pred-cols (long %)) (vec active-cols))
+        expected-active (vec (sort (distinct (concat correct
+                                                     (for [c bursting
+                                                           i (range 4)]
+                                                       (+ (* (long c) 4) i))))))
+        expected-pred-active (vec (sort correct))]
+    (is (= expected-active (vec (tm/get-active-cells out))))
+    (is (= expected-pred-active (vec (tm/get-predicted-active-cells out))))
+    (is (= expected-pred-active (vec (tm/get-winner-cells out))))
+    (is (= prior-rng (vec (:rng out))) "inference does not consume rng")
+    (is (= seg-before (long (:seg-count (:basal out)))) "inference does not grow segments")
+    (is (= syn-before (vec (:syn-perm (:basal out)))) "inference does not mutate permanences"))
+  ;; compare inference activate with the learning path's activation calculation
+  ;; on identically seeded models
+  (let [params (seq-params {:column-count 16 :cells-per-column 4 :min-threshold 3
+                            :activation-threshold 3 :reduced-basal-threshold 3
+                            :sample-size 4 :seed 11})
+        pats (mapv #(long-array %) [[0 3 7 11] [1 4 8 12] [2 5 9 13] [3 6 10 14]])
+        train (fn []
+                (let [m0 (tm/sequence-memory params)]
+                  (reduce (fn [m _]
+                            (reduce (fn [m p] (tm/compute m p (long-array 0) nil true))
+                                    m pats))
+                          m0 (range 3))))
+        m1 (tm/depolarize-cells (train) (long-array [0 1 2 3 4 5 6]) (long-array 0) true)
+        m2 (tm/depolarize-cells (train) (long-array [0 1 2 3 4 5 6]) (long-array 0) true)
+        cols (long-array [0 3 7 11])
+        o1 (tm/activate-cells m1 cols (long-array [0 1 2]) (long-array 0)
+                            (long-array [4 5 6]) (long-array 0) false)
+        o2 (tm/activate-cells m2 cols (long-array [0 1 2]) (long-array 0)
+                            (long-array [4 5 6]) (long-array 0) true)]
+    (is (= (vec (tm/get-active-cells o2)) (vec (tm/get-active-cells o1))))
+    (is (= (vec (tm/get-predicted-active-cells o2))
+           (vec (tm/get-predicted-active-cells o1))))))

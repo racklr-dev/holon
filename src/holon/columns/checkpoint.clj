@@ -260,12 +260,21 @@
         rng (let [st (long-array (count (:rng meta)))]
               (dotimes [i (count (:rng meta))] (aset st i (long (nth (:rng meta) i))))
               st)]
-    (assoc tm
-           :params params
-           :rng rng
-           :basal (:basal conns)
-           :apical (:apical conns)
-           :dead (set (:dead meta)))))
+    (let [dead (set (:dead meta))
+          dead-sorted (let [a (long-array (count dead))]
+                        (loop [xs (sort dead) i 0]
+                          (when (seq xs)
+                            (aset a i (long (first xs)))
+                            (recur (next xs) (inc i))))
+                        (java.util.Arrays/sort a)
+                        a)]
+      (assoc tm
+             :params params
+             :rng rng
+             :basal (:basal conns)
+             :apical (:apical conns)
+             :dead dead
+             :dead-sorted dead-sorted))))
 
 (defn save-tm!
   "Save `tm` as row `id` in `store` (a holon.store/ModelStore)."

@@ -24,7 +24,8 @@
   owner, not snapshots): after compute/compute-pair/kill-cells! only the
   returned TM is valid; older TM/connection values must not be reused."
   (:require [holon.columns.connections :as conn]
-            [holon.rng :as rng]))
+            [holon.rng :as rng]
+            [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
 
@@ -80,6 +81,7 @@
              :basal (conn/empty-connections (* cc cpc) basal-size)
              :apical (conn/empty-connections (* cc cpc) (long (or (:apical-input-size p) 0)))
              :dead #{}
+             :dead-sorted (long-array 0)
              :zombie-permutation nil}
             (empty-activity))]
     (if (= mode :sequence)
@@ -114,25 +116,31 @@
 ;; --- helpers --------------------------------------------------------------------------------
 
 (def ^:private long-array-class (Class/forName "[J"))
+(def ^:private empty-longs (long-array 0))
 
 (defn- sorted-unique-longs
   "A sorted long-array of distinct bit indices. A long-array argument is
   assumed already sorted and unique and returned as is."
   ^longs [xs]
-  (if (instance? long-array-class xs)
-    xs
-    (let [v (long-array (mapv long xs))]
-      (java.util.Arrays/sort v)
-      (let [n (alength v)
-            out (long-array n)]
-        (loop [i 0 k 0]
-          (if (< i n)
-            (let [x (aget v i)]
-              (if (and (pos? k) (= x (aget out (dec k))))
-                (recur (inc i) k)
-                (do (aset out k x)
-                    (recur (inc i) (inc k)))))
-            (java.util.Arrays/copyOf out (int k))))))))
+  (cond
+    (instance? long-array-class xs) xs
+    (nil? xs) empty-longs
+    :else
+    (let [v (long-array (mapv long xs))
+          n (alength v)]
+      (if (zero? n)
+        empty-longs
+        (do
+          (java.util.Arrays/sort v)
+          (let [out (long-array n)]
+            (loop [i 0 k 0]
+              (if (< i n)
+                (let [x (aget v i)]
+                  (if (and (pos? k) (= x (aget out (dec k))))
+                    (recur (inc i) k)
+                    (do (aset out k x)
+                        (recur (inc i) (inc k)))))
+                (java.util.Arrays/copyOf out (int k))))))))))
 
 (defn- as-arr ^longs [xs]
   (if (instance? long-array-class xs) xs (sorted-unique-longs xs)))
@@ -148,30 +156,79 @@
 (defn- asize ^long [^longs a] (alength a))
 (defn- agetl ^long [^longs a ^long i] (aget a i))
 
+(defn- lower-bound ^long [^longs a ^long n ^long x]
+  (loop [lo 0 hi n]
+    (if (< lo hi)
+      (let [mid (bit-shift-right (+ lo hi) 1)]
+        (if (< (aget a mid) x)
+          (recur (inc mid) hi)
+          (recur lo mid)))
+      lo)))
+
 (defn- live-cells-in-columns
   "All cells in `columns`, excluding dead cells, sorted."
   ^longs [tm columns]
   (let [cpc (long (param tm :cells-per-column))
-        dead (:dead tm)
-        cells (vec (for [c columns
-                         i (range cpc)
-                         :let [cell (+ (* (long c) cpc) (long i))]
-                         :when (not (contains? dead cell))]
-                     cell))
-        n (count cells)
-        a (long-array n)]
-    (dotimes [i n] (aset a i (long (nth cells i))))
-    a))
+        ^longs cols (as-arr columns)
+        ^longs dead (if-let [d (:dead-sorted tm)] d empty-longs)
+        nd (alength dead)
+        ncols (alength cols)
+        out (long-array (* ncols cpc))
+        k (loop [ci 0 k 0]
+            (if (< ci ncols)
+              (let [base (* (aget cols ci) cpc)
+                    k (loop [i 0 d (if (zero? nd) 0 (lower-bound dead nd base)) k k]
+                        (if (< i cpc)
+                          (let [cell (+ base i)
+                                next-d (loop [d d]
+                                         (if (and (< d nd) (< (aget dead d) cell))
+                                           (recur (inc d))
+                                           d))]
+                            (if (and (< next-d nd) (= (aget dead next-d) cell))
+                              (recur (inc i) next-d k)
+                              (do (aset out k cell)
+                                  (recur (inc i) next-d (inc k)))))
+                          k))]
+                (recur (inc ci) k))
+              k))]
+    (if (= k (alength out))
+      out
+      (java.util.Arrays/copyOf out (int k)))))
 
 (defn- sorted-intersection ^longs [^longs a ^longs b]
-  (let [sb (arr->set b)
-        out (filterv #(contains? sb (long %)) (vec a))]
-    (sorted-unique-longs out)))
+  (let [na (alength a) nb (alength b)
+        out (long-array (min na nb))]
+    (let [k (loop [i 0 j 0 k 0]
+              (if (and (< i na) (< j nb))
+                (let [x (aget a i) y (aget b j)]
+                  (cond
+                    (< x y) (recur (inc i) j k)
+                    (> x y) (recur i (inc j) k)
+                    :else (if (and (pos? k) (= x (aget out (dec k))))
+                            (recur (inc i) (inc j) k)
+                            (do (aset out k x) (recur (inc i) (inc j) (inc k))))))
+                k))]
+      (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k))))))
 
 (defn- sorted-difference ^longs [^longs a ^longs b]
-  (let [sb (arr->set b)
-        out (filterv #(not (contains? sb (long %))) (vec a))]
-    (sorted-unique-longs out)))
+  (let [na (alength a) nb (alength b)
+        out (long-array na)]
+    (let [k (loop [i 0 j 0 k 0]
+              (if (< i na)
+                (let [x (aget a i)]
+                  (if (< j nb)
+                    (let [y (aget b j)]
+                      (cond
+                        (< y x) (recur i (inc j) k)
+                        (= y x) (recur (inc i) (inc j) k)
+                        :else (if (and (pos? k) (= x (aget out (dec k))))
+                                (recur (inc i) j k)
+                                (do (aset out k x) (recur (inc i) j (inc k))))))
+                    (if (and (pos? k) (= x (aget out (dec k))))
+                      (recur (inc i) j k)
+                      (do (aset out k x) (recur (inc i) j (inc k))))))
+                k))]
+      (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k))))))
 
 (defn- indices-of-cells
   "Segment ids from `seg-ids` whose cell is in cell set."
@@ -179,6 +236,85 @@
   (conn/filter-segments-by-cell conn seg-ids cells))
 
 ;; --- depolarize -----------------------------------------------------------------------------
+
+(defn- sorted-member? [^longs a ^long n ^long x]
+  (loop [lo 0 hi (dec n)]
+    (if (> lo hi)
+      false
+      (let [mid (bit-shift-right (+ lo hi) 1)
+            v (aget a mid)]
+        (cond (= v x) true (< v x) (recur (inc mid) hi)
+              :else (recur lo (dec mid)))))))
+
+(defn- merge-sorted-unique ^longs [^longs a ^longs b]
+  (let [na (alength a) nb (alength b) out (long-array (+ na nb))]
+    (let [k (loop [i 0 j 0 k 0]
+              (if (and (< i na) (< j nb))
+                (let [x (aget a i) y (aget b j)]
+                  (cond (< x y) (do (aset out k x) (recur (inc i) j (inc k)))
+                        (> x y) (do (aset out k y) (recur i (inc j) (inc k)))
+                        :else (do (aset out k x) (recur (inc i) (inc j) (inc k)))))
+                (loop [i i j j k k]
+                  (if (< i na)
+                    (do (aset out k (aget a i)) (recur (inc i) j (inc k)))
+                    (if (< j nb)
+                      (do (aset out k (aget b j)) (recur i (inc j) (inc k)))
+                      k)))))]
+      (if (= k (+ na nb)) out (java.util.Arrays/copyOf out (int k))))))
+
+(defn- predicted-cells
+  "Compute predicted cells from basal/apical active segments with the
+  apical tiebreak rule, without persistent set/filter intermediates."
+  [^longs cfb ^longs cfa ^longs dead ^long cpc ^boolean use-tiebreak]
+  (let [nfb (alength cfb) nfa (alength cfa) nd (alength dead)]
+    (if (or (not use-tiebreak) (zero? nfa))
+      (if (zero? nd)
+        cfb
+        (let [out (long-array nfb)
+              k (loop [i 0 k 0]
+                  (if (< i nfb)
+                    (let [c (aget cfb i)]
+                      (if (sorted-member? dead nd c)
+                        (recur (inc i) k)
+                        (do (aset out k c) (recur (inc i) (inc k)))))
+                    k))]
+          (java.util.Arrays/copyOf out (int k))))
+      (let [;; fully depolarized cells = intersection of sorted cfb and cfa
+            maxf (min nfb nfa)
+            fully (long-array maxf)
+            nf (loop [i 0 j 0 k 0]
+                 (if (and (< i nfb) (< j nfa))
+                   (let [x (aget cfb i) y (aget cfa j)]
+                     (cond (< x y) (recur (inc i) j k)
+                           (> x y) (recur i (inc j) k)
+                           :else (do (aset fully k x) (recur (inc i) (inc j) (inc k)))))
+                   k))
+            ;; distinct columns of fully cells (already sorted by cell)
+            fcols (long-array nf)
+            nfc (loop [i 0 k 0]
+                  (if (< i nf)
+                    (let [col (quot (aget fully i) cpc)]
+                      (if (and (pos? k) (= col (aget fcols (dec k))))
+                        (recur (inc i) k)
+                        (do (aset fcols k col) (recur (inc i) (inc k)))))
+                    k))
+            out (long-array nfb)]
+        (loop [i 0 fi 0 fci 0 k 0]
+          (if (< i nfb)
+            (let [cell (aget cfb i)
+                  col (quot cell cpc)
+                  fci (loop [q fci]
+                        (if (and (< q nfc) (< (aget fcols q) col)) (recur (inc q)) q))
+                  fi (loop [q fi]
+                       (if (and (< q nf) (< (aget fully q) cell)) (recur (inc q)) q))
+                  is-full? (and (< fi nf) (= (aget fully fi) cell))
+                  col-full? (and (< fci nfc) (= (aget fcols fci) col))
+                  keep? (if is-full? true (not col-full?))
+                  dead? (and (pos? nd) (sorted-member? dead nd cell))]
+              (if (and keep? (not dead?))
+                (do (aset out k cell) (recur (inc i) fi fci (inc k)))
+                (recur (inc i) fi fci k)))
+            (java.util.Arrays/copyOf out (int k))))))))
 
 (defn depolarize-cells
   "Calculate predictions from `basal-input` and `apical-input` (collections or
@@ -193,53 +329,41 @@
         mt (long (param tm :min-threshold))
         use-tiebreak (boolean (param tm :use-apical-tiebreak))
         use-mod (boolean (param tm :use-apical-modulation-basal-threshold))
-        ;; apical activity
+        bas-act (conn/activity (:basal tm) basal-in cp)
+        bas-con ^longs (:connected bas-act)
+        bas-pot ^longs (:potential bas-act)
         ap-act (conn/activity (:apical tm) apical-in cp)
-        ap-pot (:potential ap-act)
-        active-ap (conn/indices-where (:connected ap-act) at)
+        ap-pot ^longs (:potential ap-act)
+        active-ap (conn/indices-where ^longs (:connected ap-act) at)
         matching-ap (conn/indices-where ap-pot mt)
-        reduced-cells (if (or learn? (not use-mod))
+        reduced-cells (if (or learn? (not use-mod) (zero? (alength active-ap)))
                         (long-array 0)
                         (conn/map-segments-to-cells (:apical tm) active-ap))
-        ;; basal activity
-        bas-act (conn/activity (:basal tm) basal-in cp)
-        bas-con (:connected bas-act)
-        bas-pot (:potential bas-act)
         outright (conn/indices-where bas-con at)
-        active-bas (if (and (not= rbt at) (pos? (asize reduced-cells)))
-                     (let [n (asize bas-con)
-                           red-set (arr->set reduced-cells)
-                           cond? (fn [i]
-                                   (and (>= (agetl bas-con i) rbt)
-                                        (< (agetl bas-con i) at)))
-                           segs (:basal tm)
-                           cond-ids (filterv (fn [i]
-                                               (and (cond? i)
-                                                    (when-let [cell (conn/cell-of segs i)]
-                                                      (contains? red-set cell))))
-                                             (range n))]
-                       (sorted-unique-longs (concat (vec outright) cond-ids)))
-                     outright)
+        active-bas
+        (if (and (not= rbt at) (pos? (alength reduced-cells)))
+          (let [n (alength bas-con)
+                cond-ids (long-array (alength bas-con))
+                nr (alength reduced-cells)
+                k (loop [i 0 k 0]
+                    (if (< i n)
+                      (let [v (aget bas-con i)]
+                        (if (and (>= v rbt) (< v at))
+                          (if-let [cell (conn/cell-of (:basal tm) i)]
+                            (if (sorted-member? reduced-cells nr cell)
+                              (do (aset cond-ids k i) (recur (inc i) (inc k)))
+                              (recur (inc i) k))
+                            (recur (inc i) k))
+                          (recur (inc i) k)))
+                      k))]
+            (merge-sorted-unique outright (java.util.Arrays/copyOf cond-ids (int k))))
+          outright)
         matching-bas (conn/indices-where bas-pot mt)
-        ;; predicted cells
         cells-for-basal (conn/map-segments-to-cells (:basal tm) active-bas)
         cells-for-apical (conn/map-segments-to-cells (:apical tm) active-ap)
-        predicted (if use-tiebreak
-                    (let [cbs (arr->set cells-for-basal)
-                          cas (arr->set cells-for-apical)
-                          fully (sort (filterv #(contains? cas (long %)) (vec cells-for-basal)))
-                          fully-cols (set (map (fn [c] (quot (long c) cpc)) fully))
-                          partly (filterv #(not (contains? cas (long %))) (vec cells-for-basal))
-                          kept (filterv #(not (contains? fully-cols (quot (long %) cpc))) partly)
-                          dead (:dead tm)]
-                      (sorted-unique-longs
-                       (concat (remove #(contains? dead (long %)) fully)
-                               (remove #(contains? dead (long %)) kept))))
-                    cells-for-basal)
-        predicted (if (seq (:dead tm))
-                    (let [dead (:dead tm)]
-                      (sorted-unique-longs (remove #(contains? dead (long %)) (vec predicted))))
-                    predicted)]
+        dead ^longs (if-let [d (:dead-sorted tm)] d (long-array 0))
+        dead (if (nil? dead) (long-array 0) dead)
+        predicted (predicted-cells cells-for-basal cells-for-apical dead cpc use-tiebreak)]
     (assoc tm
            :predicted-cells predicted
            :active-basal-segments active-bas
@@ -263,17 +387,18 @@
           sample-size (long (param tm :sample-size))
           max-syn (long (param tm :max-synapses-per-segment))
           initial (double (param tm :initial-permanence))
-          n-growth (count (vec growth-input))
+          n-growth (if (nil? growth-input) 0 (alength ^longs growth-input))
           ;; adjust first: destroyed zero-permanence synapses free capacity for
           ;; growth in the same learning step (as in SparseMatrixConnections)
           conn (conn/adjust-synapses conn seg-ids reinforce-input inc (- dec))
+          ^longs seg-syn-count (:seg-syn-count conn)
           max-news (reduce (fn [m id]
                              (let [id (long id)
                                    pot (agetl overlaps id)
                                    base (if (= sample-size -1)
                                           n-growth
                                           (- sample-size pot))
-                                   cnt (or (get (conn/map-segments-to-synapse-counts conn [id]) id) 0)
+                                   cnt (aget seg-syn-count id)
                                    reach (if (= max-syn -1)
                                            base
                                            (min base (- max-syn cnt)))]
@@ -294,13 +419,119 @@
           sample-size (long (param tm :sample-size))
           max-syn (long (param tm :max-synapses-per-segment))
           initial (double (param tm :initial-permanence))
-          num-new (count (vec growth-input))
+          num-new (alength ^longs growth-input)
           num-new (if (= sample-size -1) num-new (min num-new sample-size))
           num-new (if (= max-syn -1) num-new (min num-new max-syn))
           [conn _] (conn/create-and-grow-segments conn (:rng tm) new-cells growth-input (max 0 num-new) initial)]
       (assoc tm conn-key conn))))
 
 ;; --- activate -------------------------------------------------------------------------------
+
+(defn- activate-inference-kernel
+  [^longs active-cols ^longs predicted ^longs dead ^long cpc
+   ^longs out-active ^longs out-correct ^longs state]
+  (native ^:hold-gc [^longs active-cols ^longs predicted ^longs dead ^long cpc
+                     ^longs out-active ^longs out-correct ^longs state]
+    (let [na (alength active-cols) np (alength predicted) nd (alength dead)]
+      (if (zero? nd)
+        (loop [ai 0 ao 0]
+          (if (< ai na)
+            (let [col (aget active-cols ai)
+                  p0 (loop [p (aget state 0)]
+                       (if (< p np)
+                         (let [pc (quot (aget predicted p) cpc)]
+                           (if (< pc col) (recur (inc p)) p))
+                         p))
+                  _ (aset state 0 p0)]
+              (if (and (< p0 np) (= (quot (aget predicted p0) cpc) col))
+                (let [ao2 (loop [p p0 ao ao]
+                            (if (and (< p np) (= (quot (aget predicted p) cpc) col))
+                              (let [cell (aget predicted p)
+                                    co (aget state 1)]
+                                (aset out-active ao cell)
+                                (aset out-correct co cell)
+                                (aset state 1 (inc co))
+                                (aset state 0 (inc p))
+                                (recur (inc p) (inc ao)))
+                              ao))]
+                  (recur (inc ai) ao2))
+                (let [base (* col cpc)
+                      ao2 (loop [i 0 ao ao]
+                            (if (< i cpc)
+                              (do (aset out-active ao (+ base i))
+                                  (recur (inc i) (inc ao)))
+                              ao))]
+                  (recur (inc ai) ao2))))
+            (do (aset state 3 ao) nil)))
+        (loop [ai 0 ao 0]
+          (if (< ai na)
+            (let [col (aget active-cols ai)
+                  p0 (loop [p (aget state 0)]
+                       (if (< p np)
+                         (let [pc (quot (aget predicted p) cpc)]
+                           (if (< pc col) (recur (inc p)) p))
+                         p))
+                  _ (aset state 0 p0)]
+              (if (and (< p0 np) (= (quot (aget predicted p0) cpc) col))
+                (let [ao2 (loop [p p0 ao ao]
+                            (if (and (< p np) (= (quot (aget predicted p) cpc) col))
+                              (let [cell (aget predicted p)
+                                    co (aget state 1)]
+                                (aset out-active ao cell)
+                                (aset out-correct co cell)
+                                (aset state 1 (inc co))
+                                (aset state 0 (inc p))
+                                (recur (inc p) (inc ao)))
+                              ao))]
+                  (recur (inc ai) ao2))
+                (let [base (* col cpc)
+                      ao2 (loop [i 0 ao ao]
+                            (if (< i cpc)
+                              (let [cell (+ base i)
+                                    d (loop [d (aget state 2)]
+                                        (if (and (< d nd) (< (aget dead d) cell))
+                                          (recur (inc d))
+                                          d))
+                                    _ (aset state 2 d)
+                                    dead? (and (< d nd) (= (aget dead d) cell))]
+                                (if dead?
+                                  (recur (inc i) ao)
+                                  (do (aset out-active ao cell)
+                                      (recur (inc i) (inc ao)))))
+                              ao))]
+                  (recur (inc ai) ao2))))
+            (do (aset state 3 ao) nil)))))))
+
+(defn- activate-inference
+  "Inference-only activation: computes active and predicted-active cells
+  without learning-candidate scans or RNG use. Keeps the same active/predicted
+  cells as the learning path; winner cells are the correctly predicted cells
+  since no learning selection happens."
+  [tm active-columns]
+  (let [^longs active-cols (as-arr active-columns)
+        ^longs predicted (:predicted-cells tm)
+        ^longs dead (:dead-sorted tm)
+        dead (if (nil? dead) (long-array 0) dead)
+        cpc (long (param tm :cells-per-column))
+        nact (alength active-cols)
+        max-active (* nact cpc)
+        out-active (long-array max-active)
+        out-correct (long-array (alength predicted))
+        state (long-array 4)]
+    (activate-inference-kernel active-cols predicted dead cpc out-active out-correct state)
+    (let [ao (int (aget state 3))
+          co (int (aget state 1))
+          active-arr (if (= ao max-active)
+                       out-active
+                       (java.util.Arrays/copyOf out-active ao))
+          correct-arr (if (= co (alength out-correct))
+                        out-correct
+                        (java.util.Arrays/copyOf out-correct co))
+          winner-arr (java.util.Arrays/copyOf correct-arr co)]
+      (assoc tm
+             :active-cells active-arr
+             :winner-cells winner-arr
+             :predicted-active-cells correct-arr))))
 
 (defn activate-cells
   "Activate cells in `active-columns` from the predictions in `tm` (set by
@@ -310,13 +541,15 @@
   basal/apical reinforce and growth candidates are sorted arrays/collections
   of input bits."
   [tm active-columns basal-reinforce apical-reinforce basal-growth apical-growth learn?]
-  (let [active-cols (as-arr active-columns)
+  (if-not learn?
+    (activate-inference tm active-columns)
+    (let [active-cols (as-arr active-columns)
         basal-rein (as-arr basal-reinforce)
         apical-rein (as-arr apical-reinforce)
         basal-growth (as-arr basal-growth)
         apical-growth (as-arr apical-growth)
         cpc (long (param tm :cells-per-column))
-        dead (:dead tm)
+        ^longs dead (if-let [d (:dead-sorted tm)] d empty-longs)
         active-col-set (arr->set active-cols)
         predicted (:predicted-cells tm)
         ;; correctly predicted cells: predicted cells whose column is active
@@ -326,8 +559,7 @@
         predicted-cols (set (map (fn [cell] (quot (long cell) cpc)) (vec predicted)))
         bursting (sorted-unique-longs
                   (filter (fn [col] (not (contains? predicted-cols (long col)))) (vec active-cols)))
-        new-active (sorted-unique-longs
-                    (concat (vec correct) (vec (live-cells-in-columns tm bursting))))
+        new-active (merge-sorted-unique correct (live-cells-in-columns tm bursting))
         ;; --- basal learning calculation ---
         active-bas-segs (:active-basal-segments tm)
         matching-bas-segs (:matching-basal-segments tm)
@@ -350,10 +582,9 @@
         new-basal-cells (conn/cells-with-fewest-segments
                          (:basal tm) (:rng tm) bursting-with-no-match cpc dead)
         cells-of-learning-matching-bas (conn/map-segments-to-cells (:basal tm) learning-matching-bas)
-        learning-cells (sorted-unique-longs
-                        (concat (vec correct)
-                                (vec cells-of-learning-matching-bas)
-                                (vec new-basal-cells)))
+        learning-cells (merge-sorted-unique correct
+                                             (merge-sorted-unique cells-of-learning-matching-bas
+                                                                  new-basal-cells))
         basal-to-punish (if (zero? (asize matching-bas-segs))
                           (long-array 0)
                           (let [segs (:basal tm)]
@@ -404,7 +635,7 @@
     (assoc tm'
            :active-cells new-active
            :winner-cells learning-cells
-           :predicted-active-cells correct)))
+           :predicted-active-cells correct))))
 
 ;; --- compute --------------------------------------------------------------------------------
 
@@ -514,7 +745,14 @@
         perm (or (:zombie-permutation tm) (rng/permutation rng n))
         k (max 0 (min n k))
         dead (set (take k (vec perm)))
-        tm (assoc tm :zombie-permutation perm :dead dead)
+        dead-sorted (let [a (long-array (count dead))
+                          _ (loop [xs (sort dead) i 0]
+                              (when (seq xs)
+                                (aset a i (long (first xs)))
+                                (recur (next xs) (inc i))))
+                          _ (java.util.Arrays/sort a)]
+                      a)
+        tm (assoc tm :zombie-permutation perm :dead dead :dead-sorted dead-sorted)
         ;; destroy segments of every dead cell in both connection matrices
         basal (conn/destroy-segments-for-cells (:basal tm) dead)
         apical (conn/destroy-segments-for-cells (:apical tm) dead)]

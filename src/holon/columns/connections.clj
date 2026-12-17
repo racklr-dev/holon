@@ -22,9 +22,31 @@
   connection value. Stale connection values are unsupported; kernel index
   guards exist only to avoid undefined reads on corrupt/stale input."
   (:require [holon.rng :as rng]
-            [jolt.native :refer [native]]))
+            [jolt.native :refer [native defnative]]))
 
 (set! *unchecked-math* true)
+
+(def ^:private long-array-class (Class/forName "[J"))
+
+(defnative sort-longs!
+  [a n]
+  (loop [gap (quot n 2)]
+    (if (> gap 0)
+      (do
+        (loop [i gap]
+          (if (< i n)
+            (do
+              (let [temp (aget a i)
+                    j (loop [j i]
+                        (if (and (>= j gap) (> (aget a (- j gap)) temp))
+                          (do (aset a j (aget a (- j gap)))
+                              (recur (- j gap)))
+                          j))]
+                (aset a j temp))
+              (recur (inc i)))
+            nil))
+        (recur (quot gap 2)))
+      nil)))
 
 (defn- f32
   "Round a double to the nearest float32 value, matching the Real32 storage
@@ -226,34 +248,33 @@
   active-input multiply). For each active presynaptic bit b, walk every
   synapse e in b's posting list (pre-head[b], syn-pre-next[e]); add to
   pot[syn-seg[e]] and, when perm >= cp, to con[syn-seg[e]]. Destroyed
-  segments (seg-cell < 0) are skipped."
+  segments (seg-cell < 0) are skipped. Indices are bounded against the arrays
+  so stale/corrupt input fails safe instead of reading out of bounds."
   [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-   ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n ^long seg-n]
-  (native [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-           ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n ^long seg-n]
-    (do
-      (let [na (alength active)
-            m (alength pre-head)]
-        (loop [i 0]
-          (if (< i na)
-            (do
-              (let [b (aget active i)]
-                (if (and (>= b 0) (< b m))
-                  (loop [e (aget pre-head b)]
-                    (if (and (>= e 0) (< e syn-n))
-                      (let [s (aget syn-seg e)]
-                        (if (and (>= s 0) (< s n) (< s seg-n) (>= (aget seg-cell s) 0))
-                          (do
-                            (aset pot s (+ (aget pot s) 1))
-                            (if (>= (aget syn-perm e) cp)
-                              (aset con s (+ (aget con s) 1)))
-                            (recur (aget syn-pre-next e)))
-                          (recur (aget syn-pre-next e))))
-                      nil))
-                  nil))
-              (recur (+ i 1)))
-            nil)))
-      nil)))
+   ^longs active ^longs pot ^longs con ^double cp ^long n ^long sn ^long seg-n]
+  (native ^:hold-gc [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
+                     ^longs active ^longs pot ^longs con ^double cp ^long n ^long sn ^long seg-n]
+    (let [m (alength pre-head)
+          na (alength active)]
+      (loop [i 0]
+        (if (< i na)
+          (do
+            (let [b (aget active i)]
+              (if (and (>= b 0) (< b m))
+                (loop [e (aget pre-head b)]
+                  (if (and (>= e 0) (< e sn))
+                    (let [s (aget syn-seg e)]
+                      (if (and (>= s 0) (< s seg-n) (>= (aget seg-cell s) 0))
+                        (do
+                          (aset pot s (+ (aget pot s) 1))
+                          (if (>= (aget syn-perm e) cp)
+                            (aset con s (+ (aget con s) 1)))
+                          (recur (aget syn-pre-next e)))
+                        (recur (aget syn-pre-next e))))
+                    nil))
+                nil))
+            (recur (+ i 1)))
+          nil)))))
 
 (defn activity
   "Active-synapse overlaps for every segment against `active-input` (a sorted
@@ -270,14 +291,14 @@
         ^longs syn-seg (:syn-seg conn)
         ^longs syn-spn (:syn-pre-next conn)
         ^doubles syn-perm (:syn-perm conn)
-        ^longs seg-cell (:seg-cell conn)
-        syn-n (long (min (long (:syn-count conn))
-                         (min (alength syn-seg)
-                              (min (alength syn-spn) (alength syn-perm)))))
-        seg-n (long (alength seg-cell))]
+        sn (long (min (long (:syn-count conn))
+                      (min (alength syn-seg)
+                           (min (alength syn-spn) (alength syn-perm)))))
+        seg-n (long (min n (alength (:seg-cell conn))))]
     (when (and (pos? n) (pos? (alength active-input)))
-      (activity-kernel (:pre-head conn) syn-spn syn-seg seg-cell syn-perm
-                       active-input pot con cp n syn-n seg-n))
+      (activity-kernel (:pre-head conn) syn-spn syn-seg
+                       (:seg-cell conn) syn-perm
+                       active-input pot con cp n sn seg-n))
     {:potential pot :connected con}))
 
 (defn- indices-where-kernel [^longs arr ^long threshold ^long n]
@@ -303,30 +324,115 @@
       (indices-where-kernel arr threshold n)
       (long-array 0))))
 
+(defn- sorted-longs ^longs [^longs raw ^long cnt]
+  (if (zero? cnt)
+    (long-array 0)
+    (let [tmp (java.util.Arrays/copyOf raw (int cnt))]
+      (java.util.Arrays/sort tmp)
+      tmp)))
+
+(defn- sorted-member? [^longs a ^long n ^long x]
+  (loop [lo 0 hi (dec n)]
+    (if (> lo hi)
+      false
+      (let [mid (bit-shift-right (+ lo hi) 1)
+            v (aget a mid)]
+        (cond
+          (= v x) true
+          (< v x) (recur (inc mid) hi)
+          :else (recur lo (dec mid)))))))
+
+(defn- map-cells-region
+  "Collect live cells owning segments in `ids`, sorted and unique."
+  [^longs sc ^longs ids]
+  (native ^:hold-gc [^longs sc ^longs ids]
+    (let [n (alength ids)
+          ns (alength sc)
+          raw (long-array n)
+          c (loop [i 0 k 0]
+              (if (< i n)
+                (let [id (aget ids i)]
+                  (if (and (>= id 0) (< id ns))
+                    (let [cell (aget sc id)]
+                      (if (>= cell 0)
+                        (do (aset raw k cell) (recur (inc i) (inc k)))
+                        (recur (inc i) k)))
+                    (recur (inc i) k)))
+                k))]
+      (if (zero? c)
+        (long-array 0)
+        (do
+          (sort-longs! raw c)
+          (let [w (loop [i 1 w 1]
+                    (if (< i c)
+                      (let [v (aget raw i)]
+                        (if (= v (aget raw (- w 1)))
+                          (recur (inc i) w)
+                          (do (aset raw w v) (recur (inc i) (inc w)))))
+                      w))
+                res (long-array w)]
+            (loop [i 0]
+              (if (< i w)
+                (do (aset res i (aget raw i)) (recur (inc i)))
+                nil))
+            res))))))
+
 (defn map-segments-to-cells
   "Unique, sorted cells that own the given segments."
   ^longs [conn seg-ids]
-  (let [^longs sc (:seg-cell conn)
-        v (sort (distinct (keep (fn [id]
-                                  (let [c (aget sc (long id))]
-                                    (when (>= c 0) c)))
-                                seg-ids)))
-        out (long-array (count v))]
-    (dotimes [i (count v)] (aset out i (long (nth v i))))
-    out))
+  (let [^longs ids seg-ids]
+    (if (zero? (alength ids))
+      (long-array 0)
+      (map-cells-region (:seg-cell conn) ids))))
+
+(defn- sorted-unique-cells ^longs [cells]
+  (if (instance? long-array-class cells)
+    cells
+    (let [n (count cells)
+          a (long-array n)]
+      (let [k (loop [xs (seq cells) i 0]
+                (if xs
+                  (do (aset a i (long (first xs)))
+                      (recur (next xs) (inc i)))
+                  i))]
+        (if (zero? k)
+          (long-array 0)
+          (let [s (java.util.Arrays/copyOf a (int k))
+                _ (sort-longs! s k)]
+            (let [w (loop [i 1 w 1]
+                      (if (< i k)
+                        (let [v (aget s i)]
+                          (if (= v (aget s (- w 1)))
+                            (recur (inc i) w)
+                            (do (aset s w v) (recur (inc i) (inc w)))))
+                        w))]
+              (if (= w k) s (java.util.Arrays/copyOf s (int w))))))))))
 
 (defn filter-segments-by-cell
   "Sorted segment ids whose cell is in `cells`."
   ^longs [conn seg-ids cells]
-  (let [^longs sc (:seg-cell conn)
-        cell-set (set (map long cells))
-        v (sort (filter (fn [id]
-                          (let [c (aget sc (long id))]
-                            (and (>= c 0) (contains? cell-set c))))
-                        seg-ids))
-        out (long-array (count v))]
-    (dotimes [i (count v)] (aset out i (long (nth v i))))
-    out))
+  (let [^longs ids seg-ids
+        n (alength ids)
+        ^longs sc (:seg-cell conn)
+        cs (sorted-unique-cells cells)
+        nc (alength cs)
+        raw (long-array n)
+        cnt (loop [i 0 k 0]
+              (if (< i n)
+                (let [id (aget ids i)
+                      c (aget sc id)]
+                  (if (and (>= c 0) (sorted-member? cs nc c))
+                    (do (aset raw k id) (recur (inc i) (inc k)))
+                    (recur (inc i) k)))
+                k))]
+    (if (zero? cnt)
+      (long-array 0)
+      (let [out (java.util.Arrays/copyOf raw (int cnt))]
+        (sort-longs! out cnt)
+        out))))
+
+(defn- sort-longs ^longs [^longs a]
+  (if (zero? (alength a)) a (do (sort-longs! a (alength a)) a)))
 
 (defn map-segments-to-synapse-counts
   "Synapse count for each segment id in `seg-ids`, as a map id -> count."
@@ -339,76 +445,200 @@
   the largest potential overlap; ties go to the first (lowest id)."
   ^longs [conn cells matching-segments ^longs overlaps]
   (let [^longs sc (:seg-cell conn)
-        cell-set (set (map long cells))
-        n (alength matching-segments)
-        [res] (loop [i 0 m {}]
-                (if (< i n)
-                  (let [id (aget matching-segments i)
-                        c (aget sc id)]
-                    (if (and (>= c 0) (contains? cell-set c))
-                      (let [cur (get m c)]
-                        (recur (inc i)
-                               (if (or (nil? cur) (> (aget overlaps id) (aget overlaps (long cur))))
-                                 (assoc m c id) m)))
-                      (recur (inc i) m)))
-                  [m]))
-        v (sort (vals res))
-        out (long-array (count v))]
-    (dotimes [i (count v)] (aset out i (long (nth v i))))
-    out))
+        cs (sorted-unique-cells cells)
+        nc (alength cs)
+        best (long-array nc)
+        _ (dotimes [i nc] (aset best i -1))
+        ^longs ms matching-segments
+        nm (alength ms)]
+    (loop [i 0]
+      (if (< i nm)
+        (let [id (aget ms i)
+              c (aget sc id)]
+          (if (>= c 0)
+            (let [ci (loop [lo 0 hi (dec nc)]
+                       (if (> lo hi)
+                         -1
+                         (let [mid (bit-shift-right (+ lo hi) 1)
+                               v (aget cs mid)]
+                           (cond (= v c) mid (< v c) (recur (inc mid) hi)
+                                 :else (recur lo (dec mid))))))]
+              (when (>= ci 0)
+                (let [cur (aget best ci)]
+                  (when (or (neg? cur) (> (aget overlaps id) (aget overlaps cur)))
+                    (aset best ci id)))))
+            nil)
+          (recur (inc i)))
+        nil))
+    (let [out (long-array nc)
+          cnt (loop [i 0 k 0]
+                (if (< i nc)
+                  (let [v (aget best i)]
+                    (if (>= v 0)
+                      (do (aset out k v) (recur (inc i) (inc k)))
+                      (recur (inc i) k)))
+                  k))]
+      (sort-longs (java.util.Arrays/copyOf out (int cnt))))))
 
 (defn choose-best-segment-per-column
   "For each column covered by `matching-cells`, choose the matching segment
   with the largest potential overlap; ties go to the lowest id."
   ^longs [conn matching-cells matching-segments ^longs overlaps ^long cells-per-column]
   (let [^longs sc (:seg-cell conn)
-        cell-set (set (map long matching-cells))
-        n (alength matching-segments)
-        [res] (loop [i 0 m {}]
-                (if (< i n)
-                  (let [id (aget matching-segments i)
-                        c (aget sc id)]
-                    (if (and (>= c 0) (contains? cell-set c))
-                      (let [col (quot (long c) cells-per-column)
-                            cur (get m col)]
-                        (recur (inc i)
-                               (if (or (nil? cur)
-                                       (> (aget overlaps id) (aget overlaps (long cur)))
-                                       (and (= (aget overlaps id) (aget overlaps (long cur)))
-                                            (< c (aget sc (long cur)))))
-                                 (assoc m col id) m)))
-                      (recur (inc i) m)))
-                  [m]))
-        v (sort (vals res))
-        out (long-array (count v))]
-    (dotimes [i (count v)] (aset out i (long (nth v i))))
-    out))
+        cpc (long cells-per-column)
+        cs (sorted-unique-cells matching-cells)
+        nc (alength cs)
+        col-idx (long-array nc)
+        ncols (loop [i 0 k 0]
+                (if (< i nc)
+                  (let [col (quot (aget cs i) cpc)]
+                    (if (and (pos? k) (= col (aget col-idx (dec k))))
+                      (recur (inc i) k)
+                      (do (aset col-idx k col) (recur (inc i) (inc k)))))
+                  k))
+        col-best (long-array ncols)
+        _ (dotimes [i ncols] (aset col-best i -1))
+        ^longs ms matching-segments
+        nm (alength ms)]
+    (loop [i 0]
+      (if (< i nm)
+        (let [id (aget ms i)
+              c (aget sc id)]
+          (if (and (>= c 0)
+                   (loop [lo 0 hi (dec nc)]
+                     (if (> lo hi)
+                       false
+                       (let [mid (bit-shift-right (+ lo hi) 1)
+                             v (aget cs mid)]
+                         (cond (= v c) true (< v c) (recur (inc mid) hi)
+                               :else (recur lo (dec mid)))))))
+            (let [col (quot c cpc)
+                  ci (loop [lo 0 hi (dec ncols)]
+                       (if (> lo hi)
+                         -1
+                         (let [mid (bit-shift-right (+ lo hi) 1)
+                               v (aget col-idx mid)]
+                           (cond (= v col) mid (< v col) (recur (inc mid) hi)
+                                 :else (recur lo (dec mid))))))]
+              (when (>= ci 0)
+                (let [cur (aget col-best ci)]
+                  (when (or (neg? cur)
+                            (> (aget overlaps id) (aget overlaps cur))
+                            (and (= (aget overlaps id) (aget overlaps cur))
+                                 (< c (aget sc cur))))
+                    (aset col-best ci id)))))
+            nil)
+          (recur (inc i)))
+        nil))
+    (let [out (long-array ncols)
+          cnt (loop [i 0 k 0]
+                (if (< i ncols)
+                  (let [v (aget col-best i)]
+                    (if (>= v 0)
+                      (do (aset out k v) (recur (inc i) (inc k)))
+                      (recur (inc i) k)))
+                  k))]
+      (sort-longs (java.util.Arrays/copyOf out (int cnt))))))
+
+(defn- lower-bound ^long [^longs a ^long n ^long x]
+  (loop [lo 0 hi n]
+    (if (< lo hi)
+      (let [mid (bit-shift-right (+ lo hi) 1)]
+        (if (< (aget a mid) x)
+          (recur (inc mid) hi)
+          (recur lo mid)))
+      lo)))
 
 (defn cells-with-fewest-segments
   "For each column in `columns`, pick one live cell with the fewest segments,
   breaking ties uniformly at random with rng."
   ^longs [conn rng columns ^long cells-per-column dead-cells]
   (let [^longs csc (:cell-seg-count conn)
-        dead (set (map long dead-cells))
-        cols (vec columns)
-        out (loop [i 0 acc []]
-              (if (< i (count cols))
-                (let [col (long (nth cols i))
-                      start (* col cells-per-column)
-                      cells (filterv #(not (contains? dead %))
-                                     (range start (+ start cells-per-column)))]
-                  (if (seq cells)
-                    (let [min-count (reduce (fn [^long m c]
-                                              (let [n (aget csc (long c))]
-                                                (if (< n m) n m)))
-                                            9223372036854775807 cells)
-                          tied (filterv #(= (aget csc (long %)) min-count) cells)]
-                      (recur (inc i) (conj acc (nth tied (rng/next-int! rng (count tied))))))
-                    (recur (inc i) acc)))
-                acc))
-        a (long-array (count out))]
-    (dotimes [i (count out)] (aset a i (long (nth out i))))
-    a))
+        ^longs cols (if (instance? long-array-class columns)
+                      columns
+                      (let [n (count columns)
+                            a (long-array n)]
+                        (loop [xs (seq columns) i 0]
+                          (if xs
+                            (do (aset a i (long (first xs)))
+                                (recur (next xs) (inc i)))
+                            a))))
+        ncols (alength cols)
+        ^longs dead (if (instance? long-array-class dead-cells)
+                      dead-cells
+                      (let [n (count dead-cells)]
+                        (if (zero? n)
+                          (long-array 0)
+                          (let [a (long-array n)]
+                            (loop [xs (seq dead-cells) i 0]
+                              (if xs
+                                (do (aset a i (long (first xs)))
+                                    (recur (next xs) (inc i)))
+                                nil))
+                            (sort-longs! a n)
+                            a))))
+        nd (alength dead)
+        out (long-array ncols)
+        cnt (loop [ci 0 k 0]
+              (if (< ci ncols)
+                (let [col (aget cols ci)
+                      start (* (long col) (long cells-per-column))
+                      end (+ start (long cells-per-column))
+                      d0 (if (zero? nd) 0 (lower-bound dead nd start))]
+                  (if (zero? nd)
+                    (let [minc (loop [c start m 9223372036854775807]
+                                 (if (< c end)
+                                   (let [v (aget csc c)]
+                                     (recur (inc c) (if (< v m) v m)))
+                                   m))
+                          nties (loop [c start t 0]
+                                  (if (< c end)
+                                    (recur (inc c) (if (= (aget csc c) minc) (inc t) t))
+                                    t))]
+                      (if (pos? nties)
+                        (let [pick (rng/next-int! rng nties)
+                              chosen (loop [c start seen 0]
+                                       (if (< c end)
+                                         (if (= (aget csc c) minc)
+                                           (if (= seen pick) c (recur (inc c) (inc seen)))
+                                           (recur (inc c) seen))
+                                         -1))]
+                          (aset out k chosen)
+                          (recur (inc ci) (inc k)))
+                        (recur (inc ci) k)))
+                    (let [[minc nties]
+                          (loop [c start d d0 m 9223372036854775807 t 0]
+                            (if (< c end)
+                              (let [d (loop [d d]
+                                        (if (and (< d nd) (< (aget dead d) c))
+                                          (recur (inc d))
+                                          d))]
+                                (if (and (< d nd) (= (aget dead d) c))
+                                  (recur (inc c) (inc d) m t)
+                                  (let [v (aget csc c)]
+                                    (cond (< v m) (recur (inc c) d v 1)
+                                          (= v m) (recur (inc c) d m (inc t))
+                                          :else (recur (inc c) d m t)))))
+                              [m t]))]
+                      (if (pos? nties)
+                        (let [pick (rng/next-int! rng nties)
+                              chosen (loop [c start d d0 seen 0]
+                                       (if (< c end)
+                                         (let [d (loop [d d]
+                                                   (if (and (< d nd) (< (aget dead d) c))
+                                                     (recur (inc d))
+                                                     d))]
+                                           (if (and (< d nd) (= (aget dead d) c))
+                                             (recur (inc c) (inc d) seen)
+                                             (if (= (aget csc c) minc)
+                                               (if (= seen pick) c (recur (inc c) d (inc seen)))
+                                               (recur (inc c) d seen))))
+                                         -1))]
+                          (aset out k chosen)
+                          (recur (inc ci) (inc k)))
+                        (recur (inc ci) k)))))
+                k))]
+    (if (= cnt ncols) out (java.util.Arrays/copyOf out (int cnt)))))
 
 ;; --- learning updates -----------------------------------------------------------------------
 
