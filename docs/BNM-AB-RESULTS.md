@@ -403,7 +403,59 @@ because one-step dispersion/coverage calibration has not yet been extended
 to period totals, which Stage 2 D3 period calibration addresses. Outputs are
 in `scripts/bnm-ab/results/stage2d-horizon-{synthetic,raw,normalized}.txt`.
 
-## Gaps and go/no-go (updated after Stage 2 C)
+## Stage 2 D2: pooling, restructure and live ingestion parity
+
+D1 follow-up blocking bug fixed: `forecast-multistep` now builds the needed
+node order as the transitive closure over both `:child-idx` descendants and
+`:src` sources (self, parents, neighbours). Subsetting a leaf whose parent
+or neighbour is outside its descendant closure no longer leaves nil history
+arrays (tested with parent+neighbor+leaf structure, horizon 3 paths/samples);
+shock/level-noise options validate before merging config defaults. All-node
+D1 harness results are unchanged (harness forecasts all nodes, whose closure
+was already the full node set); subset RNG order depends on the simulated
+set, documented in contract.md.
+
+`holon.lattice.model` now ports bnm's empirical-Bayes pooling and
+restructuring: `learn-pool` learns per-kind/channel baseline and
+per-[kind source-kind] source shares (quiet nodes contribute nothing,
+hand-set shares count as one node of evidence), `pool->data`/`data->pool`
+round-trip pools for storage, and `restructure` carries all learned node
+statistics plus calibration/CUSUM state and per-source alpha/sa/ta blocks by
+source id, rebuilds links from the new structure, gives new nodes/sources
+fresh priors, and does not mutate old arrays. Tests cover quiet vs busy
+nodes, pool roundtrip, new-node pooled priors, link retention/change,
+dropped/reintroduced no-resurrection, old-model immutability, and pooling
+off reusing the old pool (40 model tests/493 assertions).
+
+Live ingestion parity (`scripts/bnm-ab/src/bnm_ab/live.clj`, verified by
+`scripts/bnm-ab/run.sh stage2d-live` on a deterministic two-source synthetic
+stream with 164 bins spanning 1970-1973 and a structure change 16 -> 25
+nodes at the 1972 rebuild):
+
+| check | result |
+|---|---|
+| --every 13 origins (bnm.train vs live adapter) | 12 vs 12; periods and node id lists equal |
+| --every 13 restructures | bins 52 (16 nodes), 104 (25 nodes), ids equal |
+| calendar-year origins | 2 vs 2; periods and node id lists equal |
+| calendar-year restructures | bins 52, 104, 157; ids equal |
+| observation normalization parity | 157/157 bins bit-exact arrays (multi-source active averaging + exposure EMA) |
+| routing volumes/exposure parity | 157/157 bins equal within 1e-12 |
+| restructure structure parity | bins 52, 104 ids equal (bnm vs holon routing vs bnm.structure/build) |
+| holon live run | 164 bins observed, 2355 observation entries, 12 forecasts |
+
+Scale check (~7.5k nodes, synthetic `bnm.structure/build` from 7530 nodes,
+six channels): model structure build ~0.6s, holon create ~2.3s, node arrays
+208 MB; sparse observe with 64 active nodes (closure 64) min 6.06 ms /
+median 9.18 ms; realistic active set of 71 observed ids including `world`
+(descendant closure 4550 nodes) min 772 ms / median 885 ms; dense observe
+all 7530 nodes min 878 ms / median 914 ms. Sparse paths avoid scanning inactive nodes (64
+active is ~200x faster than dense); the `world` hierarchy closure keeps most
+heavy leaf nodes active in the realistic case, and per-node observe cost is
+~200 us at six channels/six neighbours, so scale/driver cleanup remains in
+D4. Memory/time checks report `reasonable true`; full output is pinned at
+`scripts/bnm-ab/results/stage2d-live.txt`.
+
+## Gaps and go/no-go (updated after Stage 2 D2)
 
 Stage 2 C adds a smoother baseline (`:level-discount 0.96`) and enables a
 dispersion-standardized CUSUM by default (`:cusum-enabled true`,
@@ -443,10 +495,11 @@ Addressed in Stage 2 C:
   Brier/CRPS ahead, ECE within 0.004).
 
 Remaining gaps before drop-in claims:
-1. **Stage 2 D / full workflow parity** (structure history/restructuring,
-   `bnm.train --every 13` backtesting, exposure-aware normalized pipeline,
-   forecast horizon > 1) remains gated on review of Stages 2 A-C. No drop-in
-   replacement claim is made.
+1. **Stage 2 D / full workflow parity** (D2 ingestion/structure lifecycle/
+   pooling/restructure done; D3 evaluation workflow parity and period
+   calibration, D4 serialization/driver cleanup, then Stage 3 full
+   `bnm.train --every 13` real-data backtest remain). No drop-in replacement
+   claim is made.
 2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
    lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
    ECE/coverage. Both Stage 1b contracts are single early-window,
@@ -473,4 +526,8 @@ b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937  subset.norm.ts
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
+07912c6bb4b637f24d3192b6e8f0f9fbb2770fc9845abba0c966f9c365957537  results/stage2d-live.txt (Stage 2 D2, timings machine-dependent)
+fc61755afd675df37ed1389c7100d67db549407eaeb7ac75d6cc20574d18fb46  stage2d_live.clj (D2)
+522b37ba2bfe68594b2da75a75394de7e487facdf542f6bd5cca399fc5319ece  live.clj (D2)
+b3e3e9eec44e394e9a473f78b221d8fe3f4e9b81aceb36293d259e01c622b57d  holon/src/holon/lattice/model.clj (D1 fix + D2)
 ```

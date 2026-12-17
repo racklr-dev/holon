@@ -1175,3 +1175,241 @@
     (is (> (double (variance f-noise)) (* 1.05 (double (variance f0))))
         (str "level noise raises period variance " (variance f-noise) " vs " (variance f0)))
     (is (<= 0.72 (:cov covres) 0.92) (str "multi-step coverage " covres))))
+
+
+(deftest multi-step-forecast-subset-includes-non-descendant-sources
+  ;; subset forecasting a leaf must include its parent/neighbor sources
+  ;; (transitively), not just its descendants.
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c"]}
+                        {:id "c" :level 0 :neighbors ["n"]}
+                        {:id "n" :level 0 :neighbors ["c"]}]}
+        g0 (m/rng 123)
+        mkbin (fn []
+                (let [cv (double (m/poisson! g0 1.5))
+                      nv (double (m/poisson! g0 2.0))
+                      pv (+ cv (double (m/poisson! g0 0.8)))]
+                  {"c" (double-array [cv])
+                   "n" (double-array [nv])
+                   "p" (double-array [pv])}))
+        m (reduce (fn [mm t] (lat/observe! mm t (mkbin)))
+                  (lat/create struct {:channels 1}) (range 50))
+        fc (lat/forecast m {:sims 24 :seed 5 :horizon 3 :nodes ["c"]
+                            :samples? true :paths? true})
+        fc-one (lat/forecast m {:sims 24 :seed 5 :nodes ["c"]})
+        fc-full (lat/forecast m {:sims 24 :seed 5 :horizon 3 :nodes ["c" "n" "p"]})
+        finite? (fn [x] (and (double? x) (>= (double x) 0.0) (< (double x) 1e30)))
+        c-map (get fc "c")]
+    (is (= #{"c"} (set (keys fc))))
+    (is (= #{"c" "n" "p"} (set (keys fc-full))))
+    (is (contains? fc-full "c"))
+    (is (every? finite? (vec (:mean c-map))))
+    (is (every? finite? (vec (:lo c-map))))
+    (is (every? finite? (vec (:hi c-map))))
+    (is (= (* 24 3) (alength ^doubles (first (:paths c-map)))))
+    (is (= 24 (alength ^doubles (first (:samples c-map)))))
+    (is (every? finite? (vec (:mean (get fc-one "c")))))
+    ;; subset and full forecasts both succeed; draws differ because the RNG
+    ;; stream order depends on which nodes are simulated (documented).
+    (is (= #{"c" "p" "n"} (set (keys (lat/forecast m {:sims 8 :seed 2 :horizon 2})))))
+    (is (every? finite? (vec (:mean (get (lat/forecast m {:sims 24 :seed 5 :horizon 3 :nodes ["p"]}) "p")))))))
+
+(deftest restructure-link-retention-and-pool-reuse
+  (let [s0 {:nodes [{:id "p" :level 1 :children ["c1"]}
+                    {:id "c1" :level 0}]}
+        m0 (reduce (fn [m t]
+                     (lat/observe! m t {"p" (double-array [(+ 1.0 (double (mod t 3)))])
+                                        "c1" (double-array [(double (mod t 2))])}))
+                   (lat/create s0 {:channels 1}) (range 30))
+        pool (lat/learn-pool m0)
+        s1 {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                    {:id "c1" :level 0}
+                    {:id "c2" :level 0 :neighbors ["c1"]}]}
+        m1 (lat/restructure m0 s1)
+        p1 (lat/node m1 "p")
+        c1 (lat/node m1 "c1")
+        c2 (lat/node m1 "c2")]
+    (is (= ["c1" "c2"] (vec (:children p1))) "new child link retained")
+    (is (= ["p"] (vec (:parents c1))))
+    (is (= ["p"] (vec (:parents c2))))
+    (is (= ["c1"] (vec (:neighbors c2))))
+    (is (= #{"p"} (set (keep #(when (= :parent (second %)) (first %))
+                             (map vector (:sources c2) (:kinds c2))))))
+    (is (every? zero? (vec (:sa c2))))
+    (is (= (arr-vec (:mu-share (lat/node (lat/create s1 {:channels 1} pool) "c2")))
+           (arr-vec (:mu-share c2)))
+        "surviving/new nodes get pooled priors when pooling is on")
+    ;; pooling false reuses the old pool rather than recomputing it
+    (let [m-pool (lat/create s0 {:channels 1 :pooling false} pool)
+          m-np (lat/restructure m-pool s1)
+          want (arr-vec (:mu-share (lat/node (lat/create s1 {:channels 1} pool) "c2")))]
+      (is (identical? pool (:pool m-np)))
+      (is (= want (arr-vec (:mu-share (lat/node m-np "c2"))))))))
+
+(deftest node-kind-classification-and-pool-roundtrip
+  (doseq [[id kind] [["world" :world]
+                     ["r/asia" :region]
+                     ["s/western-asia" :subregion]
+                     ["USA|FRA" :dyad]
+                     ["USA:GOV|USA:OPP" :pair]
+                     ["USA:*" :rest]
+                     ["USA:GOV" :actor]
+                     ["USA.12" :province]
+                     ["USA" :country]]]
+    (let [m (lat/create {:nodes [{:id id :level 0}]} {:channels 1})]
+      (is (= kind (:kind (lat/node m id)))
+          (str id " should be " kind " got " (:kind (lat/node m id))))))
+  (let [m (lat/create {:nodes [{:id "x" :kind :custom :level 0}]} {:channels 1})]
+    (is (= :custom (:kind (lat/node m "x")))))
+  (let [g (m/rng 12)
+        m (reduce (fn [mm t]
+                    (let [a (double-array [(double (m/poisson! g 2.0))])
+                          b (double-array [(double (m/poisson! g 1.0))])]
+                      (lat/observe! mm t {"USA" a "FRA" b})))
+                  (lat/create {:nodes [{:id "USA" :level 0 :neighbors ["FRA"]}
+                                       {:id "FRA" :level 0 :neighbors ["USA"]}]}
+                              {:channels 1})
+                  (range 40))
+        pool (lat/learn-pool m)
+        data (lat/pool->data pool)
+        restored (lat/data->pool data)]
+    (is (seq (:mu pool)))
+    (is (seq (:shares pool)))
+    (is (= (:mu pool) (:mu restored)))
+    (is (= (set (keys (:shares pool))) (set (keys (:shares restored)))))
+    (doseq [k (keys (:shares pool))]
+      (is (= (vec (aget ^doubles (get (:shares pool) k)))
+             (vec (aget ^doubles (get (:shares restored) k))))))
+    (let [m2 (lat/create {:nodes [{:id "USA" :level 0 :neighbors ["FRA"]}
+                                  {:id "FRA" :level 0 :neighbors ["USA"]}]}
+                         {:channels 1} pool)
+          ^doubles mu-share (:mu-share (lat/node m2 "USA"))
+          want (nth (get-in pool [:mu :country]) 0)]
+      (is (true? (get-in m2 [:config :pooling])))
+      (is (< (Math/abs (- (aget mu-share 0) (double want))) 1e-12))
+      (let [^doubles prior (:prior (lat/node m2 "USA"))
+            tot (loop [i 0 acc 0.0]
+                  (if (< i (alength prior)) (recur (inc i) (+ acc (aget prior i))) acc))]
+        (is (< (Math/abs (- tot (- 1.0 (aget mu-share 0)))) 1e-9))))))
+
+(deftest learn-pool-ignores-quiet-nodes-and-restructure-uses-pool-for-new-nodes
+  (let [g (m/rng 71)
+        bins (vec (repeatedly 80 #(double (m/poisson! g 2.0))))
+        train (fn [ids]
+                (let [struct {:nodes (mapv (fn [id] {:id id :kind :country :level 0}) ids)}]
+                  (reduce (fn [mm t]
+                            (let [obs (into {} (for [id ids]
+                                                 [id (double-array
+                                                      [(if (= id "QUIET") 0.0 (nth bins t))])]))]
+                              (lat/observe! mm t obs)))
+                          (lat/create struct {:channels 1 :pooling false})
+                          (range 80))))
+        m-busy (train ["A1" "B2"])
+        m-with-q (train ["A1" "B2" "QUIET"])
+        pool-busy (lat/learn-pool m-busy)
+        pool-q (lat/learn-pool m-with-q)]
+    (is (= (:mu pool-busy) (:mu pool-q))
+        "an all-zero quiet node contributes no evidence to pooled mu shares")
+    (is (= (set (keys (:shares pool-busy))) (set (keys (:shares pool-q))))
+        "quiet node does not add evidence to pooled source shares")
+    (doseq [k (keys (:shares pool-busy))]
+      (is (= (vec (aget ^doubles (get (:shares pool-busy) k)))
+             (vec (aget ^doubles (get (:shares pool-q) k))))
+          (str "quiet node does not change pooled share " k)))
+    (let [new-struct {:nodes [{:id "A1" :kind :country :level 0 :neighbors ["B2"]}
+                              {:id "B2" :kind :country :level 0 :neighbors ["A1"]}
+                              {:id "NEW1" :kind :country :level 0 :neighbors ["A1" "B2"]}]}
+          mr (lat/restructure m-busy new-struct)
+          new-node (lat/node mr "NEW1")
+          pool (lat/learn-pool m-busy)
+          want-mu (vec (get-in pool [:mu :country]))]
+      (is (= want-mu (arr-vec (:mu-share new-node)))
+          "new node's baseline share comes from the learned kind pool")
+      (is (zero? (aget ^doubles (:obs new-node) 0)))
+      (is (zero? (aget ^doubles (:ybar new-node) 0)))
+      (is (every? #(zero? (aget ^doubles (:res-total new-node) (long %))) (range 1)))
+      (is (every? #(== 0.0 (aget ^doubles (:sa new-node) (long %)))
+                  (range (alength ^doubles (:sa new-node)))))
+      (is (every? #(== 0.0 (aget ^doubles (:ta new-node) (long %)))
+                  (range (alength ^doubles (:ta new-node))))))))
+
+(deftest restructure-carries-surviving-stats-links-and-drops-without-leakage
+  (let [g (m/rng 99)
+        mkbin (fn [t]
+                (let [a (double (m/poisson! g 2.5))
+                      b (double (m/poisson! g 1.5))
+                      c (double (+ (m/poisson! g 1.0) (* 0.3 b)))]
+                  {"A" (double-array [a])
+                   "B" (double-array [b])
+                   "C" (double-array [c])}))
+        old-struct {:nodes [{:id "A" :kind :country :level 0 :neighbors ["C"]}
+                            {:id "B" :kind :country :level 0 :neighbors ["C"]}
+                            {:id "C" :kind :country :level 0 :neighbors ["A" "B"]}]}
+        old (reduce (fn [mm t] (lat/observe! mm t (mkbin t)))
+                    (lat/create old-struct {:channels 1 :pooling false})
+                    (range 60))
+        old-c (lat/node old "C")
+        old-b (lat/node old "B")
+        old-a (lat/node old "A")
+        old-alpha (arr-vec (:alpha old-c))
+        old-ta (arr-vec (:ta old-c))
+        old-c-srcs (:sources old-c)
+        old-c-idx (zipmap old-c-srcs (range))
+        j-b-old (get old-c-idx "B")
+        sa-b-old (vec (for [i (range 2)] ;; channels 1 * k * sc(2 scales); check just full snapshot
+                        (aget ^doubles (:sa old-c) i)))
+        old-b-sa (arr-vec (:sa old-b))
+        new-struct {:nodes [{:id "C" :kind :country :level 0 :neighbors ["B" "D"]}
+                            {:id "B" :kind :country :level 0 :neighbors ["C"]}
+                            {:id "D" :kind :country :level 0 :neighbors ["C"]}]}
+        new (lat/restructure old new-struct)
+        new-c (lat/node new "C")
+        new-b (lat/node new "B")
+        new-c-srcs (:sources new-c)
+        new-c-idx (zipmap new-c-srcs (range))
+        j-b-new (get new-c-idx "B")
+        sc (* 2 1) ; scales * channels
+        k-old (long (:k old-c))
+        k-new (long (:k new-c))
+        block (fn [^doubles arr ^long k ^long j]
+                (vec (for [c (range 1) q (range sc)]
+                       (aget arr (+ (* c k sc) (* j sc) q)))))]
+    (testing "structure links are rebuilt from the new structure"
+      (is (= ["B" "D"] (vec (:neighbors new-c))))
+      (is (= ["C" "B" "D"] (vec (:sources new-c))))
+      (is (= [:self :neighbor :neighbor] (vec (:kinds new-c))))
+      (is (= ["C"] (vec (:neighbors new-b)))))
+    (testing "surviving source blocks and node stats carry"
+      (is (= (block ^doubles (:alpha old-c) k-old j-b-old)
+             (block ^doubles (:alpha new-c) k-new j-b-new)))
+      (is (= (block ^doubles (:sa old-c) k-old j-b-old)
+             (block ^doubles (:sa new-c) k-new j-b-new)))
+      (is (= (block ^doubles (:ta old-c) k-old j-b-old)
+             (block ^doubles (:ta new-c) k-new j-b-new)))
+      (is (= (arr-vec (:h old-b)) (arr-vec (:h new-b))))
+      (is (= (arr-vec (:ybar old-b)) (arr-vec (:ybar new-b))))
+      (is (= (arr-vec (:disp old-b)) (arr-vec (:disp new-b))))
+      (is (= (arr-vec (:res-hist old-b)) (arr-vec (:res-hist new-b))))
+      (is (= (arr-vec (:cal-n old-b)) (arr-vec (:cal-n new-b))))
+      (is (= (arr-vec (:sa old-b)) old-b-sa)))
+    (testing "dropped sources and new sources do not inherit old blocks"
+      (is (not (contains? new-c-idx "A")))
+      (let [j-d (get new-c-idx "D")
+            ^doubles sa-new (:sa new-c)
+            ^doubles ta-new (:ta new-c)]
+        (doseq [c (range 1) q (range sc)]
+          (is (zero? (aget sa-new (+ (* c k-new sc) (* j-d sc) q))))
+          (is (zero? (aget ta-new (+ (* j-d sc) q))))))
+      (let [new-node-d (lat/node new "D")]
+        (is (zero? (aget ^doubles (:obs new-node-d) 0)))
+        (is (zero? (aget ^doubles (:ybar new-node-d) 0)))
+        (is (every? #(== 1.0 (aget ^doubles (:disp new-node-d) (long %))) (range 1)))
+        (is (every? #(zero? (aget ^doubles (:res-total new-node-d) (long %))) (range 1))))
+      (is (nil? (lat/node new "A")) "dropped node is absent from restructured model"))
+    (testing "old model arrays are not mutated by restructure"
+      (is (= old-alpha (arr-vec (:alpha old-c))))
+      (is (= old-ta (arr-vec (:ta old-c)))))
+    (testing "restructure back after removal does not resurrect earlier stats"
+      (let [mid (lat/restructure new {:nodes [{:id "C" :kind :country :level 0}]})
+            back (lat/restructure mid old-struct)]
+        (is (zero? (aget ^doubles (:obs (lat/node back "A")) 0)))
+        (is (zero? (aget ^doubles (:ybar (lat/node back "A")) 0)))))))

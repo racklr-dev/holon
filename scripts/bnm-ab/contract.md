@@ -123,7 +123,57 @@ the one-step forecast), `:paths? true` per-bin sampled paths per simulation
 `:shock {:sd :volume}` / `:level-noise` (defaults off) propagated through
 simulated histories and bottom-up blends; `:samples? true` for horizon > 1
 returns period-total samples (C arrays of length sims) whose values equal
-each path's sum across bins.
+each path's sum across bins. D1 follow-up fix: multi-step subset forecasts
+build the needed set as the transitive closure over both `:child-idx`
+descendants and `:src` sources (self, parents, neighbours), so subsetting a
+node whose parent/neighbour source is outside its descendant closure no
+longer drops source histories; shock/level-noise option validation happens
+before merging defaults (non-map shock raises ex-info). Subset forecasts
+simulate the same nodes but RNG draw order depends on the simulated set, so
+values are deterministic for a given subset and not subset-invariant.
+
+Stage 2 D2 adds pooling by node kind and structure restructuring:
+
+- `holon.lattice.model/learn-pool` ports bnm's empirical-Bayes pooling:
+  per-kind/channel baseline share (`:mu {kind [C shares]}`) and
+  per-[kind source-kind] source share arrays (`:shares {[kind src-kind]
+  double[C*S*C]}`), weighted by data over prior with hand-set shares as one
+  node of evidence (`pool-prior-weight 1.0`), clamped mu shares to
+  [0.02, 0.8]. Node kinds come from an optional structure `:kind` or the
+  bnm.geo id patterns (`world`, `r/...`, `s/...`, `XXX|YYY`, actor pairs,
+  `XXX:*`, `XXX:SEC`, `XXX.NN`, else country). `pool->data`/`data->pool`
+  convert arrays for EDN storage. Quiet nodes (no typical rate) contribute
+  nothing; missing kind/source-kind entries fall back to hand-set shares.
+- `restructure` creates a model over a new structure with a fresh learned
+  pool (unless `:pooling` false, then reuses the old pool), copies all
+  learned node arrays (`:h :ybar :mu :smu :tmu :kappa :sk :tk :loss-own
+  :loss-ch :disp :obs :cal-pred :cal-n :cal-pos :cal-scale :frac :res-hist
+  :res-scale :res-total :cusum-pos :cusum-neg :regime-strength`,
+  `:regime-flag :regime-last`), refreshes mu/alpha from sufficient
+  statistics and carries per-source blocks (`:alpha :sa :ta`) by source id
+  when a source link survives; existing node links are rebuilt from the new
+  structure (`:parents :neighbors :children :sources :kinds`) so links are
+  retained/added/dropped as the structure changes, new nodes/sources start
+  fresh at prior (no stats leakage, no resurrection after drop/readd), and
+  old arrays are not mutated. `:pooling` must be boolean.
+
+Stage 2 D2 live ingestion (`scripts/bnm-ab/src/bnm_ab/live.clj`): reads
+binned TSV source records with bnm.train's `bin-records`/`merged`/`bin-year`
+semantics (empty bins included), tallies first-year volumes for the initial
+`bnm.structure/build`, rebuilds the structure with the same `structure-opts`
+at the same period boundaries (year change at a period boundary; every
+period when `:every` is nil), reuses `bnm.series/observations` for
+multi-source exposure EMA normalization (rate 0.08, scale 1000, active
+sources averaged) with a lightweight routing/exposure/volume state kept in
+sync across rebuilds, and creates the same origins/labels/horizons/seeds as
+`bnm.train --every N` (period bins `(quot bin N)`, label
+`t/date-str (* bin bin-days)`, horizon count of bins in the period,
+`live?` eval-from/eval-to year check, model forecast `:seed p`). Dense zero
+observation updates are the default, matching bnm.model's "every node learns
+from every bin"; `:sparse? true` opts into `observe! :active` updates for
+quiet-node skipping (documented semantic difference; no zero update and no
+decay for inactive nodes). `run-train-stream` returns the model, routing
+state, restructures, origins and optional forecast summaries.
 
 ## Shared frozen metrics (`src/bnm_ab/metrics.clj`)
 
@@ -242,6 +292,7 @@ scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b-normalized.edn
 BNM_AB_HORIZON_MODE=synthetic scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-syn.out
 BNM_AB_HORIZON_MODE=raw scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-raw.out
 BNM_AB_HORIZON_MODE=normalized scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-norm.out
+scripts/bnm-ab/run.sh stage2d-live > /tmp/stage2d-live.out
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -257,6 +308,13 @@ bcbe86272f8e5a832b17f7eb798b7a1f965505be918c14a4dd223783df94cda5  src/bnm_ab/sta
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
+
+Stage 2 D2 live adapter/scale:
+fc61755afd675df37ed1389c7100d67db549407eaeb7ac75d6cc20574d18fb46  src/bnm_ab/stage2d_live.clj
+522b37ba2bfe68594b2da75a75394de7e487facdf542f6bd5cca399fc5319ece  src/bnm_ab/live.clj
+07912c6bb4b637f24d3192b6e8f0f9fbb2770fc9845abba0c966f9c365957537  results/stage2d-live.txt
+61c5901d3a28ca4b988ac5418b90b7e0e19893df8c31f618df065085ecd5bc11  run.sh
+b3e3e9eec44e394e9a473f78b221d8fe3f4e9b81aceb36293d259e01c622b57d  holon/src/holon/lattice/model.clj
 ```
 6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj

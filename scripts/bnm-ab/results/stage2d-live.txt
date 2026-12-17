@@ -1,0 +1,16 @@
+=== stage2d live parity ===
+every 13 origins bnm 12 holon 12 periods+ids equal true
+bnm origins (period nodes) [["19700402" 16] ["19700702" 16] ["19701001" 16] ["19701231" 16] ["19710401" 16] ["19710701" 16] ["19710930" 16] ["19711230" 25] ["19720330" 25] ["19720629" 25] ["19720928" 25] ["19721228" 25]]
+hol origins (period bin horizon nodes) [["19700402" 13 13 16] ["19700702" 26 13 16] ["19701001" 39 13 16] ["19701231" 52 13 16] ["19710401" 65 13 16] ["19710701" 78 13 16] ["19710930" 91 13 16] ["19711230" 104 13 25] ["19720330" 117 13 25] ["19720629" 130 13 25] ["19720928" 143 13 25] ["19721228" 156 13 25]]
+every 13 restructures [{:bin 52, :year 1971, :nodes 16} {:bin 104, :year 1972, :nodes 25}]
+calendar-year origins bnm 2 holon 2 periods+ids equal true
+calendar-year restructures [{:bin 52, :year 1971, :nodes 16} {:bin 104, :year 1972, :nodes 25} {:bin 157, :year 1973, :nodes 28}]
+parity pass bins 157 obs exact 157 obs mismatch 0 volumes/exposure exact 157 restructure checks [{:bin 52, :ids-equal true, :nodes 16} {:bin 104, :ids-equal true, :nodes 25}]
+holon every-13 initial nodes 16 bins observed 164 obs entries 2355 forecasts 12
+=== stage2d scale (~7.5k nodes) ===
+nodes 7530 structure build ms 607.092 holon create ms 2333.979 model node arrays MB 208.1874237060547
+sparse active 64 (closure 64 ): {:min 6.058, :median 9.178, :mean 18.64833333333333, :n 15}
+sparse realistic active 71 (closure 4550 ): {:min 772.326, :median 885.489, :mean 874.03125, :n 4}
+dense all nodes: {:min 877.912, :median 913.777, :mean 938.677, :n 3}
+reasonable true
+ms 21026

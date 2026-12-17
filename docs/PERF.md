@@ -216,3 +216,26 @@ exceedance raw-p, residual histogram) plus projected-rate computation; the
 forecast row increase is the residual-quantile lookup and calibrated sampling.
 `lat/forecast` samples, `predict-rates` and the unified step bench do not show
 a material regression.
+
+
+### Stage 2 D2 scale check (~7.5k node lattice)
+
+From `scripts/bnm-ab/run.sh stage2d-live` (synthetic 7530-node
+`bnm.structure/build`, six channels, two history scales, source arrays;
+min/median over runs after warmup; timings vary by machine):
+
+| Row | Result |
+|---|---:|
+| structure build | ~0.6 s |
+| holon create | ~2.3 s |
+| model node arrays | 208 MB |
+| lat/observe! sparse, 64 active (closure 64) | 6.06 / 9.18 ms |
+| lat/observe! sparse, realistic active 71 ids incl world (closure 4550) | 772 / 885 ms |
+| lat/observe! dense all 7530 nodes | 878 / 914 ms |
+
+Sparse observation skips inactive nodes (64-active closure does not scan the
+other ~7466 nodes), while the `world` hierarchy closure keeps most heavy
+leaf nodes active in the realistic case. Per-node observe cost at six
+channels and up to six neighbours is ~200 us (mostly online EM source
+updates and projected-rate/refresh math); driver and scale cleanup is
+queued for Stage 2 D4.

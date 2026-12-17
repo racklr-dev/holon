@@ -14,7 +14,7 @@ fi
 
 MODE="${1:-}"
 case "$MODE" in
-  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|report|report-mw|report-1b) ;;
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|report|report-mw|report-1b) ;;
   *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
 
@@ -32,7 +32,7 @@ trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/deps.edn" <<EOF2
 {:jolt/min-version "0.8.35"
  :paths ["$HERE/src" "$ROOT/src" "$ROOT/resources"
-         "$BNM_DIR/src" "$BNM_DIR/resources"]
+         "$BNM_DIR/src" "$BNM_DIR/resources" "$BNM_DIR/tools"]
  :deps {io.github.jlt-commons/augur
         {:git/url "https://github.com/jlt-commons/augur"
          :git/tag "v0.30.0"

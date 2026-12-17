@@ -75,11 +75,13 @@
   regime-active? expose the signal. :cusum-enabled false turns detection off,
   leaving no regime arrays and unchanged learning."
   (:require [augur.math :as m]
-            [augur.calibrate :as ac]))
+            [augur.calibrate :as ac]
+            [clojure.string :as str]))
 
 (set! *unchecked-math* true)
 
 (def ^:private double-array-class (Class/forName "[D"))
+(def ^:private long-array-class (Class/forName "[J"))
 
 (def defaults
   {:channels 6
@@ -87,6 +89,7 @@
    :forget 0.98
    :level-discount 0.96
    :prior-weight 0.5
+   :pooling true
    :share {:mu 0.8
            :self-same 0.6 :self-cross 0.01
            :parent-same 0.05 :parent-cross 0.002
@@ -156,6 +159,8 @@
       (throw (ex-info "lattice :level-discount must be in (0,1]" {:level-discount (:level-discount cfg)})))
     (when-not (and (finite? (:prior-weight cfg)) (pos? (double (:prior-weight cfg))))
       (throw (ex-info "lattice :prior-weight must be positive" {:prior-weight (:prior-weight cfg)})))
+    (when-not (boolean? (:pooling cfg))
+      (throw (ex-info "lattice :pooling must be a boolean" {:pooling (:pooling cfg)})))
     (when-not (and (finite? (:max-growth cfg)) (pos? (double (:max-growth cfg))))
       (throw (ex-info "lattice :max-growth must be positive" {:max-growth (:max-growth cfg)})))
     (when-not (and (finite? (:max-branching cfg)) (pos? (double (:max-branching cfg))))
@@ -260,39 +265,81 @@
       :parent [(:parent-same s) (:parent-cross s)]
       :neighbor [(:neighbor-same s) (:neighbor-cross s)])))
 
+(defn- kind-of-id
+  "Node kind by id syntax (bnm.geo patterns) when no :kind is given."
+  [id]
+  (cond (= id "world") :world
+        (str/starts-with? id "r/") :region
+        (str/starts-with? id "s/") :subregion
+        (re-matches #"[A-Z]{3}\|[A-Z]{3}" id) :dyad
+        (re-matches #"[A-Z]{3}:[A-Z]{3}\|[A-Z]{3}:[A-Z]{3}" id) :pair
+        (str/ends-with? id ":*") :rest
+        (re-matches #"[A-Z]{3}:[A-Z]{3}" id) :actor
+        (re-matches #"[A-Z]{3}\.[A-Z0-9]+" id) :province
+        :else :country))
+
+(defn- node-kind [n]
+  (or (:kind n) (kind-of-id (:id n))))
+
+(defn- default-share
+  ^double [cfg src-kind ^long s ^long c ^long c2]
+  (let [sh (:share cfg)
+        [same cross] (case src-kind
+                       :self [(:self-same sh) (:self-cross sh)]
+                       :parent [(:parent-same sh) (:parent-cross sh)]
+                       :neighbor [(:neighbor-same sh) (:neighbor-cross sh)])]
+    (double (* (double (nth (:scale-split cfg) s))
+               (double (if (= c c2) same cross))))))
+
 (defn- fill-prior!
-  [node cfg ^long C ^long S ^long sc]
+  [node cfg pool ^long C ^long S ^long sc]
   (let [k (long (:k node))
         ^doubles prior (:prior node)
         ^doubles mu-share (:mu-share node)
-        decays-count S
         scale-split (:scale-split cfg)
-        kinds (:kinds node)]
+        kinds (:kinds node)
+        kind (:kind node)
+        pooled-mu (get-in pool [:mu kind])
+        pooled-shares (:shares pool)]
     (dotimes [c C]
-      (aset mu-share c (double (get-in cfg [:share :mu])))
+      (if pool
+        (let [pv (or (some-> pooled-mu (nth c)) (double (get-in cfg [:share :mu])))]
+          (aset mu-share c (Math/min 0.8 (Math/max 0.02 (double pv)))))
+        (aset mu-share c (double (get-in cfg [:share :mu]))))
       (dotimes [j k]
-        (let [[same cross] (kind-shares cfg (nth kinds j))]
+        (let [src-kind (nth kinds j)
+              shared (when pool (get pooled-shares [kind src-kind]))]
           (dotimes [s S]
             (dotimes [c2 C]
-              (aset prior (+ (* (long c) k sc) (* (long j) sc) (* (long s) C) c2)
-                    (double (* (nth scale-split s) (if (= c c2) same cross))))))))
+              (let [i (+ (* (long c) k sc) (* (long j) sc) (* (long s) C) c2)]
+                (aset prior i
+                      (if shared
+                        (double (aget ^doubles shared (+ (* (long c) sc) (* (long s) C) c2)))
+                        (double (* (nth scale-split s)
+                                    (if (= c c2)
+                                      (first (kind-shares cfg src-kind))
+                                      (second (kind-shares cfg src-kind))))))))))))
       (let [row-start (* (long c) k sc)
-            kinds (:kinds node)
-            ;; one source's share per distinct kind, so adding another candidate
-            ;; of the same kind does not shrink the existing candidate's prior
-            seen (java.util.HashSet.)
-            total
-            (loop [j 0 acc 0.0]
-              (if (< j k)
-                (let [kd (nth kinds j)]
-                  (if (.add seen (str kd))
-                    (recur (inc j)
-                           (+ acc (loop [q 0 a 0.0]
-                                    (if (< q sc)
-                                      (recur (inc q) (+ a (aget prior (+ row-start (* (long j) sc) q))))
-                                      a))))
-                    (recur (inc j) acc)))
-                acc))
+            total (if pool
+                    (loop [i 0 acc 0.0]
+                      (if (< i (* k sc))
+                        (recur (inc i) (+ acc (aget prior (+ row-start i))))
+                        acc))
+                    ;; default holon normalization: one source's share per
+                    ;; distinct kind so adding candidates doesn't shrink others
+                    (let [seen (java.util.HashSet.)]
+                      (loop [j 0 acc 0.0]
+                        (if (< j k)
+                          (let [kd (nth kinds j)]
+                            (if (.add seen (str kd))
+                              (recur (inc j)
+                                     (+ acc (loop [q 0 a 0.0]
+                                              (if (< q sc)
+                                                (recur (inc q)
+                                                       (+ a (aget prior (+ row-start (* (long j) sc) q))))
+                                                a))))
+                              (recur (inc j) acc)))
+                          acc))))
             f (/ (- 1.0 (aget mu-share c)) (Math/max 1e-12 total))]
         (dotimes [i (* k sc)]
           (aset prior (+ row-start i) (* f (aget prior (+ row-start i)))))))
@@ -307,7 +354,7 @@
 
 (defn- make-node
   "Build one lattice node from a structure node description."
-  [n index cfg ^long C ^long S ^long sc]
+  [n index cfg pool ^long C ^long S ^long sc]
   (let [id (:id n)
         has? #(contains? index %)
         srcs (into [[id :self]]
@@ -316,6 +363,7 @@
         k (count srcs)
         src (int-array (map (comp index first) srcs))
         node {:id id
+              :kind (node-kind n)
               :level (:level n)
               :parents (vec (filter has? (:parents n)))
               :neighbors (vec (filter has? (:neighbors n)))
@@ -366,7 +414,7 @@
                         :regime-strength (double-array C)
                         :regime-last lasts))
                node)]
-    (fill-prior! node cfg C S sc)
+    (fill-prior! node cfg pool C S sc)
     node))
 
 (defn- normalize-structure
@@ -443,7 +491,8 @@
   "A fresh model over `structure`:
     {:nodes [{:id \"a\" :level 0 :parents [...] :neighbors [...] :children [...]} ...]}"
   ([structure] (create structure {}))
-  ([structure config]
+  ([structure config] (create structure config nil))
+  ([structure config pool]
    (let [cfg (merge-config config)
          C (long (:channels cfg))
          S (count (:decays cfg))
@@ -452,8 +501,8 @@
          index (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
          _ (when-not (= (count index) (count nodes))
              (throw (ex-info "duplicate node ids in lattice structure" {:nodes (mapv :id nodes)})))
-         built (mapv (fn [i n] (make-node n index cfg C S sc)) (range) nodes)
-         model (apply-order {:config cfg :index index :nodes built :bin -1
+         built (mapv (fn [i n] (make-node n index cfg pool C S sc)) (range) nodes)
+         model (apply-order {:config cfg :pool pool :index index :nodes built :bin -1
                              :stats {:bins 0 :se 0.0 :points 0}}
                             built)]
      (refresh! model)
@@ -475,7 +524,7 @@
             old-nodes (:nodes model)
             new-idx (count old-nodes)
             index' (assoc (:index model) id new-idx)
-            node (make-node n index' cfg C S sc)
+            node (make-node n index' cfg (:pool model) C S sc)
             parent-set (set (:parents n))
             nodes' (mapv (fn [nd]
                            (if (contains? parent-set (:id nd))
@@ -1373,7 +1422,7 @@
                          :sa new-sa
                          :prior new-prior
                          :ta new-ta)]
-        (fill-prior! node' cfg C S sc)
+        (fill-prior! node' cfg (:pool model) C S sc)
         node'))))
 
 (defn- id-present? [ids id]
@@ -1621,22 +1670,31 @@
 
 (defn- forecast-needed-order
   "Node indices in children-before-parents order needed to simulate
-  `forecast-nodes` including their descendant closures."
+  `forecast-nodes` including their descendant closures and all source
+  dependencies (self, parents, neighbors), transitively."
   [model forecast-nodes]
   (let [nodes (:nodes model)
         index (:index model)
-        n (count nodes)
         seeds (mapv (fn [node] (long (index (:id node)))) forecast-nodes)
         needed (loop [stack seeds acc #{}]
                  (if (seq stack)
                    (let [i (long (peek stack))
-                         acc (conj acc i)
-                         ^ints ch (:child-idx (nth nodes i))
-                         stack' (loop [j 0 st (pop stack)]
+                         st (pop stack)]
+                     (if (contains? acc i)
+                       (recur st acc)
+                       (let [node (nth nodes i)
+                             acc (conj acc i)
+                             ^ints ch (:child-idx node)
+                             ^ints src (:src node)
+                             st (loop [j 0 st st]
                                   (if (< j (alength ch))
                                     (recur (inc j) (conj st (long (aget ch j))))
+                                    st))
+                             st (loop [j 0 st st]
+                                  (if (< j (alength src))
+                                    (recur (inc j) (conj st (long (aget src j))))
                                     st))]
-                     (recur stack' acc))
+                         (recur st acc))))
                    acc))]
     (filterv #(contains? needed (long %)) (:order model))))
 
@@ -1762,6 +1820,8 @@
         order (forecast-needed-order model forecast-nodes)
         sims (long sims)
         horizon (long horizon)
+        _ (when (and (some? shock) (not (map? shock)))
+            (throw (ex-info "forecast :shock must be a map" {:shock shock})))
         shock-map (merge (:shock cfg {:sd 0.0 :volume 20.0})
                          (when (some? shock) shock))
         shock-sd-base (double (or (:sd shock-map) 0.0))
@@ -1912,10 +1972,10 @@
    (when-not (and (integral? horizon) (pos? (long horizon)))
      (throw (ex-info "forecast :horizon must be a positive integer" {:horizon horizon})))
    (let [cfg (:config model)
+         _ (when (and (some? shock) (not (map? shock)))
+             (throw (ex-info "forecast :shock must be a map" {:shock shock})))
          shock-map (merge (:shock cfg {:sd 0.0 :volume 20.0})
                           (when (some? shock) shock))
-         _ (when-not (map? shock-map)
-             (throw (ex-info "forecast :shock must be a map" {:shock shock})))
          shock-sd (double (or (:sd shock-map) 0.0))
          shock-volume (double (or (:volume shock-map) 20.0))
          _ (when-not (and (finite? shock-sd) (>= shock-sd 0.0))
@@ -1930,3 +1990,150 @@
               (zero? shock-sd) (zero? level-noise))
        (forecast-one-step model opts)
        (forecast-multistep model (assoc opts :horizon (long horizon)))))))
+
+
+;; --- partial pooling and restructure (Stage 2 D2) -------------------------------------------
+
+(def ^:private pool-prior-weight 1.0)
+
+(defn learn-pool
+  "Empirical-Bayes priors learned from every node's posterior: per node kind
+  and channel the baseline share of its typical rate, and per [kind
+  source-kind] the source share by target channel, time scale and source
+  channel. Quiet nodes (no typical rate) contribute nothing; each node is
+  weighted by data over prior; hand-set shares count as
+  `pool-prior-weight` evidence."
+  [model]
+  (let [cfg (:config model)
+        nodes (:nodes model)
+        C (long (:channels cfg))
+        S (count (:decays cfg))
+        sc (* S C)
+        w (double (:prior-weight cfg))
+        mu-acc (java.util.HashMap.)
+        sh-acc (java.util.HashMap.)
+        acc! (fn [^java.util.HashMap m k n]
+               (or (.get m k)
+                   (let [v [(double-array n) (double-array n)]]
+                     (.put m k v) v)))]
+    (doseq [node nodes]
+      (let [kind (:kind node)
+            ^doubles ybar (:ybar node)
+            ^doubles mu (:mu node)
+            ^doubles tmu (:tmu node)
+            ^doubles alpha (:alpha node)
+            ^doubles ta (:ta node)
+            ^ints src (:src node)
+            k (long (:k node))
+            ksc (* k sc)
+            [^doubles msum ^doubles mwt] (acc! mu-acc kind C)]
+        (dotimes [c C]
+          (let [yb (aget ybar c)]
+            (when (> yb 1e-9)
+              (let [wt (/ (aget tmu c) (+ (aget tmu c) w))]
+                (aset msum c (+ (aget msum c) (* wt (/ (aget mu c) yb))))
+                (aset mwt c (+ (aget mwt c) wt)))
+              (let [floor (+ 1e-6 (* 0.1 yb))]
+                (dotimes [j k]
+                  (let [[^doubles ssum ^doubles swt]
+                        (acc! sh-acc [kind (nth (:kinds node) j)] (* C sc))
+                        ^doubles sybar (:ybar (nth nodes (aget src j)))]
+                    (dotimes [q sc]
+                      (let [i (+ (* (long c) ksc) (* (long j) sc) q)
+                            sb (Math/max (aget sybar (rem q C)) floor)
+                            t (aget ta (+ (* (long j) sc) q))
+                            wt (/ t (+ t (* w sb)))
+                            g (+ (* (long c) sc) q)]
+                        (aset ssum g (+ (aget ssum g)
+                                        (* wt (/ (* (aget alpha i) sb) yb))))
+                        (aset swt g (+ (aget swt g) wt))))))))))))
+    (let [w0 (double pool-prior-weight)
+          dflt-mu (double (get-in cfg [:share :mu]))]
+      {:mu (into {}
+                 (for [[kind [^doubles msum ^doubles mwt]] mu-acc]
+                   [kind (mapv (fn [c]
+                                 (Math/min 0.8
+                                           (Math/max 0.02
+                                                     (/ (+ (aget msum c) (* w0 dflt-mu))
+                                                        (+ (aget mwt c) w0)))))
+                               (range C))]))
+       :shares (into {}
+                     (for [[[kind src-kind :as key] [^doubles ssum ^doubles swt]] sh-acc]
+                       [key
+                        (let [out (double-array (* C sc))]
+                          (dotimes [c C]
+                            (dotimes [q sc]
+                              (let [g (+ (* (long c) sc) q)
+                                    d (default-share cfg src-kind (quot q C) c (rem q C))]
+                                (aset out g (/ (+ (aget ssum g) (* w0 d))
+                                               (+ (aget swt g) w0))))))
+                          out)]))})))
+
+(defn pool->data
+  "The pool as plain EDN data (`:shares` arrays as vectors)."
+  [pool]
+  (when pool
+    (update pool :shares
+            #(into {} (for [[k a] %] [k (vec a)])))))
+
+(defn data->pool
+  "Restore a pool from `pool->data`."
+  [data]
+  (when data
+    (update data :shares
+            #(into {} (for [[k v] %] [k (double-array v)])))))
+
+(defn restructure
+  "A model over `structure` carrying everything learned about nodes and
+  surviving source blocks (histories, baselines, EM statistics, links,
+  dispersion, exceedance/coverage calibration, CUSUM/regime state) from
+  `old`; new nodes start fresh and new sources start from prior. Priors are
+  recomputed from `learn-pool` over `old` unless `:pooling` is false (then
+  the old pool is reused). Old arrays are not mutated."
+  [old structure]
+  (let [cfg (:config old)
+        C (long (:channels cfg))
+        sc (* (count (:decays cfg)) C)
+        pool (if (:pooling cfg true) (learn-pool old) (:pool old))
+        mdl (create structure cfg pool)
+        old-index (:index old)
+        old-nodes (:nodes old)
+        new-nodes (:nodes mdl)
+        carried-double
+        [:h :ybar :mu :smu :tmu :kappa :sk :tk :loss-own :loss-ch :disp
+         :obs :cal-pred :cal-n :cal-pos :cal-scale :frac :res-hist :res-scale
+         :res-total :cusum-pos :cusum-neg :regime-strength]
+        carried-long [:regime-flag :regime-last]]
+    (doseq [node new-nodes]
+      (when-let [prev-idx (get old-index (:id node))]
+        (let [prev (nth old-nodes prev-idx)]
+          (doseq [k carried-double]
+            (when-let [from (get prev k)]
+              (when-let [to (get node k)]
+                (when (and (instance? double-array-class from)
+                           (instance? double-array-class to)
+                           (= (alength ^doubles from) (alength ^doubles to)))
+                  (System/arraycopy ^doubles from 0 ^doubles to 0 (alength ^doubles from))))))
+          (doseq [k carried-long]
+            (when-let [from (get prev k)]
+              (when-let [to (get node k)]
+                (when (and (instance? long-array-class from)
+                           (instance? long-array-class to)
+                           (= (alength ^longs from) (alength ^longs to)))
+                  (System/arraycopy ^longs from 0 ^longs to 0 (alength ^longs from))))))
+          (let [k-old (long (:k prev))
+                k-new (long (:k node))
+                old-j (zipmap (:sources prev) (range))]
+            (doseq [j (range k-new)]
+              (when-let [j0 (get old-j (nth (:sources node) j))]
+                (let [j0 (long j0)
+                      j (long j)]
+                  (doseq [arr [:alpha :sa]]
+                    (let [^doubles from (get prev arr)
+                          ^doubles to (get node arr)]
+                      (dotimes [c C]
+                        (System/arraycopy from (+ (* (long c) k-old sc) (* j0 sc))
+                                          to (+ (* (long c) k-new sc) (* j sc)) sc))))
+                  (System/arraycopy ^doubles (:ta prev) (* j0 sc)
+                                    ^doubles (:ta node) (* j sc) sc))))))))
+    (refresh! (merge mdl (select-keys old [:bin :stats])))))
