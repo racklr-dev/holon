@@ -145,3 +145,24 @@
     (is (false? (:forecast-miss? ib))
         "a token in a different scope does not compare against another scope's forecast")
     (is (zero? (long (get-in ib [:forecast-check :total]))))))
+
+
+(deftest unified-apical-sdr-resets-and-uses-previous-state
+  (let [spec {:hybrid-opts {:vocab 6 :seed 61} :apical-input-size 16
+              :scope-opts {:n 32 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}}
+        mk #(holon.model.unified/make-unified spec)
+        advance (fn [u toks]
+                  (reduce (fn [u t] (first (holon.model.unified/step! u t true))) u toks))
+        ua (advance (mk) [0 1])
+        ub (advance (mk) [0 1])
+        [ua2 ia] (holon.model.unified/step! ua 2 true)
+        [ub2 ib] (holon.model.unified/step! ub 3 true)]
+    (is (= [] (vec (:apical-sdr (mk)))) "fresh state starts with empty apical SDR")
+    (is (seq (:apical-input ia)) "apical context is active after the prefix")
+    (is (= (:apical-input ia) (:apical-input ib))
+        "changing the current token does not change the apical cue used at this step")
+    (let [ur (holon.model.unified/reset-sequence ua)
+          [_ ir] (holon.model.unified/step! ur 0 true)]
+      (is (= [] (vec (:apical-sdr ur))))
+      (is (= [] (:apical-input ir)) "reset clears the apical context"))
+    (is (seq (vec (:apical-sdr ua2))))))

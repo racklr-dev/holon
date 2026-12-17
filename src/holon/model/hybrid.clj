@@ -226,6 +226,50 @@
 
 (def default-pool-discount 0.995)
 (def default-pool-temper 1.0)
+(def default-apical-input-size 0)
+(def default-apical-source :prev-symbol)
+
+(def ^:private apical-sources #{:prev-symbol :prev-prev-symbol :prev-context})
+
+(defn- project-apical ^longs [raw ^long size]
+  (if (or (nil? raw) (<= size 0))
+    (long-array 0)
+    (let [^longs a (if (instance? (Class/forName "[J") raw) raw (sdr/sdr raw))
+          n (alength a)]
+      (if (and (pos? n) (>= (aget a 0) 0) (< (aget a (dec n)) size))
+        a
+        (sdr/sdr (mapv (fn [i] (mod (aget a (long i)) size)) (range n)))))))
+
+(defn apical-input-sdr
+  "The apical context SDR supplied to TM at a step, derived strictly from
+  state before the current token. `:apical-source` controls the default:
+  :prev-symbol uses the previous token's symbol SDR; :prev-prev-symbol uses
+  the token before that; :prev-context unions the last two context symbols.
+  Bits are folded mod :apical-input-size when the configured space is smaller
+  than the symbol SDR universe. Returns an empty SDR for the first token."
+  [{:keys [symbols ^long apical-input-size apical-source]} prev ctx
+   {:keys [apical-sdr]}]
+  (let [size (long (or apical-input-size default-apical-input-size))]
+    (if (<= size 0)
+      (long-array 0)
+      (let [raw (if (some? apical-sdr)
+                  apical-sdr
+                  (case (or apical-source default-apical-source)
+                    :prev-symbol (when (some? prev)
+                                   (nth symbols (long prev)))
+                    :prev-prev-symbol (let [n (count ctx)]
+                                        (when (>= n 2)
+                                          (nth symbols (long (nth ctx (- n 2))))))
+                    :prev-context (let [n (count ctx)]
+                                    (when (pos? n)
+                                      (let [take-n (min 2 n)
+                                            start (- n take-n)]
+                                        (sdr/sdr (mapcat (fn [i]
+                                                           (vec (nth symbols (long (nth ctx i)))))
+                                                         (range start n))))))
+                    (throw (ex-info "unknown apical-source"
+                                    {:apical-source apical-source}))))]
+        (project-apical raw size)))))
 
 (defn pool-options
   "Resolve blend/make-pool options from hybrid options. :pool-discount
@@ -242,21 +286,34 @@
   :delta-beta :calibrator (optional online confidence calibrator) :gla
   :controller :burst-temperature? :pool-temper and :pool-discount (blend pool
   update options, defaults 1.0 and 0.995)."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount]
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
         n (long column-count)
         w (long sym-width)
         cpc (long cells-per-column)
+        apo (long (or apical-input-size default-apical-input-size))
+        source (or apical-source default-apical-source)
+        _ (when (< apo 0)
+            (throw (ex-info "apical-input-size must be non-negative"
+                            {:apical-input-size apo})))
+        _ (when-not (contains? apical-sources source)
+            (throw (ex-info "unknown apical-source"
+                            {:apical-source source :allowed apical-sources})))
         r (rng/make-rng seed)
         symbols (mapv (fn [_] (sdr/sdr (rng/sample-indices r n w))) (range V))
+        ;; apical input is supplied by earlier tokens only; when enabled, the
+        ;; reduced basal threshold lets active apical context rescue partial
+        ;; basal segments during inference
+        mat (if (pos? apo) 4 6)
+        rbt (if (pos? apo) 4 6)
         tm-model (tm/sequence-memory
                   {:column-count n :cells-per-column cpc
-                   :min-threshold 6 :activation-threshold 6 :reduced-basal-threshold 6
+                   :min-threshold mat :activation-threshold 6 :reduced-basal-threshold rbt
                    :sample-size 8 :initial-permanence 0.5 :connected-permanence 0.6
                    :permanence-increment 0.1 :permanence-decrement 0.02
-                   :seed (inc (long seed)) :apical-input-size 0})]
+                   :seed (inc (long seed)) :apical-input-size apo})]
     {:vocab V
      :symbols symbols
      :tm tm-model
@@ -267,6 +324,8 @@
      :controller controller
      :calibrator calibrator
      :burst-temperature? (boolean burst-temperature?)
+     :apical-input-size apo
+     :apical-source source
      :n-experts (if gla 3 2)
      :pool (blend/make-pool (if gla 3 2)
                             (pool-options {:pool-discount pool-discount
@@ -298,6 +357,8 @@
   ([{:keys [^long vocab symbols gla controller] :as h} prev ctx x learn? opts]
    (let [V (long vocab)
          x (long x)
+         apo (long (or (:apical-input-size h) 0))
+         apical (when (pos? apo) (apical-input-sdr h prev ctx opts))
          n-exp (long (:n-experts h))
          pred-cells (tm/get-next-predicted-cells (:tm h))
          burst (metrics/burst-rate (:tm h))
@@ -355,8 +416,12 @@
                                  (:delta h)
                                  (delta/observe! (:delta h) (onehot V (long prev))
                                                  (onehot V x) (:delta-beta h) 1.0)))
-                 (assoc :tm (tm/compute (:tm h) (nth symbols x) nil nil true)))
-             (assoc h :tm (tm/compute (:tm h) (nth symbols x) nil nil false)))
+                 (assoc :tm (if (pos? apo)
+                              (tm/compute (:tm h) (nth symbols x) apical apical true)
+                              (tm/compute (:tm h) (nth symbols x) nil nil true))))
+             (assoc h :tm (if (pos? apo)
+                            (tm/compute (:tm h) (nth symbols x) apical apical false)
+                            (tm/compute (:tm h) (nth symbols x) nil nil false))))
          h (if calibrator (assoc h :calibrator calibrator') h)
          h (if gla
              (assoc h :gla-state
@@ -364,13 +429,14 @@
                                         (or (:gla-state h) (gla/init-stream-state gla))
                                         x))
              h)]
-     [h {:mix mix :raw-mix mix-raw :pre-calibration-mix mix-temp
-         :mix-temperature temp :burst-rate burst
-         :pre-calibration-confidence pre-cal-conf
-         :calibrated-confidence calibrated-conf
-         :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
-         :correct correct :selected selected :surprise loss-h
-         :uncertainty uncertainty :sweeps sweeps}])))
+     [h (let [info {:mix mix :raw-mix mix-raw :pre-calibration-mix mix-temp
+                    :mix-temperature temp :burst-rate burst
+                    :pre-calibration-confidence pre-cal-conf
+                    :calibrated-confidence calibrated-conf
+                    :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
+                    :correct correct :selected selected :surprise loss-h
+                    :uncertainty uncertainty :sweeps sweeps}]
+          (if (pos? apo) (assoc info :apical-input (vec apical)) info))])))
 
 (defn run-sequence
   "Run one token sequence through the hybrid predictor. With learn? true every

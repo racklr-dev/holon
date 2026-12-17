@@ -1,5 +1,6 @@
 (ns holon.model.hybrid-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
             [holon.lattice.calibrate :as cal]
             [holon.experts.blend :as blend]
@@ -194,3 +195,92 @@
     (let [u0 (holon.model.unified/make-unified {:hybrid-opts {:vocab 6 :seed 61 :pool-temper 0.25 :pool-discount 0.92}})]
       (is (= 0.92 (get-in u0 [:hybrid :pool :discount])))
       (is (= 0.25 (get-in u0 [:hybrid :pool :temper]))))))
+
+
+(defn- hybrid-pred-cols [h]
+  (let [model (:tm h)
+        cpc (tm/get-cells-per-column model)
+        p (tm/get-next-predicted-cells model)]
+    (vec (sort (distinct (map #(quot (long %) cpc) (vec p)))))))
+
+(deftest apical-context-disambiguates-ambiguous-basal-task
+  (let [seqs [[0 1 2 3] [4 5 2 6]]
+        run (fn [seed apo]
+              (let [h0 (hybrid/make-hybrid {:vocab 8 :seed seed :sym-width 5
+                                            :cells-per-column 1
+                                            :apical-input-size apo
+                                            :apical-source :prev-context})
+                    h (hybrid/train h0 seqs 25)
+                    syms (:symbols h)
+                    eval-prefix
+                    (fn [prefix next-tok]
+                      (let [[h2 _]
+                            (reduce (fn [[hh prev ctx] x]
+                                      (let [[h' _] (hybrid/step-token hh prev ctx x false)]
+                                        [h' x (conj ctx x)]))
+                                    [h nil []] prefix)
+                            pc (set (hybrid-pred-cols h2))
+                            want (set (vec (nth syms next-tok)))]
+                        (if (and (seq pc) (= pc want)) 1.0 0.0)))]
+                (/ (+ (eval-prefix [0 1 2] 3) (eval-prefix [4 5 2] 6)) 2.0)))
+        seeds [1 2 3 4 5]
+        with-apical (mapv #(run % 128) seeds)
+        without-apical (mapv #(run % 0) seeds)]
+    (is (every? #(>= (double %) 0.999) with-apical)
+        (str "apical on accuracies " with-apical))
+    (is (every? #(<= (double %) 1e-9) without-apical)
+        (str "basal-only accuracies " without-apical))
+    (is (every? true? (map #(> (double %1) (double %2)) with-apical without-apical))
+        "apical disambiguates on every seed")))
+
+(deftest apical-off-is-default-and-first-token-has-empty-apical
+  (let [spec {:vocab 6 :seed 61}
+        h-default (hybrid/make-hybrid spec)
+        h-explicit (hybrid/make-hybrid (assoc spec :apical-input-size 0))
+        [_ i1] (hybrid/step-token h-default nil [] 1 true)
+        [_ i2] (hybrid/step-token h-explicit nil [] 1 true)]
+    (is (= 0 (get-in h-default [:tm :params :apical-input-size])))
+    (is (= 0 (get-in h-explicit [:tm :params :apical-input-size])))
+    (is (not (contains? i1 :apical-input)))
+    (is (= (vec ^doubles (:mix i1)) (vec ^doubles (:mix i2))))
+    (is (= (:loss i1) (:loss i2))))
+  (testing "enabled apical path starts empty and derives the next cue from prev"
+    (let [spec {:vocab 6 :seed 61 :apical-input-size 6 :apical-source :prev-symbol}
+          h0a (hybrid/make-hybrid spec)
+          h0b (hybrid/make-hybrid spec)
+          [h1 i1] (hybrid/step-token h0a nil [] 1 true)
+          [h1b _] (hybrid/step-token h0b nil [] 1 true)]
+      (is (= [] (vec (get-in h1 [:tm :prev-apical-input]))))
+      (is (= [] (:apical-input i1)))
+      (let [syms (:symbols h1)
+            want (vec (sort (distinct (map #(mod (long %) 6) (vec (nth syms 1))))))
+            [h2 i2] (hybrid/step-token h1 1 [1] 2 true)
+            [h3 i3] (hybrid/step-token h1b 1 [1] 3 true)]
+        (is (seq (:apical-input i2)))
+        (is (= want (:apical-input i2)))
+        (is (= (vec (get-in h2 [:tm :prev-apical-input])) want))
+        (is (= (:apical-input i2) (:apical-input i3))
+            "changing the current token does not change the apical cue used")
+        (is (= (vec (get-in h2 [:tm :prev-apical-input]))
+               (vec (get-in h3 [:tm :prev-apical-input]))))))))
+
+(deftest apical-options-validate-and-context-source-uses-only-past
+  (is (thrown? Exception (hybrid/make-hybrid {:vocab 6 :apical-input-size -1})))
+  (is (thrown? Exception (hybrid/make-hybrid {:vocab 6 :apical-input-size 8
+                                              :apical-source :bogus})))
+  (let [spec {:vocab 8 :seed 5 :sym-width 5 :apical-input-size 16
+              :apical-source :prev-context}
+        advance (fn [h0]
+                  (reduce (fn [[hh prev ctx] x]
+                            (let [[h' _] (hybrid/step-token hh prev ctx x true)]
+                              [h' x (conj ctx x)]))
+                          [h0 nil []] [0 1]))
+        [h1 _] (advance (hybrid/make-hybrid spec))
+        [h1b _] (advance (hybrid/make-hybrid spec))
+        syms (:symbols h1)
+        expected (vec (sort (distinct (map #(mod (long %) 16)
+                                           (concat (vec (nth syms 0)) (vec (nth syms 1)))))))
+        [_ info-a] (hybrid/step-token h1 1 [0 1] 2 true)
+        [_ info-b] (hybrid/step-token h1b 1 [0 1] 3 true)]
+    (is (= expected (:apical-input info-a)))
+    (is (= expected (:apical-input info-b)))))

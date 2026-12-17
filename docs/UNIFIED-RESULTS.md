@@ -41,3 +41,37 @@ three temper values (TM weight 1.0 on the sequence task; delta weight 1.0 on the
 snippet). There is no paired-seed evidence for a temper below 1.0 here, so the default
 stays 1.0; `:pool-temper` and `:pool-discount` are exposed for experiments and the
 write-up records the transient peak tradeoff rather than claiming a gain.
+
+
+## Apical context in the TM expert (U1)
+
+`hybrid/make-hybrid` accepts `:apical-input-size` (default 0, off) and
+`:apical-source` (default `:prev-symbol`; also `:prev-prev-symbol` and
+`:prev-context`, the union of the last two context symbols). With size 0 the
+hybrid passes `nil` apical input to `tm/compute` exactly as before and is
+bit-identical. With size > 0 the hybrid TM uses `:min-threshold` 4,
+`:reduced-basal-threshold` 4 and `:activation-threshold` 6 so partial basal
+segments can be learned and rescued by active apical context; apical SDRs are
+folded mod the configured size when the apical space is smaller than the
+symbol universe. The apical cue is computed strictly from state before the
+current token (`prev`/`ctx`; empty for the first token) and passed as both the
+apical input and apical growth input for learning and inference. Changing the
+current token never changes the cue used at that step.
+
+In `unified/make-unified`, `:apical-input-size` can be passed directly or via
+`:hybrid-opts`. When enabled, the loop carries `:apical-sdr`: a compact SDR
+built after the previous step from the previous token symbol and the previous
+scope path (coarse/fine scope ids), then passed before processing the current
+token. `reset-sequence` clears it, so the first token after a reset uses an
+empty cue. It never reads the current token, current lattice update, or future
+state.
+
+Synthetic ambiguous-basal task: vocabulary 8, `sym-width 5`, 1 cell per
+column, 128 columns, sequences `[0 1 2 3]` and `[4 5 2 6]` sharing token 2
+followed by different next symbols with an earlier two-token context cue
+(`:prev-context`, `apical-input-size 128`), 25 training epochs. Predicted
+next-symbol columns after token 2 match the actual next symbol on seeds 1-5
+with apical on (1.0 every seed) and never with apical off (0.0 every seed).
+`test/holon/model/hybrid_test.clj` and `unified_test.clj` cover the task,
+default-off identity, first-token empty cue, option validation, unified reset
+and no-current-token leakage.

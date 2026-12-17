@@ -38,6 +38,7 @@
             [holon.lattice.routing :as routing]
             [holon.memory.gla :as gla]
             [holon.model.hybrid :as hybrid]
+            [holon.sdr :as sdr]
             [holon.scope.discover :as scope]
             [holon.scope.runtime :as srt]))
 
@@ -48,11 +49,18 @@
   controller or a fresh holon.controller/make-controller), :calibrator
   (defaults to a fresh holon.lattice.calibrate/make-calibrator),
   :lattice-max-active (controller budget for lattice forecast routing,
-  default 1)."
-  [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active]}]
-  (let [ctrl (or controller (:controller hybrid-opts) (ctl/make-controller {}))
-        calib (or calibrator (:calibrator hybrid-opts) (cal/make-calibrator {}))
-        hybrid (hybrid/make-hybrid (assoc (or hybrid-opts {})
+  default 1), :apical-input-size (optional shorthand for the hybrid TM apical
+  input width, default 0 = off). When the TM apical width is positive, the
+  unified loop supplies a compact SDR derived from the previous token and its
+  scope/lattice path before processing the current token; it is reset per
+  sequence."
+  [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active
+           apical-input-size]}]
+  (let [hopts (cond-> (or hybrid-opts {})
+                (some? apical-input-size) (assoc :apical-input-size apical-input-size))
+        ctrl (or controller (:controller hopts) (ctl/make-controller {}))
+        calib (or calibrator (:calibrator hopts) (cal/make-calibrator {}))
+        hybrid (hybrid/make-hybrid (assoc hopts
                                          :controller ctrl
                                          :calibrator calib
                                          :burst-temperature? true))]
@@ -64,6 +72,7 @@
      :mix-temperature 1.0
      :prev nil
      :ctx []
+     :apical-sdr (long-array 0)
      :ledger (ledger/make-ledger)
      :pending-forecasts {}
      :step 0
@@ -73,9 +82,31 @@
 (defn reset-sequence [u]
   (let [h (get-in u [:hybrid])]
     (cond-> (-> u
-                (assoc :prev nil :ctx [] :mix-temperature 1.0)
+                (assoc :prev nil :ctx [] :mix-temperature 1.0
+                       :apical-sdr (long-array 0))
                 (assoc-in [:hybrid :tm] (tm/reset (:tm h))))
       (:gla h) (assoc-in [:hybrid :gla-state] (gla/init-stream-state (:gla h))))))
+
+(defn- ^longs compact-apical-sdr
+  "Compact apical SDR for the next token derived from state before it: the
+  previous token symbol bits folded into `size`, plus the previous scope path
+  (coarse/fine scope ids) when available."
+  [^long size symbols prev-token info2]
+  (if (<= size 0)
+    (long-array 0)
+    (let [bits (transient [])
+          _ (when (some? prev-token)
+              (doseq [b (vec (nth symbols (long prev-token)))]
+                (conj! bits (mod (long b) size))))
+          _ (when info2
+              (let [path (:path info2)
+                    c (first path)
+                    f (second path)]
+                (when (some? c) (conj! bits (mod (long c) size)))
+                (when (some? f)
+                  (conj! bits (mod (+ (long f) (quot (max 2 size) 2)) size)))))
+          bits (persistent! bits)]
+      (if (seq bits) (sdr/sdr bits) (long-array 0)))))
 
 (defn- surprise-array
   "Observation vector for the lattice: channel 0 is token surprise; channel 1
@@ -130,7 +161,8 @@
         logv (Math/log (double (max 2 V)))
         input-temp (double (:mix-temperature u 1.0))
         [h' info] (hybrid/step-token hybrid (:prev u) (:ctx u) x learn?
-                                     {:mix-temperature input-temp})
+                                     {:mix-temperature input-temp
+                                      :apical-sdr (:apical-sdr u)})
         surprise (double (:surprise info))
         norm-surprise (Math/min 1.0 (Math/max 0.0 (/ surprise logv)))
         ^doubles mix (:mix info)
@@ -224,6 +256,10 @@
                 lattice-sweeps forecast pending temp-next lattice-surprise
                 fc-covered fc-total]} st
         h'' (assoc h' :controller ctrl :calibrator (:calibrator h'))
+        apical-size (long (or (:apical-input-size h'') 0))
+        next-apical (if (pos? apical-size)
+                      (compact-apical-sdr apical-size (:symbols h'') (long x) info2)
+                      (long-array 0))
         u' (assoc u
                   :hybrid h''
                   :controller ctrl
@@ -231,6 +267,7 @@
                   :runtime rt
                   :prev (long x)
                   :ctx (conj (:ctx u) (long x))
+                  :apical-sdr next-apical
                   :ledger ledger
                   :pending-forecasts pending
                   :mix-temperature temp-next
