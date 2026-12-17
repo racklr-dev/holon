@@ -145,6 +145,31 @@
 (defn- as-arr ^longs [xs]
   (if (instance? long-array-class xs) xs (sorted-unique-longs xs)))
 
+(defn- sorted-unique-arr? [^longs a]
+  (let [n (alength a)]
+    (loop [i 1]
+      (if (< i n)
+        (if (<= (aget a i) (aget a (dec i))) false (recur (inc i)))
+        true))))
+
+(defn- normalize-sorted-unique ^longs [xs]
+  (if (instance? long-array-class xs)
+    (let [^longs a xs]
+      (if (sorted-unique-arr? a)
+        a
+        (let [n (alength a)
+              copy (java.util.Arrays/copyOf a (int n))]
+          (conn/sort-longs! copy n)
+          (let [out (long-array n)]
+            (loop [i 0 k 0]
+              (if (< i n)
+                (let [v (aget copy i)]
+                  (if (and (pos? k) (= v (aget out (dec k))))
+                    (recur (inc i) k)
+                    (do (aset out k v) (recur (inc i) (inc k)))))
+                (java.util.Arrays/copyOf out (int k))))))))
+    (sorted-unique-longs xs)))
+
 (defn- arr->set [^longs xs]
   (set (vec xs)))
 
@@ -508,8 +533,8 @@
   cells as the learning path; winner cells are the correctly predicted cells
   since no learning selection happens."
   [tm active-columns]
-  (let [^longs active-cols (as-arr active-columns)
-        ^longs predicted (:predicted-cells tm)
+  (let [^longs active-cols (normalize-sorted-unique active-columns)
+        ^longs predicted (normalize-sorted-unique (:predicted-cells tm))
         ^longs dead (:dead-sorted tm)
         dead (if (nil? dead) (long-array 0) dead)
         cpc (long (param tm :cells-per-column))
@@ -535,7 +560,13 @@
 
 (defn activate-cells
   "Activate cells in `active-columns` from the predictions in `tm` (set by
-  the last depolarize), learn, and update the active/winner cells.
+  the last depolarize) and update the active/winner cells.
+
+  With learn? true, learns and updates active/winner cells as htmresearch's
+  activateCells using the reinforcement/growth candidates. With learn? false,
+  runs inference only: no learning, no RNG consumption, winner cells are the
+  correctly predicted cells (empty on bursts), and active cells are the
+  predicted cells in predicted columns plus live cells of bursting columns.
 
   Inputs are the same six candidates as htmresearch's activateCells:
   basal/apical reinforce and growth candidates are sorted arrays/collections

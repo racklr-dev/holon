@@ -110,10 +110,12 @@
           0 (keys params)))
 
 (defnative native-sigmoid [x]
-  (if (>= x 0.0)
-    (/ 1.0 (+ 1.0 (Math/exp (- x))))
-    (let [e (Math/exp x)]
-      (/ e (+ 1.0 e)))))
+  (if (not= x x)
+    x
+    (if (>= x 0.0)
+      (/ 1.0 (+ 1.0 (Math/exp (- x))))
+      (let [e (Math/exp x)]
+        (/ e (+ 1.0 e))))))
 
 (def ^:private param-keys
   [:E :conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :Wo :bo])
@@ -183,8 +185,8 @@
     a))
 
 (defn- forward-region
-  "Flat-buffer GLA forward over tokens. Reads packed parameters P, writes
-  activations into B and returns the summed cross-entropy loss."
+  "Flat-buffer GLA forward over tokens. Reads packed parameters P and writes
+  activations (including logits) into B."
   [^long V ^long di ^long dk ^long dv ^long K ^long T
    ^longs toks ^longs tgts ^doubles P ^doubles B]
   (native ^{:specialize [V di dk dv K T] :max-variants 16}
@@ -223,7 +225,7 @@
           bRms (+ bONorm (* T dv))
           bLogits (+ bRms T)
           bProbs (+ bLogits (* T V))]
-      (loop [t 0 loss 0.0]
+      (loop [t 0]
         (if (< t T)
           (let [tok (aget toks t)
                 toff (* tok di)
@@ -316,33 +318,81 @@
                              (+ acc (* (aget P (+ oWo off l))
                                        (aget B (+ bONorm dvoff l)))))
                       (aset B (+ bLogits voff c) acc)))))
-              (let [mx (loop [i 0 m (aget B (+ bLogits voff))]
-                         (if (< i V)
-                           (let [v (aget B (+ bLogits voff i))]
-                             (recur (inc i) (if (> v m) v m)))
-                           m))
-                    total (loop [i 0 s 0.0]
-                            (if (< i V)
-                              (let [ev (Math/exp (- (aget B (+ bLogits voff i)) mx))]
-                                (aset B (+ bProbs voff i) ev)
-                                (recur (inc i) (+ s ev)))
-                              s))]
-                (dotimes [i V]
-                  (aset B (+ bProbs voff i)
-                        (/ (aget B (+ bProbs voff i)) total))))
-              (let [target (aget tgts t)
-                    loss (if (>= target 0)
-                           (let [p (aget B (+ bProbs voff target))
-                                 clamped (if (> p 1e-300) p 1e-300)]
-                             (+ loss (- (Math/log clamped))))
-                           loss)]
-                (recur (inc t) loss))))
-          loss)))))
-
+              (recur (inc t))))
+          nil)))))
 (defn- arr-slice ^doubles [^doubles buf ^long off ^long len]
   (let [a (double-array len)]
     (System/arraycopy buf off a 0 len)
     a))
+
+(defn- validate-token! [^long tok ^long V]
+  (when-not (and (>= tok 0) (< tok V))
+    (throw (ex-info "token id out of range" {:token tok :vocab V}))))
+
+(defn- validate-tokens! [^longs toks ^long V]
+  (let [n (alength toks)]
+    (dotimes [i n]
+      (let [tok (aget toks i)]
+        (when-not (and (>= tok 0) (< tok V))
+          (throw (ex-info "token id out of range" {:index i :token tok :vocab V})))))))
+
+(defn- validate-targets! [^longs tgts ^long V]
+  (let [n (alength tgts)]
+    (dotimes [i n]
+      (let [tgt (aget tgts i)]
+        (when (>= tgt V)
+          (throw (ex-info "target id out of range" {:index i :target tgt :vocab V})))))))
+
+(defn- softmax-inplace-region
+  [^long V ^doubles probs]
+  (native ^:hold-gc [^long V ^doubles probs]
+    (let [mx (loop [i 0 m (aget probs 0)]
+               (if (< i V)
+                 (let [v (aget probs i)]
+                   (recur (inc i) (if (> v m) v m)))
+                 m))
+          total (loop [i 0 s 0.0]
+                  (if (< i V)
+                    (let [z (- (aget probs i) mx)
+                          ev (if (= z z) (Math/exp z) z)]
+                      (aset probs i ev)
+                      (recur (inc i) (+ s ev)))
+                    s))]
+      (dotimes [i V]
+        (aset probs i (/ (aget probs i) total)))
+      nil)))
+
+(defn- softmax-loss-region ^double
+  [^long V ^long T ^long bLogits ^long bProbs ^longs tgts ^doubles B]
+  (native [^long V ^long T ^long bLogits ^long bProbs ^longs tgts ^doubles B]
+    (loop [t 0 loss 0.0]
+      (if (< t T)
+        (let [voff (* t V)
+              log-base (+ bLogits voff)
+              prob-base (+ bProbs voff)
+              mx (loop [i 0 m (aget B log-base)]
+                   (if (< i V)
+                     (let [v (aget B (+ log-base i))]
+                       (recur (inc i) (if (> v m) v m)))
+                     m))
+              total (loop [i 0 s 0.0]
+                      (if (< i V)
+                        (let [z (- (aget B (+ log-base i)) mx)
+                              ev (if (= z z) (Math/exp z) z)]
+                          (aset B (+ prob-base i) ev)
+                          (recur (inc i) (+ s ev)))
+                        s))]
+          (dotimes [i V]
+            (aset B (+ prob-base i) (/ (aget B (+ prob-base i)) total)))
+          (let [target (aget tgts t)]
+            (if (>= target 0)
+              (let [p (aget B (+ prob-base target))]
+                (if (= p p)
+                  (let [clamped (if (> p 1e-300) p 1e-300)]
+                    (recur (inc t) (+ loss (- (Math/log clamped)))))
+                  (recur (inc t) (+ loss p))))
+              (recur (inc t) loss))))
+        loss))))
 
 (defn forward
   "Forward pass over a token sequence. Returns {:cache :loss :n-pred
@@ -352,6 +402,7 @@
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         toks (if (instance? (Class/forName "[J") tokens) tokens (long-array (map long tokens)))
         T (alength toks)
+        _ (validate-tokens! toks V)
         [poffs ptotal] (param-layout V di dk dv K)
         [boffs btotal] (buf-layout V di dk dv T)
         P (pack-params poffs ptotal params)
@@ -360,7 +411,9 @@
                   (dotimes [i T]
                     (aset a i (if (< (inc i) T) (aget toks (inc i)) -1)))
                   a)
-        loss (forward-region V di dk dv K T toks targets P B)
+        _ (forward-region V di dk dv K T toks targets P B)
+        loss (softmax-loss-region V T (long (:logits boffs)) (long (:probs boffs))
+                                  targets B)
         cache (if (pos? T)
                 (let [^doubles ^:private B B]
                   (loop [t 0 acc (transient [])]
@@ -401,17 +454,36 @@
        :final-state final-state}
       {::tokens toks ::targets targets ::buffers B})))
 
+(def ^:private stream-param-keys
+  [:conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :bo])
+
+(defn- pack-stream-params ^doubles [V di dk dv K params]
+  (let [total (reduce (fn [^long acc k]
+                        (+ acc (param-size k V di dk dv K)))
+                      0 stream-param-keys)
+        a (double-array total)]
+    (loop [ks stream-param-keys off 0]
+      (if (seq ks)
+        (let [k (first ks)
+              ^doubles src (get params k)
+              sz (alength src)]
+          (System/arraycopy src 0 a (long off) sz)
+          (recur (next ks) (+ (long off) sz)))
+        a))))
+
 (defn- stream-region
-  "One-token streaming GLA step. Reads packed parameters P and recurrent
-  state Sold; writes Snew, probs, using scratch for activations."
-  [^long V ^long di ^long dk ^long dv ^long K ^long nrec ^long tok
-   ^longs rec ^doubles P ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
+  "One-token streaming GLA step. E and Wo are passed directly; the remaining
+  parameters are packed in `P` in stream-param-keys order. Reads recurrent
+  state Sold; writes Snew and logits into probs, using scratch for activations."
+  [^long V ^long di ^long dk ^long dv ^long K ^long tok
+   ^longs rec ^doubles E ^doubles Wo ^doubles P
+   ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
   (native ^{:specialize [V di dk dv K] :max-variants 16}
-           [^long V ^long di ^long dk ^long dv ^long K ^long nrec ^long tok
-            ^longs rec ^doubles P ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
-    (let [dkdv (* dk dv)
-          oE 0
-          oConvK (* V di)
+           [^long V ^long di ^long dk ^long dv ^long K ^long tok
+            ^longs rec ^doubles E ^doubles Wo ^doubles P
+            ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch]
+    (let [nrec (alength rec)
+          oConvK 0
           oConvB (+ oConvK (* di K))
           oWq (+ oConvB di)
           oWk (+ oWq (* dk di))
@@ -423,8 +495,7 @@
           oWr (+ oBz dv)
           oBr (+ oWr (* dv di))
           oRms (+ oBr dv)
-          oWo (+ oRms dv)
-          oBo (+ oWo (* V dv))
+          oBo (+ oRms dv)
           sE 0
           sQ (+ sE di)
           sK (+ sQ dk)
@@ -443,11 +514,11 @@
             (if (< l K)
               (let [acc (if (= l 0)
                           (+ acc (* (aget P (+ oConvK base l))
-                                    (aget P (+ oE toff i))))
+                                    (aget E (+ toff i))))
                           (if (<= l nrec)
                             (let [pt (aget rec (- nrec l))]
                               (+ acc (* (aget P (+ oConvK base l))
-                                        (aget P (+ oE (* pt di) i)))))
+                                        (aget E (+ (* pt di) i)))))
                             acc))]
                 (recur (inc l) acc))
               (aset scratch (+ sE i) acc)))))
@@ -515,71 +586,51 @@
               (loop [l 0 acc (aget P (+ oBo c))]
                 (if (< l dv)
                   (recur (inc l)
-                         (+ acc (* (aget P (+ oWo off l))
+                         (+ acc (* (aget Wo (+ off l))
                                    (aget scratch (+ sONorm l)))))
                   (aset probs c acc)))))
-          (let [mx (loop [i 0 m (aget probs 0)]
-                     (if (< i V)
-                       (let [v (aget probs i)]
-                         (recur (inc i) (if (> v m) v m)))
-                       m))
-                total (loop [i 0 s 0.0]
-                        (if (< i V)
-                          (let [ev (Math/exp (- (aget probs i) mx))]
-                            (aset probs i ev)
-                            (recur (inc i) (+ s ev)))
-                          s))]
-            (dotimes [i V]
-              (aset probs i (/ (aget probs i) total)))))))))
+          nil)))))
 
 (defn init-stream-state
   "Fresh inference state for streaming next-token probabilities (no prefix).
   Carries the recurrent state, recent token ids for the causal conv, and the
   last token's softmax; each new token is processed once in O(1) memory."
-  [{:keys [^long vocab ^long d-k ^long d-v ^long conv-kernel params] :as model}]
+  [{:keys [^long vocab ^long d-k ^long d-v]}]
   (let [V (long vocab)
-        di (long (or (:d-in model) 0))
-        dk (long d-k) dv (long d-v)
-        K (long (or conv-kernel 3))
         p (double-array V)
         u (/ 1.0 (double V))]
     (dotimes [i V] (aset p i u))
-    (let [[poffs ptotal] (param-layout V di dk dv K)]
-      {:S (zeros (* d-k d-v))
-       :recent []
-       :probs p
-       :packed-params (pack-params poffs ptotal params)
-       :packed-step (:step model)})))
+    {:S (zeros (* d-k d-v))
+     :recent []
+     :probs p}))
 
 (defn stream-advance
   "Process one token `tok` on streaming inference state `state`, returning
   the next state whose :probs are the next-token distribution after `tok`.
   Equivalent to `next-probs` over the accumulated prefix but without
   recomputing the prefix."
-  [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params] :as model}
-   state ^long tok]
-  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
-        P (if (= (:packed-step state) (:step model))
-            (:packed-params state)
-            (let [[poffs ptotal] (param-layout V di dk dv K)]
-              (pack-params poffs ptotal params)))
-        ^doubles S (:S state)
-        recent (:recent state)
-        nrec (count recent)
-        rec (let [a (long-array nrec)]
-              (dotimes [i nrec] (aset a i (long (nth recent i))))
-              a)
-        Snew (zeros (* dk dv))
-        probs (zeros V)
-        scratch (zeros (+ di (* 3 dk) (* 6 dv)))]
-    (stream-region V di dk dv K nrec tok rec P S Snew probs scratch)
-    {:S Snew
-     :recent (if (> K 1)
-               (vec (take-last (dec K) (conj recent tok)))
-               [])
-     :probs probs
-     :packed-params P
-     :packed-step (:step model)}))
+  [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params]} state ^long tok]
+  (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)]
+    (validate-token! tok V)
+    (let [^doubles S (:S state)
+          recent (:recent state)
+          nrec (count recent)
+          rec (let [a (long-array nrec)]
+                (dotimes [i nrec] (aset a i (long (nth recent i))))
+                a)
+          P (pack-stream-params V di dk dv K params)
+          Snew (zeros (* dk dv))
+          probs (zeros V)
+          scratch (zeros (+ di (* 3 dk) (* 6 dv)))]
+      (stream-region V di dk dv K tok rec
+                     ^doubles (:E params) ^doubles (:Wo params) P
+                     S Snew probs scratch)
+      (softmax-inplace-region V probs)
+      {:S Snew
+       :recent (if (> K 1)
+                 (vec (take-last (dec K) (conj recent tok)))
+                 [])
+       :probs probs})))
 
 (defn- backward-region
   "Backprop through the flat forward buffer B. Accumulates gradients into
@@ -678,7 +729,12 @@
                         (recur (inc c)
                                (+ acc (* dl (aget P (+ oWo (* c dv) l))))))
                       (aset do l acc)))))
-              (dotimes [l dv] (aset do l 0.0)))
+              (dotimes [l dv]
+                (loop [c 0 acc 0.0]
+                  (if (< c V)
+                    (recur (inc c)
+                           (+ acc (* 0.0 (aget P (+ oWo (* c dv) l)))))
+                    (aset do l acc)))))
             ;; RMSNorm backward
             (let [rms (aget B (+ bRms t))
                   inv-r (/ 1.0 rms)
@@ -803,18 +859,62 @@
             (recur (dec t)))
           nil)))))
 
+(defn- buf-stride ^long [k ^long V ^long di ^long dk ^long dv]
+  (case k
+    :emb di
+    :e di
+    :q dk
+    :k dk
+    :v dv
+    :z dk
+    :g dk
+    :zg dv
+    :sil dv
+    :S (* dk dv)
+    :rgate dv
+    :o-pre dv
+    :o-gated dv
+    :o dv
+    :rms 1
+    :logits V
+    :probs V))
+
+(defn- reconstruct-buffers ^doubles
+  [cache ^long T ^long V ^long di ^long dk ^long dv]
+  (let [[boffs btotal] (buf-layout V di dk dv T)
+        B (zeros btotal)]
+    (dotimes [t T]
+      (let [step (nth cache t)]
+        (doseq [k buf-keys]
+          (let [off (long (get boffs k))
+                stride (buf-stride k V di dk dv)]
+            (if (= k :rms)
+              (aset B (+ off t) (double (:rms step)))
+              (System/arraycopy ^doubles (get step k) 0 B
+                                (+ off (* t stride)) stride))))))
+    B))
+
 (defn backward
   "Gradients of the mean cross-entropy loss w.r.t. every parameter."
   [{:keys [vocab d-in d-k d-v conv-kernel params]} fwd]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
+        cache (:cache fwd)
+        T (count cache)
+        toks (long-array T)
+        tgts (long-array T)
+        _ (dotimes [t T]
+            (let [step (nth cache t)]
+              (aset toks t (long (:token step)))
+              (aset tgts t (long (:target step)))))
+        _ (validate-tokens! toks V)
+        _ (validate-targets! tgts V)
         fmeta (meta fwd)
-        toks (::tokens fmeta)
-        tgts (::targets fmeta)
-        T (alength ^longs toks)
+        B (if-let [b (::buffers fmeta)]
+            b
+            (reconstruct-buffers cache T V di dk dv))
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         [poffs ptotal] (param-layout V di dk dv K)
         P (pack-params poffs ptotal params)
-        B (::buffers fmeta)
         G (zeros ptotal)
         rms-g (:rms-g params)
         dS-carry (zeros (* dk dv))]

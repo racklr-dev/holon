@@ -35,13 +35,16 @@
     (let [mx (loop [i 0 m (- 1.7976931348623157E308)]
                (if (< i n)
                  (let [v (aget lw i)]
-                   (recur (inc i) (if (> v m) v m)))
+                   (recur (inc i)
+                          (if (not= v v) v (if (> v m) v m))))
                  m))
           s (loop [i 0 s 0.0]
               (if (< i n)
                 (recur (inc i) (+ s (Math/exp (- (aget lw i) mx))))
                 s))
-          log-z (+ mx (Math/log (if (> s 1e-300) s 1e-300)))]
+          log-z (+ mx (Math/log (if (not= s s)
+                                  s
+                                  (if (> s 1e-300) s 1e-300))))]
       (dotimes [i n] (aset lw i (- (aget lw i) log-z)))
       (let [w (double-array n)]
         (dotimes [i n] (aset w i (Math/exp (aget lw i))))
@@ -61,13 +64,16 @@
     (let [mx (loop [i 0 m (- 1.7976931348623157E308)]
                (if (< i n)
                  (let [v (aget lw i)]
-                   (recur (inc i) (if (> v m) v m)))
+                   (recur (inc i)
+                          (if (not= v v) v (if (> v m) v m))))
                  m))
           s (loop [i 0 s 0.0]
               (if (< i n)
                 (recur (inc i) (+ s (Math/exp (- (aget lw i) mx))))
                 s))
-          log-z (+ mx (Math/log (if (> s 1e-300) s 1e-300)))]
+          log-z (+ mx (Math/log (if (not= s s)
+                                  s
+                                  (if (> s 1e-300) s 1e-300))))]
       (dotimes [i n] (aset lw i (- (aget lw i) log-z)))
       (let [out (double-array k)]
         (dotimes [i n]
@@ -81,19 +87,24 @@
           (do
             (dotimes [i n]
               (let [pi (aget stack (+ (* i k) outcome))
-                    clamped (if (> pi 1e-300) pi 1e-300)]
+                    clamped (if (not= pi pi)
+                              pi
+                              (if (> pi 1e-300) pi 1e-300))]
                 (aset lw i (+ (* discount (aget lw i))
                               (* temper (Math/log clamped))))))
             (let [mx2 (loop [i 0 m (- 1.7976931348623157E308)]
                         (if (< i n)
                           (let [v (aget lw i)]
-                            (recur (inc i) (if (> v m) v m)))
+                            (recur (inc i)
+                                   (if (not= v v) v (if (> v m) v m))))
                           m))
                   s2 (loop [i 0 s 0.0]
                        (if (< i n)
                          (recur (inc i) (+ s (Math/exp (- (aget lw i) mx2))))
                          s))
-                  log-z2 (+ mx2 (Math/log (if (> s2 1e-300) s2 1e-300)))]
+                  log-z2 (+ mx2 (Math/log (if (not= s2 s2)
+                                            s2
+                                            (if (> s2 1e-300) s2 1e-300))))]
               (dotimes [i n] (aset lw i (- (aget lw i) log-z2)))))
           nil)
         out))))

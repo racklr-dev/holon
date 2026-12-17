@@ -134,3 +134,48 @@
                   0.029378120138051807 0.029378120138051807 0.8272003735784937]]
     (doseq [[e a] (map vector expected (vec ^doubles (:mix info)))]
       (is (< (Math/abs (- (double e) (double a))) 1e-12)))))
+
+(deftest private-helper-non-finite-behavior-matches-clojure-semantics
+  (let [max-prob (var-get #'holon.model.hybrid/max-prob)
+        apply-temp (var-get #'holon.model.hybrid/apply-temperature)
+        recal (var-get #'holon.model.hybrid/recalibrate-top)
+        smix (var-get #'holon.model.hybrid/selected-mix)
+        nan-probs (double-array [0.2 Double/NaN 0.5])
+        inf-probs (double-array [0.2 Double/POSITIVE_INFINITY 0.5])
+        ninf-probs (double-array [0.2 Double/NEGATIVE_INFINITY 0.5])]
+    (is (not= (max-prob nan-probs) (max-prob nan-probs)))
+    (is (= Double/POSITIVE_INFINITY (max-prob inf-probs)))
+    (is (= 0.5 (max-prob ninf-probs)))
+    (let [out (apply-temp nan-probs 2.0)]
+      (is (every? #(not= % %) (vec out))))
+    (let [out (apply-temp inf-probs 2.0)]
+      (is (zero? (aget out 0)))
+      (is (not= (aget out 1) (aget out 1)))
+      (is (zero? (aget out 2))))
+    (let [out (apply-temp ninf-probs 0.5)]
+      (is (< (Math/abs (- 0.13793103448275862 (aget out 0))) 1e-15))
+      (is (zero? (aget out 1)))
+      (is (< (Math/abs (- 0.8620689655172413 (aget out 2))) 1e-15)))
+    (let [out (recal nan-probs 0.7)]
+      (is (< (Math/abs (- 0.12 (aget out 0))) 1e-12))
+      (is (not= (aget out 1) (aget out 1)))
+      (is (< (Math/abs (- 0.7 (aget out 2))) 1e-12)))
+    (let [out (recal nan-probs Double/NaN)]
+      (is (every? #(not= % %) (vec out))))
+    (let [out (recal inf-probs 0.7)]
+      (is (< (Math/abs (- 0.2 (aget out 0))) 1e-15))
+      (is (= Double/POSITIVE_INFINITY (aget out 1)))
+      (is (< (Math/abs (- 0.5 (aget out 2))) 1e-15)))
+    (let [out (recal ninf-probs 0.7)]
+      (is (< (Math/abs (- 0.12 (aget out 0))) 1e-12))
+      (is (= Double/NEGATIVE_INFINITY (aget out 1)))
+      (is (< (Math/abs (- 0.7 (aget out 2))) 1e-12)))
+    (let [experts [(double-array [0.2 0.3 0.5])
+                   (double-array [0.1 0.2 0.7])
+                   (double-array [0.3 0.3 0.4])]]
+      (let [out (smix (double-array [0.3 Double/NaN 0.5]) experts [0 1 2] 3)]
+        (is (every? #(not= % %) (vec out))))
+      (let [out (smix (double-array [0.3 Double/POSITIVE_INFINITY 0.5]) experts [0 1 2] 3)]
+        (is (every? #(not= % %) (vec out))))
+      (let [out (smix (double-array [0.0 0.0 0.0]) experts [0 1 2] 3)]
+        (is (< (Math/abs (- (/ 1.0 3.0) (aget out 0))) 1e-15))))))

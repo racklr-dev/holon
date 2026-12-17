@@ -1,10 +1,37 @@
 (ns holon.columns.metrics
   "Read-only signals from a temporal memory, used to feed lattice node
   channels: burst rate (surprise) and prediction overlap."
-  (:require [holon.columns.temporal-memory :as tm]
+  (:require [holon.columns.connections :as conn]
+            [holon.columns.temporal-memory :as tm]
             [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
+
+(defn- sorted-unique? ^boolean [^longs a]
+  (native ^:hold-gc [^longs a]
+    (let [n (alength a)]
+      (loop [i 1]
+        (if (< i n)
+          (if (< (aget a (dec i)) (aget a i))
+            (recur (inc i))
+            false)
+          true)))))
+
+(defn- normalize-sorted-unique ^longs [^longs a]
+  (let [n (alength a)]
+    (if (sorted-unique? a)
+      a
+      (let [copy (java.util.Arrays/copyOf a n)
+            _ (conn/sort-longs! copy n)
+            out (long-array n)]
+        (let [k (loop [i 0 k 0]
+                  (if (< i n)
+                    (let [v (aget copy i)]
+                      (if (and (pos? k) (= v (aget out (dec k))))
+                        (recur (inc i) k)
+                        (do (aset out k v) (recur (inc i) (inc k)))))
+                    k))]
+          (if (= k n) out (java.util.Arrays/copyOf out (int k))))))))
 
 (defn- burst-counts-region ^long
   [^longs active ^longs pred ^long cpc]
@@ -28,8 +55,8 @@
 
 (defn- fraction [model predicted-fraction?]
   (let [cpc (long (tm/get-cells-per-column model))
-        active (tm/get-active-cells model)
-        pred (tm/get-predicted-cells model)]
+        active (normalize-sorted-unique (tm/get-active-cells model))
+        pred (normalize-sorted-unique (tm/get-predicted-cells model))]
     (if (zero? (alength active))
       (if predicted-fraction? 1.0 0.0)
       (let [packed (burst-counts-region active pred cpc)

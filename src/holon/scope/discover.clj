@@ -120,20 +120,31 @@
 (defn- add-centroid [level ^longs bits]
   (let [^long n (:n level)
         cnt (long (:count level))
+        next-count (inc cnt)
         ^doubles flat (:flat level)
         cap (long (:cap level))
+        ^doubles sims (:sims level)
+        sims-n (alength sims)
+        sims (if (>= sims-n next-count)
+               sims
+               (let [new-cap (loop [c (max 1 sims-n)]
+                               (if (< c next-count) (recur (* 2 c)) c))
+                     a (double-array new-cap)]
+                 (System/arraycopy sims 0 a 0 sims-n)
+                 a))
         c (new-centroid-array n bits)]
     (if (< cnt cap)
       (do
         (store-centroid-region flat cap n (long cnt) c)
         (-> level
+            (assoc :sims sims)
             (update :centroids conj c)
-            (assoc :count (inc cnt))))
+            (assoc :count next-count)))
       (let [new-cap (if (zero? cap) 4 (* 2 cap))
             nflat (double-array (* new-cap n))]
         (grow-flat-region flat cap nflat new-cap n cnt c)
         (-> level
-            (assoc :flat nflat :cap new-cap :count (inc cnt))
+            (assoc :flat nflat :cap new-cap :sims sims :count next-count)
             (update :centroids conj c))))))
 
 (defn- observe-level

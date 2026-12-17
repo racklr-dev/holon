@@ -239,3 +239,62 @@
       (is (closev [-0.0033970337727049146 -0.004382621814774707 -0.012588367959545786
                    -0.021287962417289374 -0.010202095752898536 -0.016557077776936747]
                   (:S st))))))
+
+(deftest stream-state-is-fresh-and-keeps-minimal-shape
+  (let [st0 (gla/init-stream-state {:vocab 4 :d-k 2 :d-v 2})]
+    (is (= #{:S :recent :probs} (set (keys st0)))))
+  (let [a (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 4})
+        b (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 10 :conv-kernel 4})
+        fresh-a (gla/init-stream-state a)
+        got-b (:probs (gla/stream-advance b fresh-a 4))
+        expected-b (gla/next-probs b [4])
+        got-a (:probs (gla/stream-advance a fresh-a 4))
+        expected-a (gla/next-probs a [4])]
+    (dotimes [i 6]
+      (is (< (Math/abs (- (aget expected-b i) (aget got-b i))) 1e-12)
+          (str "state built from a must not run b with a's params at " i))
+      (is (< (Math/abs (- (aget expected-a i) (aget got-a i))) 1e-12)))
+    ;; in-place parameter mutation must be visible with the same state
+    (let [before (vec (:probs (gla/stream-advance a fresh-a 4)))]
+      (aset ^doubles (get-in a [:params :bo]) 0 5.0)
+      (let [after (:probs (gla/stream-advance a fresh-a 4))
+            expected (gla/next-probs a [4])]
+        (is (not= before (vec after)))
+        (dotimes [i 6]
+          (is (< (Math/abs (- (aget expected i) (aget after i))) 1e-12)))))))
+
+(deftest token-and-target-validation-throws
+  (let [m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3})]
+    (doseq [bad [[5 1] [1 5 2] [-1 1] [1 -1]]]
+      (is (thrown? Exception (gla/forward m bad)) (str "forward " bad)))
+    (doseq [bad [5 -1]]
+      (is (thrown? Exception (gla/stream-advance m (gla/init-stream-state m) bad))))
+    (is (thrown? Exception (gla/next-probs m [5])))
+    (is (thrown? Exception (gla/score-stream m [1 5])))
+    (is (thrown? Exception (gla/evaluate m [[1 5]])))
+    (let [f (into {} (gla/forward m [1 2 0]))
+          bad-tok (update f :cache (fn [c] (assoc c 0 (assoc (first c) :token 9))))
+          bad-tgt (update f :cache (fn [c] (assoc c 0 (assoc (first c) :target 9))))]
+      (is (thrown? Exception (gla/backward m bad-tok)))
+      (is (thrown? Exception (gla/backward m bad-tgt))))))
+
+(deftest backward-accepts-metadata-stripped-forward-map
+  (let [m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4})
+        f (gla/forward m [1 2 0 4])
+        g1 (gla/backward m f)
+        g2 (gla/backward m (into {} f))]
+    (doseq [k [:E :conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br
+               :rms-g :Wo :bo]]
+      (is (= (vec ^doubles (get g1 k)) (vec ^doubles (get g2 k)))
+          (str "stripped forward gradient differs for " k)))))
+
+(deftest nan-loss-and-targetless-gradients-propagate
+  (let [m (gla/init-model {:vocab 3 :d-in 2 :d-k 2 :d-v 2 :seed 1})]
+    (aset ^doubles (get-in m [:params :bo]) 0 Double/NaN)
+    (let [f (gla/forward m [1 2 0 1])]
+      (is (Double/isNaN (double (:loss f)))))
+    (aset ^doubles (get-in m [:params :bo]) 0 0.0)
+    (aset ^doubles (get-in m [:params :Wo]) 0 Double/NaN)
+    (let [f (gla/forward m [1])
+          g (gla/backward m f)]
+      (is (Double/isNaN (aget ^doubles (:rms-g g) 0))))))

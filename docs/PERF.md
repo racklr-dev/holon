@@ -5,9 +5,7 @@ same machine and seeds as the review probes. Median times are noisy under machin
 load; use the minimum for comparisons. The baseline is commit `3953184`; each
 section lists the commit that made the change.
 
-Two probes live outside the repo in the review workspace:
-`probe30_profile.clj` (full profile) and `probe31_profile2.clj` (unified and TM
-sub-stages). The same rows are available in-repo:
+The full profile and unified/TM sub-stage rows are available in-repo:
 
 ```sh
 jolt -A:test -m holon.bench.perf
@@ -24,13 +22,13 @@ falls back to the original ByteBuffer packing on a big-endian host.
 |---|---:|---:|
 | TM seq compute learn=false 2048x32 | <= 60 us | 25 us |
 | TM seq compute learn=false 128x8 | <= 15 us | 6 us |
-| GLA train-step 12/12/12 T=32 | <= 850 us | 453-483 us |
-| GLA train-step 24/16/16 T=48 | <= 2 ms | 0.94-1.01 ms |
-| GLA stream-advance | <= 10 us | 5-6 us |
+| GLA train-step 12/12/12 T=32 | <= 850 us | 493-499 us |
+| GLA train-step 24/16/16 T=48 | <= 2 ms | 0.997-1.02 ms |
+| GLA stream-advance | <= 10 us | 8 us |
 | readout predict / observe | <= 15 / <= 30 us | 7 / 14 us |
-| metrics/burst-rate 2048x32 | <= 5 us | 1 us |
+| metrics/burst-rate 2048x32 | <= 5 us | 2 us |
 | scope/observe! (warm, 336 centroids) | <= 10 us | 9 us |
-| checkpoint encode / decode | <= 2 ms | 1.40 / 1.65 ms |
+| checkpoint encode / decode | <= 2 ms | 1.31-1.40 / 1.65-1.75 ms |
 | lat/link-child! idempotent | < 5 us | < 1 us (timer resolution) |
 
 ## Before / after by commit
@@ -64,27 +62,36 @@ All times are min microseconds unless marked ms.
 | TM pair compute-pair 32x4 | 243 | 108 |
 
 Inference leaves connections and RNG untouched and returns correctly predicted
-cells as winners. Dead-cell scans use the sorted dead array; the hot connection
-helpers (map/filter/choose/cells-with-fewest/live-cells-in-columns) are
-primitive-array loops or native regions.
+cells as winners; learning candidates are not scanned, so a burst produces no
+winner cells. This is an intentional inference change from the old code, which
+advanced the RNG and populated winner cells on learn?=false; mixed
+learn?=false then learn?=true sequences therefore diverge from old seeds.
+Dead-cell scans use the sorted dead array; the hot connection helpers
+(map/filter/choose/cells-with-fewest/live-cells-in-columns) are primitive-array
+loops or native regions and accept unsorted cell inputs.
 
 ### PERF-4 (`f47f789`) native GLA kernels
 
 | Row | Before | After |
 |---|---:|---:|
-| GLA forward 12/12/12 T=32 | 1461 | 210-213 |
-| GLA backward 12/12/12 T=32 | 1820 | 202-213 |
-| GLA train-step 12/12/12 T=32 | 3507 | 453-483 |
-| GLA forward 24/16/16 T=48 | 3098 | 375-395 |
-| GLA backward 24/16/16 T=48 | 4308 | 484-504 |
-| GLA train-step 24/16/16 T=48 | 7745 | 942-1010 |
-| GLA stream-advance | 41 | 5-6 |
+| GLA forward 12/12/12 T=32 | 1461 | 236-237 |
+| GLA backward 12/12/12 T=32 | 1820 | 207-208 |
+| GLA train-step 12/12/12 T=32 | 3507 | 493-499 |
+| GLA forward 24/16/16 T=48 | 3098 | 429-432 |
+| GLA backward 24/16/16 T=48 | 4308 | 489-497 |
+| GLA train-step 24/16/16 T=48 | 7745 | 997-1021 |
+| GLA stream-advance | 41 | 8 |
 
 Forward, backward, stream advance and Adam run in `jolt.native` regions over
-packed flat buffers with specialized dimensions. Outputs match the previous
-Clojure implementation within 1e-12. Probe15's six gradient mutants still
-produce mismatches; the reference-value test in `gla_test.clj` pins forward,
-backward and stream numbers.
+packed flat buffers with specialized dimensions. Forward leaves the softmax
+and cross-entropy loss to a separate region so generic fallback variants keep
+the NaN propagation semantics; stream advance passes `E`/`Wo` directly and
+packs the smaller parameters fresh on every call (no cached packed params in
+the state). For valid finite inputs and in-range tokens, outputs match the
+previous Clojure implementation within 1e-12; NaN/Inf edge propagation matches
+the old semantics and invalid tokens or targets now raise ex-info. Probe15's
+six gradient mutants still produce mismatches; the reference-value test in
+`gla_test.clj` pins forward, backward and stream numbers.
 
 ### PERF-5 (`e1d3863`) native readout, pool and mixture helpers
 
@@ -96,39 +103,55 @@ backward and stream numbers.
 | blend/observe! 3x256 | 13 | 2 |
 | hybrid step-token vocab=256 | 931 | 102-114 |
 | hybrid step-token vocab=256 + GLA | 933 | 103-121 |
-| unified step! vocab=256 (probe31) | 2230 | 481 |
+| unified step! vocab=256 | 2230 | 481 |
 
 readout, softmax, pooling, hybrid mixture helpers and selected-mix are native.
-Outputs match the old implementation exactly (max diff 0.0).
+Outputs match the old implementation exactly (max diff 0.0) for valid finite
+in-range inputs; non-finite blend weights/probabilities and hybrid helper edges
+preserve the old NaN/Inf propagation.
 
 ### PERF-6 (`b3af6a0`) scope, metrics, checkpoint and lattice loops
 
 | Row | Before | After |
 |---|---:|---:|
-| metrics/burst-rate 2048x32 | 89 | 1 |
+| metrics/burst-rate 2048x32 | 89 | 2 |
 | metrics/burst-rate 128x8 | 8 | 0-1 |
 | scope/observe! warm scope | 47 | 9 |
-| srt/prepare! | 49 | 11 |
+| srt/prepare! | 49 (after PERF-1) | 11 |
 | lat/observe! sparse [fine coarse] | 23 | 14-18 |
 | lat/emergent-features [coarse] | 27 | 10-17 |
 | lat/forecast sims=16 [fine] | 23 | 13-20 |
 | routing/active-nodes ids | 23 | 10-14 |
-| checkpoint encode-tm 2048x32 | 18.1 ms | 1.40-1.43 ms |
-| checkpoint decode-tm 2048x32 | 16.3 ms | 1.66 ms |
-| unified step! vocab=256 (probe31) | 2230 | 467 |
+| checkpoint encode-tm 2048x32 | 18.1 ms | 1.31-1.43 ms |
+| checkpoint decode-tm 2048x32 | 16.3 ms | 1.65-1.75 ms |
+| unified step! vocab=256 | 2230 | 467 |
 
-Burst-rate scans the sorted cell arrays in a native kernel. Scope keeps a
-bit-major flat centroid buffer for native similarity/update while keeping the
-`:centroids` vector in sync. Checkpoint packing writes directly through a
-byte-array pointer with native long/double conversion; the on-disk format and
-bit-exact round-trip are unchanged. Lattice sparse paths select requested nodes
-by index instead of scanning every node.
+Burst-rate computes active/predicted column sets in a native kernel,
+independent of cell array order. Scope keeps a bit-major flat centroid buffer
+for native similarity/update while keeping the `:centroids` vector in sync and
+grows its similarity scratch when NaN alphas allow count beyond the cap.
+Checkpoint packing writes directly through a byte-array pointer with native
+long/double conversion; the on-disk format and bit-exact round-trip are
+unchanged, empty long arrays encode cleanly, and typed decode has a ByteBuffer
+fallback on big-endian hosts. Lattice sparse paths select requested nodes by
+index instead of scanning every node.
 
 ## Notes
 
-- `jolt.native` regions keep results equal; no Clojure collections cross into a
-  native body, and arrays are borrowed or returned fresh as appropriate.
+- `jolt.native` regions keep results equal on valid finite inputs; no Clojure
+  collections cross into a native body, and arrays are borrowed or returned
+  fresh as appropriate.
 - `store/encode-arrays` and `store/decode-arrays` keep the `HLN1` blob format;
-  malformed blob validation messages are unchanged.
-- The TM inference path and sparse lattice paths do not mutate state beyond
-  what the previous code did; seeded runs reproduce.
+  malformed blobs are still rejected with ex-info, and the entry-count bound
+  now uses the true 8-byte minimum header so empty arrays with short names
+  decode. Integer fields decoded by `decode-arrays-typed` truncate fractional
+  doubles toward zero, map NaN to 0, and raise IllegalArgumentException outside
+  the fixnum range on the native path; checkpoint data is always exact and in
+  range.
+- The delta one-hot fast path is equivalent to the dense rule for finite state
+  entries and finite beta; beta=+Inf falls back to the dense update, and
+  non-finite state entries are not scanned by the fast read path.
+- TM learn?=false inference no longer consumes RNG or populates learning winner
+  cells (winner cells are the correctly predicted cells, empty on bursts); old
+  seeds for mixed inference/learning sequences are not reproduced. Sparse
+  lattice paths do not mutate state beyond what the previous code did.

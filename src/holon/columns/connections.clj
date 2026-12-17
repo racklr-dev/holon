@@ -343,7 +343,8 @@
           :else (recur lo (dec mid)))))))
 
 (defn- map-cells-region
-  "Collect live cells owning segments in `ids`, sorted and unique."
+  "Collect live cells owning segments in `ids`, sorted and unique. Segment ids
+  outside [0, seg-count) or owned by a dead cell are skipped silently."
   [^longs sc ^longs ids]
   (native ^:hold-gc [^longs sc ^longs ids]
     (let [n (alength ids)
@@ -378,7 +379,9 @@
             res))))))
 
 (defn map-segments-to-cells
-  "Unique, sorted cells that own the given segments."
+  "Unique, sorted cells that own the given segments. Segment ids that are
+  negative or beyond the connection's segment table, or that belong to no
+  live cell (negative cell id), are skipped."
   ^longs [conn seg-ids]
   (let [^longs ids seg-ids]
     (if (zero? (alength ids))
@@ -387,7 +390,26 @@
 
 (defn- sorted-unique-cells ^longs [cells]
   (if (instance? long-array-class cells)
-    cells
+    (let [^longs arr cells
+          n (alength arr)
+          sorted? (loop [i 1]
+                    (if (< i n)
+                      (if (< (aget arr (dec i)) (aget arr i))
+                        (recur (inc i))
+                        false)
+                      true))]
+      (if sorted?
+        arr
+        (let [s (java.util.Arrays/copyOf arr n)
+              _ (sort-longs! s n)
+              w (loop [i 1 w 1]
+                  (if (< i n)
+                    (let [v (aget s i)]
+                      (if (= v (aget s (- w 1)))
+                        (recur (inc i) w)
+                        (do (aset s w v) (recur (inc i) (inc w)))))
+                    w))]
+          (if (= w n) s (java.util.Arrays/copyOf s (int w))))))
     (let [n (count cells)
           a (long-array n)]
       (let [k (loop [xs (seq cells) i 0]
@@ -565,7 +587,19 @@
                             a))))
         ncols (alength cols)
         ^longs dead (if (instance? long-array-class dead-cells)
-                      dead-cells
+                      (let [^longs d dead-cells
+                            n (alength d)
+                            sorted? (loop [i 1]
+                                      (if (< i n)
+                                        (if (<= (aget d (dec i)) (aget d i))
+                                          (recur (inc i))
+                                          false)
+                                        true))]
+                        (if sorted?
+                          d
+                          (let [s (java.util.Arrays/copyOf d n)]
+                            (sort-longs! s n)
+                            s)))
                       (let [n (count dead-cells)]
                         (if (zero? n)
                           (long-array 0)

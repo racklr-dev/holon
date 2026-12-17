@@ -74,3 +74,15 @@
         "the newest identical centroid wins ties so forced scopes stay reachable")
     (is (= 2 (scope/fine-count sc3)))
     (is (= 2 (scope/coarse-count sc3)))))
+
+(deftest nan-alpha-growth-grows-sims-buffer
+  (let [sc0 (scope/make-scope {:n 16 :fine-threshold 0.99 :coarse-threshold 0.99
+                               :alpha Double/NaN :max-fine 1 :max-coarse 1})
+        sc (reduce (fn [sc i]
+                     (let [bits (long-array [(mod i 16) (mod (+ i 5) 16)])]
+                       (first (scope/observe! sc bits))))
+                   sc0 (range 24))]
+    (is (= 12 (scope/fine-count sc)))
+    (is (= 12 (scope/coarse-count sc)))
+    (is (>= (alength ^doubles (:sims (:fine sc))) 12))
+    (is (>= (alength ^doubles (:sims (:coarse sc))) 12))))

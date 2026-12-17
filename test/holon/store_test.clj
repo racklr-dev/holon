@@ -130,3 +130,58 @@
           (is (= "{}" (:links row)))))
       (finally (io/delete-file path true)
                (io/delete-file (str path ".part") true)))))
+
+(deftest mixed-encoding-handles-empty-long-arrays-and-matches-double-encoding
+  (testing "empty long arrays do not need scratch space"
+    (let [b1 (store/encode-arrays-mixed {:x (long-array 0)})
+          b2 (store/encode-arrays-mixed {:x (long-array 0) :y (double-array [5.0])})]
+      (is (= [] (vec (:x (store/decode-arrays b1)))))
+      (is (= [] (vec (:x (store/decode-arrays b2)))))
+      (is (= [5.0] (vec (:y (store/decode-arrays b2)))))))
+  (testing "long arrays encode byte-identically to their double equivalents"
+    (let [mixed (store/encode-arrays-mixed {:a (long-array [1 2 3])
+                                            :b (double-array [1.5 -2.0])})
+          doubles (store/encode-arrays {:a (double-array [1.0 2.0 3.0])
+                                        :b (double-array [1.5 -2.0])})]
+      (is (= (vec doubles) (vec mixed))))))
+
+(deftest blob-format-is-little-endian-hln1
+  (is (= [0x31 0x4E 0x4C 0x48 1 0 0 0 1 0 0 0 97 1 0 0 0 0 0 0 0 0 0 0xF0 0x3F]
+         (mapv #(bit-and (long %) 0xff)
+               (vec (store/encode-arrays {:a (double-array [1.0])}))))))
+
+(deftest decode-arrays-typed-round-trips-and-rejects-malformed
+  (let [arrays {:d (double-array [1.5 -2.25]) :l (long-array [0 7 -3]) :empty (long-array 0)}
+        data (store/encode-arrays-mixed arrays)
+        typed (store/decode-arrays-typed data #{:l :empty})
+        plain (store/decode-arrays data)]
+    (is (= [0 7 -3] (vec (:l typed))))
+    (is (= [] (vec (:empty typed))))
+    (is (= [1.5 -2.25] (vec (:d typed))))
+    (is (instance? (Class/forName "[J") (:l typed)))
+    (is (instance? (Class/forName "[D") (:d typed)))
+    (is (= (vec (:d plain)) (vec (:d typed))))
+    (is (= (mapv double (vec (:l typed))) (vec (:l plain))))
+    (testing "slow fallback matches the native path"
+      (let [slow (var-get #'holon.store/decode-arrays-typed-slow)
+            slow-out (slow data #{:l :empty})]
+        (is (= [0 7 -3] (vec (:l slow-out))))
+        (is (= [] (vec (:empty slow-out))))
+        (is (= [1.5 -2.25] (vec (:d slow-out))))))
+    (testing "malformed typed blobs are refused"
+      (is (thrown? Exception (store/decode-arrays-typed (java.util.Arrays/copyOf ^bytes data 10) #{:l})))
+      (is (thrown? Exception (store/decode-arrays-typed (byte-array 0) #{:l})))
+      (is (thrown? Exception (store/decode-arrays-typed nil #{:l})))
+      (let [bad (java.util.Arrays/copyOf ^bytes data (alength ^bytes data))
+            bb (java.nio.ByteBuffer/wrap bad)]
+        (.put bb 0 (byte 0))
+        (is (thrown? Exception (store/decode-arrays-typed bad #{:l}))))
+      (let [good (store/encode-arrays {:a (double-array [1.0])})
+            bad (java.util.Arrays/copyOf ^bytes good (alength ^bytes good))
+            bb (java.nio.ByteBuffer/wrap bad)]
+        (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+        (.putInt bb (- (.capacity bb) 12) 1000000000)
+        (is (thrown? Exception (store/decode-arrays-typed bad #{:a}))))
+      (let [good (store/encode-arrays {:a (double-array [1.0])})
+            longer (java.util.Arrays/copyOf ^bytes good (inc (alength ^bytes good)))]
+        (is (thrown? Exception (store/decode-arrays-typed longer #{:a})))))))

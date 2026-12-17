@@ -58,3 +58,15 @@
             :predicted-cells (long-array [1 2])}]
     (is (= 0.0 (metrics/burst-rate tm)))
     (is (= 1.0 (metrics/predicted-active-fraction tm)))))
+
+(deftest burst-rate-order-independent-unsorted-cells
+  (let [tm1 {:params {:cells-per-column 2 :mode :pair}
+             :active-cells (long-array [5 0 1])
+             :predicted-cells (long-array [0])}
+        tm2 {:params {:cells-per-column 2 :mode :pair}
+             :active-cells (long-array [0 4 1 5])
+             :predicted-cells (long-array [0])}]
+    (is (< (Math/abs (- 0.5 (metrics/burst-rate tm1))) 1e-15))
+    (is (< (Math/abs (- 0.5 (metrics/predicted-active-fraction tm1))) 1e-15))
+    (is (< (Math/abs (- 0.5 (metrics/burst-rate tm2))) 1e-15))
+    (is (< (Math/abs (- 0.5 (metrics/predicted-active-fraction tm2))) 1e-15))))

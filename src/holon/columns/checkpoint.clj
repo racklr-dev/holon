@@ -5,7 +5,7 @@
   small EDN scalars. This namespace packs long arrays as doubles (cell/segment
   ids are well below 2^53), keeps double arrays as doubles, and stores the
   whole thing as one row: :links carries the EDN metadata, :data the packed
-  arrays from holon.store/encode-arrays. Restoring produces fresh arrays, bit
+  arrays from holon.store/encode-arrays-mixed. Restoring produces fresh arrays, bit
   for bit, so a restored model continues exactly where the saved one stopped."
   (:require [holon.store :as store]))
 

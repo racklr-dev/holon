@@ -71,7 +71,9 @@
 
 (defn read
   "Recall y = S k for query key k (double-array). Returns a fresh double-array.
-  A one-hot key takes an O(value-dim) column-copy fast path."
+  A one-hot key takes an O(value-dim) column-copy fast path. The fast path is
+  equivalent to the dense multiply for finite state entries; non-finite state
+  entries are not scanned and may differ from the dense 0*NaN/Inf propagation."
   ^doubles [{:keys [^long key-dim ^long value-dim ^doubles state]} ^doubles key]
   (let [c (one-hot-index key)]
     (if (neg? c)
@@ -85,11 +87,15 @@
   "One gated delta-rule write of key -> value:
   S <- gamma*S + beta * (v - (gamma*S) k) k^T / ||k||^2.
   Mutates the state arrays in place and returns the memory. A one-hot key
-  with gamma = 1 takes an O(value-dim) column-update fast path."
+  with gamma = 1 and finite beta takes an O(value-dim) column-update fast
+  path, equivalent to the dense update for finite state entries; non-finite
+  state entries still take the fast path and are not scanned."
   ([mem key value] (observe! mem key value 1.0 1.0))
   ([{:keys [^long key-dim ^long value-dim ^doubles state] :as mem}
     ^doubles key ^doubles value ^double beta ^double gamma]
-   (let [one-hot-c (if (and (== gamma 1.0) (pos? beta))
+   (let [one-hot-c (if (and (== gamma 1.0)
+                            (pos? beta)
+                            (< beta Double/POSITIVE_INFINITY))
                      (one-hot-index key)
                      -1)]
      (if (>= one-hot-c 0)

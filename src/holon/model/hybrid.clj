@@ -141,7 +141,8 @@
     (loop [i 0 m 0.0]
       (if (< i n)
         (let [v (aget p i)]
-          (recur (inc i) (if (> v m) v m)))
+          (recur (inc i)
+                 (if (not= v v) v (if (> v m) v m))))
         m))))
 
 (defn- max-prob ^double [^doubles p]
@@ -156,7 +157,9 @@
           total (loop [i 0 s 0.0]
                   (if (< i n)
                     (let [pi (aget p i)
-                          base (if (> pi 1e-300) pi 1e-300)
+                          base (if (not= pi pi)
+                                 pi
+                                 (if (> pi 1e-300) pi 1e-300))
                           v (Math/pow base inv)]
                       (aset out i v)
                       (recur (inc i) (+ s v)))

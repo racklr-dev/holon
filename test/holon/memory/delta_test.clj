@@ -149,3 +149,20 @@
               (is (= (aget dst i) (aget fst i))
                   (str "state mismatch V " V " trial " trial " index " i)))
             (is (= (delta/writes fast-mem) (delta/writes dense-mem)))))))))
+
+(deftest one-hot-beta-infinity-falls-back-to-dense-update
+  (let [V 3
+        key (double-array [1.0 0.0 0.0])
+        val (double-array [2.0 3.0 4.0])
+        mem (delta/make-delta-memory V V)
+        st ^doubles (:state mem)]
+    (dotimes [i (alength st)] (aset st i 0.5))
+    (delta/observe! mem key val Double/POSITIVE_INFINITY 1.0)
+    (is (= 1 (delta/writes mem)))
+    (is (= Double/POSITIVE_INFINITY (aget st 0)))
+    (is (not= (aget st 1) (aget st 1))
+        "dense 0*Inf propagation makes the off-column state entries NaN")
+    (is (not= (aget st 2) (aget st 2)))
+    (is (= Double/POSITIVE_INFINITY (aget st 3)))
+    (is (not= (aget st 4) (aget st 4)))
+    (is (not= (aget st 5) (aget st 5)))))

@@ -108,3 +108,17 @@
     (testing "a bad rng/dead list is refused"
       (is (thrown? Exception (ck/decode-tm (assoc meta :rng []) data)))
       (is (thrown? Exception (ck/decode-tm (assoc meta :dead [999999]) data))))))
+
+(deftest encoded-tm-blob-decodes-generically-and-typed
+  (let [m (trained-pair)
+        {:keys [meta data]} (ck/encode-tm m)
+        doubles (store/decode-arrays data)
+        long-keys (into (set (map #(keyword (str "tm-" (name %))) ck/tm-long-keys))
+                        (for [side [:basal :apical] k ck/conn-long-keys]
+                          (keyword (str (name side) "-" (name k)))))
+        typed (store/decode-arrays-typed data long-keys)]
+    (is (= (set (keys doubles)) (set (keys typed))))
+    (is (every? #(= (mapv double (vec (get typed %))) (vec (get doubles %))) (keys typed)))
+    (testing "malformed data is rejected by decode-tm"
+      (is (thrown? Exception (ck/decode-tm meta (store/encode-arrays-mixed {:bogus (long-array [1])}))))
+      (is (thrown? Exception (ck/decode-tm meta (java.util.Arrays/copyOf ^bytes data 16)))))))

@@ -743,21 +743,18 @@
         prior-rng (vec (:rng m))
         syn-before (vec (:syn-perm (:basal m)))
         seg-before (long (:seg-count (:basal m)))
-        active-cols (long-array [0 3 7 11])
-        out (tm/activate-cells m active-cols (long-array 0) (long-array 0)
-                               (long-array 0) (long-array 0) false)
-        prior-pred-set (set prior-pred)
-        correct (filterv #(contains? (set (vec active-cols)) (quot (long %) 4)) prior-pred)
+        ;; novel bursting pattern: none of these columns is predicted
+        active-cols [4 5 6]
         pred-cols (set (map #(quot (long %) 4) prior-pred))
-        bursting (remove #(contains? pred-cols (long %)) (vec active-cols))
-        expected-active (vec (sort (distinct (concat correct
-                                                     (for [c bursting
-                                                           i (range 4)]
-                                                       (+ (* (long c) 4) i))))))
-        expected-pred-active (vec (sort correct))]
+        _ (assert (not-any? pred-cols active-cols) "test pattern must burst")
+        out (tm/activate-cells m (long-array active-cols) (long-array 0) (long-array 0)
+                               (long-array 0) (long-array 0) false)
+        expected-active (vec (sort (for [c active-cols i (range 4)] (+ (* (long c) 4) i))))]
+    (is (empty? (filter pred-cols active-cols)) "the test pattern is not predicted")
     (is (= expected-active (vec (tm/get-active-cells out))))
-    (is (= expected-pred-active (vec (tm/get-predicted-active-cells out))))
-    (is (= expected-pred-active (vec (tm/get-winner-cells out))))
+    (is (empty? (vec (tm/get-predicted-active-cells out))))
+    (is (empty? (vec (tm/get-winner-cells out)))
+        "inference leaves winner cells empty on a burst, unlike the learning path")
     (is (= prior-rng (vec (:rng out))) "inference does not consume rng")
     (is (= seg-before (long (:seg-count (:basal out)))) "inference does not grow segments")
     (is (= syn-before (vec (:syn-perm (:basal out)))) "inference does not mutate permanences"))
@@ -783,3 +780,48 @@
     (is (= (vec (tm/get-active-cells o2)) (vec (tm/get-active-cells o1))))
     (is (= (vec (tm/get-predicted-active-cells o2))
            (vec (tm/get-predicted-active-cells o1))))))
+
+(deftest activate-inference-normalizes-unsorted-and-duplicate-columns
+  (let [params (seq-params {:column-count 64 :cells-per-column 4
+                            :min-threshold 3 :activation-threshold 3
+                            :reduced-basal-threshold 3 :sample-size 4
+                            :seed 11})
+        pats (mapv (fn [base] (long-array (range base (+ base 6)))) [0 10 20 30])
+        trained (reduce (fn [m _]
+                          (tm/reset
+                           (reduce (fn [m p] (tm/compute m p nil nil true)) m pats)))
+                        (tm/sequence-memory params) (range 8))
+        killed (tm/kill-cells! trained 0.4)
+        state (-> killed
+                  (tm/compute (nth pats 0) nil nil false)
+                  (tm/compute (nth pats 1) nil nil false))
+        pred-cols (vec (sort (distinct (map #(quot (long %) 4)
+                                            (vec (:predicted-cells state))))))
+        ; unsorted order, includes predicted columns and a burst column, with duplicates
+        extra (first (remove (set pred-cols) [0 9 15 25 40]))
+        cols (vec (concat (reverse pred-cols) [extra extra (first pred-cols)]))
+        sorted (long-array (vec (sort (distinct cols))))
+        sorted? (fn [^longs a]
+                  (let [n (alength a)]
+                    (loop [i 1]
+                      (if (< i n)
+                        (if (<= (aget a i) (aget a (dec i))) false (recur (inc i)))
+                        true))))
+        out-vec (tm/activate-cells state cols nil nil nil nil false)
+        out-arr (tm/activate-cells state (long-array cols) nil nil nil nil false)
+        out-sorted (tm/activate-cells state sorted nil nil nil nil false)
+        dead (:dead state)
+        active (vec (:active-cells out-vec))
+        active-arr (vec (:active-cells out-arr))
+        expected (vec (:active-cells out-sorted))
+        pred-active (vec (:predicted-active-cells out-vec))]
+    (is (seq pred-cols) "the test state has predictions to match")
+    (is (seq pred-active) "the chosen columns include predicted columns")
+    (is (sorted? (:active-cells out-vec)))
+    (is (sorted? (:active-cells out-arr)))
+    (is (= expected active))
+    (is (= expected active-arr))
+    (is (= (vec (:predicted-active-cells out-sorted)) pred-active))
+    (is (empty? (filter dead active)))
+    (is (empty? (filter dead pred-active)))
+    (is (empty? (filter dead active-arr)))))

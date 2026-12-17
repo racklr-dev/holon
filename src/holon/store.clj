@@ -7,7 +7,8 @@
     {:id \"UKR\" :level 1 :links \"{:parents [...]}\" :data <bytes>}
 
   where :links is EDN (the node's place in the structure and its sources)
-  and :data is the node's learned arrays, packed by `encode-arrays`. A host
+  and :data is the node's learned arrays, packed by `encode-arrays` or
+  `encode-arrays-mixed`. A host
   maps this onto two tables (parts by name, nodes by id) and implements
   `ModelStore` over them:
 
@@ -125,7 +126,7 @@
     (when-not (= (.getInt bb) (unchecked-int blob-magic))
       (throw (ex-info "not a holon node blob" {})))
     (let [n (.getInt bb)]
-      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 12)))
+      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
         (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
       (let [out (loop [i 0 out {}]
                   (if (< i n)
@@ -154,8 +155,9 @@
         out))))
 
 (defn decode-arrays
-  "Decode bytes made by `encode-arrays` into a map of keyword -> double-array.
-  Throws when the magic does not match or lengths are truncated/overlarge."
+  "Decode bytes made by `encode-arrays` or `encode-arrays-mixed` into a map of
+  keyword -> double-array. Throws when the magic does not match or lengths are
+  truncated/overlarge."
   [^bytes data]
   (when-not (bytes? data)
     (throw (ex-info "holon node blob must be bytes" {:type (some-> data type)})))
@@ -168,7 +170,7 @@
       (when-not (= (.getInt bb) (unchecked-int blob-magic))
         (throw (ex-info "not a holon node blob" {})))
       (let [n (.getInt bb)]
-        (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 12)))
+        (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
           (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
         (ffi/with-byte-array-pointer
          data
@@ -262,31 +264,75 @@
                (ffi/write p :int32 (int nlen) off)
                (ffi/write-array p :byte nm (+ (long off) 4))
                (ffi/write p :int32 (int alen) (+ (long off) 4 nlen))
-               (if long?
-                 (do (longs->doubles-n-region (long alen) a scratch)
-                     (ffi/write-array p :double scratch doff 0 alen))
-                 (ffi/write-array p :double a doff))
+               (when (pos? alen)
+                 (if long?
+                   (do (longs->doubles-n-region (long alen) a scratch)
+                       (ffi/write-array p :double scratch doff 0 alen))
+                   (ffi/write-array p :double a doff)))
                (recur (next es) (+ doff (* 8 alen))))
              nil))
          nil))
       out)))
 
-(defn decode-arrays-typed
-  "Like `decode-arrays`, but keys in `long-keys` are decoded to long arrays
-  (the stored values must be exact integers) and the rest to double arrays.
-  Used by TM checkpoints to avoid an intermediate double array for every
-  integer field."
-  [^bytes data long-keys]
-  (when-not (bytes? data)
-    (throw (ex-info "holon node blob must be bytes" {:type (some-> data type)})))
-  (when (< (alength data) 8)
-    (throw (ex-info "truncated holon node blob" {:length (alength data)})))
+(defn- decode-arrays-typed-slow [^bytes data long-keys]
   (let [bb (java.nio.ByteBuffer/wrap data)]
     (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
     (when-not (= (.getInt bb) (unchecked-int blob-magic))
       (throw (ex-info "not a holon node blob" {})))
     (let [n (.getInt bb)]
-      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 12)))
+      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
+        (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
+      (let [out (loop [i 0 out {}]
+                  (if (< i n)
+                    (do
+                      (when (< (.remaining bb) 4)
+                        (throw (ex-info "truncated array header in holon node blob" {:index i})))
+                      (let [nlen (.getInt bb)]
+                        (when (or (neg? nlen) (> (long nlen) (long (.remaining bb))))
+                          (throw (ex-info "invalid array name length in holon node blob"
+                                          {:index i :name-length nlen :remaining (.remaining bb)})))
+                        (let [nb (byte-array nlen)]
+                          (.get bb nb)
+                          (when (< (.remaining bb) 4)
+                            (throw (ex-info "truncated array length in holon node blob" {:index i})))
+                          (let [k (keyword (String. nb "UTF-8"))
+                                alen (.getInt bb)]
+                            (when (or (neg? alen)
+                                      (> (long alen) (quot (long (.remaining bb)) 8)))
+                              (throw (ex-info "array length exceeds holon node blob payload"
+                                              {:index i :key k :length alen :remaining (.remaining bb)})))
+                            (if (contains? long-keys k)
+                              (let [a (long-array alen)]
+                                (dotimes [j alen]
+                                  (aset a j (long (.getDouble bb))))
+                                (recur (inc i) (assoc out k a)))
+                              (let [a (get-doubles! bb alen)]
+                                (recur (inc i) (assoc out k a))))))))
+                    out))]
+        (when (pos? (.remaining bb))
+          (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
+        out))))
+
+(defn decode-arrays-typed
+  "Like `decode-arrays`, but keys in `long-keys` are decoded to long arrays
+  (the rest to double arrays). A long value is converted with `(long d)`:
+  finite fractional values truncate toward zero, NaN becomes 0, and values
+  outside the fixnum range throw IllegalArgumentException on the native path.
+  Checkpoint integer fields are always exact and in range. Used by TM
+  checkpoints to avoid an intermediate double array for every integer field."
+  [^bytes data long-keys]
+  (when-not (bytes? data)
+    (throw (ex-info "holon node blob must be bytes" {:type (some-> data type)})))
+  (when (< (alength data) 8)
+    (throw (ex-info "truncated holon node blob" {:length (alength data)})))
+  (if-not little-endian?
+    (decode-arrays-typed-slow data long-keys)
+    (let [bb (java.nio.ByteBuffer/wrap data)]
+    (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+    (when-not (= (.getInt bb) (unchecked-int blob-magic))
+      (throw (ex-info "not a holon node blob" {})))
+    (let [n (.getInt bb)]
+      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
         (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
       (let [entries (loop [i 0 out (transient [])]
                       (if (< i n)
@@ -332,7 +378,7 @@
                             (when (pos? alen)
                               (ffi/read-into! p :double a off))
                             (assoc! out k a))))
-                      (transient {}) entries)))))))))
+                      (transient {}) entries))))))))))
 
 ;; --- in-memory store ------------------------------------------------------------------------
 
