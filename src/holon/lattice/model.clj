@@ -31,6 +31,25 @@
   requested and observed nodes plus their descendants (absent children get
   zero observations) so child sums stay fresh and match dense blending.
 
+  Forecasts learn online from realized outcomes, never from forecast samples
+  or intervals. Each node/channel tracks quasi-Poisson dispersion (adaptive
+  EWMA of squared pre-update residuals over the point prediction, rate up to
+  :disp-rate 0.2 falling to :disp-rate-min 0.005; :disp-min/:disp-max clamp it),
+  an exceedance calibration table of P(y>0) over :calib-edges (shrunk by
+  :calib-shrink, discounted by :calib-forget), and a histogram of outcome
+  log1p-residuals around the pre-update point prediction (:cov-bins 256 over
+  :cov-lo -12 to :cov-hi 4, discount :cov-forget 0.995). Integer-valued
+  channels forecast discrete counts: negative binomial when dispersion > 1,
+  dispersion-scaled Poisson with stochastic rounding when dispersion <= 1.
+  Channels that have observed fractional values forecast zero-inflated Gamma
+  with the calibrated exceedance probability and dispersion. With :coverage?
+  true (default), :lo/:hi are the 10/90 residual quantiles (:cov-qlo 0.1,
+  :cov-qhi 0.9, applied once at least :cov-min 10 effective bins are seen);
+  :coverage? false restores sample quantiles, and :calib? false disables the
+  exceedance table. Calibration uses only observed outcomes and the
+  pre-update point prediction, so calling forecast does not change learning
+  and does not feed forecast values back into calibration.
+
   Change detection is optional and off by default (:cusum-enabled false).
   When enabled each node/channel runs a two-sided CUSUM on Anscombe residuals
   of the pre-update prediction: :cusum-k (0.5) slack, :cusum-h (8.0) alarm
@@ -43,7 +62,8 @@
   sparse bins decay lazily. regime-flag, regime-strength and regime-active?
   expose the signal. With the default off path there are no regime arrays
   and learning is unchanged."
-  (:require [augur.math :as m]))
+  (:require [augur.math :as m]
+            [augur.calibrate :as ac]))
 
 (set! *unchecked-math* true)
 
@@ -70,7 +90,23 @@
    :cusum-h 8.0
    :cusum-forget 0.85
    :cusum-level-discount 0.3
-   :cusum-decay 0.85})
+   :cusum-decay 0.85
+   :disp-rate 0.2
+   :disp-rate-min 0.005
+   :disp-min 0.05
+   :disp-max 100.0
+   :calib? true
+   :calib-edges [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0]
+   :calib-shrink 1.0
+   :calib-forget 0.999
+   :coverage? true
+   :cov-bins 256
+   :cov-lo -12.0
+   :cov-hi 4.0
+   :cov-forget 0.995
+   :cov-qlo 0.1
+   :cov-qhi 0.9
+   :cov-min 10.0})
 
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
@@ -128,6 +164,46 @@
                       {:cusum-level-discount (:cusum-level-discount cfg)})))
     (when-not (and (finite? (:cusum-decay cfg)) (<= 0.0 (double (:cusum-decay cfg)) 1.0))
       (throw (ex-info "lattice :cusum-decay must be in [0,1]" {:cusum-decay (:cusum-decay cfg)})))
+    (when-not (and (finite? (:disp-rate cfg)) (<= 0.0 (double (:disp-rate cfg)) 1.0))
+      (throw (ex-info "lattice :disp-rate must be in [0,1]" {:disp-rate (:disp-rate cfg)})))
+    (when-not (and (finite? (:disp-rate-min cfg))
+                   (< 0.0 (double (:disp-rate-min cfg))
+                      (inc (double (:disp-rate cfg))))
+                   (<= (double (:disp-rate-min cfg)) (double (:disp-rate cfg))))
+      (throw (ex-info "lattice :disp-rate-min must be in (0, disp-rate]" {:disp-rate-min (:disp-rate-min cfg)})))
+    (when-not (and (finite? (:disp-min cfg)) (pos? (double (:disp-min cfg))))
+      (throw (ex-info "lattice :disp-min must be positive" {:disp-min (:disp-min cfg)})))
+    (when-not (and (finite? (:disp-max cfg)) (>= (double (:disp-max cfg)) (double (:disp-min cfg))))
+      (throw (ex-info "lattice :disp-max must be at least :disp-min"
+                      {:disp-min (:disp-min cfg) :disp-max (:disp-max cfg)})))
+    (let [edges (:calib-edges cfg)]
+      (when-not (and (sequential? edges) (seq edges))
+        (throw (ex-info "lattice :calib-edges must be a non-empty sequence" {:calib-edges edges})))
+      (let [es (mapv double edges)]
+        (when-not (every? #(and (finite? %) (<= 0.0 % 1.0)) es)
+          (throw (ex-info "lattice :calib-edges entries must be in [0,1]" {:calib-edges edges})))
+        (when-not (apply < es)
+          (throw (ex-info "lattice :calib-edges must be strictly increasing" {:calib-edges edges})))
+        (when-not (== 1.0 (double (peek es)))
+          (throw (ex-info "lattice :calib-edges must end at 1.0" {:calib-edges edges})))))
+    (when-not (and (finite? (:calib-shrink cfg)) (>= (double (:calib-shrink cfg)) 0.0))
+      (throw (ex-info "lattice :calib-shrink must be non-negative" {:calib-shrink (:calib-shrink cfg)})))
+    (when-not (and (finite? (:calib-forget cfg)) (< 0.0 (double (:calib-forget cfg)) 1.0000000001))
+      (throw (ex-info "lattice :calib-forget must be in (0,1]" {:calib-forget (:calib-forget cfg)})))
+    (when-not (and (integral? (:cov-bins cfg)) (>= (long (:cov-bins cfg)) 2))
+      (throw (ex-info "lattice :cov-bins must be an integer >= 2" {:cov-bins (:cov-bins cfg)})))
+    (when-not (and (finite? (:cov-lo cfg)) (finite? (:cov-hi cfg))
+                   (< (double (:cov-lo cfg)) (double (:cov-hi cfg))))
+      (throw (ex-info "lattice :cov-lo must be less than :cov-hi"
+                      {:cov-lo (:cov-lo cfg) :cov-hi (:cov-hi cfg)})))
+    (when-not (and (finite? (:cov-forget cfg)) (< 0.0 (double (:cov-forget cfg)) 1.0000000001))
+      (throw (ex-info "lattice :cov-forget must be in (0,1]" {:cov-forget (:cov-forget cfg)})))
+    (when-not (and (finite? (:cov-qlo cfg)) (finite? (:cov-qhi cfg))
+                   (< 0.0 (double (:cov-qlo cfg)) (double (:cov-qhi cfg)) 1.0))
+      (throw (ex-info "lattice :cov-qlo and :cov-qhi must be in (0,1) with qlo < qhi"
+                      {:cov-qlo (:cov-qlo cfg) :cov-qhi (:cov-qhi cfg)})))
+    (when-not (and (finite? (:cov-min cfg)) (>= (double (:cov-min cfg)) 0.0))
+      (throw (ex-info "lattice :cov-min must be non-negative" {:cov-min (:cov-min cfg)})))
     (when-not (map? shares)
       (throw (ex-info "lattice :share must be a map" {:share shares})))
     (doseq [k [:mu :self-same :self-cross :parent-same :parent-cross :neighbor-same :neighbor-cross]]
@@ -241,7 +317,14 @@
               :sk (double-array C)
               :tk (double-array C)
               :loss-own (ones C)
-              :loss-ch (ones C)}
+              :loss-ch (ones C)
+              :disp (ones C)
+              :cal-n (double-array (* C (count (:calib-edges cfg))))
+              :cal-pos (double-array (* C (count (:calib-edges cfg))))
+              :frac (double-array C)
+              :res-hist (double-array (* C (long (:cov-bins cfg))))
+              :res-scale (ones C)
+              :res-total (double-array C)}
         node (if (:cusum-enabled cfg)
                (let [flags (long-array C)
                      lasts (long-array C)]
@@ -569,6 +652,65 @@
             (throw (ex-info "observation values must be finite and non-negative"
                             {:id id :channel c :value v}))))))))
 
+(defn- raw-p-any
+  "Model P(y>0) for mean lam and quasi-Poisson dispersion phi: negative
+  binomial P0 when phi > 1, Poisson otherwise."
+  ^double [^double lam ^double phi]
+  (if (<= lam 0.0)
+    0.0
+    (let [p (if (> phi (+ 1.0 1e-9))
+              (let [r (/ lam (- phi 1.0))]
+                (- 1.0 (Math/exp (- (* r (Math/log phi))))))
+              (- 1.0 (Math/exp (- lam))))]
+      (Math/min 1.0 (Math/max 0.0 p)))))
+
+(defn- edge-bin ^long [edges ^long k ^double p]
+  (loop [i 0]
+    (if (< i k)
+      (if (<= p (double (nth edges i))) i (recur (inc i)))
+      (dec k))))
+
+(defn- calibrated-p-any
+  "Outcome-calibrated P(y>0) for one node/channel under its online
+  exceedance table."
+  ^double [node ^long c ^double raw-p cfg]
+  (let [edges (:calib-edges cfg)
+        K (count edges)
+        ^doubles cal-n (:cal-n node)
+        ^doubles cal-pos (:cal-pos node)
+        shrink (double (:calib-shrink cfg))
+        b (edge-bin edges K raw-p)
+        off (* (long c) K)
+        centers (mapv (fn [i]
+                        (* 0.5 (+ (if (zero? i) 0.0 (double (nth edges (dec i))))
+                                  (double (nth edges i)))))
+                      (range K))
+        est (mapv (fn [i]
+                    (let [ni (aget cal-n (+ off i))
+                          pi (aget cal-pos (+ off i))
+                          raw (if (= i b) raw-p (nth centers i))]
+                      (/ (+ pi (* shrink raw)) (max 1e-12 (+ ni shrink)))))
+                  (range K))
+        ws (mapv (fn [i] (+ shrink (aget cal-n (+ off i)))) (range K))]
+    (double (nth (ac/isotonic est ws) b))))
+
+(defn- hist-quantile
+  "Quantile `p` of a lazily-decayed residual histogram row: `hist` holds
+  unscaled counts, `scale` and `total` their decayed weight and sum."
+  ^double [^doubles hist ^long off ^double scale ^double total ^long nb
+           ^double elo ^double ehi ^double p]
+  (if (<= total 1e-9)
+    Double/NaN
+    (let [target (* p total)
+          width (/ (- ehi elo) (double nb))]
+      (loop [j 0 acc 0.0]
+        (let [cj (* scale (aget hist (+ off j)))
+              acc2 (+ acc cj)]
+          (if (or (>= acc2 target) (= j (dec nb)))
+            (let [frac (if (> cj 1e-12) (max 0.0 (min 1.0 (/ (- target acc) cj))) 0.0)]
+              (+ elo (* (+ j frac) width)))
+            (recur (inc j) acc2)))))))
+
 (defn observe!
   "Feed one bin: `obs` maps node id -> double-array of per-channel counts
   (values for channels are normalized or raw, consistently). Nodes absent
@@ -700,9 +842,12 @@
                         ^doubles mu (:mu node)
                         ^doubles ybar (:ybar node)
                         ^doubles obs-count (:obs node)]
-                    (dotimes [c C]
-                      (aset obs-count c (+ (aget obs-count c) 1.0))
-                      (aset r c (/ (aget y c) (Math/max 1e-9 (aget own c)))))
+                    (let [^doubles frac (:frac node)]
+                      (dotimes [c C]
+                        (aset obs-count c (+ (aget obs-count c) 1.0))
+                        (when (> (Math/abs (- (aget y c) (Math/rint (aget y c)))) 1e-9)
+                          (aset frac c 1.0))
+                        (aset r c (/ (aget y c) (Math/max 1e-9 (aget own c))))))
                     ;; baseline E step (per-channel local level reset)
                     (dotimes [c C]
                       (let [lr (aget level-c c)]
@@ -725,6 +870,71 @@
                     (dotimes [c C]
                       (let [rc (aget rho-c c)]
                         (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c))))))
+                    ;; outcome-driven exceedance calibration and residual
+                    ;; quantiles for coverage, from the pre-update prediction
+                    (when (:calib? cfg)
+                      (let [^doubles cal-n (:cal-n node)
+                            ^doubles cal-pos (:cal-pos node)
+                            edges (:calib-edges cfg)
+                            K (count edges)
+                            rho-cal (double (:calib-forget cfg))
+                            ^doubles lam (:lam node)
+                            ^doubles disp (:disp node)]
+                        (dotimes [c C]
+                          (let [raw-p (raw-p-any (Math/max 0.0 (aget lam c)) (aget disp c))
+                                b (edge-bin edges K raw-p)
+                                off (* (long c) K)
+                                o (if (> (aget y c) 0.0) 1.0 0.0)]
+                            (dotimes [i K]
+                              (let [idx (+ off i)]
+                                (aset cal-n idx (* rho-cal (aget cal-n idx)))
+                                (aset cal-pos idx (* rho-cal (aget cal-pos idx)))))
+                            (aset cal-n (+ off b) (+ (aget cal-n (+ off b)) 1.0))
+                            (aset cal-pos (+ off b) (+ (aget cal-pos (+ off b)) o))))))
+                    (when (:coverage? cfg)
+                      (let [^doubles hist (:res-hist node)
+                            ^doubles scales (:res-scale node)
+                            ^doubles totals (:res-total node)
+                            nb (long (:cov-bins cfg))
+                            elo (double (:cov-lo cfg))
+                            ehi (double (:cov-hi cfg))
+                            rho-res (double (:cov-forget cfg))
+                            ^doubles lam (:lam node)]
+                        (dotimes [c C]
+                          (let [yc (aget y c)
+                                pred (Math/max 0.0 (aget lam c))
+                                e (- (Math/log1p yc) (Math/log1p pred))
+                                b (max 0 (min (dec nb)
+                                              (int (* nb (/ (- e elo) (- ehi elo))))))
+                                off (* (long c) nb)
+                                s (* rho-res (aget scales c))
+                                s (if (< s 1e-100)
+                                    (do
+                                      (dotimes [j nb]
+                                        (aset hist (+ off j) (* s (aget hist (+ off j)))))
+                                      (aset scales c 1.0)
+                                      1.0)
+                                    (do (aset scales c s) s))]
+                            (aset hist (+ off b) (+ (aget hist (+ off b)) (/ 1.0 s)))
+                            (aset totals c (+ (* rho-res (aget totals c)) 1.0))))))
+                    ;; online quasi-Poisson dispersion from pre-update prediction
+                    (let [^doubles disp (:disp node)
+                          dmin (double (:disp-min cfg))
+                          dmax (double (:disp-max cfg))
+                          rmax (double (:disp-rate cfg))
+                          rmin (double (:disp-rate-min cfg))
+                          ^doubles lam (:lam node)
+                          ^doubles obs-c (:obs node)]
+                      (dotimes [c C]
+                        (let [pred (Math/max 0.0 (aget lam c))
+                              yv (aget y c)
+                              dev (- yv pred)
+                              dep (if (> pred 1e-9)
+                                    (/ (* dev dev) pred)
+                                    (if (> yv 0.0) dmax 0.0))
+                              eta (max rmin (min rmax (/ 1.0 (+ 10.0 (* 0.25 (aget obs-c c))))))
+                              nv (+ (* (- 1.0 eta) (aget disp c)) (* eta dep))]
+                          (aset disp c (Math/min dmax (Math/max dmin nv))))))
                     ;; bottom-up blend track record (only nodes with children)
                     (let [^ints ch (:child-idx node)
                           nch (alength ch)]
@@ -1137,11 +1347,20 @@
 
 (defn forecast
   "One-step Monte Carlo forecast per node: map id -> {:mean [C means]
-  :p-any [C P(count>0)] :lo [..] :hi [..]}. Draws a Gamma rate multiplier
-  (shape = evidence, mean 1) and a Poisson count per simulation. With
-  :samples? true each node map also has :samples, a vector of C double arrays
-  of length :sims in draw order (the same draws used for the summary); the
-  default false keeps the output unchanged."
+  :p-any [C P(count>0)] :lo [..] :hi [..]}. The predictive distribution uses
+  each node/channel's online quasi-Poisson dispersion learned from outcomes
+  against the pre-update point prediction. Integer-valued channels draw
+  discrete counts (negative binomial for dispersion > 1, dispersion-scaled
+  Poisson with stochastic rounding for dispersion <= 1); channels that have
+  observed fractional values draw zero-inflated Gamma with an online
+  exceedance calibration table learned from outcomes. With :coverage? true
+  (default) :lo/:hi are calibrated 10/90 bounds from the node/channel's
+  learned outcome log-residual quantiles around the point rate; with
+  :coverage? false they are the sample 10/90 quantiles. Calibration only
+  reads realized outcomes and the point prediction, never prior forecast
+  samples or intervals. With :samples? true each node map also has :samples,
+  a vector of C double arrays of length :sims in draw order (the same draws
+  used for the summary); the default false keeps the output unchanged."
   ([model] (forecast model {}))
   ([model {:keys [sims seed nodes samples?] :or {sims 200 seed 1}}]
    (when-not (and (integral? sims) (pos? (long sims)))
@@ -1168,37 +1387,91 @@
                  (predict-rates model (mapv :id forecast-nodes))
                  (predict-rates model))
          g (m/rng seed)
-         sims (long sims)]
+         sims (long sims)
+         dmin (double (:disp-min cfg))
+         dmax (double (:disp-max cfg))
+         cov-nb (long (:cov-bins cfg))
+         cov-elo (double (:cov-lo cfg))
+         cov-ehi (double (:cov-hi cfg))
+         cov-qlo (double (:cov-qlo cfg))
+         cov-qhi (double (:cov-qhi cfg))
+         cov-cmin (double (:cov-min cfg))]
      (into {}
            (for [node forecast-nodes]
              (let [id (:id node)
                    ^doubles lam (get rates id)
-                   ^doubles obs-count (:obs node)
-                   w (double (:prior-weight cfg))
+                   ^doubles frac (:frac node)
                    samples (object-array C)]
                (dotimes [c C]
-                 (let [evidence (Math/max 1.0 (+ w (aget obs-count c)))
+                 (let [^doubles disp (:disp node)
+                       lam-c (Math/max 0.0 (aget lam c))
+                       phi (Math/min dmax (Math/max dmin (aget disp c)))
+                       integer? (< (aget frac c) 0.5)
+                       raw-p (raw-p-any lam-c phi)
+                       q (if (and (not integer?) (:calib? cfg))
+                           (calibrated-p-any node c raw-p cfg)
+                           raw-p)
+                       q (Math/min 0.999999 (Math/max 1e-6 q))
                        arr (double-array sims)]
                    (dotimes [k sims]
-                     (let [mult (m/gamma! g evidence (/ 1.0 evidence))
-                           cnt (m/poisson! g (* (aget lam c) mult))]
-                       (aset arr k (double cnt))))
+                     (let [draw
+                           (if integer?
+                             (if (> phi (+ 1.0 1e-9))
+                               (m/neg-binomial! g lam-c phi)
+                               (if (<= lam-c 0.0)
+                                 0.0
+                                 (let [base (double (m/poisson! g lam-c))
+                                       s (Math/sqrt phi)
+                                       v (Math/max 0.0 (+ lam-c (* s (- base lam-c))))
+                                       fl (Math/floor v)
+                                       fr (- v fl)]
+                                   (if (> (m/next-double! g) fr) fl (inc fl)))))
+                             (let [u (m/next-double! g)]
+                               (if (> u q)
+                                 0.0
+                                 (if (<= lam-c 0.0)
+                                   0.0
+                                   (let [mean-p (/ lam-c q)
+                                         var-p (- (/ (* phi lam-c) q)
+                                                  (* lam-c lam-c (/ (- 1.0 q) (* q q))))
+                                         var-p (Math/max (* 1e-8 mean-p mean-p) var-p)]
+                                     (if (< var-p (* 1e-12 mean-p mean-p))
+                                       mean-p
+                                       (let [shape (/ (* mean-p mean-p) var-p)
+                                             scale (/ var-p mean-p)]
+                                         (Math/max 0.0 (m/gamma! g shape scale)))))))))]
+                       (aset arr k (double draw))))
                    (aset samples c arr)))
                (let [means (double-array C)
                      p-any (double-array C)
                      lo (double-array C)
-                     hi (double-array C)]
+                     hi (double-array C)
+                     ^doubles hist (:res-hist node)
+                     ^doubles scales (:res-scale node)
+                     ^doubles totals (:res-total node)]
                  (dotimes [c C]
                    (let [^doubles a (aget samples c)
                          s (loop [k 0 acc 0.0]
                              (if (< k sims) (recur (inc k) (+ acc (aget a k))) acc))
                          any (loop [k 0 cnt 0]
                                (if (< k sims) (recur (inc k) (if (pos? (aget a k)) (inc cnt) cnt)) cnt))
-                         sorted (java.util.Arrays/copyOf a (int sims))]
-                     (java.util.Arrays/sort sorted)
+                         sorted (java.util.Arrays/copyOf a (int sims))
+                         _ (java.util.Arrays/sort sorted)
+                         off (* (long c) cov-nb)
+                         sc (aget scales c)
+                         tot (aget totals c)]
                      (aset means c (/ s (double sims)))
                      (aset p-any c (/ (double any) (double sims)))
-                     (aset lo c (aget sorted (quot sims 10)))
-                     (aset hi c (aget sorted (quot (* 9 sims) 10)))))
+                     (if (and (:coverage? cfg) (>= tot cov-cmin))
+                       (let [qlo (hist-quantile hist off sc tot cov-nb cov-elo cov-ehi cov-qlo)
+                             qhi (hist-quantile hist off sc tot cov-nb cov-elo cov-ehi cov-qhi)
+                             lam-c (Math/max 0.0 (aget lam c))
+                             l (Math/max 0.0 (Math/expm1 (+ (Math/log1p lam-c) qlo)))
+                             h (Math/max 0.0 (Math/expm1 (+ (Math/log1p lam-c) qhi)))]
+                         (aset lo c (Math/min l h))
+                         (aset hi c (Math/max l h)))
+                       (do
+                         (aset lo c (aget sorted (quot sims 10)))
+                         (aset hi c (aget sorted (quot (* 9 sims) 10)))))))
                  [id (cond-> {:mean means :p-any p-any :lo lo :hi hi}
                        samples? (assoc :samples (vec (map #(aget samples %) (range C)))))])))))))

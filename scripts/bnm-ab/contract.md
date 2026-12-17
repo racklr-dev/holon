@@ -36,7 +36,13 @@ holon `holon.lattice.model/create` with `{:channels 6}` (merged config):
  :scale-split [0.85 0.15] :max-growth 20.0 :max-branching 0.95
  :blend-forget 0.95 :alpha-l1 1.0
  :cusum-enabled false :cusum-warmup 10 :cusum-k 0.5 :cusum-h 8.0
- :cusum-forget 0.85 :cusum-level-discount 0.3 :cusum-decay 0.85}
+ :cusum-forget 0.85 :cusum-level-discount 0.3 :cusum-decay 0.85
+ :disp-rate 0.2 :disp-rate-min 0.005 :disp-min 0.05 :disp-max 100.0
+ :calib? true
+ :calib-edges [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0]
+ :calib-shrink 1.0 :calib-forget 0.999
+ :coverage? true :cov-bins 256 :cov-lo -12.0 :cov-hi 4.0
+ :cov-forget 0.995 :cov-qlo 0.1 :cov-qhi 0.9 :cov-min 10.0}
 ```
 
 bnm `bnm.model/create` with `{}` (merged config):
@@ -86,10 +92,22 @@ order and deterministic behavior). Shared `sims = 64`. bnm empirical horizon-1
 totals and holon `:samples` are reduced identically: sample mean, fraction
 `> 0`, sorted indices `(quot n 10)` / `(quot (* 9 n) 10)` for 10/90 bounds.
 
-holon `forecast` has an opt-in `:samples? true` returning `:samples` (vector
-of C double arrays of the exact Gamma*Poisson draws in draw order) alongside
-the existing summary; default false leaves the output unchanged (tested in
-`test/holon/lattice/model_test.clj`).
+Stage 2 B holon forecast calibration is outcome-driven only: per-node/channel
+adaptive quasi-Poisson dispersion from squared pre-update residuals (integer
+channels draw negative binomial for dispersion > 1 and dispersion-scaled
+Poisson with stochastic rounding otherwise; channels that have observed
+fractional values draw zero-inflated Gamma with an online isotonic exceedance
+table over `:calib-edges`), and coverage bounds from a node/channel histogram
+of outcome log1p-residuals around the pre-update point prediction
+(`:cov-qlo 0.1`, `:cov-qhi 0.9`, applied once `:cov-min` effective bins are
+observed). Only realized outcomes and the pre-update point prediction enter
+calibration; forecast samples/intervals never feed back into learning or
+calibration (`forecast` is read-only for model state; tested). `:coverage?
+false` restores sample 10/90 quantiles and `:calib? false` disables the
+exceedance table. holon `forecast` has an opt-in `:samples? true` returning
+`:samples` (vector of C double arrays of the exact draws in draw order)
+alongside the existing summary; default false leaves the output unchanged
+(tested in `test/holon/lattice/model_test.clj`).
 
 ## Shared frozen metrics (`src/bnm_ab/metrics.clj`)
 
@@ -170,17 +188,17 @@ countries, 18 subregions, 5 regions, 1 world; structure in
   contract.
 
 Burn-in bins 469..668 (200), held-out eval bins 669..768 (100), 159,000
-evaluation rows (265 x 6 x 100). Raw contract: one forecast MC seed (1), sims
-64. Normalized contract: two nested forecast MC seeds `[1 2]` (paired between
-models and paired within baselines), sims 64; distributional metrics aggregate
-318,000 row-seeds, point log score over 159,000 rows (identical across MC
-seeds). Baselines on the same rows: persistence (last bin's count), 3-bin
+evaluation rows (265 x 6 x 100). Both contracts use two nested forecast MC
+seeds `[1 2]` (paired between models and paired within baselines), sims 64;
+distributional metrics aggregate 318,000 row-seeds, point log score over
+159,000 rows (identical across MC seeds). Baselines on the same rows: persistence (last bin's count), 3-bin
 mean, running climatology (expanding mean of all previous bins including
 burn-in); their exceedance Brier, CRPS and 80% coverage use 64 Poisson draws
 at the point mean with a deterministic RNG per MC seed, and their log score
-is exact Poisson at the point mean. Metrics are reported micro, macro
+is exact Poisson at the point mean. Metrics are reported micro, macro-log
 (equal-weight per-series mean; identical numerically here because every
-series is observed every bin), and by burn-in volume terciles (low/mid/high,
+series is observed every bin and has the same row count), and by burn-in
+volume terciles (low/mid/high,
 530 series each; cutoffs recorded in the result EDN). High-volume series
 dominate the absolute raw/normalized log score and CRPS means; strata tables
 show this explicitly. Stage 1b is a single early window with a static
@@ -201,8 +219,10 @@ scripts/bnm-ab/run.sh stage1a-mw > /tmp/stage1a-mw.out
 scripts/bnm-ab/run.sh report-mw scripts/bnm-ab/results/stage1a-multiworld.edn
 scripts/bnm-ab/run.sh stage1b-filter
 scripts/bnm-ab/run.sh stage1b-prep
-scripts/bnm-ab/run.sh stage1b > /tmp/stage1b.out
+BNM_AB_UNITS=raw BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-raw.out
+BNM_AB_UNITS=normalized BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-norm.out
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b.edn
+scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b-normalized.edn
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -229,9 +249,9 @@ eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/met
 bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
-4603c11c8874ba1b3c532a910073b9bfe35ddf592eb0b08063b8019b07d59bb7  results/stage1a-multiworld.edn
-b566a1b4cf5b71107154e1574722762d9764d1ae43754e7165386d6b08a57bcc  results/stage1b.edn (raw)
-4fe9efbc922146f273e13459d420cee5646cf33d82842959310388cdd4d6023c  results/stage1b-normalized.edn
+d76d1d51fa9d5326579fa5e9f848555c72ccec36d0543760f97af7593d994b6e  results/stage1a-multiworld.edn
+51ec272d92f8daf14bce3ab4e8ffed16d4f4aa788482809ced7106590166ef62  results/stage1b.edn (raw, 2 MC seeds)
+a322a48b1fe3f26329fd2cc2939922f1efd60a9d383cf18ef369b4277c97991a  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  results/gdelt-subset-structure.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768

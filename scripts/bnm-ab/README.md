@@ -45,7 +45,7 @@ scripts/bnm-ab/run.sh stage1a-mw > /tmp/stage1a-mw.out
 scripts/bnm-ab/run.sh report-mw scripts/bnm-ab/results/stage1a-multiworld.edn
 scripts/bnm-ab/run.sh stage1b-filter
 scripts/bnm-ab/run.sh stage1b-prep
-BNM_AB_UNITS=raw BNM_AB_MC_SEEDS=1 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-raw.out
+BNM_AB_UNITS=raw BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-raw.out
 BNM_AB_UNITS=normalized BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-norm.out
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b.edn
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b-normalized.edn

@@ -709,7 +709,7 @@
 
 (deftest forecast-samples-option-matches-summary-and-is-off-by-default
   (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
-                       (cfg {:channels 2}))
+                       (cfg {:channels 2 :coverage? false}))
         m (reduce (fn [m t]
                     (let [a (double-array 2)]
                       (aset a 0 (double (mod t 4)))
@@ -759,3 +759,129 @@
                   (lat/create structure {:channels 1}) (range 600))]
     (is (> (lat/source-weight m "dst" "src" 0 0) 0.01))
     (is (< (aget ^doubles (:lam (lat/node m "dst")) 0) 2.0))))
+
+
+(defn- arr-vec [^doubles a]
+  (mapv #(aget a (long %)) (range (alength a))))
+
+(defn- stream-run
+  "Observe a one-node one-channel stream for all bins, scoring 10/90
+  coverage from forecasts on eval bins [start, end)."
+  [stream {:keys [start end seed] :or {seed 1}}]
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]} {:channels 1})
+        n (count stream)
+        res
+        (loop [t 0 m m0 covered 0 rows 0 psum 0.0 ypos 0.0]
+          (if (< t n)
+            (let [yv (double (nth stream t))
+                  eval? (and (>= t start) (< t end))
+                  f (when eval? (get (lat/forecast m {:sims 64 :seed (+ (long seed) t)}) "a"))
+                  ^doubles lo (:lo f)
+                  ^doubles hi (:hi f)
+                  ^doubles pa (:p-any f)
+                  cov (if eval?
+                        (let [l (aget lo 0) h (aget hi 0)]
+                          (if (and (<= l yv) (<= yv h)) 1.0 0.0))
+                        0.0)
+                  pv (if eval? (aget pa 0) 0.0)
+                  yp (if (> yv 0.0) 1.0 0.0)
+                  y (double-array [yv])
+                  m2 (lat/observe! m t {"a" y})]
+              (recur (inc t) m2
+                     (+ covered (if eval? cov 0.0))
+                     (+ rows (if eval? 1 0))
+                     (+ psum (if eval? pv 0.0))
+                     (+ ypos (if eval? yp 0.0))))
+            {:model m :coverage (/ covered (max 1 rows))
+             :rows rows :mean-p (/ psum (max 1 rows))
+             :mean-pos (/ ypos (max 1 rows))}))]
+    res))
+
+(defn- make-stream [kind n seed]
+  (let [g (m/rng seed)]
+    (case kind
+      :poisson (vec (repeatedly n #(double (m/poisson! g 2.0))))
+      :overdispersed (vec (repeatedly n #(double (m/neg-binomial! g 2.0 4.0))))
+      :underdispersed
+      (vec (repeatedly n
+                       #(double (loop [i 0 s 0]
+                                  (if (< i 8)
+                                    (recur (inc i) (if (< (m/next-double! g) 0.25) (inc s) s))
+                                    s)))))
+      :fractional (vec (repeatedly n #(* 0.25 (double (m/poisson! g 1.2))))))))
+
+(deftest dispersion-and-coverage-calibration-hits-nominal-on-synthetic-streams
+  (doseq [[kind nominal-range] [[:poisson [0.74 0.86]]
+                                [:overdispersed [0.72 0.88]]
+                                [:underdispersed [0.72 0.88]]]]
+    (testing (str (name kind) " stream coverage near nominal")
+      (let [{:keys [model coverage rows]} (stream-run (make-stream kind 600 101)
+                                                      {:start 300 :end 600 :seed 7})
+            ^doubles disp (:disp (lat/node model "a"))]
+        (is (= 300 rows))
+        (is (<= (first nominal-range) coverage (second nominal-range))
+            (str (name kind) " coverage " coverage " range " nominal-range))
+        (case kind
+          :overdispersed (is (> (aget disp 0) 2.0)
+                             (str "overdispersed learned disp " (aget disp 0)))
+          :underdispersed (is (< (aget disp 0) 0.85)
+                              (str "underdispersed learned disp " (aget disp 0)))
+          :poisson (is (< 0.5 (aget disp 0) 1.8)
+                       (str "poisson learned disp " (aget disp 0))))))))
+
+(deftest fractional-stream-calibrates-exceedance-and-coverage
+  (let [{:keys [model coverage mean-p mean-pos]} (stream-run (make-stream :fractional 700 303)
+                                                              {:start 350 :end 700 :seed 9})
+        ^doubles frac (:frac (lat/node model "a"))
+        ^doubles cal-n (:cal-n (lat/node model "a"))]
+    (is (= 1.0 (aget frac 0)) "fractional observations select the continuous branch")
+    (is (pos? (reduce + (arr-vec cal-n))) "outcome exceedance table is learned")
+    (is (< (Math/abs (- mean-p mean-pos)) 0.12)
+        (str "calibrated P(y>0) " mean-p " vs empirical " mean-pos))
+    (is (<= 0.70 coverage 0.88) (str "fractional coverage " coverage))))
+
+(deftest coverage-calibration-is-outcome-driven-not-feedback-from-forecasts
+  (let [stream (make-stream :poisson 160 404)
+        m0 (lat/create {:nodes [{:id "a" :level 0}]} {:channels 1})
+        run (fn [with-forecasts?]
+              (loop [t 0 m m0]
+                (if (< t (count stream))
+                  (do
+                    (when with-forecasts?
+                      (lat/forecast m {:sims 32 :seed (+ 11 t) :samples? true}))
+                    (lat/observe! m t {"a" (double-array [(double (nth stream t))])})
+                    (recur (inc t) m))
+                  m)))
+        m-a (run true)
+        m-b (run false)
+        node-a (lat/node m-a "a")
+        node-b (lat/node m-b "a")]
+    (is (= (arr-vec (:disp node-a)) (arr-vec (:disp node-b)))
+        "forecast calls do not alter dispersion learning")
+    (is (= (arr-vec (:res-hist node-a)) (arr-vec (:res-hist node-b)))
+        "forecast calls do not alter outcome residual quantiles")
+    (is (= (arr-vec (:cal-n node-a)) (arr-vec (:cal-n node-b))))
+    (is (= (arr-vec (:cal-pos node-a)) (arr-vec (:cal-pos node-b))))
+    (let [fa1 (get (lat/forecast m-a {:sims 32 :seed 1 :samples? true}) "a")
+          fa2 (get (lat/forecast m-a {:sims 64 :seed 99 :samples? true}) "a")
+          fb (get (lat/forecast m-b {:sims 32 :seed 1}) "a")]
+      (is (= (arr-vec (:lo fa1)) (arr-vec (:lo fa2)) (arr-vec (:lo fb)))
+          "calibrated 10/90 bounds do not depend on forecast seed or samples")
+      (is (= (arr-vec (:hi fa1)) (arr-vec (:hi fa2)) (arr-vec (:hi fb))))
+      (is (= (arr-vec (:lo fa1)) (arr-vec (:lo fb))))
+      (is (pos? (count (:samples fa1)))))))
+
+(deftest stage2b-config-validation
+  (let [m {:nodes [{:id "a" :level 0}]}]
+    (doseq [bad [{:disp-rate -0.1} {:disp-rate 1.5}
+                 {:disp-rate-min 0.0} {:disp-rate-min 0.5 :disp-rate 0.1}
+                 {:disp-min 0.0} {:disp-min 2.0 :disp-max 1.0}
+                 {:calib-edges []} {:calib-edges [0.5 0.4 1.0]}
+                 {:calib-edges [0.5 0.9]} {:calib-edges [0.0 1.2]}
+                 {:calib-shrink -1.0} {:calib-forget 0.0}
+                 {:cov-bins 1} {:cov-bins 2.5}
+                 {:cov-lo 1.0 :cov-hi 0.0} {:cov-forget 0.0}
+                 {:cov-qlo 0.5 :cov-qhi 0.4} {:cov-qlo 0.0}
+                 {:cov-min -1.0}]]
+      (is (thrown? Exception (lat/create m bad))
+          (str "bad stage 2B config should be rejected: " bad)))))
