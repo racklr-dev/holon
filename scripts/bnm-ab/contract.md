@@ -28,15 +28,16 @@ Configs verbatim (each model's defaults; no per-dataset tuning):
 holon `holon.lattice.model/create` with `{:channels 6}` (merged config):
 
 ```clojure
-{:channels 6 :decays [0.5 0.93] :forget 0.98 :level-discount 0.95
+{:channels 6 :decays [0.5 0.93] :forget 0.98 :level-discount 0.96
  :prior-weight 0.5
  :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
          :parent-same 0.05 :parent-cross 0.002
          :neighbor-same 0.03 :neighbor-cross 0.001}
  :scale-split [0.85 0.15] :max-growth 20.0 :max-branching 0.95
  :blend-forget 0.95 :alpha-l1 1.0
- :cusum-enabled false :cusum-warmup 10 :cusum-k 0.5 :cusum-h 8.0
- :cusum-forget 0.85 :cusum-level-discount 0.3 :cusum-decay 0.85
+ :cusum-enabled true :cusum-warmup 10 :cusum-k 0.5 :cusum-h 4.5
+ :cusum-forget 0.98 :cusum-level-discount 0.3 :cusum-decay 0.85
+ :cusum-disp-power 1.0
  :disp-rate 0.2 :disp-rate-min 0.005 :disp-min 0.05 :disp-max 100.0
  :calib? true
  :calib-edges [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0]
@@ -60,11 +61,16 @@ bnm `bnm.model/create` with `{}` (merged config):
 ```
 
 The Stage 2 A holon defaults use bnm's sparse hierarchical share map and
-`:prior-weight 0.5`. The labelled legacy-default ablation restores the old
+`:prior-weight 0.5`. Stage 2 C sets `:level-discount 0.96` and enables a
+dispersion-standardized CUSUM by default (`:cusum-enabled true`,
+`:cusum-h 4.5`, `:cusum-disp-power 1.0`, `:cusum-forget 0.98` so an alarm
+adapts the baseline level via `:cusum-level-discount 0.3` without discarding
+excitation statistics). The labelled legacy-default ablation restores the old
 holon share map (`:mu 0.5 :self-same 0.1 :parent-same 0.2 :neighbor-same 0.4`
-with cross shares) and `:prior-weight 0.02`; holon CUSUM
-(`:cusum-enabled true`) is the labelled changepoint variant. Ablations are
-reported separately from base configs.
+with cross shares) and `:prior-weight 0.02`; the labelled
+`changepoint-nocusum-holon` ablation disables CUSUM (`:cusum-enabled false`)
+on the changepoint stream. Ablations are reported separately from base
+configs.
 
 ## Units, observations and forecast timing
 
@@ -140,7 +146,7 @@ seed. One fixed forecast MC seed `[1]` per world, paired between holon and
 bnm, sims 64. Eval window bins 500..699 after 500 burn-in bins; online
 observations continue during eval after scoring. Ten online runs per world:
 base-full holon/bnm, base-flat holon/bnm, base-clean holon/bnm, changepoint
-holon/bnm, changepoint holon+CUSUM (labelled), holon legacy-default
+holon/bnm, changepoint holon with CUSUM disabled (labelled), holon legacy-default
 ablation (labelled; old share map + `:prior-weight 0.02`). `:reference` in `results/stage1a-multiworld.edn` is the same
 protocol at world seed 12345. The earlier `results/stage1a.edn` (single world
 seed 12345, forecast seeds 1..12, no CRPS) is retained as the pinned
@@ -240,10 +246,10 @@ reproducible (timings still print to stdout during a run).
 6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
-97d019e384b8501e9dadfc4ad8f31bd2fa60fd5c92fff1d57548d32ecd36a5f7  src/bnm_ab/report_mw.clj
+7d7678faaaeebc612b0a1193414f580cf4ecb2b35165e0590ecb3bc7430b8963  src/bnm_ab/report_mw.clj
 435e307759294db04c4778489b98054430552c2d2bd611fe6b5923a2dfb9cf20  src/bnm_ab/report.clj
 6f09b0299fdf928d040c8c892d6f98452e0cea2fa15c26d63d29f5ae82396d79  src/bnm_ab/stage0.clj
-0beaadaa700de556dab21bfbc9f0d1cd820dd83cdd7aa82c9ebce31069413274  src/bnm_ab/stage1a_mw.clj
+2a8816607e68bfdaae908ddd49cdb3d6e198602e910962e6dc94b7524c9997dc  src/bnm_ab/stage1a_mw.clj
 57931b125a2606dc13d190d4890b71a42f5f85403dcc3bae8c2ace473b9a3651  src/bnm_ab/stage1a.clj
 5c89f6938c26f911075f33e9a13d9dac85b5b524f3a313a9671a2a7e4b07012f  src/bnm_ab/stage1b_prep.clj
 801302a30a1cf9aac600eb157dca8df5046e5d4fdb76c3dc8050925307eb0248  src/bnm_ab/stage1b.clj
@@ -251,9 +257,9 @@ eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/met
 bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
-d76d1d51fa9d5326579fa5e9f848555c72ccec36d0543760f97af7593d994b6e  results/stage1a-multiworld.edn
-18477bd06c02fe36f2cb63f059532aeaff3cdc398456a93ded44c4e5f0091ce1  results/stage1b.edn (raw, 2 MC seeds)
-4ee270c4ba9c6c48124e0da6a984fb27e5d3391867c53ad3a921292857032821  results/stage1b-normalized.edn
+8018f87d0bfbb983f742ac0a3bac3cac00404ef945a12b85bc704ab0f08761f1  results/stage1a-multiworld.edn
+c23501823cf5942fcb13b62dc90238fcb79acdf9d238827846354e88bac491e5  results/stage1b.edn (raw, 2 MC seeds)
+1aefe3df6eccb3c709944c4f00d3c286257c011a66fa4700b92ed11a7c25d17e  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  results/gdelt-subset-structure.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768

@@ -23,7 +23,7 @@
 
 (def all-tags [:base-full-holon :base-full-bnm :base-flat-holon :base-flat-bnm
                :base-clean-holon :base-clean-bnm :legacy-default-holon
-               :changepoint-holon :changepoint-bnm :changepoint-cusum-holon])
+               :changepoint-holon :changepoint-bnm :changepoint-nocusum-holon])
 
 (defn run-of [world tag] (get-in world [:runs tag]))
 
@@ -101,7 +101,7 @@
     (print-paired worlds (str label " brier cost") full clean :brier false 5)
     (print-paired worlds (str label " crps cost") full clean :crps false 5))
   (println "-- changepoint tracked r/leaf3 ch1 --")
-  (doseq [tag [:changepoint-holon :changepoint-bnm :changepoint-cusum-holon]]
+  (doseq [tag [:changepoint-holon :changepoint-bnm :changepoint-nocusum-holon]]
     (println (str tag))
     (doseq [[label f d] [["recovery" #(get-in % [:tracked :recovery-time]) 2]
                          ["log" #(get-in % [:tracked :log-score]) 5]
@@ -120,7 +120,7 @@
                                    ["tracked log" #(get-in % [:tracked :log-score]) true 5]
                                    ["tracked brier" #(get-in % [:tracked :brier]) true 5]
                                    ["tracked crps" #(get-in % [:tracked :crps]) true 5]]]
-    (print-paired worlds (str "cusum vs base " label) :changepoint-cusum-holon :changepoint-holon f better-low? d)))
+    (print-paired worlds (str "nocusum vs default " label) :changepoint-nocusum-holon :changepoint-holon f better-low? d)))
 
 (defn -main [& _]
   (let [r (load-result (or (System/getenv "BNM_AB_MW") "mw.out"))

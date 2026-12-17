@@ -63,7 +63,7 @@
            :prior-weight 0.02} false true]
          [:changepoint-holon :holon full cusp-obs nil true false]
          [:changepoint-bnm :bnm full cusp-obs nil true false]
-         [:changepoint-cusum-holon :holon full cusp-obs {:cusum-enabled true} true false]]
+         [:changepoint-nocusum-holon :holon full cusp-obs {:cusum-enabled false} true false]]
         runs
         (reduce
          (fn [acc [tag kind structure obs extra tracked? links?]]

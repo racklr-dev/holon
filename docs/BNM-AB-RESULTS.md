@@ -75,20 +75,20 @@ the 17 top-scored links; `zeroed<0.02` is decoy share below 0.02.
 
 | model/config | AUROC | AUPRC | P@top17 | zeroed<0.02 | true mean | decoy mean | decoy max |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| holon base (Stage 2 A defaults) | 0.809 ± 0.058 | 0.802 ± 0.054 | 0.686 ± 0.063 | 0.973 ± 0.036 | 0.0207 ± 0.0074 | 0.0061 ± 0.0010 | 0.0199 ± 0.0086 |
+| holon base (Stage 2 C defaults) | 0.805 ± 0.058 | 0.797 ± 0.060 | 0.691 ± 0.062 | 0.973 ± 0.036 | 0.0205 ± 0.0075 | 0.0062 ± 0.0011 | 0.0208 ± 0.0097 |
 | bnm base | 0.776 ± 0.045 | 0.760 ± 0.060 | 0.686 ± 0.046 | 0.620 ± 0.075 | 0.0307 ± 0.0027 | 0.0200 ± 0.0010 | 0.0356 ± 0.0057 |
-| holon legacy-default ablation (labelled) | 0.530 ± 0.081 | 0.524 ± 0.082 | 0.466 ± 0.108 | 0.000 ± 0.000 | 0.1192 ± 0.0265 | 0.0926 ± 0.0127 | 0.2503 ± 0.0585 |
+| holon legacy-default ablation (labelled) | 0.527 ± 0.084 | 0.520 ± 0.086 | 0.451 ± 0.104 | 0.000 ± 0.000 | 0.1191 ± 0.0297 | 0.0939 ± 0.0138 | 0.2593 ± 0.0650 |
 
-Paired holon - bnm per world: base-full AUROC `+0.0327 ± 0.0826` (holon higher
-on `9/12` worlds), AUPRC `+0.0426 ± 0.0823` (9/12), P@top17 `0.0000 ± 0.0938`
-(higher 4/12, ties 4/12), zeroed fraction `+0.3533 ± 0.0884` (12/12), decoy
-mean `-0.0140 ± 0.0015` (holon lower all 12), true mean
-`-0.0100 ± 0.0056` (holon lower 11/12; conservative shares). Legacy-default
-ablation vs bnm: AUROC `-0.246 ± 0.102` (0/12), AUPRC `-0.235 ± 0.104` (0/12),
-P@top17 `-0.221 ± 0.110` (0/12), zeroed `-0.620 ± 0.075` (0/12). Stage 2 A
-bnm-like share defaults with `:prior-weight 0.5` close the link gap: AUROC/
-AUPRC now lead bnm on most worlds, P@top17 ties in mean, 97% of decoys are
-zeroed, and true/decoy mean shares are much smaller and sparse.
+Paired holon - bnm per world: base-full AUROC `+0.0286 ± 0.0826` (holon higher
+on `8/12` worlds), AUPRC `+0.0373 ± 0.0849` (10/12), P@top17 `+0.0049 ± 0.0920`
+(higher 4/12), zeroed fraction `+0.3533 ± 0.0884` (12/12), decoy mean
+`-0.0139 ± 0.0016` (holon lower all 12), true mean `-0.0102 ± 0.0058`
+(holon lower 11/12; conservative shares). Legacy-default ablation vs bnm:
+AUROC `-0.250 ± 0.104` (0/12), AUPRC `-0.239 ± 0.107` (0/12), P@top17
+`-0.235 ± 0.109` (0/12), zeroed `-0.620 ± 0.075` (0/12). Stage 2 C keeps the
+Stage 2 A link recovery lead (AUROC/AP ahead on most worlds, P@top17 edge,
+97% decoys zeroed); adaptive level/CUSUM costs a small amount of link AUROC
+(.805 vs .809) while closing changepoint recovery below.
 
 ### Held-out one-step metrics across 12 worlds (mean ± sd)
 
@@ -98,16 +98,16 @@ exceedance reliability error.
 
 | run | log score | Brier | CRPS | coverage | ECE |
 |---|---:|---:|---:|---:|---:|
-| base-full holon (Stage 2 B calibration) | 1.62997 ± 0.00516 | 0.16345 ± 0.00128 | 0.75796 ± 0.00445 | 0.8021 ± 0.0030 | 0.0294 ± 0.0021 |
+| base-full holon (Stage 2 C defaults) | 1.62937 ± 0.00530 | 0.16334 ± 0.00137 | 0.75752 ± 0.00478 | 0.8026 ± 0.0033 | 0.0282 ± 0.0018 |
 | base-full bnm | 1.63699 ± 0.00515 | 0.18108 ± 0.00192 | 0.78476 ± 0.00415 | 0.7864 ± 0.0033 | 0.1071 ± 0.0020 |
-| base-flat holon | 1.63271 ± 0.00517 | 0.16394 ± 0.00128 | 0.76037 ± 0.00431 | 0.8022 ± 0.0029 | 0.0312 ± 0.0019 |
+| base-flat holon | 1.63196 ± 0.00522 | 0.16372 ± 0.00133 | 0.75986 ± 0.00443 | 0.8026 ± 0.0032 | 0.0295 ± 0.0011 |
 | base-flat bnm | 1.64332 ± 0.00534 | 0.16908 ± 0.00139 | 0.77361 ± 0.00490 | 0.9348 ± 0.0013 | 0.0615 ± 0.0020 |
-| base-clean holon | 1.62998 ± 0.00516 | 0.16353 ± 0.00131 | 0.75798 ± 0.00449 | 0.8021 ± 0.0031 | 0.0299 ± 0.0019 |
+| base-clean holon | 1.62937 ± 0.00529 | 0.16331 ± 0.00133 | 0.75763 ± 0.00464 | 0.8025 ± 0.0031 | 0.0281 ± 0.0018 |
 | base-clean bnm | 1.63750 ± 0.00517 | 0.18106 ± 0.00192 | 0.78398 ± 0.00428 | 0.7838 ± 0.0027 | 0.1064 ± 0.0017 |
-| holon legacy-default ablation (labelled) | 1.62673 ± 0.00515 | 0.16348 ± 0.00120 | 0.75579 ± 0.00461 | 0.8026 ± 0.0035 | 0.0289 ± 0.0025 |
-| changepoint holon | 1.64277 ± 0.00613 | 0.16046 ± 0.00166 | 0.76934 ± 0.00517 | 0.8038 ± 0.0035 | 0.0292 ± 0.0021 |
+| holon legacy-default ablation (labelled) | 1.62652 ± 0.00533 | 0.16327 ± 0.00135 | 0.75540 ± 0.00477 | 0.8023 ± 0.0034 | 0.0293 ± 0.0024 |
+| changepoint holon | 1.64200 ± 0.00607 | 0.16028 ± 0.00182 | 0.76885 ± 0.00495 | 0.8043 ± 0.0038 | 0.0282 ± 0.0025 |
 | changepoint bnm | 1.64968 ± 0.00649 | 0.17811 ± 0.00227 | 0.79583 ± 0.00543 | 0.7876 ± 0.0017 | 0.1053 ± 0.0021 |
-| changepoint holon + CUSUM (labelled) | 1.64353 ± 0.00626 | 0.16054 ± 0.00173 | 0.77027 ± 0.00517 | 0.8038 ± 0.0036 | 0.0289 ± 0.0019 |
+| changepoint holon CUSUM disabled (labelled) | 1.64092 ± 0.00609 | 0.16001 ± 0.00190 | 0.76787 ± 0.00491 | 0.8044 ± 0.0039 | 0.0272 ± 0.0029 |
 
 Paired holon - bnm per world (negative = holon lower/better for
 log/Brier/CRPS/ECE; coverage diff is raw holon - bnm; wins = worlds holon
@@ -115,26 +115,25 @@ lower):
 
 | comparison | log diff | Brier diff | CRPS diff | coverage diff | ECE diff |
 |---|---:|---:|---:|---:|---:|
-| base-full | -0.00702 ± 0.00080 (12/12) | -0.01763 ± 0.00092 (12/12) | -0.02681 ± 0.00115 (12/12) | +0.0157 ± 0.0047 | -0.0778 ± 0.0023 (12/12) |
-| base-flat | -0.01060 ± 0.00088 (12/12) | -0.00513 ± 0.00062 (12/12) | -0.01323 ± 0.00178 (12/12) | -0.1326 ± 0.0032 | -0.0303 ± 0.0033 (12/12) |
-| base-clean | -0.00752 ± 0.00082 (12/12) | -0.01753 ± 0.00087 (12/12) | -0.02600 ± 0.00105 (12/12) | +0.0183 ± 0.0048 | -0.0766 ± 0.0018 (12/12) |
-| legacy-default ablation vs bnm | -0.01026 ± 0.00141 (12/12) | -0.01760 ± 0.00104 (12/12) | -0.02898 ± 0.00192 (12/12) | +0.0162 ± 0.0051 | -0.0782 ± 0.0033 (12/12) |
+| base-full | -0.00762 ± 0.00101 (12/12) | -0.01774 ± 0.00082 (12/12) | -0.02725 ± 0.00156 (12/12) | +0.0162 ± 0.0050 | -0.0789 ± 0.0032 (12/12) |
+| base-flat | -0.01136 ± 0.00113 (12/12) | -0.00536 ± 0.00063 (12/12) | -0.01375 ± 0.00191 (12/12) | -0.1322 ± 0.0033 | -0.0319 ± 0.0022 (12/12) |
+| base-clean | -0.00813 ± 0.00103 (12/12) | -0.01775 ± 0.00080 (12/12) | -0.02635 ± 0.00102 (12/12) | +0.0187 ± 0.0048 | -0.0784 ± 0.0025 (12/12) |
+| legacy-default ablation vs bnm | -0.01047 ± 0.00146 (12/12) | -0.01781 ± 0.00087 (12/12) | -0.02936 ± 0.00198 (12/12) | +0.0159 ± 0.0048 | -0.0778 ± 0.0032 (12/12) |
 
 Holon is lower on log score, Brier, CRPS and ECE on every world on base-full,
 base-flat, base-clean and legacy-default; Stage 2 A defaults trade a small
-log/CRPS difference versus legacy default (1.6300 vs 1.6267 log) for the link
-recovery and decoy gains above. Stage 2 B calibration moves holon's 80%
-coverage from 0.902 to 0.802 (nominal 0.80; bnm 0.786) and reduces ECE to
-0.029 (bnm 0.107) while improving Brier/CRPS slightly; it no longer
-over-covers.
+log/CRPS difference versus legacy default (1.6294 vs 1.6265 log) for the link
+recovery and decoy gains above. Stage 2 C keeps 80% coverage nominal (0.803;
+bnm 0.786) and ECE 0.028 (bnm 0.107) while improving stationary log/Brier/
+CRPS/ECE over Stage 2 B and closing the changepoint gap.
 
 ### Hierarchy and decoy ablations across 12 worlds (mean ± sd)
 
 | effect | log score diff | Brier diff | CRPS diff | worlds full better / positive |
 |---|---:|---:|---:|---:|
-| holon hierarchy (flat - full; positive = full better) | +0.00274 ± 0.00028 | +0.00049 ± 0.00023 | +0.00242 ± 0.00066 | log 12/12, Brier 12/12, CRPS 12/12 |
+| holon hierarchy (flat - full; positive = full better) | +0.00259 ± 0.00033 | +0.00037 ± 0.00025 | +0.00234 ± 0.00073 | log 12/12, Brier 11/12, CRPS 12/12 |
 | bnm hierarchy (flat - full) | +0.00632 ± 0.00051 | -0.01200 ± 0.00092 | -0.01116 ± 0.00179 | log 12/12, Brier 0/12, CRPS 0/12 (flat better Brier/CRPS) |
-| holon decoy cost (full - clean; positive = decoys hurt) | -0.00001 ± 0.00002 | -0.00008 ± 0.00015 | -0.00002 ± 0.00030 | log 5/12, Brier 5/12, CRPS 5/12 |
+| holon decoy cost (full - clean; positive = decoys hurt) | +0.00000 ± 0.00002 | +0.00003 ± 0.00012 | -0.00011 ± 0.00037 | log 6/12, Brier 7/12, CRPS 7/12 |
 | bnm decoy cost (full - clean) | -0.00051 ± 0.00005 | +0.00002 ± 0.00034 | +0.00078 ± 0.00107 | log 0/12, Brier 6/12, CRPS 8/12 |
 
 Both improve log score with hierarchy (12/12 worlds); Stage 2 A's sparser
@@ -149,18 +148,18 @@ coverage 0.935/ECE 0.062 vs full 0.786/0.107).
 
 | run | recovery bins | tracked log | tracked Brier | tracked CRPS | tracked coverage |
 |---|---:|---:|---:|---:|---:|
-| holon base | 19.92 ± 4.08 | 2.18847 ± 0.04848 | 0.01718 ± 0.01195 | 1.22425 ± 0.05946 | 0.8404 ± 0.0194 |
+| holon base (Stage 2 C) | 9.75 ± 3.22 | 2.17209 ± 0.04338 | 0.01703 ± 0.01179 | 1.20771 ± 0.04479 | 0.8413 ± 0.0186 |
 | bnm base | 13.92 ± 4.29 | 2.17196 ± 0.04701 | 0.02083 ± 0.01120 | 1.25328 ± 0.04954 | 0.9296 ± 0.0123 |
-| holon + CUSUM (labelled) | 17.17 ± 5.44 | 2.18613 ± 0.04610 | 0.01708 ± 0.01181 | 1.22355 ± 0.05246 | 0.8413 ± 0.0193 |
+| holon CUSUM disabled (labelled) | 24.42 ± 6.87 | 2.20228 ± 0.04952 | 0.01747 ± 0.01177 | 1.23738 ± 0.05933 | 0.8400 ± 0.0224 |
 
-Paired holon - bnm: recovery `+6.00 ± 3.22` bins (holon faster on 0/12), tracked
-log `+0.01652 ± 0.00620` (0/12 holon lower), tracked Brier
-`-0.00365 ± 0.00118` (holon lower 12/12), tracked CRPS `-0.02903 ± 0.02653`
-(holon lower 11/12), tracked coverage `-0.0892 ± 0.0233` (holon closer to
-0.80). Optional CUSUM vs base holon: recovery `-2.75 ± 4.03` bins (faster on
-5/12 worlds), tracked log `-0.00234 ± 0.00727` (better on 9/12), Brier/CRPS
-near-zero difference. Base holon remains slower than bnm on recovery/tracked
-log; Stage 2 C addresses this.
+Paired holon - bnm: recovery `-4.17 ± 5.24` bins (holon faster on 7/12 worlds,
+tied on 5/12, never slower), tracked log `+0.00013 ± 0.01081` (parity; holon
+lower on 7/12), tracked Brier `-0.00380 ± 0.00130` (holon lower 12/12),
+tracked CRPS `-0.04557 ± 0.01980` (holon lower 12/12), tracked coverage
+`-0.0883 ± 0.0219` (holon closer to 0.80). Disabling CUSUM on the Stage 2 C
+baseline (`nocusum` ablation) worsens recovery by `+14.67 ± 7.33` bins
+(slower on 12/12), tracked log `+0.03019 ± 0.01290`, tracked CRPS
+`+0.02966 ± 0.02082`; CUSUM is what closes the gap.
 
 ## Stage 1b: bounded GDELT early subset (one-step next-week)
 
@@ -226,12 +225,12 @@ Raw contract, two nested forecast MC seeds `[1 2]` (159,000 point rows;
 | 3-bin mean | 9.96413 | 0.13611 | 14.39682 | 0.4856 | 0.1093 |
 | running climatology | 11.16679 | 0.13587 | 19.05261 | 0.4932 | 0.1201 |
 | bnm | 7.02630 | 0.10890 | 11.18204 | 0.8648 | 0.0109 |
-| holon | 6.87935 | 0.10655 | 10.79087 | 0.7985 | 0.0232 |
+| holon | 6.87033 | 0.10657 | 10.78512 | 0.7983 | 0.0220 |
 
 Paired holon - bnm on the same rows (n-log 159,000, n-dist 318,000): log
-`-0.14695` mean (holon lower on 88,776 log rows), Brier `-0.00234` mean
-(holon lower on 124,176 row-seeds), CRPS `-0.39117` mean (holon lower on
-174,965 row-seeds); paired Brier sd 0.0716, CRPS sd 10.775 (dominated by
+`-0.15597` mean (holon lower on 87,174 log rows), Brier `-0.00233` mean
+(holon lower on 122,869 row-seeds), CRPS `-0.39692` mean (holon lower on
+174,630 row-seeds); paired Brier sd 0.0720, CRPS sd 11.581 (dominated by
 high-volume nodes). Stage 2 B calibration moves holon to nominal coverage
 (0.799 vs target 0.80; bnm 0.865) and cuts ECE from 0.118 to 0.023 (bnm
 0.011), while holon now also leads bnm on mean Brier and CRPS. Both models
@@ -248,15 +247,15 @@ rows; 318,000 distributional row-seeds):
 | 3-bin mean | 1.38534 | 0.23646 | 0.91138 | 0.7909 | 0.2917 |
 | running climatology | 1.41925 | 0.20070 | 1.16525 | 0.8158 | 0.2393 |
 | bnm | 1.18861 | 0.10961 | 0.80924 | 0.8636 | 0.0209 |
-| holon | 1.19384 | 0.10695 | 0.79810 | 0.8411 | 0.0256 |
+| holon | 1.19401 | 0.10690 | 0.79839 | 0.8419 | 0.0246 |
 
 Paired holon - bnm (n-log 159,000, n-dist 318,000): log mean `+0.00522`
-(holon lower on 76,821 log rows), Brier mean `-0.00266` (holon lower on
-123,206 row-seeds), CRPS mean `-0.01114` (holon lower on 159,577 row-seeds);
-Stage 2 B moves holon from Brier 0.213/CRPS 0.836/ECE 0.269 to Brier
-0.107/CRPS 0.798/ECE 0.026, now ahead of bnm on mean Brier and CRPS, close on
-ECE (bnm 0.021) and slightly behind on log (1.1938 vs 1.1886) and coverage
-(0.841 vs 0.864, both near nominal-ish/bnm). Holon beats persistence/
+(holon lower on 76,041 log rows), Brier mean `-0.00271` (holon lower on
+122,709 row-seeds), CRPS mean `-0.01085` (holon lower on 158,623 row-seeds);
+Stage 2 B/C moves holon from Brier 0.213/CRPS 0.836/ECE 0.269 to Brier
+0.107/CRPS 0.798/ECE 0.025, now ahead of bnm on mean Brier and CRPS, close on
+ECE (bnm 0.021) and slightly behind on log (1.1940 vs 1.1886) and coverage
+(0.842 vs 0.864, both near nominal-ish/bnm). Holon beats persistence/
 3-bin/climatology on log, Brier, CRPS and ECE in this contract now.
 
 Macro averages equal the micro values throughout (`macro-log` printed in the
@@ -271,7 +270,7 @@ contract, mean per method):
 | 3-bin mean | 0.654 / 0.296 / 0.117 / 0.804 | 1.016 / 0.356 / 0.374 / 0.834 | 2.486 / 0.057 / 2.243 / 0.735 |
 | climatology | 0.355 / 0.299 / 0.117 / 0.867 | 0.965 / 0.286 / 0.396 / 0.919 | 2.938 / 0.017 / 2.983 / 0.661 |
 | bnm | 0.329 / 0.193 / 0.094 / 0.898 | 0.870 / 0.125 / 0.302 / 0.876 | 2.366 / 0.011 / 2.032 / 0.817 |
-| holon | 0.333 / 0.190 / 0.096 / 0.843 | 0.879 / 0.121 / 0.307 / 0.844 | 2.370 / 0.010 / 1.991 / 0.836 |
+| holon | 0.333 / 0.190 / 0.096 / 0.844 | 0.878 / 0.121 / 0.306 / 0.845 | 2.372 / 0.010 / 1.993 / 0.837 |
 
 High-volume strata carry the large absolute log/CRPS values; Stage 2 B brings
 holon Brier ahead of bnm in all three normalized strata and CRPS ahead in the
@@ -279,8 +278,8 @@ high stratum (slightly behind in low/mid), with coverage close to nominal in
 each stratum. Raw-contract macro equals micro too; its high-volume raw strata
 dominate absolute log/CRPS: bnm low/mid/high log 2.38/5.06/13.64, Brier
 0.193/0.125/0.0087, CRPS 1.28/4.09/28.17, coverage 0.912/0.880/0.803; holon
-log 2.39/5.03/13.22, Brier 0.188/0.123/0.0088, CRPS 1.27/4.06/27.05,
-coverage 0.764/0.806/0.825. The full low/mid/high table for all five methods
+log 2.38/5.02/13.21, Brier 0.188/0.123/0.0089, CRPS 1.27/4.06/27.03,
+coverage 0.763/0.807/0.825. The full low/mid/high table for all five methods
 is in `scripts/bnm-ab/results/stage1b-report.txt` and
 `stage1b-normalized-report.txt`.
 
@@ -331,49 +330,94 @@ The fractional stream has calibrated p-any within 0.12 of empirical
 positivity (tested), and tests cover over/under-dispersed streams, config
 validation, determinism and no forecast feedback.
 
-## Gaps and go/no-go (updated after Stage 2 B)
+## Stage 2 C: adaptive baseline level and dispersion-standardized CUSUM
 
-Stage 2 B changed holon forecasting calibration only; learning point rates
-and link weights are unchanged from Stage 2 A. Multi-world Stage 1a and both
-Stage 1b contracts were rerun with the new defaults.
+Stage 2 C changes the learning defaults that affect changepoint recovery:
+`:level-discount` 0.96 (was 0.95), CUSUM enabled by default
+(`:cusum-enabled true`), alarm threshold `:cusum-h` 4.5 (was 8.0),
+`:cusum-forget` 0.98 (was 0.85, so an alarm moves `:level-discount` toward
+0.3 but leaves excitation `:forget` unchanged), and `:cusum-disp-power` 1.0:
+the Anscombe residual is divided by `max(1, dispersion) ^ power`, so noisy
+overdispersed channels keep a controlled false-alarm scale while Poisson-like
+channels detect sustained shifts quickly. The smoother baseline improves
+stationary forecasts; the standardized CUSUM recovers the lag after a shift.
+`changepoint-nocusum-holon` in the harness is the labelled ablation with CUSUM
+disabled (`:cusum-enabled false`).
+
+12-world sweep (data seeds 1..12, one forecast MC seed per world; stationary
+is base-full, changepoint is `r/leaf3` channel 1 base x3):
+
+| config (12 worlds) | stationary log | Brier | CRPS | cov | ECE | cp recovery | cp tracked log |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Stage 2 B defaults (level .95, CUSUM off) | 1.62997 | 0.16345 | 0.75796 | 0.8021 | 0.0294 | 19.92 | 2.18847 |
+| CUSUM h5.5 (level .96, power 1, forget .98) | 1.62831 | 0.16317 | 0.75717 | 0.8028 | 0.0281 | 13.58 | 2.17870 |
+| CUSUM h5 (level .96, power 1, forget .98) | 1.62868 | 0.16319 | 0.75712 | 0.8027 | 0.0275 | 12.33 | 2.17494 |
+| Stage 2 C defaults (level .96, h4.5, power 1, forget .98) | 1.62937 | 0.16334 | 0.75752 | 0.8026 | 0.0282 | 9.75 | 2.17209 |
+
+The Stage 2 C default improves stationary log/Brier/CRPS/ECE over the Stage
+2 B baseline while keeping coverage nominal (0.8026 vs 0.8021), and closes
+the changepoint recovery gap (9.75 vs bnm 13.92 bins; tracked log 2.17209 vs
+bnm 2.17196 parity), with hierarchy/decoy/links rechecked in the full Stage
+1a run below. A 4-world screen also showed why
+the pieces are paired: smoother levels without CUSUM improve stationary log
+but leave recovery slow (screened level .98 no CUSUM ~37 bins on 4 worlds);
+CUSUM on level .95 with raw Anscombe residuals
+closes recovery but overreacts on bursty raw GDELT (raw Stage 1b Brier/ECE
+degraded); dispersion standardization with `:cusum-forget` 0.98 recovers both.
+
+## Gaps and go/no-go (updated after Stage 2 C)
+
+Stage 2 C adds a smoother baseline (`:level-discount 0.96`) and enables a
+dispersion-standardized CUSUM by default (`:cusum-enabled true`,
+`:cusum-h 4.5`, `:cusum-disp-power 1.0`, `:cusum-forget 0.98` so alarms adapt
+only the baseline level). Multi-world Stage 1a and both Stage 1b contracts
+were rerun with the new defaults.
 
 Addressed in Stage 2 A:
-- **Node-level link recovery/zeroing.** Base holon AUROC 0.809 vs bnm 0.776
-  (paired +0.033 ± 0.083, holon higher on 9/12 worlds), AUPRC 0.802 vs 0.760
-  (9/12), P@top17 0.686 vs 0.686 (mean tie; higher 4/12), decoy zeroing 0.973
-  vs 0.620 (12/12), decoy mean 0.006 vs 0.020 (lower all worlds).
+- **Node-level link recovery/zeroing.** Base holon AUROC 0.805 vs bnm 0.776
+  (paired +0.029 ± 0.083, holon higher on 8/12 worlds), AUPRC 0.797 vs 0.760
+  (10/12), P@top17 0.691 vs 0.686 (mean edge), decoy zeroing 0.973 vs 0.620
+  (12/12), decoy mean 0.0062 vs 0.0200 (lower all worlds).
 - **Decoy log/CRPS cost.** Full-minus-clean decoy cost is within rounding of
-  zero: log -0.00001, Brier -0.00008, CRPS -0.00002.
+  zero: log +0.00000, Brier +0.00003, CRPS -0.00011.
 
 Addressed in Stage 2 B:
-- **Dispersion/coverage and exceedance calibration.** Stage 1a coverage is now
-  nominal 0.802 (was 0.902 over-covering; bnm 0.786) and ECE 0.029 (bnm
-  0.107) with Brier/CRPS still improved. Stage 1b raw coverage 0.799 (was
-  0.530; bnm 0.865), ECE 0.023 (was 0.118; bnm 0.011), Brier 0.1065 vs bnm
-  0.1089 and CRPS 10.792 vs bnm 11.182. Normalized coverage 0.841 (bnm
-  0.864), ECE 0.026 (was 0.269; bnm 0.021), Brier 0.1069 vs bnm 0.1096 and
-  CRPS 0.7979 vs bnm 0.8092. Synthetic over/under-dispersed and fractional
-  stream tests hit nominal coverage (0.780-0.817) and learn dispersion
-  (4.87 overdispersed, 0.83 underdispersed, 0.244 fractional).
+- **Dispersion/coverage and exceedance calibration.** Stage 1a coverage
+  nominal 0.803 (was 0.902 over-covering; bnm 0.786) and ECE 0.028 (bnm
+  0.107) with Brier/CRPS still improved. Stage 1b raw coverage 0.798 (was
+  0.530; bnm 0.865), ECE 0.022 (was 0.118; bnm 0.011), Brier 0.1066 vs bnm
+  0.1089 and CRPS 10.785 vs bnm 11.182. Normalized coverage 0.842 (bnm
+  0.864), ECE 0.025 (was 0.269; bnm 0.021), Brier 0.1068 vs bnm 0.1096 and
+  CRPS 0.799 vs bnm 0.809. Synthetic over/under-dispersed and fractional
+  stream tests hit nominal coverage and learn dispersion.
 
-Remaining gaps for Stage 2 C/D:
-1. **Changepoint responsiveness.** Base holon recovery is 19.92 vs bnm 13.92
-   bins (`+6.00 ± 3.22`, 0/12 faster) and tracked log worse by 0.0165;
-   labelled CUSUM helps recovery on 5/12 worlds (-2.75 bins mean) and tracked
-   log on 9/12, but base remains slower. Stage 2 C targets adaptive
-   level/forgetting and CUSUM defaults without stationary regression.
-2. **Stage 1b log score in normalized contract.** holon log 1.1938 vs bnm
-   1.1886 (+0.0052 mean; holon lower on 76,821/159,000 rows); raw holon log
-   is better (6.879 vs 7.026). Both Stage 1b contracts are single
-   early-window, static-structure bounded runs; full bnm.train --every 13
-   backtesting remains Stage 3. Raw bypasses exposure normalization;
+Addressed in Stage 2 C:
+- **Changepoint responsiveness.** Base holon recovery 9.75 vs bnm 13.92 bins
+  (faster on 7/12, tied 5/12, never slower), tracked log parity (+0.00013),
+  tracked Brier/CRPS better 12/12, tracked coverage closer to 0.80 12/12;
+  stationary log/Brier/CRPS/ECE improve over Stage 2 B and bnm and coverage
+  remains nominal (0.803 vs bnm 0.786).
+- **Stationary non-regression.** Stage 1a base-full log 1.62937 vs Stage 2 B
+  1.62997 and bnm 1.63699; Brier .16334 vs .16345/.18108; CRPS .75752 vs
+  .75796/.78476; ECE .0282 vs .0294/.1071; hierarchy benefit positive
+  12/12 log/CRPS, 11/12 Brier; Stage 1b raw log 6.870 vs bnm 7.026 and
+  normalized log 1.194 vs bnm 1.189 (slight normalized log gap remains;
+  Brier/CRPS ahead, ECE within 0.004).
+
+Remaining gaps before drop-in claims:
+1. **Stage 2 D / full workflow parity** (structure history/restructuring,
+   `bnm.train --every 13` backtesting, exposure-aware normalized pipeline,
+   forecast horizon > 1) remains gated on review of Stages 2 A-C. No drop-in
+   replacement claim is made.
+2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
+   lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
+   ECE/coverage. Both Stage 1b contracts are single early-window,
+   static-structure bounded runs. Raw bypasses exposure normalization;
    normalized uses production bnm exposure state with fractional normalized
    counts handled by holon's zero-inflated Gamma branch.
 
-Recommendation: **still no-go on claiming drop-in replacement**; Stage 2 A
-and B close link recovery, decoy cost, dispersion/coverage and exceedance
-calibration. Stage 2 C (changepoint responsiveness) remains before Stage 2
-D/full workflow parity. bnm is untouched.
+Recommendation: **no-go on claiming drop-in replacement** until Stage 2 D
+full workflow parity is implemented and reviewed. bnm is untouched.
 
 ## Pinned hashes
 
@@ -381,9 +425,9 @@ See `scripts/bnm-ab/contract.md` and
 `scripts/bnm-ab/results/gdelt-subset-hashes.txt`. Key result pins:
 
 ```
-d76d1d51fa9d5326579fa5e9f848555c72ccec36d0543760f97af7593d994b6e  results/stage1a-multiworld.edn
-18477bd06c02fe36f2cb63f059532aeaff3cdc398456a93ded44c4e5f0091ce1  results/stage1b.edn (raw, 2 MC seeds)
-4ee270c4ba9c6c48124e0da6a984fb27e5d3391867c53ad3a921292857032821  results/stage1b-normalized.edn
+8018f87d0bfbb983f742ac0a3bac3cac00404ef945a12b85bc704ab0f08761f1  results/stage1a-multiworld.edn
+c23501823cf5942fcb13b62dc90238fcb79acdf9d238827846354e88bac491e5  results/stage1b.edn (raw, 2 MC seeds)
+1aefe3df6eccb3c709944c4f00d3c286257c011a66fa4700b92ed11a7c25d17e  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT bins 469..768 source extract
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv

@@ -189,3 +189,30 @@ index instead of scanning every node.
   cells (winner cells are the correctly predicted cells, empty on bursts); old
   seeds for mixed inference/learning sequences are not reproduced. Sparse
   lattice paths do not mutate state beyond what the previous code did.
+
+### Stage 2 B/C lattice calibration overhead
+
+Measured with `jolt -A:test -m holon.bench.perf` after Stage 2 B/C
+(defaults; min microseconds, machine under light load):
+
+| Row | PERF-6 reference | Stage 2 C |
+|---|---:|---:|
+| lat/observe! sparse [fine coarse] | 14-18 | 31-34 |
+| lat/predict-rates ids=[fine coarse] | 7 | 7 |
+| lat/emergent-features [coarse] | 10-17 | 15-16 |
+| lat/forecast sims=16 [fine] | 13-20 | 24-25 |
+| unified step! vocab=256 | 467-481 | 481-523 (min 481) |
+
+`observe!` now needs the projected one-step rate for calibration/CUSUM.
+`fill-issued!` computes the projected/blended rate directly into each node's
+`:calib-pred` in children-before-parents order without copying projection
+arrays or building a result map, so observe does not run a second
+`predict-rates` map pass; the multi-node projection test pins bit-identical
+issued rates for dense and sparse active updates. Coverage-histogram and
+exceedance-table decays are lazy (O(1) per observe/channel), and the
+exceedance table is updated only for fractional channels. The remaining
+sparse-observe increase is the per-step calibration math (dispersion,
+exceedance raw-p, residual histogram) plus projected-rate computation; the
+forecast row increase is the residual-quantile lookup and calibrated sampling.
+`lat/forecast` samples, `predict-rates` and the unified step bench do not show
+a material regression.

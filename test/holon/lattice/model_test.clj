@@ -16,7 +16,8 @@
                   :parent-same 0.2 :parent-cross 0.002
                   :neighbor-same 0.4 :neighbor-cross 0.001}
           :scale-split [0.85 0.15]
-          :max-branching 0.95}
+          :max-branching 0.95
+          :cusum-enabled false}
          overrides))
 
 (defn- run-online
@@ -545,7 +546,8 @@
   (let [g (m/rng (+ 1000 seed))
         pre 500 post 300
         model0 (lat/create {:nodes [{:id "dst" :level 0}]}
-                           (cfg {:cusum-enabled cusum?}))]
+                           (cfg {:cusum-enabled cusum? :cusum-h 8.0
+                                 :cusum-forget 0.85 :cusum-disp-power 0.0}))]
     (loop [t 0 md model0 post-err 0.0 recover nil alarms 0 active 0]
       (if (< t (+ pre post))
         (let [rate (if (< t pre) 1.0 5.0)
@@ -585,7 +587,7 @@
       (is (every? #(<= (long (:active %)) 60) cus))
       (is (every? #(zero? (double (:strength %))) cus)))))
 
-(deftest cusum-default-off-is-inert-and-deterministic
+(deftest cusum-disabled-is-inert-and-deterministic
   (let [stream (mapv (fn [t] (cusum-obs (double (mod t 3)))) (range 20))
         run (fn [overrides]
               (reduce (fn [[preds m] [t arr]]
@@ -593,25 +595,24 @@
                          (lat/observe! m t {"dst" arr})])
                       [[] (lat/create {:nodes [{:id "dst" :level 0}]} (cfg overrides))]
                       (map vector (range) stream)))]
-    (let [[p-default m-default] (run {})
+    (let [[p-off m-off] (run {:cusum-enabled false})
           [p-false m-false] (run {:cusum-enabled false})]
-      (is (= p-default p-false) "default matches explicit :cusum-enabled false")
-      (is (every? #(= -1 (long (lat/regime-flag % "dst" 0))) [m-default m-false]))
-      (is (every? #(zero? (double (lat/regime-strength % "dst" 0))) [m-default m-false]))
-      (is (every? #(not (lat/regime-active? % "dst" 0)) [m-default m-false])))
-    ;; enabled detection with no alarm leaves predictions untouched
-    (let [[p-off _] (run {:cusum-enabled false})
-          [p-on m-on] (run {:cusum-enabled true})]
-      (is (= -1 (long (lat/regime-flag m-on "dst" 0)))
-          "the short constant-mod stream raises no alarm")
-      (is (= p-off p-on) "until an alarm fires the CUSUM path is observationally identical"))))
+      (is (= p-off p-false) "disabled CUSUM is deterministic")
+      (is (every? #(= -1 (long (lat/regime-flag % "dst" 0))) [m-off m-false]))
+      (is (every? #(zero? (double (lat/regime-strength % "dst" 0))) [m-off m-false]))
+      (is (every? #(not (lat/regime-active? % "dst" 0)) [m-off m-false])))
+    (let [struct {:nodes [{:id "dst" :level 0}]}
+          m-default (lat/create struct {})
+          m-on (lat/create struct {:cusum-enabled true})]
+      (is (= (vec (:config m-default)) (vec (:config m-on)))))))
 
 (deftest cusum-stationary-no-regression-and-no-false-persistent-alarms
   (let [run-stat
         (fn [seed rate cusum?]
           (let [g (m/rng (+ 3000 seed))
                 m0 (lat/create {:nodes [{:id "dst" :level 0}]}
-                               (cfg {:cusum-enabled cusum?}))]
+                               (cfg {:cusum-enabled cusum? :cusum-h 8.0
+                                     :cusum-forget 0.85 :cusum-disp-power 0.0}))]
             (loop [t 0 md m0 pe 0.0 alarms 0 active 0 max-run 0 run 0]
               (if (< t 1000)
                 (let [arr (cusum-obs (double (m/poisson! g rate)))
@@ -646,6 +647,7 @@
   (let [g (m/rng 77)
         m0 (lat/create {:nodes [{:id "dst" :level 0}]}
                        (cfg {:channels 2 :cusum-enabled true
+                             :cusum-h 8.0 :cusum-forget 0.85 :cusum-disp-power 0.0
                              :share {:mu 0.5 :self-same 0.1 :self-cross 0.0
                                      :parent-same 0.2 :parent-cross 0.0
                                      :neighbor-same 0.4 :neighbor-cross 0.0}}))]
@@ -698,7 +700,8 @@
                {:cusum-k -0.1} {:cusum-h 0.0} {:cusum-h -2.0}
                {:cusum-forget 0.0} {:cusum-forget 1.0}
                {:cusum-level-discount 0.0} {:cusum-level-discount 1.5}
-               {:cusum-decay -0.1} {:cusum-decay 1.2}]]
+               {:cusum-decay -0.1} {:cusum-decay 1.2}
+               {:cusum-disp-power -0.1}]]
     (is (thrown? Exception (lat/create {:nodes [{:id "a" :level 0}]} (cfg bad)))
         (str "bad cusum config should be rejected: " bad)))
   (is (map? (lat/create {:nodes [{:id "a" :level 0}]}
@@ -957,3 +960,92 @@
       (is (<= 0.70 (/ (double cov) (double n)) 0.90)
           (str "projection-stream coverage " (/ (double cov) (double n))))
       (is (map? (lat/forecast m3 {:sims 8}))))))
+
+
+(defn- stage2c-run
+  "Run one node on `stream` with `model0`. Returns mean Poisson log score;
+  for a shifted stream (shift-at, post-mean) also returns the first index
+  where three consecutive point predictions are within 25% of post-mean."
+  [model0 stream shift-at post-mean]
+  (loop [t 0 m model0 logsum 0.0 streak 0 recover nil]
+    (if (< t (count stream))
+      (let [yv (double (nth stream t))
+            pred (Math/max 1e-9 (aget ^doubles (get (lat/predict-rates m) "dst") 0))
+            ls (+ pred (- (* yv (Math/log pred))) (m/log-gamma (+ 1.0 yv)))
+            good? (and shift-at (>= t shift-at)
+                       (<= (* 0.75 post-mean) pred (* 1.25 post-mean)))
+            streak' (if good? (inc streak) 0)
+            rec (if (and shift-at (nil? recover) (>= streak' 3))
+                  (- (- t 2) shift-at) recover)
+            m2 (lat/observe! m t {"dst" (double-array [yv])})]
+        (recur (inc t) m2 (+ logsum ls) streak' rec))
+      {:recovery recover :log (/ logsum (double (count stream)))})))
+
+(deftest stage2c-defaults-adapt-changepoints-without-stationary-regression
+  (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]} {:channels 1})
+        cfg (:config m0)]
+    (is (= 0.96 (double (:level-discount cfg))))
+    (is (true? (:cusum-enabled cfg)))
+    (is (= 4.5 (double (:cusum-h cfg))))
+    (is (= 0.98 (double (:cusum-forget cfg))))
+    (is (= 1.0 (double (:cusum-disp-power cfg))))
+    (is (= 0.3 (double (:cusum-level-discount cfg)))))
+  (let [struct {:nodes [{:id "dst" :level 0}]}
+        old-cfg {:channels 1 :level-discount 0.95 :cusum-enabled false
+                 :cusum-h 8.0 :cusum-forget 0.85 :cusum-level-discount 0.3
+                 :cusum-decay 0.85 :cusum-disp-power 1.0}
+        stat-stream (fn [seed]
+                      (let [g (m/rng (+ 9000 seed))]
+                        (vec (repeatedly 500 #(double (m/poisson! g 2.0))))))
+        stat (fn [cfg]
+               (/ (reduce + (for [seed (range 4)]
+                              (:log (stage2c-run (lat/create struct cfg)
+                                                 (stat-stream seed) nil nil))))
+                  (double 4)))
+        log-new (stat {:channels 1})
+        log-old (stat old-cfg)
+        g (m/rng 90210)
+        pre 400 post 300
+        shift-stream (vec (concat (repeatedly pre #(double (m/poisson! g 1.5)))
+                                  (repeatedly post #(double (m/poisson! g 5.0)))))
+        r-new (:recovery (stage2c-run (lat/create struct {:channels 1})
+                                      shift-stream pre 5.0))
+        r-old (:recovery (stage2c-run (lat/create struct old-cfg)
+                                      shift-stream pre 5.0))]
+    (is (<= log-new (+ log-old 1e-6))
+        (str "default stationary log " log-new " vs old " log-old))
+    (is (some? r-new))
+    (is (some? r-old))
+    (is (< (long r-new) (long r-old))
+        (str "default recovery " r-new " vs old " r-old))))
+
+
+(deftest issued-rates-match-predict-rates-with-parent-blend-and-sparse
+  (let [struct {:nodes [{:id "c1" :level 0}
+                        {:id "c2" :level 0}
+                        {:id "p" :level 1 :children ["c1" "c2"]}]}
+        m0 (lat/create struct (cfg {:channels 1 :cusum-enabled false}))
+        g (m/rng 44)
+        mk (fn []
+             {"c1" (double-array [(double (m/poisson! g 3.0))])
+              "c2" (double-array [(double (m/poisson! g 2.0))])
+              "p" (double-array [(double (m/poisson! g 4.0))])})
+        m (reduce (fn [md t] (lat/observe! md t (mk))) m0 (range 80))
+        pre (lat/predict-rates m)
+        bin (mk)
+        m2 (lat/observe! m 80 bin)
+        pre2 (lat/predict-rates m2)
+        ids ["c1" "c2" "p"]]
+    (doseq [id ids]
+      (let [^doubles got (:calib-pred (lat/node m2 id))
+            ^doubles want (get pre id)]
+        (is (< (Math/abs (- (aget got 0) (aget want 0))) 1e-12)
+            (str "dense issued rate matches predict-rates for " id))))
+    (let [bin2 (mk)
+          m-sparse (lat/observe! m2 81 bin2 {:active ["p"]})]
+      (is (every? (fn [id]
+                    (let [^doubles got (:calib-pred (lat/node m-sparse id))
+                          ^doubles all (get pre2 id)]
+                      (and (< (Math/abs (- (aget got 0) (aget all 0))) 1e-12)
+                           (>= (aget got 0) 0.0))))
+                  ids)))))

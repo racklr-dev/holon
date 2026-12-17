@@ -46,7 +46,7 @@
   dispersion-scaled Poisson with stochastic rounding when dispersion <= 1.
   Channels that have observed fractional values forecast zero-inflated Gamma
   with the calibrated exceedance probability and dispersion; the exceedance
-  table is updated for every channel but applied only to fractional channels.
+  table is updated and applied only for fractional channels.
   For integer channels dispersion <= 1 uses a dispersion-scaled Poisson draw
   with stochastic rounding as an underdispersion approximation, and :p-any
   is the empirical sample exceedance fraction. With :coverage?
@@ -59,18 +59,21 @@
   used to bin fractional exceedance updates is Poisson for dispersion <= 1
   (the zero-inflated Gamma branch is then calibrated by its outcome table).
 
-  Change detection is optional and off by default (:cusum-enabled false).
-  When enabled each node/channel runs a two-sided CUSUM on Anscombe residuals
-  of the pre-update prediction: :cusum-k (0.5) slack, :cusum-h (8.0) alarm
-  threshold, :cusum-warmup (10) observations before a channel is monitored.
-  An alarm writes the current bin to that channel's timestamped regime flag
-  (:regime-flag) and sets :regime-strength to 1. For the alarmed channel,
-  :regime-strength temporarily moves :forget toward :cusum-forget (0.85) and
-  :level-discount toward :cusum-level-discount (0.3); it decays by
-  :cusum-decay (0.85) per active bin, drops to zero below 1e-3, and skipped
-  sparse bins decay lazily. regime-flag, regime-strength and regime-active?
-  expose the signal. With the default off path there are no regime arrays
-  and learning is unchanged."
+  Change detection is on by default with a smoothed baseline
+  (:level-discount 0.96): each node/channel runs a two-sided CUSUM on
+  Anscombe residuals of the projected pre-update prediction, standardized by
+  learned dispersion ^ :cusum-disp-power (default 1.0, so noisy overdispersed
+  channels keep a controlled false-alarm scale; dispersion <= 1 uses scale
+  1). :cusum-k (0.5) slack, :cusum-h (4.5) alarm threshold, :cusum-warmup (10)
+  observations before a channel is monitored. An alarm writes the current bin
+  to that channel's timestamped regime flag (:regime-flag) and sets
+  :regime-strength to 1. For the alarmed channel, :regime-strength temporarily
+  moves :forget toward :cusum-forget (0.98, the default :forget, so excitation
+  learning is untouched) and :level-discount toward :cusum-level-discount
+  (0.3); it decays by :cusum-decay (0.85) per active bin, drops to zero below
+  1e-3, and skipped sparse bins decay lazily. regime-flag, regime-strength and
+  regime-active? expose the signal. :cusum-enabled false turns detection off,
+  leaving no regime arrays and unchanged learning."
   (:require [augur.math :as m]
             [augur.calibrate :as ac]))
 
@@ -82,7 +85,7 @@
   {:channels 6
    :decays [0.5 0.93]
    :forget 0.98
-   :level-discount 0.95
+   :level-discount 0.96
    :prior-weight 0.5
    :share {:mu 0.8
            :self-same 0.6 :self-cross 0.01
@@ -93,13 +96,14 @@
    :max-branching 0.95
    :blend-forget 0.95
    :alpha-l1 1.0
-   :cusum-enabled false
+   :cusum-enabled true
    :cusum-warmup 10
    :cusum-k 0.5
-   :cusum-h 8.0
-   :cusum-forget 0.85
+   :cusum-h 4.5
+   :cusum-forget 0.98
    :cusum-level-discount 0.3
    :cusum-decay 0.85
+   :cusum-disp-power 1.0
    :disp-rate 0.2
    :disp-rate-min 0.005
    :disp-min 0.05
@@ -173,6 +177,10 @@
                       {:cusum-level-discount (:cusum-level-discount cfg)})))
     (when-not (and (finite? (:cusum-decay cfg)) (<= 0.0 (double (:cusum-decay cfg)) 1.0))
       (throw (ex-info "lattice :cusum-decay must be in [0,1]" {:cusum-decay (:cusum-decay cfg)})))
+    (when-not (and (finite? (:cusum-disp-power cfg))
+                   (>= (double (:cusum-disp-power cfg)) 0.0))
+      (throw (ex-info "lattice :cusum-disp-power must be non-negative"
+                      {:cusum-disp-power (:cusum-disp-power cfg)})))
     (when-not (and (finite? (:disp-rate cfg)) (<= 0.0 (double (:disp-rate cfg)) 1.0))
       (throw (ex-info "lattice :disp-rate must be in [0,1]" {:disp-rate (:disp-rate cfg)})))
     (when-not (and (finite? (:disp-rate-min cfg))
@@ -279,7 +287,7 @@
           (aset prior (+ row-start i) (* f (aget prior (+ row-start i)))))))
     node))
 
-(declare refresh! refresh-node! predict-rates)
+(declare refresh! refresh-node! predict-rates fill-issued!)
 
 (defn- ones ^doubles [^long n]
   (let [a (double-array n)]
@@ -331,6 +339,7 @@
               :disp (ones C)
               :cal-n (double-array (* C (count (:calib-edges cfg))))
               :cal-pos (double-array (* C (count (:calib-edges cfg))))
+              :cal-scale (ones C)
               :frac (double-array C)
               :res-hist (double-array (* C (long (:cov-bins cfg))))
               :res-scale (ones C)
@@ -603,10 +612,11 @@
 
 (defn- update-cusum!
   "Update per-node/channel two-sided CUSUM accumulators on Anscombe residuals
-  after predictions are made and before learning. Channels with fewer than
-  :cusum-warmup prior observations are skipped. On an alarm set the
-  timestamped regime flag and strength=1 for that channel and reset both
-  accumulators."
+  of the projected issued rate, standardized by max(1, dispersion) ^
+  :cusum-disp-power, after predictions are made and before learning. Channels
+  with fewer than :cusum-warmup prior observations are skipped. On an alarm
+  set the timestamped regime flag and strength=1 for that channel and reset
+  both accumulators."
   [model active-idxs ys bin]
   (let [cfg (:config model)
         C (long (:channels cfg))
@@ -622,12 +632,16 @@
             ^doubles sn (:cusum-neg node)
             ^longs flags (:regime-flag node)
             ^doubles strength (:regime-strength node)
-            ^doubles obs-count (:obs node)]
+            ^doubles obs-count (:obs node)
+            ^doubles disp (:disp node)
+            dpos (double (:cusum-disp-power cfg))]
         (dotimes [c C]
           (let [pred (Math/max 0.0 (aget lam c))
                 yc (aget y c)
-                resid (* 2.0 (- (Math/sqrt (+ yc 0.375))
-                                (Math/sqrt (+ pred 0.375))))
+                dscale (Math/pow (Math/max 1.0 (aget disp c)) dpos)
+                resid (/ (* 2.0 (- (Math/sqrt (+ yc 0.375))
+                                   (Math/sqrt (+ pred 0.375))))
+                         dscale)
                 sp' (Math/max 0.0 (+ (aget sp c) resid (- k)))
                 sn' (Math/max 0.0 (+ (aget sn c) (- resid) (- k)))]
             (if (< (aget obs-count c) (double warmup))
@@ -688,6 +702,7 @@
         K (count edges)
         ^doubles cal-n (:cal-n node)
         ^doubles cal-pos (:cal-pos node)
+        scale (aget ^doubles (:cal-scale node) c)
         shrink (double (:calib-shrink cfg))
         b (edge-bin edges K raw-p)
         off (* (long c) K)
@@ -696,12 +711,12 @@
                                   (double (nth edges i)))))
                       (range K))
         est (mapv (fn [i]
-                    (let [ni (aget cal-n (+ off i))
-                          pi (aget cal-pos (+ off i))
+                    (let [ni (* scale (aget cal-n (+ off i)))
+                          pi (* scale (aget cal-pos (+ off i)))
                           raw (if (= i b) raw-p (nth centers i))]
                       (/ (+ pi (* shrink raw)) (max 1e-12 (+ ni shrink)))))
                   (range K))
-        ws (mapv (fn [i] (+ shrink (aget cal-n (+ off i)))) (range K))]
+        ws (mapv (fn [i] (+ shrink (* scale (aget cal-n (+ off i))))) (range K))]
     (double (nth (ac/isotonic est ws) b))))
 
 (defn- hist-quantile
@@ -822,15 +837,7 @@
      ;; calibration/CUSUM use the projected one-step rates issued by
      ;; predict-rates (same cap and recursive blend as forecast/scoring)
      (predict-all! model (when sparse? active-idxs))
-     (let [issued (if sparse?
-                    (predict-rates model (mapv (fn [i] (:id (nodes (long i))))
-                                               active-idxs))
-                    (predict-rates model))]
-       (doseq [i active-idxs]
-         (let [node (nodes (long i))
-               ^doubles src (get issued (:id node))
-               ^doubles dst (:calib-pred node)]
-           (System/arraycopy src 0 dst 0 C))))
+     (fill-issued! model (if sparse? active-idxs (:order model)))
      (when cusum?
        (update-cusum! model active-idxs ys bin))
      ;; learn each active node from fixed inputs into its own arrays
@@ -896,22 +903,32 @@
                     (when (:calib? cfg)
                       (let [^doubles cal-n (:cal-n node)
                             ^doubles cal-pos (:cal-pos node)
+                            ^doubles cal-scales (:cal-scale node)
+                            ^doubles frac (:frac node)
                             edges (:calib-edges cfg)
                             K (count edges)
                             rho-cal (double (:calib-forget cfg))
                             ^doubles lam (:calib-pred node)
                             ^doubles disp (:disp node)]
                         (dotimes [c C]
-                          (let [raw-p (raw-p-any (Math/max 0.0 (aget lam c)) (aget disp c))
-                                b (edge-bin edges K raw-p)
-                                off (* (long c) K)
-                                o (if (> (aget y c) 0.0) 1.0 0.0)]
-                            (dotimes [i K]
-                              (let [idx (+ off i)]
-                                (aset cal-n idx (* rho-cal (aget cal-n idx)))
-                                (aset cal-pos idx (* rho-cal (aget cal-pos idx)))))
-                            (aset cal-n (+ off b) (+ (aget cal-n (+ off b)) 1.0))
-                            (aset cal-pos (+ off b) (+ (aget cal-pos (+ off b)) o))))))
+                          ;; only fractional channels use the exceedance table
+                          (when (> (aget frac c) 0.5)
+                            (let [raw-p (raw-p-any (Math/max 0.0 (aget lam c)) (aget disp c))
+                                  b (edge-bin edges K raw-p)
+                                  off (* (long c) K)
+                                  o (if (> (aget y c) 0.0) 1.0 0.0)
+                                  s (* rho-cal (aget cal-scales c))
+                                  s (if (< s 1e-100)
+                                      (do
+                                        (dotimes [i K]
+                                          (aset cal-n (+ off i) (* s (aget cal-n (+ off i))))
+                                          (aset cal-pos (+ off i) (* s (aget cal-pos (+ off i)))))
+                                        (aset cal-scales c 1.0)
+                                        1.0)
+                                      (do (aset cal-scales c s) s))
+                                  inv (/ 1.0 s)]
+                              (aset cal-n (+ off b) (+ (aget cal-n (+ off b)) inv))
+                              (aset cal-pos (+ off b) (+ (aget cal-pos (+ off b)) (* o inv))))))))
                     (when (:coverage? cfg)
                       (let [^doubles hist (:res-hist node)
                             ^doubles scales (:res-scale node)
@@ -1090,6 +1107,78 @@
         (aset out c (Math/min (Math/max 0.0 v)
                               (* max-growth (+ 1.0 (aget ybar c)))))))
     out))
+
+(defn- fill-issued!
+  "Write projected one-step rates for `idxs` (children-before-parents order,
+  including each node's children) into node :calib-pred arrays, matching
+  predict-rates without allocating projection copies or a result map."
+  [model idxs]
+  (let [cfg (:config model)
+        C (long (:channels cfg))
+        S (count (:decays cfg))
+        sc (* S C)
+        nodes (:nodes model)
+        max-growth (double (:max-growth cfg))
+        cap (double (:max-branching cfg))]
+    (doseq [i idxs]
+      (let [node (nodes (long i))
+            k (long (:k node))
+            ^ints src (:src node)
+            ^doubles alpha (:alpha node)
+            ^doubles mu (:mu node)
+            ^doubles ybar (:ybar node)
+            ^ints ch (:child-idx node)
+            nch (alength ch)
+            ^doubles out (:calib-pred node)
+            ^doubles kappa (:kappa node)
+            ^doubles lo (:loss-own node)
+            ^doubles lc (:loss-ch node)]
+        (dotimes [c C]
+          (let [total (loop [j 0 acc 0.0]
+                        (if (< j k)
+                          (let [^doubles sybar (:ybar (nodes (aget src j)))
+                                base (+ (* (long c) k sc) (* (long j) sc))]
+                            (recur (inc j)
+                                   (loop [q 0 acc acc]
+                                     (if (< q sc)
+                                       (recur (inc q)
+                                              (+ acc (* (aget alpha (+ base q))
+                                                        (aget sybar (mod q C)))))
+                                       acc))))
+                          acc))
+                share (/ total (Math/max 1e-9 (aget ybar c)))
+                over? (> share cap)
+                f (if over? (/ cap share) 1.0)
+                mu-c (if over?
+                       (+ (aget mu c) (* (- share cap) (aget ybar c)))
+                       (aget mu c))
+                own (loop [j 0 acc mu-c]
+                      (if (< j k)
+                        (let [^doubles sh (:h (nodes (aget src j)))
+                              off (+ (* (long c) k sc) (* (long j) sc))]
+                          (recur (inc j)
+                                 (loop [q 0 acc acc]
+                                   (if (< q sc)
+                                     (recur (inc q)
+                                            (+ acc (* (* f (aget alpha (+ off q)))
+                                                      (aget sh q))))
+                                     acc))))
+                        acc))
+                growth-cap (* max-growth (+ 1.0 (aget ybar c)))
+                own (Math/min (Math/max 0.0 own) growth-cap)]
+            (if (zero? nch)
+              (aset out c own)
+              (let [cs (loop [j 0 acc 0.0]
+                         (if (< j nch)
+                           (let [^doubles cl (:calib-pred (nodes (aget ch j)))]
+                             (recur (inc j) (+ acc (aget cl c))))
+                           acc))
+                    l1 (aget lo c)
+                    l2 (aget lc c)
+                    widx (/ l2 (+ l1 l2 1e-12))
+                    b (* (aget kappa c) cs)
+                    v (+ (* widx own) (* (- 1.0 widx) b))]
+                (aset out c (Math/min (Math/max 0.0 v) growth-cap))))))))))
 
 (defn predict-rates
   "Projected one-step-ahead rates for every node, map id -> double-array,
