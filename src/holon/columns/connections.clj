@@ -11,10 +11,16 @@
     segment id -> synapse list: seg-head[seg], linked through syn-next
     synapse e                 : syn-pre[e], syn-perm[e], syn-next[e]
 
-  Arrays are mutable and owned by the connection value, like bnm.model's node
-  arrays; functions return the connection value so capacity growth (new
-  arrays) is threaded through. Activity scratch (active-input mask and stamp)
-  is also kept in the connection value."
+  Ownership contract: a connection value is a handle to mutable arrays, not
+  a snapshot. After any mutating call (create-segments, destroy-segment(s),
+  adjust-synapses, adjust-active-synapses, grow-synapses-to-sample,
+  create-and-grow-segments) only the returned value is valid; retained older
+  values are invalid and must not be read or passed back in. Arrays alias
+  between values until a capacity growth forks them, after which older maps
+  freeze at a mid-state rather than representing a consistent snapshot.
+  Activity scratch (active-input mask and stamp) is also kept in the
+  connection value. Stale connection values are unsupported; kernel index
+  guards exist only to avoid undefined reads on corrupt/stale input."
   (:require [holon.rng :as rng]
             [jolt.native :refer [native]]))
 
@@ -88,11 +94,7 @@
              :syn-perm (copy-doubles (:syn-perm conn) new-cap)
              :syn-next (copy-longs (:syn-next conn) new-cap)
              :syn-seg (copy-longs (:syn-seg conn) new-cap)
-             :syn-pre-next (copy-longs (:syn-pre-next conn) new-cap)
-             ;; snapshot isolation: a stale map from before capacity growth
-             ;; must not see new synapse ids in a shared posting list
-             :pre-head (copy-longs (:pre-head conn)
-                                   (alength ^longs (:pre-head conn)))))))
+             :syn-pre-next (copy-longs (:syn-pre-next conn) new-cap)))))
 
 ;; --- active-input mask ----------------------------------------------------------------------
 
@@ -128,7 +130,8 @@
     (when (>= c 0) c)))
 
 (defn create-segments
-  "Create an empty segment on each cell. Returns [conn' new-segment-ids]."
+  "Create an empty segment on each cell. Mutates arrays in `conn`; returns
+  [conn' new-segment-ids], and only the returned map is valid afterwards."
   [conn cells]
   (let [cells (vec cells)
         k (count cells)
@@ -169,7 +172,10 @@
     (aset sn e prev-free)
     (aset fh 0 e)))
 
-(defn destroy-segment [conn id]
+(defn destroy-segment
+  "Destroy segment `id`. Mutates arrays in `conn`; only the returned value is
+  valid afterwards."
+  [conn id]
   (let [id (long id)
         ^longs sc (:seg-cell conn)
         ^longs sh (:seg-head conn)
@@ -197,7 +203,8 @@
     conn))
 
 (defn destroy-segments-for-cells
-  "Destroy every segment belonging to a cell in `dead` (bulk scan)."
+  "Destroy every segment belonging to a cell in `dead` (bulk scan). Mutates
+  arrays in `conn`; only the returned value is valid afterwards."
   [conn dead]
   (if (empty? dead)
     conn
@@ -221,9 +228,9 @@
   pot[syn-seg[e]] and, when perm >= cp, to con[syn-seg[e]]. Destroyed
   segments (seg-cell < 0) are skipped."
   [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-   ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n]
+   ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n ^long seg-n]
   (native [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-           ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n]
+           ^longs active ^longs pot ^longs con ^double cp ^long n ^long syn-n ^long seg-n]
     (do
       (let [na (alength active)
             m (alength pre-head)]
@@ -235,7 +242,7 @@
                   (loop [e (aget pre-head b)]
                     (if (and (>= e 0) (< e syn-n))
                       (let [s (aget syn-seg e)]
-                        (if (and (>= s 0) (< s n) (>= (aget seg-cell s) 0))
+                        (if (and (>= s 0) (< s n) (< s seg-n) (>= (aget seg-cell s) 0))
                           (do
                             (aset pot s (+ (aget pot s) 1))
                             (if (>= (aget syn-perm e) cp)
@@ -259,12 +266,18 @@
   (let [n (long (:seg-count conn))
         pot (long-array n)
         con (long-array n)
-        cp (f32 (double connected-perm))]
+        cp (f32 (double connected-perm))
+        ^longs syn-seg (:syn-seg conn)
+        ^longs syn-spn (:syn-pre-next conn)
+        ^doubles syn-perm (:syn-perm conn)
+        ^longs seg-cell (:seg-cell conn)
+        syn-n (long (min (long (:syn-count conn))
+                         (min (alength syn-seg)
+                              (min (alength syn-spn) (alength syn-perm)))))
+        seg-n (long (alength seg-cell))]
     (when (and (pos? n) (pos? (alength active-input)))
-      (activity-kernel (:pre-head conn) (:syn-pre-next conn) (:syn-seg conn)
-                       (:seg-cell conn) (:syn-perm conn)
-                       active-input pot con cp n
-                       (long (:syn-cap conn))))
+      (activity-kernel (:pre-head conn) syn-spn syn-seg seg-cell syn-perm
+                       active-input pot con cp n syn-n seg-n))
     {:potential pot :connected con}))
 
 (defn- indices-where-kernel [^longs arr ^long threshold ^long n]
@@ -404,7 +417,8 @@
   `active-input`) change by +inc, all other synapses by +dec (negative to
   depress). Permanences are clipped to [0, 1] and any synapse that reaches
   0.0 is destroyed (unlinked from its segment and posting list, and its slot
-  can be reused). Returns conn."
+  can be reused). Mutates `conn` in place; only the returned value is valid
+  afterwards."
   [conn ^longs seg-ids ^longs active-input ^double inc-amt ^double dec-amt]
   (let [stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
@@ -440,7 +454,8 @@
 (defn adjust-active-synapses
   "Like adjust-synapses, but only synapses whose presynaptic cell is active
   are changed (used to punish incorrect predictions). Synapses that reach
-  0.0 are destroyed, as in adjust-synapses."
+  0.0 are destroyed, as in adjust-synapses. Mutates `conn` in place; only the
+  returned value is valid afterwards."
   [conn ^longs seg-ids ^longs active-input ^double delta]
   (let [stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
@@ -476,7 +491,8 @@
 (defn- grow-one
   "Add up to max-new synapses on segment id to distinct growth candidates not
   already present, at initial-permanence. Reuses destroyed synapse slots when
-  available. Returns [conn' added]."
+  available. Mutates `conn` in place; returns [conn' added] and only the
+  returned map is valid afterwards."
   [conn rng id growth-candidates ^long max-new ^double initial-perm]
   (if (not (pos? max-new))
     [conn 0]
@@ -533,7 +549,8 @@
 (defn grow-synapses-to-sample
   "Grow synapses on each segment id in `seg-ids`. `max-news` is either a
   number (same for every segment) or a map segment-id -> max new synapses.
-  Returns updated connections."
+  Mutates arrays in `conn`; returns the updated connections, and only the
+  returned value is valid afterwards."
   [conn rng ^longs seg-ids growth-candidates max-news ^double initial-perm]
   (let [n (alength seg-ids)]
     (loop [k 0 c conn]
@@ -550,7 +567,8 @@
 
 (defn create-and-grow-segments
   "Create one segment per cell in `cells` and grow up to `max-new` synapses
-  on each from `growth-candidates`. Returns [conn' new-ids]."
+  on each from `growth-candidates`. Mutates arrays in `conn`; returns
+  [conn' new-ids], and only the returned map is valid afterwards."
   [conn rng cells growth-candidates ^long max-new ^double initial-perm]
   (let [[conn ids] (create-segments conn cells)
         ^longs ids ids

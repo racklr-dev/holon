@@ -20,7 +20,9 @@
   segments, and incorrect predictions are punished by
   `basal/predicted-segment-decrement`. Dead cells (fault injection via
   `kill-cells!`) lose their segments and take no part in activation or
-  learning."
+  learning. TM and connection values are handles to mutable arrays (single
+  owner, not snapshots): after compute/compute-pair/kill-cells! only the
+  returned TM is valid; older TM/connection values must not be reused."
   (:require [holon.columns.connections :as conn]
             [holon.rng :as rng]))
 
@@ -502,7 +504,9 @@
   "Fault injection (htmresearch FaultyTemporalMemory.killCells): consider
   `percent` of all cells dead, using a fixed shuffled permutation created on
   the first call. Dead cells lose all segments and take no part in
-  activation, prediction, or learning. Returns the updated TM."
+  activation, prediction, or learning. Mutates the shared connection arrays;
+  only the returned TM is valid afterwards (older TM/connection values are
+  invalid and unsupported)."
   [tm percent]
   (let [n (number-of-cells tm)
         k (long (Math/round (* (double percent) (double n))))
