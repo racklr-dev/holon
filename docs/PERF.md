@@ -20,8 +20,8 @@ falls back to the original ByteBuffer packing on a big-endian host.
 
 | Area | Goal | Result |
 |---|---:|---:|
-| TM seq compute learn=false 2048x32 | <= 60 us | 25 us |
-| TM seq compute learn=false 128x8 | <= 15 us | 6 us |
+| TM seq compute learn=false 2048x32 | <= 60 us | 33 us |
+| TM seq compute learn=false 128x8 | <= 15 us | 7 us |
 | GLA train-step 12/12/12 T=32 | <= 850 us | 493-499 us |
 | GLA train-step 24/16/16 T=48 | <= 2 ms | 0.997-1.02 ms |
 | GLA stream-advance | <= 10 us | 8 us |
@@ -55,8 +55,8 @@ All times are min microseconds unless marked ms.
 
 | Row | Before | After |
 |---|---:|---:|
-| TM seq infer 2048x32 | 456 | 25 |
-| TM seq infer 128x8 | 48 | 6 |
+| TM seq infer 2048x32 | 456 | 33 |
+| TM seq infer 128x8 | 48 | 7 |
 | TM seq learn 2048x32 | 252 | 180-199 |
 | TM seq learn 128x8 | 68 | 43 |
 | TM pair compute-pair 32x4 | 243 | 108 |

@@ -53,7 +53,23 @@
       (is (empty? mismatches)
           (str "gradient mismatches (first 5): " (pr-str (take 5 mismatches))))
       (doseq [[k mx] max-grads]
-        (is (> mx 1e-3) (str "gradient array " k " is effectively zero: max " mx))))))
+        (is (> mx 1e-3) (str "gradient array " k " is effectively zero: max " mx)))))
+  (testing "SwiGLU FFN gradients are checked on every new array"
+    (let [seqs [[0 1 2 3 4 0 1 2 3 4]
+                [1 3 0 2 4 1 3 0 2 4]
+                [4 2 1 0 3 4 2 1 0 3]]
+          model (reduce (fn [m _]
+                          (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05}))) m seqs))
+                        (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :d-ff 4
+                                         :seed 3 :conv-kernel 4})
+                        (range 20))
+          {:keys [mismatches max-grads]} (gradient-statistics model [1 2 0 4])]
+      (is (empty? mismatches)
+          (str "FFN gradient mismatches (first 5): " (pr-str (take 5 mismatches))))
+      (doseq [[k mx] max-grads]
+        (is (> mx 1e-3) (str "FFN gradient array " k " is effectively zero: max " mx)))
+      (doseq [k [:Wup :bup :Wgate :bgate :Wdown :bdown]]
+        (is (contains? max-grads k) (str "missing gradient for " k))))))
 
 (deftest convolution-matches-reference-for-any-kernel
   (doseq [K [1 2 3 4 5]]
@@ -172,8 +188,8 @@
     (is (< (:loss (gla/score-stream model passage)) 2.0))))
 
 (deftest streaming-next-probs-matches-prefix-scoring
-  (doseq [K [1 3 4]]
-    (let [model (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel K})
+  (doseq [K [1 3 4] dff [0 4]]
+    (let [model (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel K :d-ff dff})
           tokens [1 2 0 4 5 3]
           st0 (gla/init-stream-state model)]
       (is (= (vec (gla/next-probs model [])) (vec (:probs st0))))
@@ -182,14 +198,63 @@
               got ^doubles (:probs st)]
           (dotimes [i 6]
             (is (< (Math/abs (- (aget expected i) (aget got i))) 1e-12)
-                (str "K " K " prefix " prefix " class " i)))
+                (str "K " K " d-ff " dff " prefix " prefix " class " i)))
           (when (< (count prefix) (count tokens))
             (let [tok (long (nth tokens (count prefix)))]
               (recur (conj prefix tok) (gla/stream-advance model st tok)))))))))
 
 (deftest parameter-counts-match-documented-shapes
   (is (= 7360 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12}))))
-  (is (= 12960 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3})))))
+  (is (= 8284 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :d-ff 24}))))
+  (is (= 12960 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3}))))
+  (is (= 14576 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3 :d-ff 32}))))
+  (is (not-any? #{:Wup :bup :Wgate :bgate :Wdown :bdown}
+                (keys (:params (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :d-ff 0})))))
+  (is (thrown? Exception (gla/init-model {:vocab 4 :d-in 3 :d-ff -1}))))
+
+(deftest ffn-zero-down-is-identity-and-disabled-path-matches
+  (let [spec {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 7 :conv-kernel 4}
+        tokens [1 2 0 4 1]
+        m0 (gla/init-model (assoc spec :d-ff 0))
+        mff (gla/init-model (assoc spec :d-ff 4))
+        p0 (:params m0)
+        pf (:params mff)]
+    (doseq [k (keys p0)]
+      (is (= (vec ^doubles (get p0 k)) (vec ^doubles (get pf k)))
+          (str "base parameter draw changed when d-ff > 0: " k)))
+    (doseq [k [:Wdown :bdown]]
+      (let [^doubles a (get pf k)]
+        (dotimes [i (alength a)] (aset a i 0.0))))
+    (let [f0 (gla/forward m0 tokens)
+          f4 (gla/forward mff tokens)
+          g0 (gla/backward m0 f0)
+          g4 (gla/backward mff f4)
+          s0 (gla/init-stream-state m0)
+          s4 (gla/init-stream-state mff)
+          st0 (:probs (gla/stream-advance m0 s0 1))
+          st4 (:probs (gla/stream-advance mff s4 1))]
+      (is (= (:loss f0) (:loss f4)) "zero Wdown/bdown leaves the forward pass exactly unchanged")
+      (doseq [[a b] (map vector (:cache f0) (:cache f4))]
+        (is (= (vec ^doubles (:o a)) (vec ^doubles (:o b)))))
+      (is (= (vec ^doubles (:final-state f0)) (vec ^doubles (:final-state f4))))
+      (doseq [k (keys g0)]
+        (is (= (vec ^doubles (get g0 k)) (vec ^doubles (get g4 k)))
+            (str "base gradient changed when FFN output is zeroed: " k)))
+      (is (= (vec st0) (vec st4)) "streaming matches when FFN output is zeroed")))
+  (testing "d-ff 0 stays bit-identical to a model without the field"
+    (let [spec {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 4}
+          m1 (gla/init-model spec)
+          m2 (gla/init-model (assoc spec :d-ff 0))
+          tokens [1 2 0 4 5 3]
+          f1 (gla/forward m1 tokens)
+          f2 (gla/forward m2 tokens)]
+      (is (not (contains? (:params m1) :Wup)))
+      (is (= (set (keys (:params m1))) (set (keys (:params m2)))))
+      (is (= 5 (:n-pred f1)))
+      (is (= (:loss f1) (:loss f2)))
+      (is (= (mapv (fn [step] (vec ^doubles (:o step))) (:cache f1))
+             (mapv (fn [step] (vec ^doubles (:o step))) (:cache f2))))
+      (is (= (vec ^doubles (:final-state f1)) (vec ^doubles (:final-state f2)))))))
 
 (deftest native-kernels-match-reference-values
   (let [close? (fn [exp act]
