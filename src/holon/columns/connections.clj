@@ -217,9 +217,9 @@
   pot[syn-seg[e]] and, when perm >= cp, to con[syn-seg[e]]. Destroyed
   segments (seg-cell < 0) are skipped."
   [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-   ^longs active ^longs pot ^longs con ^double cp]
+   ^longs active ^longs pot ^longs con ^double cp ^long n]
   (native [^longs pre-head ^longs syn-pre-next ^longs syn-seg ^longs seg-cell ^doubles syn-perm
-           ^longs active ^longs pot ^longs con ^double cp]
+           ^longs active ^longs pot ^longs con ^double cp ^long n]
     (do
       (let [na (alength active)
             m (alength pre-head)]
@@ -231,7 +231,7 @@
                   (loop [e (aget pre-head b)]
                     (if (>= e 0)
                       (let [s (aget syn-seg e)]
-                        (if (and (>= s 0) (>= (aget seg-cell s) 0))
+                        (if (and (>= s 0) (< s n) (>= (aget seg-cell s) 0))
                           (do
                             (aset pot s (+ (aget pot s) 1))
                             (if (>= (aget syn-perm e) cp)
@@ -259,7 +259,7 @@
     (when (and (pos? n) (pos? (alength active-input)))
       (activity-kernel (:pre-head conn) (:syn-pre-next conn) (:syn-seg conn)
                        (:seg-cell conn) (:syn-perm conn)
-                       active-input pot con cp))
+                       active-input pot con cp n))
     {:potential pot :connected con}))
 
 (defn- indices-where-kernel [^longs arr ^long threshold ^long n]

@@ -32,7 +32,7 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 
 ### Lattice and evaluation
 
-- `holon.lattice.model`: a lattice of interacting dynamic-GLM nodes with self, parent and neighbour sources, fast and slow histories, online EM with forgetting under Gamma priors (with an L1 source-sparsity penalty so uninformative candidates shrink toward zero), bottom-up child composition with a learned `kappa` and loss-weighted blending (sparse mode counts only active children), emergent parent features, projection below criticality, and Monte Carlo forecasts through `augur.math`. It adapts `bnm.model` to arbitrary channels and scopes.
+- `holon.lattice.model`: a lattice of interacting dynamic-GLM nodes with self, parent and neighbour sources, fast and slow histories, online EM with forgetting under Gamma priors (with an L1 source-sparsity penalty, `:alpha-l1` default 1.0, so uninformative candidates shrink toward zero; it also shrinks weak/moderate true links, so lower it when graph magnitudes matter more), bottom-up child composition with a learned `kappa` and loss-weighted blending (sparse mode updates active/observed nodes plus descendants with zero observations for absent children, matching dense child sums and `predict-rates`), emergent parent features, projection below criticality, and Monte Carlo forecasts through `augur.math`. It adapts `bnm.model` to arbitrary channels and scopes.
 - `holon.lattice.ledger`: write-only forecast ledger with Brier and log-loss scoring and calibration bins.
 - `holon.lattice.calibrate`: online logistic recalibration in log-odds space, tested on overconfident synthetic forecasts.
 - `holon.lattice.routing`: controller-driven active-node selection for lattice models.

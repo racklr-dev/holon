@@ -684,3 +684,17 @@
     (is (= (vec (repeat 2 (double (float 0.21)))) p-before))
     (is (= (double (float 0.31)) (nth p-after 0)))
     (is (not= 0.31 (nth p-after 0)))))
+
+
+(deftest activity-skips-synapses-pointing-past-stale-segment-count
+  (let [c0 (holon.columns.connections/empty-connections 4 8)
+        [c1 _] (holon.columns.connections/create-segments c0 [0])
+        stale (assoc c1 :seg-count 1)
+        [c2 ids2] (holon.columns.connections/create-segments c1 [1])
+        sid2 (aget ^longs ids2 0)
+        c3 (holon.columns.connections/grow-synapses-to-sample
+            c2 (rng/make-rng 1) (long-array [sid2]) (long-array [0 1]) 2 0.5)
+        act (holon.columns.connections/activity stale (long-array [0 1]) 0.5)]
+    (is (= 1 (alength ^longs (:potential act))))
+    (is (= 0 (aget ^longs (:potential act) 0)))
+    (is (= 0 (aget ^longs (:connected act) 0)))))

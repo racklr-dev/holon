@@ -12,7 +12,9 @@
 (defn node-candidates
   "Controller candidates for every node of `model` (or only `ids`): :id,
   :weight (mean projected rate), :uncertainty (1/(1 + mean observation
-  count)), :cost 0."
+  count)), :cost 0. In sparse descendant updates, absent children receive
+  zero observations that count toward :obs, so a child's uncertainty tracks
+  its parent-scope exposure."
   ([model] (node-candidates model nil))
   ([model ids]
    (let [cfg (:config model)

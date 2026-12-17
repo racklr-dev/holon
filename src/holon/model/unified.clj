@@ -54,7 +54,8 @@
         calib (or calibrator (:calibrator hybrid-opts) (cal/make-calibrator {}))
         hybrid (hybrid/make-hybrid (assoc (or hybrid-opts {})
                                          :controller ctrl
-                                         :calibrator calib))]
+                                         :calibrator calib
+                                         :burst-temperature? true))]
     {:hybrid hybrid
      :runtime (srt/make-runtime scope-opts lattice-cfg)
      :controller ctrl

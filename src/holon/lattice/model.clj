@@ -21,9 +21,12 @@
   level-discount keeps the baseline a local level. `predict-rates` caps
   excitation at :max-branching times the typical rate (excess moved to the
   baseline), and `forecast` draws parameters from approximate Gamma posteriors
-  and counts from Poisson. Sparse observation (:active) updates the requested
-  and observed nodes plus their descendants (absent children get zero
-  observations) so child sums stay fresh and match dense blending."
+  and counts from Poisson. :alpha-l1 (default 1.0) is a Laplace sparsity
+  penalty on excitation: it shrinks uninformative candidates, and also
+  shrinks weak/moderate true links (lower it if graph magnitudes matter more
+  than pruning noise links). Sparse observation (:active) updates the
+  requested and observed nodes plus their descendants (absent children get
+  zero observations) so child sums stay fresh and match dense blending."
   (:require [augur.math :as m]))
 
 (set! *unchecked-math* true)
@@ -482,12 +485,13 @@
 
   Options:
     :active  collection of node ids to update sparsely. When omitted every
-             node is updated (dense mode); when given only those nodes (plus
-             any node present in `obs`, so observations are never silently
-             dropped) are predicted, learned and have histories/evidence
-             advanced. In sparse mode a parent's child sum only counts children
-             active in the current bin, and predict-rates uses the same active
-             set, so inactive children's stale rates are not blended."
+             node is updated (dense mode); when given those nodes, any node in
+             `obs` (never silently dropped), and their descendant children are
+             predicted and learned, with absent children fed zero observations
+             so parent child sums stay fresh and match dense blending. The
+             zero observations also count toward :obs for descendants, so
+             routing uncertainty for a child reflects its parent-scope
+             exposure."
   ([model bin obs] (observe! model bin obs nil))
   ([model ^long bin obs opts]
    (validate-observation! model obs)

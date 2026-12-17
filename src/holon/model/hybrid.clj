@@ -101,15 +101,17 @@
       (if (< i n) (recur (inc i) (max m (aget p i))) m))))
 
 (defn- apply-temperature
-  "Raise probabilities to `beta` and renormalize (beta > 1 flattens)."
+  "Temperature-scale a probability distribution: p^(1/beta), renormalized.
+  beta > 1 flattens (raises entropy); beta < 1 sharpens."
   ^doubles [^doubles p ^double beta]
   (if (< (Math/abs (- beta 1.0)) 1e-9)
     p
     (let [n (alength p)
           out (double-array n)
+          inv (/ 1.0 beta)
           total (loop [i 0 s 0.0]
                   (if (< i n)
-                    (let [v (Math/pow (Math/max eps (aget p i)) beta)]
+                    (let [v (Math/pow (Math/max eps (aget p i)) inv)]
                       (aset out i v)
                       (recur (inc i) (+ s v)))
                     s))]
@@ -117,27 +119,44 @@
       out)))
 
 (defn- recalibrate-top
-  "Rescale a distribution so its top class has probability `q-top`, keeping
-  the relative ratios of the other classes."
+  "Rank-preserving recalibration to top probability `q-top`. Sharpening
+  keeps non-top ratios; flattening mixes with the uniform distribution, so
+  the full ordering and argmax never change. q-top is clamped above 1/n."
   ^doubles [^doubles p ^double q-top]
   (let [n (alength p)
         top (argmax p)
         p-top (aget p top)
-        rest (- 1.0 p-top)
-        q-top (Math/min (- 1.0 1e-9) (Math/max 1e-9 q-top))]
-    (if (<= rest 1e-12)
+        rest-mass (- 1.0 p-top)
+        uniform (/ 1.0 (double n))
+        min-q (if (> n 1) (+ uniform 1e-12) 1.0)
+        q-top (Math/min (- 1.0 1e-9) (Math/max min-q (double q-top)))]
+    (cond
+      (or (<= n 1) (<= rest-mass 1e-12)
+          (<= (Math/abs (- q-top p-top)) 1e-12))
       p
-      (let [scale (/ (- 1.0 q-top) rest)
+
+      (> q-top p-top)
+      (let [scale (/ (- 1.0 q-top) rest-mass)
             out (double-array n)]
         (dotimes [i n]
           (aset out i (if (= i top) q-top (* (aget p i) scale))))
-        out))))
+        out)
+
+      :else
+      (let [denom (- p-top uniform)]
+        (if (<= denom 1e-15)
+          p
+          (let [lam (/ (- p-top q-top) denom)
+                out (double-array n)]
+            (dotimes [i n]
+              (aset out i (+ (* (- 1.0 lam) (aget p i)) (* lam uniform))))
+            out))))))
 
 (defn make-hybrid
   "Create a hybrid predictor. Options: :vocab :column-count :sym-width
   :cells-per-column :seed :temp (delta readout temperature) :readout-lr
   :delta-beta :calibrator (optional online confidence calibrator)."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator]
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature?]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
@@ -161,6 +180,7 @@
      :gla-state (when gla (gla/init-stream-state gla))
      :controller controller
      :calibrator calibrator
+     :burst-temperature? (boolean burst-temperature?)
      :n-experts (if gla 3 2)
      :pool (blend/make-pool (if gla 3 2) {:discount 0.995 :temper 1.0})
      :temp (double temp)
@@ -180,8 +200,9 @@
   whether experts and pool update. Optional `opts`:
     :mix-temperature  multiplicative temperature applied to the issued
                       mixture (>1 flattens; default 1).
-  The issued mixture also warms with the previous step's TM burst rate, and
-  is recalibrated when `:calibrator` is present in the hybrid.
+  With :burst-temperature? enabled the issued mixture also warms with the
+  previous step's TM burst rate; it is recalibrated rank-preservingly when
+  `:calibrator` is present in the hybrid.
   Returns [hybrid' info] where info has the issued mixture, raw/pre-calibration
   mixture, per-expert losses, selected experts, correctness, surprise
   (-log mixture probability of x), uncertainty and sweep count."
@@ -217,8 +238,11 @@
          _ (when (and controller learn?)
              (blend/observe! (:pool h) expert-probs x))
          input-temp (double (or (:mix-temperature opts) 1.0))
-         ;; TM burst rate warms the mixture: a surprising context flattens it
-         temp (max 0.25 (min 4.0 (* input-temp (+ 1.0 (* 0.15 (double burst))))))
+         ;; optional TM burst-rate warmth: a surprising context flattens it
+         burst-mult (if (:burst-temperature? h)
+                      (+ 1.0 (* 0.15 (double burst)))
+                      1.0)
+         temp (max 0.25 (min 4.0 (* input-temp burst-mult)))
          mix-temp (apply-temperature mix-raw temp)
          calibrator (:calibrator h)
          pre-cal-conf (max-prob mix-temp)
@@ -227,7 +251,9 @@
          ll (fn [^doubles p] (- (Math/log (Math/max eps (aget p x)))))
          loss-h (ll mix) loss-tm (ll p-tm) loss-d (ll p-delta)
          loss-g (if p-gla (ll p-gla) 0.0)
-         correct (if (= (argmax mix) x) 1 0)
+         ;; label comes from the pre-calibration mixture, never from the
+         ;; calibrator's own output
+         correct (if (= (argmax mix-temp) x) 1 0)
          uncertainty (norm-entropy mix)
          sweeps (if controller (ctl/allocate-sweeps controller uncertainty) 1)
          calibrator' (when calibrator

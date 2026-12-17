@@ -80,21 +80,43 @@
 
 
 (deftest temperature-and-calibrator-change-issued-mixture
-  (let [h0 (hybrid/make-hybrid {:vocab 6 :seed 61})
-        [_ base] (hybrid/step-token h0 nil [] 0 false)
-        [_ flat] (hybrid/step-token h0 nil [] 0 false {:mix-temperature 2.0})
-        h-cal (hybrid/make-hybrid {:vocab 6 :seed 61
-                                   :calibrator (cal/make-calibrator {:a 2.5 :b 0.4})})
-        [_ calinfo] (hybrid/step-token h-cal nil [] 0 false)
+  (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
+              [0 1 2 4 5 3 0 1 2 4 5 3]
+              [5 4 3 2 1 0 5 4 3 2 1 0]]
+        fresh (fn [] (hybrid/train (hybrid/make-hybrid {:vocab 6 :seed 61}) seqs 30))
+        advance (fn [h tok] (first (hybrid/step-token h nil [] tok false)))
+        h-base (fresh)
+        h-flat (fresh)
+        h-cal (assoc (fresh) :calibrator (cal/make-calibrator {:a 0.3 :b -1.0}))
+        prefix [0 1 2 3 4]
+        run-prefix (fn [h]
+                     (reduce (fn [h tok]
+                               (second (hybrid/step-token h nil prefix tok false)))
+                             h prefix))
+        [_ base] (hybrid/step-token (reduce advance h-base prefix) nil prefix 5 false)
+        [_ flat] (hybrid/step-token (reduce advance h-flat prefix) nil prefix 5 false
+                                    {:mix-temperature 2.0})
         energy (fn [^doubles p]
                  (loop [i 0 s 0.0]
-                   (if (< i (alength p)) (recur (inc i) (+ s (* (aget p i) (aget p i)))) s)))]
+                   (if (< i (alength p)) (recur (inc i) (+ s (* (aget p i) (aget p i)))) s)))
+        max-prob (fn [^doubles p]
+                   (loop [i 0 m 0.0] (if (< i (alength p)) (recur (inc i) (max m (aget p i))) m)))]
+    (is (> (max-prob ^doubles (:mix base)) 0.5)
+        "the trained mixture used in the test is non-uniform")
     (is (not= (vec (:mix base)) (vec (:mix flat))))
     (is (< (energy ^doubles (:mix flat)) (energy ^doubles (:mix base)))
         "higher temperature flattens the issued distribution")
-    (is (not= (vec (:mix base)) (vec (:mix calinfo))))
-    (is (not= (:pre-calibration-confidence calinfo) (:calibrated-confidence calinfo)))
-    (is (number? (:burst-rate calinfo)))
-    (is (= (vec (:mix base)) (vec (:mix (second (hybrid/step-token h0 nil [] 0 false))))))
-    (is (number? (:pre-calibration-confidence base)))
-    (is (number? (:calibrated-confidence base)))))
+    (is (< (max-prob ^doubles (:mix flat)) (max-prob ^doubles (:mix base))))
+    ;; low-q calibrator must preserve the argmax across contexts
+    (doseq [tok (range 6)]
+      (let [h-prefix (reduce advance h-cal prefix)
+            [_ info] (hybrid/step-token h-prefix nil prefix tok false)
+            argmax (fn [^doubles p]
+                     (loop [i 1 bi 0 bv (aget p 0)]
+                       (if (< i (alength p))
+                         (if (> (aget p i) bv) (recur (inc i) i (aget p i)) (recur (inc i) bi bv))
+                         bi)))]
+        (is (= (argmax ^doubles (:pre-calibration-mix info))
+               (argmax ^doubles (:mix info)))
+            (str "low-q calibration flipped argmax for token " tok))
+        (is (not= (:pre-calibration-confidence info) (:calibrated-confidence info)))))))

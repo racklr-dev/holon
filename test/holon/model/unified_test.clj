@@ -3,6 +3,7 @@
             [holon.controller :as ctl]
             [holon.lattice.model :as lat]
             [holon.memory.gla :as gla]
+            [holon.model.hybrid :as hybrid]
             [holon.model.unified :as unified]))
 
 (defn- lattice-cfg []
@@ -96,18 +97,30 @@
 
 
 (deftest lattice-temperature-state-changes-token-prediction
-  (let [make (fn [] (unified/make-unified
-                     {:hybrid-opts {:vocab 6 :seed 61}
-                      :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
-                      :lattice-cfg {:channels 1}}))
+  (let [make (fn []
+               (let [u0 (unified/make-unified
+                         {:hybrid-opts {:vocab 6 :seed 61}
+                          :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+                          :lattice-cfg {:channels 1}})
+                     trained (hybrid/train (:hybrid u0)
+                                           [[0 1 2 3 4 5 0 1 2 3 4 5]
+                                            [0 1 2 4 5 3 0 1 2 4 5 3]]
+                                           20)
+                     advanced (first (hybrid/run-sequence trained [0 1 2 3 4] false))]
+                 (assoc u0 :hybrid advanced :prev 4 :ctx [0 1 2 3 4])))
         u1 (make)
         u2 (assoc (make) :mix-temperature 1.9)
-        [_ i1] (unified/step! u1 0 false)
-        [_ i2] (unified/step! u2 0 false)]
+        [_ i1] (unified/step! u1 5 false)
+        [_ i2] (unified/step! u2 5 false)]
+    (is (> (apply max (vec ^doubles (:mix i1))) 0.2)
+        "the trained context gives a non-uniform prediction to temper")
     (is (= 1.0 (:input-mix-temperature i1)))
     (is (= 1.9 (:input-mix-temperature i2)))
     (is (not= (vec (:mix i1)) (vec (:mix i2)))
-        "the lattice-derived temperature state changes the issued token distribution")))
+        "the lattice-derived temperature state changes the issued token distribution")
+    (is (< (apply max (vec ^doubles (:mix i2)))
+           (apply max (vec ^doubles (:mix i1))))
+        "higher lattice uncertainty flattens the token prediction")))
 
 (deftest forecast-miss-checks-only-the-current-scope-nodes
   (let [make (fn [] (unified/make-unified
