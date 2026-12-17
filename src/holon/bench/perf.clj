@@ -14,6 +14,7 @@
             [holon.lattice.routing :as routing]
             [holon.memory.delta :as delta]
             [holon.memory.gla :as gla]
+            [holon.memory.gla.pure :as gla-pure]
             [holon.model.hybrid :as hybrid]
             [holon.model.unified :as u]
             [holon.readout :as ro]
@@ -127,7 +128,57 @@
     (time-model "24/16/16 T=48" large toks48 60)
     (let [gs (gla/init-stream-state small)]
       (row "GLA stream-advance (12/12/12)"
-           (bench #(gla/stream-advance small gs 5) 50 500)))))
+           (bench #(gla/stream-advance small gs 5) 50 500)))
+    ;; combined FFN + SWA: native kernels vs the pure-Jolt reference path
+    (let [spec-small {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :d-ff 24
+                      :swa-window 16 :seed 1}
+          spec-large {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :d-ff 32
+                      :swa-window 32 :seed 1}
+          sm (gla/init-model spec-small)
+          pm (gla/init-model spec-small)
+          lm (gla/init-model spec-large)
+          plm (gla/init-model spec-large)
+          sf (gla/forward sm toks32)
+          pf (gla-pure/forward pm toks32)
+          lf (gla/forward lm toks48)
+          plf (gla-pure/forward plm toks48)
+          gs-comb (gla/init-stream-state sm)
+          n-small-train (let [st (atom sm)]
+                          (bench #(swap! st (fn [m] (:model (gla/train-step! m toks32 {:lr 0.01})))) 5 40))
+          p-small-train (let [st (atom pm)]
+                          (bench #(swap! st (fn [m] (:model (gla-pure/train-step! m toks32 {:lr 0.01})))) 2 5))
+          n-large-train (let [st (atom lm)]
+                          (bench #(swap! st (fn [m] (:model (gla/train-step! m toks48 {:lr 0.01})))) 3 20))
+          p-large-train (let [st (atom plm)]
+                          (bench #(swap! st (fn [m] (:model (gla-pure/train-step! m toks48 {:lr 0.01})))) 1 3))]
+      (println "-- combined FFN+SWA 12/12/12 dff24 W16 T=32 --")
+      (row "GLA combined forward  12/12/12 dff24 W16 T=32"
+           (bench #(gla/forward sm toks32) 10 60))
+      (row "GLA combined backward 12/12/12 dff24 W16 T=32"
+           (bench #(gla/backward sm sf) 10 60))
+      (row "GLA combined train    12/12/12 dff24 W16 T=32" n-small-train)
+      (row "GLA combined stream   12/12/12 dff24 W16"
+           (bench #(gla/stream-advance sm gs-comb 5) 20 200))
+      (row "GLA pure forward      12/12/12 dff24 W16 T=32"
+           (bench #(gla-pure/forward pm toks32) 2 8))
+      (row "GLA pure backward     12/12/12 dff24 W16 T=32"
+           (bench #(gla-pure/backward pm pf) 2 8))
+      (row "GLA pure train-step   12/12/12 dff24 W16 T=32" p-small-train)
+      (println (format "  combined small train-step native/pure speedup (min): %.2fx"
+                       (/ (double (first p-small-train)) (double (first n-small-train)))))
+      (println "-- combined FFN+SWA 24/16/16 dff32 W32 T=48 --")
+      (row "GLA combined forward  24/16/16 dff32 W32 T=48"
+           (bench #(gla/forward lm toks48) 5 30))
+      (row "GLA combined backward 24/16/16 dff32 W32 T=48"
+           (bench #(gla/backward lm lf) 5 30))
+      (row "GLA combined train    24/16/16 dff32 W32 T=48" n-large-train)
+      (row "GLA pure forward      24/16/16 dff32 W32 T=48"
+           (bench #(gla-pure/forward plm toks48) 1 4))
+      (row "GLA pure backward     24/16/16 dff32 W32 T=48"
+           (bench #(gla-pure/backward plm plf) 1 4))
+      (row "GLA pure train-step   24/16/16 dff32 W32 T=48" p-large-train)
+      (println (format "  combined large train-step native/pure speedup (min): %.2fx"
+                       (/ (double (first p-large-train)) (double (first n-large-train))))))))
 
 (defn- bench-delta-hybrid []
   (println "== delta memory ==")

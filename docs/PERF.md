@@ -22,9 +22,10 @@ falls back to the original ByteBuffer packing on a big-endian host.
 |---|---:|---:|
 | TM seq compute learn=false 2048x32 | <= 60 us | 33 us |
 | TM seq compute learn=false 128x8 | <= 15 us | 7 us |
-| GLA train-step 12/12/12 T=32 | <= 850 us | 493-499 us |
-| GLA train-step 24/16/16 T=48 | <= 2 ms | 0.997-1.02 ms |
-| GLA stream-advance | <= 10 us | 8 us |
+| GLA train-step 12/12/12 T=32 | <= 850 us | 493-526 us |
+| GLA train-step 24/16/16 T=48 | <= 2 ms | 1.00-1.03 ms |
+| GLA stream-advance (base) | <= 10 us | 9 us |
+| GLA combined FFN+SWA train-step vs pure Jolt (small/large) | >= 4x | 5.87x / 6.21x |
 | readout predict / observe | <= 15 / <= 30 us | 7 / 14 us |
 | metrics/burst-rate 2048x32 | <= 5 us | 2 us |
 | scope/observe! (warm, 336 centroids) | <= 10 us | 9 us |
@@ -80,7 +81,7 @@ loops or native regions and accept unsorted cell inputs.
 | GLA forward 24/16/16 T=48 | 3098 | 429-432 |
 | GLA backward 24/16/16 T=48 | 4308 | 489-497 |
 | GLA train-step 24/16/16 T=48 | 7745 | 997-1021 |
-| GLA stream-advance | 41 | 8 |
+| GLA stream-advance | 41 | 9 |
 
 Forward, backward, stream advance and Adam run in `jolt.native` regions over
 packed flat buffers with specialized dimensions. Forward leaves the softmax
@@ -92,6 +93,36 @@ previous Clojure implementation within 1e-12; NaN/Inf edge propagation matches
 the old semantics and invalid tokens or targets now raise ex-info. Probe15's
 six gradient mutants still produce mismatches; the reference-value test in
 `gla_test.clj` pins forward, backward and stream numbers.
+
+### Round 5 GLA upgrades: SwiGLU FFN + causal SWA (`1462933`, `16c1dcc` + final native rewrite)
+
+The final combined GLA kernels (SwiGLU FFN `:d-ff` plus causal sliding-window
+attention `:swa-window`) are compared against the pure-Jolt reference path in
+`holon.memory.gla.pure` (plain Clojure loops, no `jolt.native` regions).
+Timings are minimum microseconds from `jolt -A:test -m holon.bench.perf`.
+
+| Row | Pure Jolt | Native | Speedup |
+|---|---:|---:|---:|
+| combined forward 12/12/12 dff24 W16 T=32 | 1894 | 371 | 5.1x |
+| combined backward 12/12/12 dff24 W16 T=32 | 5365 | 878 | 6.1x |
+| combined train-step 12/12/12 dff24 W16 T=32 | 7691 | 1310 | 5.87x |
+| combined forward 24/16/16 dff32 W32 T=48 | 4437 | 812 | 5.5x |
+| combined backward 24/16/16 dff32 W32 T=48 | 26155 | 3981 | 6.6x |
+| combined train-step 24/16/16 dff32 W32 T=48 | 31031 | 4994 | 6.21x |
+| combined stream-advance 12/12/12 dff24 W16 | - | 16 | - |
+
+Native and pure-Jolt forward, backward and one train-step match to 0.0
+(max absolute difference across activations, gradients and updated params)
+for all FFN/SWA on/off combinations; see `pure-jolt-reference-matches-native-ffn-and-swa`
+in `gla_test.clj`. Native train-step is 5.87x (small) and 6.21x (large) faster
+than the pure-Jolt baseline. The base disabled path stays at 247/220/526 us
+(forward/backward/train-step, T=32) and 9 us stream-advance.
+
+`jolt -A:test scripts/gla-mutants.clj` mutates FFN/SWA terms and runs the
+finite-difference gradient check on 194 parameters: unmodified 0 mismatches;
+drop b_lag 76, flip q/k dot 76, drop softmax normalization 76, drop window
+cutoff 76, drop SWA conv-input term 40, drop FFN SiLU gate 155 and drop FFN
+residual 143 mismatches.
 
 ### PERF-5 (`e1d3863`) native readout, pool and mixture helpers
 
@@ -151,6 +182,9 @@ index instead of scanning every node.
 - The delta one-hot fast path is equivalent to the dense rule for finite state
   entries and finite beta; beta=+Inf falls back to the dense update, and
   non-finite state entries are not scanned by the fast read path.
+- The combined GLA kernels use `holon.memory.gla.pure` as the equality and
+  performance baseline; `scripts/gla-mutants.clj` mutates FFN/SWA backward
+  terms and checks that finite-difference gradient checks catch each mutant.
 - TM learn?=false inference no longer consumes RNG or populates learning winner
   cells (winner cells are the correctly predicted cells, empty on bursts); old
   seeds for mixed inference/learning sequences are not reproduced. Sparse

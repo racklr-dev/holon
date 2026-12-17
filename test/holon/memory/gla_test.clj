@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.bench.baselines :as base]
             [holon.memory.gla :as gla]
+            [holon.memory.gla.pure :as pure]
             [holon.rng :as rng]))
 
 (defn- loss-of [model tokens]
@@ -457,3 +458,78 @@
     (doseq [k (keys g1)]
       (is (= (vec ^doubles (get g1 k)) (vec ^doubles (get g2 k)))
           (str "stripped SWA/FFN forward gradient differs for " k)))))
+
+
+(deftest pure-jolt-reference-matches-native-ffn-and-swa
+  (let [close? (fn [a b] (< (Math/abs (- (double a) (double b))) 1e-12))
+        maxd (fn [^doubles a ^doubles b]
+               (loop [i 0 m 0.0]
+                 (if (< i (alength a))
+                   (recur (inc i) (max m (Math/abs (- (aget a i) (aget b i)))))
+                   m)))
+        tokens [1 2 0 4 5 3]]
+    (doseq [opts [{:d-ff 0 :swa-window 0}
+                  {:d-ff 4 :swa-window 0}
+                  {:d-ff 0 :swa-window 4 :d-swa 3}
+                  {:d-ff 4 :swa-window 4 :d-swa 3}]]
+      (let [m (gla/init-model (merge {:vocab 6 :d-in 4 :d-k 3 :d-v 2
+                                      :seed 9 :conv-kernel 3} opts))
+            fn (gla/forward m tokens)
+            fp (pure/forward m tokens)
+            gn (gla/backward m fn)
+            gp (pure/backward m fp)
+            gp-stripped (pure/backward m (into {} fp))]
+        (is (close? (:loss fn) (:loss fp)) (str opts " loss"))
+        (is (= (:n-pred fn) (:n-pred fp)))
+        (is (= (mapv (comp set keys) (:cache fn))
+               (mapv (comp set keys) (:cache fp))))
+        (doseq [[a b] (map vector (:cache fn) (:cache fp))]
+          (doseq [k [:emb :e :q :k :v :z :g :zg :sil :S :rgate :o-pre :o-gated :o :logits :probs]]
+            (is (< (maxd (get a k) (get b k)) 1e-12) (str opts " " k)))
+          (when (pos? (long (or (:swa-window opts) 0)))
+            (doseq [k [:q-swa :k-swa :v-swa]]
+              (is (< (maxd (get a k) (get b k)) 1e-12) (str opts " " k)))))
+        (is (= (set (keys gn)) (set (keys gp)))
+            (str opts " grad keys"))
+        (doseq [k (keys gn)]
+          (is (< (maxd (get gn k) (get gp k)) 1e-12)
+              (str opts " grad " k " differs"))
+          (is (= (vec ^doubles (get gp k)) (vec ^doubles (get gp-stripped k)))))
+        (is (= (vec ^doubles (:final-state fn))
+               (vec ^doubles (:final-state fp))))))
+    (testing "one train step matches model state and metrics"
+      (let [spec {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4
+                  :d-ff 4 :swa-window 4 :d-swa 3}
+            m1 (gla/init-model spec)
+            m2 (gla/init-model spec)
+            rn (gla/train-step! m1 [1 2 0 4] {:lr 0.05 :weight-decay 0.01})
+            rp (pure/train-step! m2 [1 2 0 4] {:lr 0.05 :weight-decay 0.01})
+            maxd (fn [^doubles a ^doubles b]
+                   (loop [i 0 m 0.0]
+                     (if (< i (alength a))
+                       (recur (inc i) (max m (Math/abs (- (aget a i) (aget b i)))))
+                       m)))]
+        (is (< (Math/abs (- (:loss rn) (:loss rp))) 1e-12))
+        (is (< (Math/abs (- (:accuracy rn) (:accuracy rp))) 1e-12))
+        (doseq [k (keys (:params m1))]
+          (is (< (maxd (get-in rn [:model :params k]) (get-in rp [:model :params k])) 1e-12)
+              (str "train-step param differs " k)))))))
+
+
+(deftest weight-decay-covers-ffn-and-swa-matrices
+  (let [m (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :d-ff 4
+                           :swa-window 4 :d-swa 2 :seed 2})
+        params (:params m)
+        set-param! (fn [k idx v] (let [^doubles a (get params k)] (aset a idx v)))
+        get-param (fn [k idx] (let [^doubles a (get params k)] (aget a idx)))]
+    (doseq [k [:Wo :Wup :Wgate :Wdown :Wqa :Wka :Wva]]
+      (set-param! k 0 0.5))
+    (doseq [k [:bup :bgate :bdown :b_lag]]
+      (set-param! k 0 0.25))
+    (let [m' (:model (gla/train-step! m [1] {:lr 0.1 :weight-decay 1.0}))
+          params' (:params m')
+          get-param' (fn [k idx] (let [^doubles a (get params' k)] (aget a idx)))]
+      (doseq [k [:Wo :Wup :Wgate :Wdown :Wqa :Wka :Wva]]
+        (is (< (Math/abs (get-param' k 0)) (Math/abs 0.5)) (str "matrix not decayed: " k)))
+      (doseq [k [:bup :bgate :bdown :b_lag]]
+        (is (= (get-param k 0) (get-param' k 0)) (str "bias/lag bias decayed: " k))))))

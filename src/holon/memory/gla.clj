@@ -1436,7 +1436,7 @@
         G (zeros ptotal)
         rms-g (:rms-g params)
         dS-carry (zeros (* dk dv))
-        swa-de (if (pos? W) (zeros (* T di)) (double-array 0))]
+        swa-de (zeros (* T di))]
     (backward-region V di dk dv K dff W dswa T inv-n toks tgts P B G rms-g dS-carry swa-de)
     (let [grads (transient {})]
       (doseq [k (param-keys-for dff W)]
