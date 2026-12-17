@@ -157,18 +157,20 @@ def run(path, steps=800, lr=0.01, seed=1, every=200):
     val_start = n - 10000
     seqs = val_sequences(tokens, val_start)
     for name, ctor in (("transformer", TinyTransformer), ("mamba-lite", MambaLite)):
-        torch.manual_seed(1)
+        torch.manual_seed(seed)
         model = ctor()
         params = sum(p.numel() for p in model.parameters())
         init_loss, init_acc = evaluate(model, seqs)
-        model = train_baseline(model, tokens, train_end, steps, lr, seed=2, every=every)
+        model = train_baseline(model, tokens, train_end, steps, lr, seed=seed + 100, every=every)
         loss, acc = evaluate(model, seqs)
-        print(f"{name:12s} params={params} init-nats={init_loss:.4f} val-nats={loss:.4f} bpb={loss / math.log(2):.4f} acc={acc:.4f}")
+        print(f"{name:12s} seed={seed} params={params} init-nats={init_loss:.4f} val-nats={loss:.4f} bpb={loss / math.log(2):.4f} acc={acc:.4f}")
 
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "data/tinystories_valid_200k.txt"
     steps = int(sys.argv[2]) if len(sys.argv) > 2 else 800
     lr = float(sys.argv[3]) if len(sys.argv) > 3 else 0.01
-    print("==", path)
-    run(path, steps=steps, lr=lr)
+    seeds = [int(x) for x in sys.argv[4].split(",")] if len(sys.argv) > 4 else [1]
+    for seed in seeds:
+        print("==", path, "seed", seed)
+        run(path, steps=steps, lr=lr, seed=seed)

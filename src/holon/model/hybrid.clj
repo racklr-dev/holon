@@ -15,11 +15,16 @@
   - optional `:gla` (a pretrained `holon.memory.gla` model) as a third,
     gradient-trained expert; the pool weights it online alongside the two
     local experts.
+  - optional `:controller`: active-set routing; each step experts are scored
+    by pool weight, predictive uncertainty and cost, and only the selected
+    experts contribute to the issued mixture (mean active experts is
+    reported), while the pool still tracks all experts' evidence.
 
   This is the hybrid sequence-model vertical slice: no global backprop through
   the whole system, each expert learns locally and the pool decides how much
   to trust each by track record."
   (:require [holon.columns.temporal-memory :as tm]
+            [holon.controller :as ctl]
             [holon.experts.blend :as blend]
             [holon.memory.delta :as delta]
             [holon.memory.gla :as gla]
@@ -60,11 +65,39 @@
         (if (> (aget p i) bv) (recur (inc i) i (aget p i)) (recur (inc i) bi bv))
         bi))))
 
+(defn- norm-entropy ^double [^doubles p]
+  (let [V (alength p)
+        e (loop [i 0 s 0.0]
+            (if (< i V)
+              (let [pi (aget p i)]
+                (recur (inc i) (if (> pi 1e-12) (- s (* pi (Math/log pi))) s)))
+              s))]
+    (if (<= V 1) 0.0 (Math/min 1.0 (Math/max 0.0 (/ e (Math/log (double V))))))))
+
+(defn- selected-mix
+  "Weighted mixture of the selected expert distributions using pool weights
+  renormalised over the selection."
+  [^doubles w expert-probs selected ^long V]
+  (let [out (double-array V)
+        total (loop [ids selected acc 0.0]
+                (if (seq ids)
+                  (let [i (long (first ids)) wi (aget w i)]
+                    (recur (next ids) (+ acc wi)))
+                  acc))]
+    (if (<= total 1e-12)
+      (let [u (/ 1.0 (double V))] (dotimes [c V] (aset out c u)) out)
+      (do
+        (doseq [id selected]
+          (let [i (long id) wi (/ (aget w i) total)
+                ^doubles p (nth expert-probs i)]
+            (dotimes [c V] (aset out c (+ (aget out c) (* wi (aget p c)))))))
+        out))))
+
 (defn make-hybrid
   "Create a hybrid predictor. Options: :vocab :column-count :sym-width
   :cells-per-column :seed :temp (delta readout temperature) :readout-lr
   :delta-beta."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla]
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
@@ -85,6 +118,7 @@
      :readout (ro/make-readout V (* n cpc))
      :delta (delta/make-delta-memory V V)
      :gla gla
+     :controller controller
      :n-experts (if gla 3 2)
      :pool (blend/make-pool (if gla 3 2) {:discount 0.995 :temper 1.0})
      :temp (double temp)
@@ -103,11 +137,13 @@
   "Run one token sequence through the hybrid predictor. With learn? true every
   local expert and the pool update online (a supplied GLA expert is static);
   with learn? false the state advances but no weights or memories change.
-  Returns [hybrid' scores] with mean log losses (:hybrid-loss :tm-loss
-  :delta-loss and :gla-loss if a GLA expert is present) and :accuracy."
-  [{:keys [^long vocab symbols gla] :as h} tokens learn?]
+  When the hybrid has a :controller, only the selected experts contribute to
+  the issued mixture; :mean-active reports the average active-set size.
+  Returns [hybrid' scores]."
+  [{:keys [^long vocab symbols gla controller] :as h} tokens learn?]
   (let [V (long vocab)
         toks (mapv long tokens)
+        n-exp (long (:n-experts h))
         [_ h _ acc]
         (reduce
          (fn [[prev h ctx acc] t]
@@ -117,9 +153,24 @@
                  p-delta (delta-forecast h prev)
                  p-gla (when gla (gla/next-probs gla ctx))
                  expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
-                 mix (if learn?
-                       (blend/observe! (:pool h) expert-probs x)
-                       (blend/pool-probs (:pool h) expert-probs))
+                 w (blend/weights (:pool h))
+                 selected (if controller
+                            (let [cands (vec (for [i (range n-exp)]
+                                               {:id i :weight (aget w i)
+                                                :uncertainty (norm-entropy ^doubles (nth expert-probs i))}))
+                                  sel (:selected (ctl/select-experts controller cands nil))]
+                              (if (seq sel) sel (vec (range n-exp))))
+                            (vec (range n-exp)))
+                 mix (if (and controller (< (count selected) n-exp))
+                       (selected-mix w expert-probs selected V)
+                       (if controller
+                         (blend/pool-probs (:pool h) expert-probs)
+                         (if learn?
+                           (blend/observe! (:pool h) expert-probs x)
+                           (blend/pool-probs (:pool h) expert-probs))))
+                 _ (when (and controller learn?)
+                     ;; pool still updates from all experts' evidence
+                     (blend/observe! (:pool h) expert-probs x))
                  ll (fn [^doubles p] (- (Math/log (Math/max eps (aget p x)))))
                  loss-h (ll mix) loss-tm (ll p-tm) loss-d (ll p-delta)
                  loss-g (if p-gla (ll p-gla) 0.0)
@@ -141,9 +192,11 @@
                             (update :delta-loss + loss-d)
                             (update :gla-loss + loss-g)
                             (update :correct + correct)
+                            (update :active + (count selected))
                             (update :n inc))]))
-         [nil (assoc h :tm (tm/reset (:tm h))) [] 
-          {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0 :correct 0 :n 0}]
+         [nil (assoc h :tm (tm/reset (:tm h))) []
+          {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0
+           :correct 0 :active 0 :n 0}]
          toks)]
     (let [n (max 1 (long (:n acc)))]
       [h (-> acc
@@ -151,7 +204,8 @@
              (assoc :tm-loss (/ (:tm-loss acc) (double n)))
              (assoc :delta-loss (/ (:delta-loss acc) (double n)))
              (assoc :gla-loss (/ (:gla-loss acc) (double n)))
-             (assoc :accuracy (/ (double (:correct acc)) (double n))))])))
+             (assoc :accuracy (/ (double (:correct acc)) (double n)))
+             (assoc :mean-active (/ (double (:active acc)) (double n))))])))
 
 (defn evaluate
   "Run sequences without learning; returns mean hybrid/tm/delta/(gla) log
@@ -164,7 +218,8 @@
      :tm-loss (w :tm-loss)
      :delta-loss (w :delta-loss)
      :gla-loss (w :gla-loss)
-     :accuracy (w :accuracy)}))
+     :accuracy (w :accuracy)
+     :mean-active (w :mean-active)}))
 
 (defn train
   "Train online for `epochs` passes over `sequences`. TM resets at each

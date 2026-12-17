@@ -62,7 +62,7 @@
   [{:keys [max-experts min-utility] :as controller} candidates context]
   (let [scored (->> candidates
                     (filter #(not= false (:available? %)))
-                    (map (fn [c] [(long (:id c)) (utility controller c context)]))
+                    (map (fn [c] [(:id c) (utility controller c context)]))
                     (filter (fn [[_ u]] (>= (double u) (double min-utility))))
                     (sort-by (fn [[_ u]] (- (double u))))
                     vec)

@@ -26,6 +26,7 @@
   {:n (long n)
    :fine (make-level n (double fine-threshold) (double alpha))
    :coarse (make-level n (double coarse-threshold) (double alpha))
+   :fine-parents {}
    :observations 0})
 
 (defn- similarity ^double [^doubles centroid ^longs bits]
@@ -80,14 +81,40 @@
   (let [^longs bits (if (instance? (Class/forName "[J") bits) bits (long-array (map long bits)))
         [fine' fres] (observe-level fine bits)
         [coarse' cres] (observe-level coarse bits)]
-    [(assoc scope
-            :fine fine'
-            :coarse coarse'
-            :observations (inc (long (:observations scope))))
-     {:path [(:id cres) (:id fres)]
-      :created [(:created? cres) (:created? fres)]
-      :fine-similarity (:similarity fres)
-      :coarse-similarity (:similarity cres)}]))
+    (let [c-id (:id cres) f-id (:id fres)]
+      [(-> scope
+           (assoc :fine fine' :coarse coarse')
+           (update :observations inc)
+           (update-in [:fine-parents f-id] (fnil conj #{}) c-id))
+       {:path [c-id f-id]
+        :created [(:created? cres) (:created? fres)]
+        :fine-similarity (:similarity fres)
+        :coarse-similarity (:similarity cres)}])))
 
 (defn fine-count [scope] (count (:centroids (:fine scope))))
 (defn coarse-count [scope] (count (:centroids (:coarse scope))))
+
+(defn scope->structure
+  "Turn a discovered two-level scope into a lattice structure: one coarse
+  parent node (level 1) per coarse cluster with its fine clusters as
+  :children, and one fine node (level 0) per fine cluster with the coarse
+  cluster(s) it was observed under as :parents. Node ids are
+  \"scope/c<id>\" and \"scope/f<id>\". Returns {:nodes [...]}."
+  [scope]
+  (let [nc (coarse-count scope)
+        nf (fine-count scope)
+        fp (:fine-parents scope)
+        coarse-children (reduce (fn [m [f ps]]
+                                  (reduce (fn [m p]
+                                            (update m p (fnil conj []) (str "scope/f" f)))
+                                          m ps))
+                                {} fp)
+        coarse-nodes (mapv (fn [c]
+                             {:id (str "scope/c" c) :level 1
+                              :children (vec (sort (get coarse-children c [])))})
+                           (range nc))
+        fine-nodes (mapv (fn [f]
+                           {:id (str "scope/f" f) :level 0
+                            :parents (mapv #(str "scope/c" %) (sort (get fp f #{})))})
+                         (range nf))]
+    {:nodes (into coarse-nodes fine-nodes)}))
