@@ -26,6 +26,48 @@
 (defn- hist-entry [& vals]
   (double-array vals))
 
+(deftest spread-learning-formula-matches-bnm-definition
+  (let [z90 1.2815515655446004
+        row {:level :country :channel :violence :stratum :active
+             :q10 1.0 :q50 4.0 :q90 9.0 :actual 12.0}
+        sp (cal/learn-spread {} [row])
+        s (get sp [:country :violence :active])
+        lo (Math/log1p 1.0)
+        hi (Math/log1p 9.0)
+        sd (/ (- hi lo) (* 2.0 z90)) ; empty spread -> klo=khi=1
+        e (- (Math/log1p 12.0) (Math/log1p 4.0))]
+    (is (< (Math/abs (- (double (:e2 s)) (* e e))) 1e-12))
+    (is (< (Math/abs (- (double (:v s)) (* sd sd))) 1e-12)
+        "sd uses the q10/q90 log range and the spread factor sum")
+    (is (< (Math/abs (- (double (:n s)) 1.0)) 1e-12))
+    (is (< (Math/abs (- (double (:e2-up s)) (* e e))) 1e-12))
+    (is (= 0.0 (double (:e2-lo s))))
+    ;; non-unit prior spread factors: denominator uses klo + khi, not q10/q90
+    (let [spread {[:country :violence :active]
+                  {:e2 4.0 :v 1.0 :n 4.0 :e2-up 4.0 :v-up 1.0 :n-up 4.0
+                   :e2-lo 0.0 :v-lo 1.0 :n-lo 0.0}}
+          {klo :lo khi :hi fshift :shift} (cal/spread-factors spread [:country :violence :active])
+          sp2 (cal/learn-spread spread [row])
+          s2 (get sp2 [:country :violence :active])
+          e2 (- (Math/log1p 12.0) (- (Math/log1p 4.0) (double fshift)))
+          ;; decayed klo/khi use spread-factors on the undecayed prior, matching bnm
+          sd2 (/ (- (Math/log1p 9.0) (Math/log1p 1.0)) (* z90 (+ (double klo) (double khi))))]
+      (is (pos? (double klo)))
+      (is (< (Math/abs (- (double (:v s2)) (+ 0.9 (* sd2 sd2)))) 1e-12))
+      ;; learn-spread decayed the prior counts by forget 0.9 before adding
+      (is (< (Math/abs (- (double (:n s2)) 4.6)) 1e-12))
+      (is (< (Math/abs (- (double (:e2 s2)) (+ 3.6 (* e2 e2)))) 1e-12))))
+  ;; spread-factor numeric check (clamped, pseudo-count formula)
+  (let [sp {[:country :violence :active] {:e2 9.0 :v 4.0 :n 2.0}}]
+    (is (< (Math/abs (- (double (cal/spread-factor sp [:country :violence :active]))
+                       (Math/sqrt (/ (+ 9.0 (* 10.0 2.0)) (+ 4.0 (* 10.0 2.0))))))
+           1e-12))
+    (is (= 1.0 (double (cal/spread-factor {} [:country :violence :active]))))
+    (is (= 5.0 (double (cal/spread-factor {[:country :violence :active]
+                                           {:e2 1000.0 :v 0.0 :n 1.0}}
+                                          [:country :violence :active])))
+        "clamped at upper spread limit")))
+
 (deftest strata-escalation-and-history-baselines
   (is (ev/escalated? 16.0 10.0 13))
   (is (not (ev/escalated? 1.35 0.9 13)) "needs the floor growth too")

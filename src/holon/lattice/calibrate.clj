@@ -134,9 +134,9 @@
                     hi (Math/log1p (max 0.0 (double q90)))]
                 (if (> hi lo)
                   (let [key [level channel stratum]
-                        {:keys [lo khi shift]} (let [{:keys [lo hi shift]} (spread-factors spread key)]
-                                                 {:lo lo :khi hi :shift shift})
-                        sd (/ (- hi lo) (* z90 (+ (double lo) (double khi))))
+                        {:keys [klo khi shift]} (let [{:keys [lo hi shift]} (spread-factors spread key)]
+                                                  {:klo lo :khi hi :shift shift})
+                        sd (/ (- hi lo) (* z90 (+ (double klo) (double khi))))
                         e (- (Math/log1p (max 0.0 (double actual)))
                              (- (Math/log1p (max 0.0 (double q50))) (double shift)))
                         up? (pos? e)]

@@ -1,3 +1,3 @@
 === stage2d eval parity ===
-eval rows/score/spread/calibration parity true rows checked 120
+eval rows/score/spread/calibration parity true rows checked 480 spread modes [:coverage :coverage-sides :sides :symmetric] widen parity true
 track/record parity {:calibration-equal true, :spread-equal true, :record-equal true, :hist-equal true, :clim-equal true, :ok true}

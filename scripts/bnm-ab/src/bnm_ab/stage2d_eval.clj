@@ -8,11 +8,9 @@
             [augur.math :as m]
             [bnm-ab.lattice-adapter :as la]
             [bnm-ab.stage1b :as s1b]
-            [bnm-ab.world :as w]
             [bnm.calibrate :as bcal]
             [bnm.eval :as beval]
             [bnm.model :as bnm]
-            [bnm.structure :as structure]
             [bnm.track :as btrack]
             [clojure.string :as str]
             [holon.lattice.calibrate :as hcal]
@@ -52,21 +50,20 @@
       (aset arr s (double (+ 1 (m/poisson! g (+ 0.8 (if (= c 5) 2.0 0.4)))))))
     arr))
 
-(defn- eval-parity []
+(defn- eval-parity-mode [mode]
   (let [struct (parity-structure)
         ids (mapv :id (:nodes struct))
         kinds (into {} (for [n (:nodes struct)] [(:id n) (la/kind-of (:id n))]))
         hm (la/create-holon struct {:channels C})
-        init-actual {"USA" (double-array [1 1 1 1 1 4])}
         hist0 (into {} (for [id ids]
                          [id (vec (for [q (range 2)]
                                     (double-array (for [c (range C)]
                                                     (+ 1.0 (mod (+ c q (count id)) 4))))))]))
         clim0 {}
         go
-        (loop [p 1, spread {}, cal {}, hist hist0, clim clim0, ok true, nrows 0]
+        (loop [p 1, spread {}, cal {}, hist hist0, clim clim0, ok true, nrows 0, widen-ok true]
           (if (> p 5)
-            {:ok ok :rows-checked nrows :spread spread :calibration cal}
+            {:ok (and ok widen-ok) :rows-checked nrows :widen-ok widen-ok}
             (let [samples-map (into {} (for [id ids]
                                          [id (vec (for [c (range C)]
                                                     (parity-samples p id c))) ]))
@@ -79,11 +76,11 @@
                       (dotimes [s 16] (aset t (+ (* s C) c) (aget arr s)))))
                   (aset totals i t)))
               (let [fc-b {:ids ids :horizon horizon :sims 16 :totals totals :period p
-                          :calibration cal :spread spread :spread-mode :coverage}
+                          :calibration cal :spread spread :spread-mode mode}
                     fc-h (heval/prepare-forecast
                           hm (into {} (for [[id sm] samples-map] [id {:samples sm}]))
                           {:period p :horizon horizon :sims 16 :ids ids
-                           :calibration cal :spread spread :spread-mode :coverage
+                           :calibration cal :spread spread :spread-mode mode
                            :kinds kinds})
                     actual (into {} (for [id ids]
                                       [id (double-array (for [c (range C)]
@@ -98,10 +95,20 @@
                     totals-ok (close-enough? (:totals rb) (:totals rh))
                     esc-ok (close-enough? (beval/escalation-scores (:scored rb))
                                           (heval/escalation-scores (:scored rh)))
-                    spread-b (bcal/learn-by :coverage spread (:rows rb))
-                    spread-h (hcal/learn-by :coverage spread (:rows rh))
+                    spread-b (bcal/learn-by mode spread (:rows rb))
+                    spread-h (hcal/learn-by mode spread (:rows rh))
                     cal-b (pcal/learn cal (beval/outcomes (:rows rb)) bcal/probability)
                     cal-h (pcal/learn cal (heval/outcomes (:rows rh)) hcal/probability)
+                    widen-now
+                    (every? (fn [key]
+                              (let [xs (double-array [0.0 1.0 2.0 4.0 8.0 16.0 32.0 64.0])
+                                    wa (bcal/widen-by mode spread key xs)
+                                    wh (hcal/widen-by mode spread key xs)]
+                                (close-enough? (vec wa) (vec wh))))
+                            [[:country :violence :active]
+                             [:country :violence :low]
+                             [:country :violence :quiet]
+                             [:region :protest :low]])
                     hist-b (beval/add-history hist actual)
                     hist-h (heval/add-history hist actual C)
                     clim-b (beval/learn-climate clim (:scored rb))
@@ -116,10 +123,19 @@
                                                         (get hist-b id) (get hist-h id))))
                                          (keys hist-b)))]
                 (recur (inc p) spread-b cal-b hist-b clim-b
-                       (and ok step-ok) (+ nrows (count (:rows rb))))))))
+                       (and ok step-ok) (+ nrows (count (:rows rb)))
+                       (and widen-ok widen-now))))))
         _ (when-not (:ok go)
-            (println "EVAL PARITY MISMATCH at period" (:rows-checked go)))]
+            (println "EVAL PARITY MISMATCH mode" mode "after rows" (:rows-checked go)))]
     go))
+
+(defn- eval-parity []
+  (let [modes [:coverage :coverage-sides :sides :symmetric]
+        results (mapv (fn [mode] [mode (eval-parity-mode mode)]) modes)]
+    {:ok (every? (comp :ok second) results)
+     :rows-checked (reduce + (map (comp :rows-checked second) results))
+     :widen-ok (every? (comp :widen-ok second) results)
+     :modes (vec modes)}))
 
 (defn- track-parity []
   (let [struct {:nodes [{:id "USA" :level 2 :parents [] :neighbors [] :children []}]}
@@ -275,18 +291,7 @@
               actual' (add-actual actual bin)]
           (recur (inc t) bm' actual' hist clim results pending))))))
 
-(defn- learn-period-state [state rows outcomes]
-  (let [cal (if (seq outcomes)
-              (pcal/learn (or (:calibration state) {}) outcomes hcal/probability)
-              (:calibration state))
-        spread (if (seq rows)
-                 (hcal/learn-by (or (:spread-mode state) :coverage)
-                                (or (:spread state) {}) rows
-                                (hcal/shock-learning (get-in state [:model :config] {})))
-                 (:spread state))]
-    (assoc state :calibration (or cal {}) :spread (or spread {}))))
-
-(defn- run-holon-workflow [bins structure {:keys [exposures eval-from-bin]}]
+(defn- run-holon-workflow [bins structure {:keys [eval-from-bin]}]
   (let [n (count bins) h horizon s sims]
     (loop [t 0 state (la/eval-state (la/create-holon structure {:channels C}))
            actual {} hist {} clim {} results [] pending nil]
@@ -465,7 +470,8 @@
                      tp (track-parity)]
                  (println "=== stage2d eval parity ===")
                  (println "eval rows/score/spread/calibration parity"
-                          (:ok ep) "rows checked" (:rows-checked ep))
+                          (:ok ep) "rows checked" (:rows-checked ep)
+                          "spread modes" (:modes ep) "widen parity" (:widen-ok ep))
                  (println "track/record parity" tp))
       "synthetic" (let [ws (if-let [s (System/getenv "BNM_AB_WORLDS")]
                              (mapv parse-long (str/split s #","))
