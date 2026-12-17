@@ -38,6 +38,8 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 - `holon.lattice.routing`: controller-driven active-node selection for lattice models.
 - `holon.columns.metrics`: temporal-memory burst rate and predicted-active fraction, tested as a channel feeding a lattice node.
 - `holon.scope.discover`: online two-level scope discovery over SDRs with allocate-on-novelty and centroid smoothing. `scope->structure` turns discovered scopes into a lattice structure with coarse parents and fine children.
+- `holon.scope.runtime`: streaming glue that creates lattice nodes as scopes are discovered. Coarse nodes are parents of fine nodes and both see the event's channel vector.
+- `holon.model.unified`: one token stream tying token prediction, scope discovery and lattice nodes together. Each token runs the hybrid predictor (with optional controller active-set), creates any new scope nodes, and feeds the token's surprise to its scope node and coarse parent.
 - `holon.controller`: active-set routing by relevance, uncertainty and cost, plus uncertainty-scaled internal sweeps and a persistent-surprise growth policy with a budget. It drives hybrid expert selection and lattice active-node routing.
 - `holon.eval.suite`: nested and placebo evaluation over the forecast ledger. A candidate link is compared with the same model without it and with the same model using a time-shifted placebo input. The link passes only if its nested gain is positive and beats the placebo gain.
 - `holon.bench.hawkes` and `holon.bench.baselines`: synthetic coupled multi-channel Hawkes worlds and an online bigram baseline.
@@ -48,7 +50,7 @@ The lattice tests cover learned neighbour excitation against climatology and a f
 
 `holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
 
-[LM-RESULTS.md](docs/LM-RESULTS.md) has the multi-seed numbers. At 2,000 steps on 200 KB slices, GLA v2 (7.3k params, mean of seeds 1 and 2) reaches 3.252 bpb on TinyStories and 4.178 on enwik8. That beats the bigram and the matched Transformer; Mamba-lite still leads at 3.073 and 4.070.
+[LM-RESULTS.md](docs/LM-RESULTS.md) has the multi-seed numbers. At 2,000 steps on 200 KB slices, GLA v2 (7.2k params, mean of seeds 1-3) reaches 3.225 bpb on TinyStories and 4.218 on enwik8. That beats the bigram and the matched Transformer; Mamba-lite still leads at 3.074 and 4.050.
 
 ## Tests
 
@@ -62,10 +64,9 @@ For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then
 
 ## Still to do
 
-- Larger real-text runs with full sequences, more seeds and bigger models. The current numbers are 200 KB slices and 7k parameters.
-- Close the remaining Mamba-lite gap in GLA: selective input-dependent transitions and higher state rank at matched parameter count.
-- Create lattice nodes at runtime as new scopes are discovered and keep them wired into a live stream.
-- Tie token prediction, scope growth and active-set routing into one streaming loop at scale.
+- Larger real-text runs with full sequences and bigger models. The current numbers are 200 KB slices and about 7k parameters.
+- Close the remaining Mamba-lite gap in GLA. The next thing to test is selective, input-dependent state transitions.
+- Run the unified loop at scale and evaluate it against the capability tests.
 
 ## Sources and licenses
 

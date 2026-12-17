@@ -75,12 +75,60 @@
           (aset prior (+ row-start i) (* f (aget prior (+ row-start i)))))))
     node))
 
-(declare refresh!)
+(declare refresh! refresh-node!)
 
 (defn- ones ^doubles [^long n]
   (let [a (double-array n)]
     (dotimes [i n] (aset a i 1.0))
     a))
+
+(defn- make-node
+  "Build one lattice node from a structure node description."
+  [n index cfg ^long C ^long S ^long sc]
+  (let [id (:id n)
+        has? #(contains? index %)
+        srcs (into [[id :self]]
+                   (concat (map (fn [p] [p :parent]) (filter has? (:parents n)))
+                           (map (fn [p] [p :neighbor]) (filter has? (:neighbors n)))))
+        k (count srcs)
+        src (int-array (map (comp index first) srcs))
+        node {:id id
+              :level (:level n)
+              :parents (vec (filter has? (:parents n)))
+              :neighbors (vec (filter has? (:neighbors n)))
+              :children (vec (:children n))
+              :child-idx (int-array (keep #(index %) (:children n)))
+              :sources (mapv first srcs)
+              :kinds (mapv second srcs)
+              :src src
+              :k k
+              :prior (double-array (* C k sc))
+              :mu-share (double-array C)
+              :h (double-array sc)
+              :last (double-array C)
+              :ybar (double-array C)
+              :mu (double-array C)
+              :smu (double-array C)
+              :tmu (double-array C)
+              :alpha (double-array (* C k sc))
+              :sa (double-array (* C k sc))
+              :ta (double-array (* k sc))
+              :r (double-array C)
+              :lam-own (double-array C)
+              :lam (double-array C)
+              :lam-ch (double-array C)
+              :chsum (double-array C)
+              :kappa (ones C)
+              :sk (double-array C)
+              :tk (double-array C)
+              :loss-own (ones C)
+              :loss-ch (ones C)
+              :disp (double-array C)}]
+    (fill-prior! node cfg C S sc)
+    node))
+
+(defn- sort-order [nodes]
+  (vec (sort-by (fn [i] [(long (:level (nth nodes i))) (long i)]) (range (count nodes)))))
 
 (defn create
   "A fresh model over `structure`:
@@ -93,54 +141,42 @@
          sc (* S C)
          nodes (vec (:nodes structure))
          index (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
-         built
-         (mapv (fn [i n]
-                 (let [id (:id n)
-                       has? #(contains? index %)
-                       srcs (into [[id :self]]
-                                  (concat (map (fn [p] [p :parent]) (filter has? (:parents n)))
-                                          (map (fn [p] [p :neighbor]) (filter has? (:neighbors n)))))
-                       k (count srcs)
-                       src (int-array (map (comp index first) srcs))
-                       node {:id id
-                             :level (:level n)
-                             :children (vec (:children n))
-                             :child-idx (int-array (keep #(index %) (:children n)))
-                             :sources (mapv first srcs)
-                             :kinds (mapv second srcs)
-                             :src src
-                             :k k
-                             :prior (double-array (* C k sc))
-                             :mu-share (double-array C)
-                             :h (double-array sc)
-                             :last (double-array C)
-                             :ybar (double-array C)
-                             :mu (double-array C)
-                             :smu (double-array C)
-                             :tmu (double-array C)
-                             :alpha (double-array (* C k sc))
-                             :sa (double-array (* C k sc))
-                             :ta (double-array (* k sc))
-                             :r (double-array C)
-                             :lam-own (double-array C)
-                             :lam (double-array C)
-                             :lam-ch (double-array C)
-                             :chsum (double-array C)
-                             :kappa (ones C)
-                             :sk (double-array C)
-                             :tk (double-array C)
-                             :loss-own (ones C)
-                             :loss-ch (ones C)
-                             :disp (double-array C)}]
-                   (fill-prior! node cfg C S sc)
-                   node))
-               (range) nodes)]
-     (let [n (count built)
-           order (vec (sort-by (fn [i] [(long (:level (nth built i))) (long i)]) (range n)))
-           model {:config cfg :index index :nodes built :order order :bin -1
-                  :stats {:bins 0 :se 0.0 :points 0}}]
-       (refresh! model)
-       model))))
+         built (mapv (fn [i n] (make-node n index cfg C S sc)) (range) nodes)
+         model {:config cfg :index index :nodes built :order (sort-order built) :bin -1
+                :stats {:bins 0 :se 0.0 :points 0}}]
+     (refresh! model)
+     model)))
+
+(defn add-node
+  "Add one node to an existing model at runtime. The node spec has :id, :level
+  and optional :parents, :neighbors, :children. Parents already in the model
+  get this node added to their :children (so bottom-up composition sees it).
+  Returns the model unchanged if the id already exists."
+  [model n]
+  (let [id (:id n)]
+    (if (contains? (:index model) id)
+      model
+      (let [cfg (:config model)
+            C (long (:channels cfg))
+            S (count (:decays cfg))
+            sc (* S C)
+            old-nodes (:nodes model)
+            new-idx (count old-nodes)
+            index' (assoc (:index model) id new-idx)
+            node (make-node n index' cfg C S sc)
+            parent-set (set (:parents n))
+            nodes' (mapv (fn [nd]
+                           (if (contains? parent-set (:id nd))
+                             (let [kids (conj (vec (:children nd)) id)]
+                               (assoc nd
+                                      :children kids
+                                      :child-idx (int-array (keep #(index' %) kids))))
+                             nd))
+                         old-nodes)
+            all-nodes (conj nodes' node)
+            model' (assoc model :index index' :nodes all-nodes :order (sort-order all-nodes))]
+        (refresh-node! model' node)
+        model'))))
 
 (defn- refresh-node!
   [model node]

@@ -19,6 +19,8 @@
             [holon.lattice.model-test]
             [holon.lattice.routing-test]
             [holon.scope.discover-test]
+            [holon.scope.runtime-test]
+            [holon.model.unified-test]
             [holon.controller-test]
             [holon.eval.suite-test]
             [holon.bench.lm-test]))
@@ -43,6 +45,8 @@
     holon.lattice.model-test
     holon.lattice.routing-test
     holon.scope.discover-test
+    holon.scope.runtime-test
+    holon.model.unified-test
     holon.controller-test
     holon.eval.suite-test
     holon.bench.lm-test])

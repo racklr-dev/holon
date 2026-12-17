@@ -32,8 +32,8 @@
   :d-in :d-k :d-v} :seed :val-seqs :log-every."
   [{:keys [tokens train-end val-start seq-len steps lr dims seed val-seqs log-every]
     :or {train-end 120000 val-start 120000 seq-len 32 steps 400 lr 0.01
-         dims {:vocab 256 :d-in 16 :d-k 12 :d-v 8} seed 1 val-seqs 32 log-every 200}}]
-  (let [model (gla/init-model (merge {:vocab 256 :d-in 16 :d-k 12 :d-v 8 :seed seed} dims))
+         dims {:vocab 256 :d-in 12 :d-k 12 :d-v 12} seed 1 val-seqs 32 log-every 200}}]
+  (let [model (gla/init-model (merge {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :seed seed} dims))
         val-seqs* (validation-sequences tokens val-start seq-len val-seqs)
         r (rng/make-rng (inc (long seed)))
         init-metrics (gla/evaluate model val-seqs*)
@@ -80,7 +80,7 @@
             val-start (- n 10000)
             opts {:tokens tokens :train-end train-end :val-start val-start
                   :seq-len 32 :steps 800 :lr 0.01
-                  :dims {:vocab 256 :d-in 16 :d-k 12 :d-v 8}
+                  :dims {:vocab 256 :d-in 12 :d-k 12 :d-v 12}
                   :seed 1 :val-seqs 32 :log-every 200}
             g (run-gla opts)
             b (run-bigram opts)]

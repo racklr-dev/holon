@@ -133,71 +133,79 @@
       (dotimes [i (alength scores)] (aset logits i (* temp (aget scores i))))
       (softmax logits))))
 
+(defn step-token
+  "Process one token `x` in a sequence context [prev ctx]. `learn?` controls
+  whether experts and pool update. Returns [hybrid' info] where info has the
+  issued mixture, per-expert losses, selected experts, correctness and the
+  surprise (-log mixture probability of x)."
+  [{:keys [^long vocab symbols gla controller] :as h} prev ctx x learn?]
+  (let [V (long vocab)
+        x (long x)
+        n-exp (long (:n-experts h))
+        pred-cells (tm/get-next-predicted-cells (:tm h))
+        p-tm (ro/predict (:readout h) pred-cells)
+        p-delta (delta-forecast h prev)
+        p-gla (when gla (gla/next-probs gla ctx))
+        expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
+        w (blend/weights (:pool h))
+        selected (if controller
+                   (let [cands (vec (for [i (range n-exp)]
+                                      {:id i :weight (aget w i)
+                                       :uncertainty (norm-entropy ^doubles (nth expert-probs i))}))
+                         sel (:selected (ctl/select-experts controller cands nil))]
+                     (if (seq sel) sel (vec (range n-exp))))
+                   (vec (range n-exp)))
+        mix (if (and controller (< (count selected) n-exp))
+              (selected-mix w expert-probs selected V)
+              (if controller
+                (blend/pool-probs (:pool h) expert-probs)
+                (if learn?
+                  (blend/observe! (:pool h) expert-probs x)
+                  (blend/pool-probs (:pool h) expert-probs))))
+        _ (when (and controller learn?)
+            (blend/observe! (:pool h) expert-probs x))
+        ll (fn [^doubles p] (- (Math/log (Math/max eps (aget p x)))))
+        loss-h (ll mix) loss-tm (ll p-tm) loss-d (ll p-delta)
+        loss-g (if p-gla (ll p-gla) 0.0)
+        correct (if (= (argmax mix) x) 1 0)
+        h (if learn?
+            (-> h
+                (assoc :readout (do (ro/observe! (:readout h) pred-cells x (:readout-lr h))
+                                    (:readout h)))
+                (assoc :delta (if (nil? prev)
+                                (:delta h)
+                                (delta/observe! (:delta h) (onehot V (long prev))
+                                                (onehot V x) (:delta-beta h) 1.0)))
+                (assoc :tm (tm/compute (:tm h) (nth symbols x) nil nil true)))
+            (assoc h :tm (tm/compute (:tm h) (nth symbols x) nil nil false)))]
+    [h {:mix mix :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
+        :correct correct :selected selected :surprise loss-h}]))
+
 (defn run-sequence
   "Run one token sequence through the hybrid predictor. With learn? true every
   local expert and the pool update online (a supplied GLA expert is static);
   with learn? false the state advances but no weights or memories change.
-  When the hybrid has a :controller, only the selected experts contribute to
-  the issued mixture; :mean-active reports the average active-set size.
   Returns [hybrid' scores]."
-  [{:keys [^long vocab symbols gla controller] :as h} tokens learn?]
-  (let [V (long vocab)
-        toks (mapv long tokens)
-        n-exp (long (:n-experts h))
+  [{:keys [^long vocab] :as h} tokens learn?]
+  (let [h0 (assoc h :tm (tm/reset (:tm h)))
         [_ h _ acc]
         (reduce
          (fn [[prev h ctx acc] t]
            (let [x (long t)
-                 pred-cells (tm/get-next-predicted-cells (:tm h))
-                 p-tm (ro/predict (:readout h) pred-cells)
-                 p-delta (delta-forecast h prev)
-                 p-gla (when gla (gla/next-probs gla ctx))
-                 expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
-                 w (blend/weights (:pool h))
-                 selected (if controller
-                            (let [cands (vec (for [i (range n-exp)]
-                                               {:id i :weight (aget w i)
-                                                :uncertainty (norm-entropy ^doubles (nth expert-probs i))}))
-                                  sel (:selected (ctl/select-experts controller cands nil))]
-                              (if (seq sel) sel (vec (range n-exp))))
-                            (vec (range n-exp)))
-                 mix (if (and controller (< (count selected) n-exp))
-                       (selected-mix w expert-probs selected V)
-                       (if controller
-                         (blend/pool-probs (:pool h) expert-probs)
-                         (if learn?
-                           (blend/observe! (:pool h) expert-probs x)
-                           (blend/pool-probs (:pool h) expert-probs))))
-                 _ (when (and controller learn?)
-                     ;; pool still updates from all experts' evidence
-                     (blend/observe! (:pool h) expert-probs x))
-                 ll (fn [^doubles p] (- (Math/log (Math/max eps (aget p x)))))
-                 loss-h (ll mix) loss-tm (ll p-tm) loss-d (ll p-delta)
-                 loss-g (if p-gla (ll p-gla) 0.0)
-                 correct (if (= (argmax mix) x) 1 0)
-                 ctx' (conj ctx x)
-                 h (if learn?
-                     (-> h
-                         (assoc :readout (do (ro/observe! (:readout h) pred-cells x (:readout-lr h))
-                                             (:readout h)))
-                         (assoc :delta (if (nil? prev)
-                                         (:delta h)
-                                         (delta/observe! (:delta h) (onehot V (long prev))
-                                                         (onehot V x) (:delta-beta h) 1.0)))
-                         (assoc :tm (tm/compute (:tm h) (nth symbols x) nil nil true)))
-                     (assoc h :tm (tm/compute (:tm h) (nth symbols x) nil nil false)))]
-             [x h ctx' (-> acc
-                            (update :hybrid-loss + loss-h)
-                            (update :tm-loss + loss-tm)
-                            (update :delta-loss + loss-d)
-                            (update :gla-loss + loss-g)
-                            (update :correct + correct)
-                            (update :active + (count selected))
-                            (update :n inc))]))
-         [nil (assoc h :tm (tm/reset (:tm h))) []
-          {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0
-           :correct 0 :active 0 :n 0}]
-         toks)]
+                 [h info] (step-token h prev ctx x learn?)
+                 n-sel (count (:selected info))]
+             [x h (conj ctx x)
+              (-> acc
+                  (update :hybrid-loss + (:loss info))
+                  (update :tm-loss + (:tm-loss info))
+                  (update :delta-loss + (:delta-loss info))
+                  (update :gla-loss + (:gla-loss info))
+                  (update :correct + (:correct info))
+                  (update :active + n-sel)
+                  (update :n inc))]))
+         [nil h0 [] {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0
+                     :correct 0 :active 0 :n 0}]
+         (mapv long tokens))]
     (let [n (max 1 (long (:n acc)))]
       [h (-> acc
              (assoc :hybrid-loss (/ (:hybrid-loss acc) (double n)))
