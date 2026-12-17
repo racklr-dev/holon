@@ -8,9 +8,9 @@ calendar-year restructures [{:bin 52, :year 1971, :nodes 16} {:bin 104, :year 19
 parity pass bins 157 obs exact 157 obs mismatch 0 volumes/exposure exact 157 restructure checks [{:bin 52, :ids-equal true, :nodes 16} {:bin 104, :ids-equal true, :nodes 25}]
 holon every-13 initial nodes 16 bins observed 164 obs entries 2355 forecasts 12
 === stage2d scale (~7.5k nodes) ===
-nodes 7530 structure build ms 545.741 holon create ms 1438.194 model node arrays MB 208.1874237060547
-sparse active 64 (closure 64 ): {:min 5.915, :median 6.221, :mean 6.264733333333333, :n 15}
-sparse realistic active 71 (closure 4550 ): {:min 601.677, :median 626.646, :mean 618.3597500000001, :n 4}
-dense all nodes: {:min 714.358, :median 752.299, :mean 743.3406666666666, :n 3}
+nodes 7530 structure build ms 435.494 holon create ms 403.994 model node arrays MB 208.45950317382812
+sparse active 64 (closure 64 ): {:min 1.302, :median 1.417, :mean 1.418666666666667, :n 15}
+sparse realistic active 71 (closure 4550 ): {:min 186.62, :median 188.152, :mean 201.09300000000002, :n 4}
+dense all nodes: {:min 175.175, :median 175.512, :mean 175.52766666666665, :n 3}
 reasonable true
-ms 15106
+ms 4578

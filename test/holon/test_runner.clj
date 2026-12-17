@@ -18,6 +18,7 @@
             [holon.lattice.ledger-test]
             [holon.lattice.calibrate-test]
             [holon.lattice.eval-test]
+            [holon.lattice.kernels-test]
             [holon.lattice.model-test]
             [holon.lattice.store-test]
             [holon.lattice.routing-test]
@@ -47,6 +48,7 @@
     holon.lattice.ledger-test
     holon.lattice.calibrate-test
     holon.lattice.eval-test
+    holon.lattice.kernels-test
     holon.lattice.model-test
     holon.lattice.store-test
     holon.lattice.routing-test

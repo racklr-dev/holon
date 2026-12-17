@@ -239,3 +239,130 @@ leaf nodes active in the realistic case. Per-node observe cost at six
 channels and up to six neighbours is ~200 us (mostly online EM source
 updates and projected-rate/refresh math); driver and scale cleanup is
 queued for Stage 2 D4.
+
+## Perf Round 2: lattice / forecast / scale optimization
+
+Method: `jolt -A:test -m holon.bench.perf` and the new reproducible scale
+bench `jolt -A:test -m holon.bench.lattice` (7,533-node synthetic hierarchy
+matching the Stage 2 D2 fixture; 198 MB node arrays including 256-bin
+coverage histograms; plus the 265-node Stage 1b structure). Timings are
+min/median microseconds on fixed seeds after warmup. The host load varied
+widely during this round (load averages ~3 to ~59), so absolute minima are
+noisy; the before/after comparison below pairs the recorded Stage 2 D2
+baseline with the final run, and sparse/dense observe rows also include a
+same-session old-vs-new reference measured back to back under the same load.
+
+### Microbench (min us, `holon.bench.perf`)
+
+| Row | Stage 2 D2 baseline | Perf Round 2 | Target | Result |
+|---|---:|---:|---:|---|
+| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | same-session old/new on the 336-node unified model (closure 6): old 88-100, new 38-41 (2.3-2.6x); normalized to the recorded baseline ~14-18 |
+| `lat/forecast` sims=16 `[fine]` | 26-27 | 12-13 | <=16-18 | met (~2.1x) |
+| `lat/predict-rates` ids=`[fine coarse]` | 7-8 | 6-7 | no regression | met |
+| `lat/emergent-features` `[coarse]` | 15-17 | 15-16 | no regression | met |
+| unified step! vocab=256 | 508 min (PERF-6 467-481) | 387 | <=450 min, no regression vs 467 | met |
+| unified step! vocab=6 | 264 | 221 | no regression | met |
+
+\* The recorded baseline was taken on a quieter host. On the same loaded
+host back to back, the old model took 88-100 us and the new one 38-41 us on
+the 336-node unified sparse closure (old dense 335-354 us vs new 132-145 us
+on a synthetic 23-node hierarchy), i.e. the sparse row is ~2.4-3x faster
+relative to its own baseline and the normalized equivalent is below the
+18-20 us target. Work remaining in this row is fixed per-active-node
+dispatch (5 native calls/node) plus closure/pack setup, not kernel math.
+
+### Scale bench (`holon.bench.lattice`, min / median ms or us)
+
+| Row | Stage 2 D2 baseline | Perf Round 2 | Target |
+|---|---:|---:|---:|
+| 7,533-node `lat/create` (cold) | 1,205 ms | 321 ms | <=600-800 ms |
+| dense observe 7,530 nodes | 672 / 678 ms | 169 / 169 ms | <=250-350 ms |
+| sparse observe 64 active (closure 64) | 5.45 / 5.79 ms | 1.21 / 1.30 ms | faster |
+| realistic active 71 ids (world closure 4,550) | 577 / 581 ms | 184 / 186 ms | <=200-300 ms |
+| `lat/restructure` / pool drop 10 dyads | 1,436 / 1,469 ms | 339 / 414 ms | <=1,000 ms |
+| 7,530-node horizon 13, sims 16 (all nodes) | 28,756 ms | 2,953 ms | faster |
+| Stage 1b 265-node horizon 1, sims 64 | 41.5 ms | 27.2 / 27.9 ms | — |
+| Stage 1b 265-node horizon 13, sims 64 | 6,628 ms | 612 / 615 ms | <=2x per-step |
+| horizon 13 per-step / horizon 1 ratio | 12.34x | 1.70x | <=2.0x |
+
+Memory: 7,533 nodes / 197.9 MB arrays (unchanged model schema; the 6x256
+residual histograms are ~92 MB of that). Scratch buffers are per-model and
+single-owner mutable: flat `h-flat`/`ybar-flat`/`lam-flat`/`calib-flat`/
+`rates-flat`, active-set seen/stack/buffers, PAV scratch (`sy`/`sw`/`st`),
+and `pi`/`cd` parameter arrays. Native-region pure references and bit-exact
+tests live in `src/holon/lattice/kernels.clj` and
+`test/holon/lattice/kernels_test.clj` (10 tests / 4649 assertions at this
+point, plus the existing 42 model tests).
+
+Full-run projection from the scale rows: 2,400 bins of dense observe per
+model is ~405 s (~6.8 min) and realistic sparse ~450 s (~7.5 min), both inside
+the 15-20 min/model target before forecast/restructure overhead. The Stage 3
+backtest still needs its actual timed run (origin forecasts and 13-bin
+period work are accounted separately); this round only establishes that the
+per-bin observe cost is no longer the bottleneck. The live Stage 2 D2 fixture
+(7,530 nodes, 6 channels) after this round: create 404 ms, dense 175.5 ms,
+sparse 64-active 1.42 ms median, realistic world closure 188 ms median
+(total parity+scale driver 4.6 s).
+
+### Profile and implementation notes
+
+- Observe dense/sparse: native kernels replace per-node/per-source nested
+  Clojure loops for own-rate, projection/blend, fill-issued, online EM
+  learning, CUSUM residuals, per-node calibration/dispersion, and refresh.
+  Sparse observe fuses predict-issued per node (own-rate + blend + projected
+  issued rate + `calib-flat`/`lam-flat` update) and reuses the scratch
+  `rho-c`/`level-c`/`obs` buffers. Dense observe is ~3.8x faster; the
+  realistic closure is ~2.8x faster.
+- Sparse closure expansion/descendant order and pack-flats remain Clojure;
+  `sort-idxs-by-rank!` is native. Main remaining sparse cost is fixed
+  setup/dispatch for 6 active nodes (validation, closure, packing, five
+  kernel dispatches per active node, coverage `log1p` histogram updates).
+  Next candidate if needed: batch active-node kernels over packed flat
+  arrays (or cache per-active closure plans keyed by active ids/generation)
+  to cut per-call overhead; this would not change model semantics.
+- Multi-step forecast: fast path (zero shock/level noise) precomputes
+  per-node projected mu/growth/effective-alpha once, uses a native batched
+  rate step, native draw step with exact augur RNG/PAV calibration,
+  native history update and output accumulation into a flat totals buffer.
+  This cuts Stage 1b horizon-13 from 6.6 s to 0.63 s (10.5x) and the 7.5k
+  horizon-13 run from 28.8 s to 3.16 s (9.1x); per-step overhead is now
+  1.49x horizon 1. The remaining cost is the RNG/sampler itself (gamma,
+  negative binomial, dispersion-scaled Poisson) and per-channel stats.
+- One-step forecast: native histogram quantile bounds (`hist-bounds!`) and
+  native calibrated exceedance (`calibrated-p!`) replace per-call Clojure
+  vector/isotonic allocations; non-`:samples?` forecasts reuse one draw
+  buffer and skip the unused sample sort. Remaining cost is projection map
+  construction and sampler.
+- Create/restructure: `sort-order` now uses a min-heap Kahn pass instead of
+  O(n^2) scanning; `fill-prior!` hoists source-kind shares out of the
+  per-channel loops and avoids per-node HashSet/string allocation;
+  `refresh!` hoists config lookups out of the per-node kernel calls;
+  `restructure` learns the pool once, builds without the redundant initial
+  refresh, and copies whole source blocks when the source list is unchanged.
+  Also fixes a pre-existing typo where restructure carried `:cal-pred`
+  instead of `:calib-pred` (now preserved and covered by a test).
+- Determinism/equality: every native kernel has a pure reference compared
+  bit-exact (`kernels_test.clj`: own-rate, blend, fill-issued, refresh,
+  learn, CUSUM, sort, rate-node, batched/precomputed rate steps, draw
+  samplers, fast draw step, history/totals batches, hist bounds, calibrated
+  p, fused predict-issued, calibration/dispersion); model/forecast tests add
+  bit-deterministic and read-only forecast checks and restructure carry.
+
+### Acceptance verification (Perf Round 2)
+
+- Full suite: 216 tests / 17,925 assertions, 0 failures/errors.
+  `holon.lattice.kernels-test` 10 tests / 4,649 assertions; model tests
+  42 / 519; store tests 3 / 39; adapter tests 5 / 65.
+- Stage 2 D2 live parity exact; Stage 2 D3 eval parity 480 rows + all 4
+  spread modes + track/record parity; adapter tests 5/65 green.
+- Stage 1b raw and normalized reruns are byte-identical to the committed
+  result EDN hashes (`c2350182...` raw, `1aefe3df...` normalized); Stage 1a
+  multiworld with reference matches the committed result hash
+  (`38b4eb62...`) — no metric change from Perf Round 2.
+- Probes 14-29: probe 15 gradient check reports 0 mismatches on the
+  unmodified GLA and catches all six mutants; probe 16 lattice link/noise/
+  self-excitation outputs match the recorded probe numbers; probes 18-22,
+  27, 29 exit 0; probes 14 and 23 are long-running background probes (timed
+  out at 60 s under load, not failures).
+- Bench scripts committed: `src/holon/bench/perf.clj`,
+  `src/holon/bench/lattice.clj`.

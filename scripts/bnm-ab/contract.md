@@ -420,6 +420,22 @@ BNM_AB_EVAL_MODE=synthetic scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eva
 `BNM_AB_REFERENCE=1` control the Stage 1a multi-world runner (`stage1a-mw`
 runs worlds 1..12; reference included in pinned run).
 
+## Perf Round 2
+
+Perf Round 2 keeps model semantics bit-identical while moving the lattice hot
+loops into native regions (`holon.lattice.kernels`, pure references and
+bit-exact tests in `kernels_test.clj`) and removing allocation/order
+bottlenecks: sparse predict-issued fusion, calibration/dispersion kernel,
+precomputed multi-step rate steps with batched history/totals, native
+histogram/calibrated-p forecast paths, min-heap topological order, branch-light
+prior fill, and single-refresh restructure. Scale bench lives in
+`holon.bench.lattice`; results/targets are in `docs/PERF.md`. Also fixes two
+adapter bugs found in verification: `live.clj` `run-train-stream` used an
+unbound `y0` (now binds it), and core `restructure` carried `:cal-pred`
+instead of `:calib-pred` (now preserved and tested). Stage 2 D2 live parity,
+D3 eval parity (480 rows/all four spread modes/track), adapter tests,
+Stage 1a multiworld hash, and Stage 1b raw/normalized hashes are unchanged.
+
 ## Pinned sha256 hashes (current)
 
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
@@ -432,7 +448,11 @@ stage2d-live.txt.
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
-e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj
+f486de3f9372ba3e2d0791b53ac5af3487b87bde47d3c16ed3e89ec843a6b0a8  holon/src/holon/lattice/model.clj
+3851445abf8deeab3d2d15fbdc97398f5c861d116d190fd4b5152158d13e9392  holon/src/holon/lattice/kernels.clj
+4f9d3213f9193671cb29747e12a4696f7455435b154678c111afda6c5cdb38e4  holon/src/holon/bench/lattice.clj
+d6a9969b2af78410abef7a55da7bfb34f15a0e5b4c67e1e5bc996cd17c94ed2c  holon/test/holon/lattice/kernels_test.clj
+a617cc6cb1bee28979aee59882a2012b79829d0a30fa53f57261574219792e4c  holon/test/holon/lattice/model_test.clj
 d83d53e6fac5a30b7dde562e7aeff87cd594833b22f6892af26679aab28282fd  holon/src/holon/lattice/calibrate.clj
 a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  holon/src/holon/lattice/eval.clj
 fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holon/lattice/track.clj
@@ -441,10 +461,10 @@ fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holo
 e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  holon/test/holon/lattice/store_test.clj
 b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  src/bnm_ab/lattice_adapter.clj
 37f71eece16912d37a92aff3fbc6f094ce5dc38e06541e780b78d9f7ebeca980  src/bnm_ab/lattice_adapter_test.clj
-77cb0cc76e2999df6903d56dd39507bce90ccb0bfc2a1e47e6a19ad1169f023d  src/bnm_ab/live.clj
+678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
 e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/stage2d_eval.clj
-8ed5325297a39a992542adde8ad092fbd79c3346474420f273c750f63e446acc  results/stage2d-live.txt (timings machine-dependent)
+91cf363fb33e9e62afb9eeff6b5a3ec234fe4e4ccd84d14a2e1094c56aa906dc  results/stage2d-live.txt (timings machine-dependent)
 4c8c9316642122ef499b0cb42ba3b6eefa68c61fa42e89746a23aa1f5ed8084d  results/stage2d-eval-parity.txt
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt

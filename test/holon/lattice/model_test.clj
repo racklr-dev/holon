@@ -1416,3 +1416,54 @@
             back (lat/restructure mid old-struct)]
         (is (zero? (aget ^doubles (:obs (lat/node back "A")) 0)))
         (is (zero? (aget ^doubles (:ybar (lat/node back "A")) 0)))))))
+
+(deftest fast-forecast-paths-are-bit-deterministic-and-read-only
+  (let [st {:nodes [{:id "c" :kind :country :level 1 :children ["a" "b"]}
+                    {:id "a" :kind :dyad :level 0 :parents ["c"] :neighbors ["b"]}
+                    {:id "b" :kind :dyad :level 0 :parents ["c"] :neighbors ["a"]}]}
+        m0 (lat/create st (cfg {:channels 2 :cusum-enabled true}))
+        bins (vec (for [t (range 40)]
+                    {"a" (double-array [(double (mod t 3)) (+ 0.25 (* 0.5 (mod t 4)))])
+                     "b" (double-array [(double (mod (+ t 1) 2)) (+ 0.1 (* 0.25 (mod (+ t 2) 3)))])
+                     "c" (double-array [(double (mod (+ t 2) 4)) (+ 0.5 (* 0.5 (mod t 3)))])}))
+        m (reduce (fn [mm t] (lat/observe! mm t (nth bins t))) m0 (range 40))
+        snap (fn [model]
+               (vec (for [node (:nodes model)]
+                      [(:id node)
+                       (vec (for [k [:h :ybar :mu :alpha :sa :ta :disp :cal-n :cal-pos
+                                    :calib-pred :res-hist :res-scale :res-total]]
+                              (let [^doubles a (get node k)]
+                                (vec (map #(Double/doubleToLongBits (aget a %))
+                                          (range (alength a)))))))])))
+        before (snap m)
+        eq-bits (fn [^doubles x ^doubles y]
+                  (and (= (alength x) (alength y))
+                       (every? true? (map #(= (Double/doubleToLongBits (aget x %))
+                                              (Double/doubleToLongBits (aget y %)))
+                                          (range (alength x))))))
+        f1 (lat/forecast m {:sims 32 :seed 5 :horizon 4 :samples? true :paths? true})
+        f2 (lat/forecast m {:sims 32 :seed 5 :horizon 4 :samples? true :paths? true})
+        g1 (lat/forecast m {:sims 16 :seed 5 :nodes ["a"]})
+        g2 (lat/forecast m {:sims 16 :seed 5 :nodes ["a"]})]
+    (is (= before (snap m)) "forecast does not mutate node state")
+    (doseq [id ["a" "b" "c"]]
+      (let [x (get f1 id) y (get f2 id)]
+        (doseq [k [:mean :p-any :lo :hi]]
+          (is (eq-bits (get x k) (get y k)) (str id " " k)))
+        (doseq [c (range 2)]
+          (is (eq-bits (nth (:samples x) c) (nth (:samples y) c)) (str id " samples " c))
+          (is (eq-bits (nth (:paths x) c) (nth (:paths y) c)) (str id " paths " c)))))
+    (doseq [k [:mean :p-any :lo :hi]]
+      (is (eq-bits (get-in g1 ["a" k]) (get-in g2 ["a" k])) (str "one-step " k)))))
+
+(deftest restructure-carries-issued-prediction-array
+  (let [st {:nodes [{:id "a" :kind :dyad :level 0}]}
+        m0 (lat/create st (cfg {:channels 2}))
+        m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [(double t) (+ 0.5 (double t))])}))
+                  m0 (range 6))
+        ^doubles before (:calib-pred (lat/node m "a"))
+        m2 (lat/restructure m st)
+        ^doubles after (:calib-pred (lat/node m2 "a"))]
+    (is (= (vec (map #(Double/doubleToLongBits (aget before %)) (range 2)))
+           (vec (map #(Double/doubleToLongBits (aget after %)) (range 2)))))))
