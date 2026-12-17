@@ -69,7 +69,33 @@
       (doseq [[k mx] max-grads]
         (is (> mx 1e-3) (str "FFN gradient array " k " is effectively zero: max " mx)))
       (doseq [k [:Wup :bup :Wgate :bgate :Wdown :bdown]]
-        (is (contains? max-grads k) (str "missing gradient for " k))))))
+        (is (contains? max-grads k) (str "missing gradient for " k)))))
+  (testing "sliding-window attention gradients are checked on every new array"
+    (let [seqs [[0 1 2 3 4 0 1 2 3 4]
+                [1 3 0 2 4 1 3 0 2 4]
+                [4 2 1 0 3 4 2 1 0 3]]
+          model (reduce (fn [m _]
+                          (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05}))) m seqs))
+                        (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :d-ff 4
+                                         :swa-window 4 :d-swa 3 :seed 3 :conv-kernel 4})
+                        (range 20))
+          {:keys [mismatches max-grads]} (gradient-statistics model [1 2 0 4])]
+      (is (empty? mismatches)
+          (str "SWA gradient mismatches (first 5): " (pr-str (take 5 mismatches))))
+      (doseq [[k mx] max-grads]
+        (is (> mx 1e-4) (str "SWA gradient array " k " is effectively zero: max " mx))))
+    (let [seqs [[0 1 2 3 4 0 1 2 3 4]
+                [1 3 0 2 4 1 3 0 2 4]
+                [4 2 1 0 3 4 2 1 0 3]]
+          model (reduce (fn [m _]
+                          (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05}))) m seqs))
+                        (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :swa-window 4
+                                         :d-swa 3 :seed 3 :conv-kernel 4})
+                        (range 20))
+          {:keys [max-grads]} (gradient-statistics model [1 2 0 4])]
+      (doseq [k [:Wqa :Wka :Wva :b_lag]]
+        (is (> (double (get max-grads k)) 1e-3) (str "SWA gradient array " k " too small"))
+        (is (contains? max-grads k) (str "missing SWA gradient for " k))))))
 
 (deftest convolution-matches-reference-for-any-kernel
   (doseq [K [1 2 3 4 5]]
@@ -188,17 +214,22 @@
     (is (< (:loss (gla/score-stream model passage)) 2.0))))
 
 (deftest streaming-next-probs-matches-prefix-scoring
-  (doseq [K [1 3 4] dff [0 4]]
-    (let [model (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel K :d-ff dff})
+  (doseq [K [1 3 4]
+          dff [0 4]
+          [W dswa] [[0 2] [1 2] [4 2] [8 2] [4 3]]]
+    (let [model (gla/init-model {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel K
+                                 :d-ff dff :swa-window W :d-swa dswa})
           tokens [1 2 0 4 5 3]
           st0 (gla/init-stream-state model)]
       (is (= (vec (gla/next-probs model [])) (vec (:probs st0))))
+      (when (pos? W)
+        (is (= #{:S :recent :probs :swa-k :swa-v :swa-n} (set (keys st0)))))
       (loop [prefix [] st st0]
         (let [expected (gla/next-probs model prefix)
               got ^doubles (:probs st)]
           (dotimes [i 6]
             (is (< (Math/abs (- (aget expected i) (aget got i))) 1e-12)
-                (str "K " K " d-ff " dff " prefix " prefix " class " i)))
+                (str "K " K " d-ff " dff " W " W " d-swa " dswa " prefix " prefix " class " i)))
           (when (< (count prefix) (count tokens))
             (let [tok (long (nth tokens (count prefix)))]
               (recur (conj prefix tok) (gla/stream-advance model st tok)))))))))
@@ -206,11 +237,21 @@
 (deftest parameter-counts-match-documented-shapes
   (is (= 7360 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12}))))
   (is (= 8284 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :d-ff 24}))))
+  (is (= 7808 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :swa-window 16}))))
+  (is (= 8732 (gla/param-count (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12 :d-ff 24 :swa-window 16}))))
   (is (= 12960 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3}))))
   (is (= 14576 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3 :d-ff 32}))))
+  (is (= 14144 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3 :swa-window 32}))))
+  (is (= 15760 (gla/param-count (gla/init-model {:vocab 256 :d-in 24 :d-k 16 :d-v 16 :conv-kernel 3 :d-ff 32 :swa-window 32}))))
+  (is (= 36 (- (gla/param-count (gla/init-model {:vocab 4 :d-in 4 :d-k 2 :d-v 2 :swa-window 4 :d-swa 3}))
+                (gla/param-count (gla/init-model {:vocab 4 :d-in 4 :d-k 2 :d-v 2})))))
   (is (not-any? #{:Wup :bup :Wgate :bgate :Wdown :bdown}
                 (keys (:params (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :d-ff 0})))))
-  (is (thrown? Exception (gla/init-model {:vocab 4 :d-in 3 :d-ff -1}))))
+  (is (not-any? #{:Wqa :Wka :Wva :b_lag}
+                (keys (:params (gla/init-model {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :swa-window 0})))))
+  (is (thrown? Exception (gla/init-model {:vocab 4 :d-in 3 :d-ff -1})))
+  (is (thrown? Exception (gla/init-model {:vocab 4 :d-in 3 :swa-window -1})))
+  (is (thrown? Exception (gla/init-model {:vocab 4 :d-in 3 :swa-window 2 :d-swa 0}))))
 
 (deftest ffn-zero-down-is-identity-and-disabled-path-matches
   (let [spec {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 7 :conv-kernel 4}
@@ -363,3 +404,56 @@
     (let [f (gla/forward m [1])
           g (gla/backward m f)]
       (is (Double/isNaN (aget ^doubles (:rms-g g) 0))))))
+
+
+(deftest swa-is-causal-and-limited-to-its-window
+  (let [spec {:vocab 4 :d-in 2 :d-k 2 :d-v 2 :seed 5 :conv-kernel 1
+              :swa-window 3 :d-swa 2}
+        m (gla/init-model spec)
+        params (:params m)]
+    ;; zero the GLA recurrent path so only the SWA branch carries token content
+    (doseq [k [:Wq :Wk :Wv :Wg :Wz :Wr :bg :bz :br]]
+      (let [^doubles a (get params k)]
+        (dotimes [i (alength a)] (aset a i 0.0))))
+    (aset ^doubles (get params :bz) 0 1.0)
+    (aset ^doubles (get params :bz) 1 1.0)
+    (let [tokens [0 1 2 3 0 1 2 3]
+          f1 (gla/forward m tokens)
+          changed-first (assoc tokens 0 1)
+          f2 (gla/forward m changed-first)
+          changed-last (assoc tokens (dec (count tokens)) 0)
+          f3 (gla/forward m changed-last)
+          logits (fn [f t] (vec ^doubles (:logits (nth (:cache f) t))))
+          probs (fn [f t] (vec ^doubles (:probs (nth (:cache f) t))))]
+      (is (not= (logits f1 0) (logits f2 0))
+          "changing token 0 changes its own attention output")
+      (doseq [t (range 3 (count tokens))]
+        (is (= (logits f1 t) (logits f2 t))
+            (str "causal leak from token 0 at t=" t))
+        (is (= (probs f1 t) (probs f2 t))))
+      (doseq [t (range 0 (dec (count tokens)))]
+        (is (= (logits f1 t) (logits f3 t))
+            (str "future token changed earlier output at t=" t))))))
+
+(deftest swa-stream-state-supports-minimal-maps
+  (let [m (gla/init-model {:vocab 5 :d-in 3 :d-k 2 :d-v 2 :swa-window 4 :d-swa 3 :seed 4})
+        st0 (gla/init-stream-state m)
+        full (gla/stream-advance m st0 2)
+        minimal (select-keys st0 [:S :recent :probs])
+        from-min (gla/stream-advance m minimal 2)]
+    (is (= #{:S :recent :probs :swa-k :swa-v :swa-n} (set (keys st0))))
+    (is (= 1 (:swa-n full)))
+    (is (= (vec ^doubles (:probs full)) (vec ^doubles (:probs from-min))))
+    (is (= (vec ^doubles (:S full)) (vec ^doubles (:S from-min))))))
+
+
+(deftest backward-accepts-metadata-stripped-forward-map-with-swa-and-ffn
+  (let [m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :d-ff 4
+                           :swa-window 4 :d-swa 3 :seed 3 :conv-kernel 4})
+        f (gla/forward m [1 2 0 4 1])
+        g1 (gla/backward m f)
+        g2 (gla/backward m (into {} f))]
+    (is (= (set (keys g1)) (set (keys g2))))
+    (doseq [k (keys g1)]
+      (is (= (vec ^doubles (get g1 k)) (vec ^doubles (get g2 k)))
+          (str "stripped SWA/FFN forward gradient differs for " k)))))
