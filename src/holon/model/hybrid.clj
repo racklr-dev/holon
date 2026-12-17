@@ -289,7 +289,10 @@
   update options, defaults 1.0 and 0.995). Optional :spatial-pooler map of
   holon.columns.spatial-pooler params projects each token's base symbol SDR
   through a learned proximal k-WTA pooler before the TM; default nil keeps
-  the existing random-SDR paths bit-identical."
+  the existing random-SDR paths bit-identical. When :spatial-pooler is set,
+  choose :activation-level so column-count * activation-level reaches the TM
+  activation threshold (6 here), e.g. 64 columns at 0.2 or 128 at 0.1; the
+  comportex default 0.02 gives too few active columns at small widths."
   [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source spatial-pooler]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]

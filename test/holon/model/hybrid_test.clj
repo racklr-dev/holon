@@ -312,3 +312,24 @@
                                         {:column-dimensions [99] :input-size 128}})))
       (is (thrown? Exception
                    (hybrid/make-hybrid {:vocab 6 :spatial-pooler {:input-size 10}}))))))
+
+
+(deftest spatial-pooler-wired-hybrid-learns-a-short-sequence
+  (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
+              [0 1 2 4 5 3 0 1 2 4 5 3]]
+        opts {:vocab 6 :seed 61 :column-count 64 :sym-width 12
+              :spatial-pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5
+                               :activation-level 0.2
+                               :proximal {:stimulus-threshold 1 :learn-threshold 1}}}
+        h0 (hybrid/make-hybrid opts)
+        ev0 (hybrid/evaluate h0 seqs)
+        h (hybrid/train h0 seqs 8)
+        ev1 (hybrid/evaluate h seqs)]
+    (is (pos? (long (:timestep (:spatial-pooler-state h)))))
+    (is (< (double (:hybrid-loss ev1)) 1.1)
+        (str "trained SP-wired hybrid loss " (:hybrid-loss ev1)
+             " vs fresh " (:hybrid-loss ev0)))
+    (is (< (double (:tm-loss ev1)) 1.1)
+        (str "trained SP-wired TM loss " (:tm-loss ev1)))
+    (is (>= (double (:accuracy ev1)) 0.7)
+        (str "SP-wired hybrid accuracy " (:accuracy ev1)))))

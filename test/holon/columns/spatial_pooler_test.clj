@@ -203,3 +203,35 @@
       (is (< per-step 5.0)
           (str "1000 columns / 635 bits step should be under 5ms, was " per-step))
       (println (format "spatial-pooler bench: %.3f ms/step (1000 cols, 635 bits, 105 active)" per-step)))))
+
+
+(deftest spatial-pooler-validates-compatibility-limits
+  (doseq [opts [{:proximal {:max-segments 2}}
+                {:distal {:max-segments 2}}
+                {:proximal {:learn-threshold -1}}
+                {:proximal {:learn-threshold 1.5}}
+                {:proximal {:perm-stable-inc -0.1}}
+                {:proximal {:perm-stable-inc Double/NaN}}]]
+    (is (thrown? Exception (sp/make-sp opts))
+        (str "unsupported inert option should be rejected: " opts)))
+  (is (map? (sp/make-sp {:proximal {:learn-threshold 7
+                                    :perm-stable-inc 0.15}})))
+  (testing "decode-sp rejects malformed meta, scalar counts, lengths and data"
+    (let [p (sp/make-sp {:column-dimensions [16] :input-size 24})
+          {:keys [meta data]} (sp/encode-sp p)]
+      (is (thrown? Exception (sp/decode-sp meta "not-bytes")))
+      (is (thrown? Exception (sp/decode-sp (assoc meta :conn-scalars nil) data)))
+      (is (thrown? Exception (sp/decode-sp (assoc meta :version 99) data)))
+      (is (thrown? Exception (sp/decode-sp meta (byte-array 0))))
+      (is (thrown? Exception
+                   (sp/decode-sp (assoc meta :conn-scalars
+                                        (assoc (:conn-scalars meta) :seg-cap 999))
+                                 data)))
+      (is (thrown? Exception
+                   (sp/decode-sp (assoc meta :conn-scalars
+                                        (assoc (:conn-scalars meta) :syn-count -1))
+                                 data)))
+      (is (thrown? Exception (sp/decode-sp (assoc meta :n-columns 0) data)))
+      (is (thrown? Exception (sp/decode-sp (assoc meta :rng []) data)))
+      (is (thrown? Exception (sp/decode-sp (assoc-in meta [:params :proximal :max-segments] 2)
+                                      data))))))

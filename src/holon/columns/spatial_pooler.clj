@@ -11,7 +11,23 @@
   sorted long-array of active column ids under :active-columns in the info
   map. Params default to comportex's spatial-pooling defaults; `:input-size`
   (or :input-dimensions, product) is required because the standalone pooler
-  has no embedding object."
+  has no embedding object.
+
+  Compatibility limits (validated by `make-sp`): one proximal segment per
+  column (`:proximal :max-segments` must be 1), no distal learning (the
+  `:distal` map is accepted with `:max-segments` 1 and otherwise unused),
+  `:proximal :learn-threshold` is inert (all active columns whose overlap
+  meets `:stimulus-threshold` learn), and `:proximal :perm-stable-inc` is
+  inert (there is no stable-bit source in the standalone pooler).
+
+  Hybrid recipe: when wiring the pooler into `holon.model.hybrid` its
+  `:column-dimensions [n]` must equal the hybrid `:column-count`, and choose
+  `:activation-level` so `n * activation-level` is at least the TM
+  activation threshold (6 in `hybrid/make-hybrid`), e.g. 128 columns with
+  `:activation-level 0.1` (~13 active columns) or 64 columns with 0.2 (~13).
+  The comportex default 0.02 gives only ~3 active columns at 128 columns,
+  below the TM threshold; acceptable for standalone pooling tests but not
+  for sequence learning through the hybrid TM."
   (:require [holon.columns.connections :as conn]
             [holon.rng :as rng]
             [holon.sdr :as sdr]
@@ -22,6 +38,7 @@
 
 (def ^:private long-array-class (Class/forName "[J"))
 (def ^:private double-array-class (Class/forName "[D"))
+(def ^:private byte-array-class (Class/forName "[B"))
 
 ;; Native top-k selection: fills `chosen` with up to k column ids whose raw
 ;; overlap is >= stim, highest boosted overlap first, ties by lowest id;
@@ -393,6 +410,35 @@
         distal (merge (:distal defaults) (:distal opts))]
     (merge defaults opts {:proximal prox :distal distal})))
 
+(defn- whole-number? [x]
+  (and (number? x) (== (double x) (Math/rint (double x)))))
+
+(defn- validate-params [params]
+  (let [prox (:proximal params)
+        distal (:distal params)]
+    (when-not (map? prox)
+      (throw (ex-info "spatial pooler :proximal must be a map" {:proximal prox})))
+    (when-not (map? distal)
+      (throw (ex-info "spatial pooler :distal must be a map" {:distal distal})))
+    (when-not (and (whole-number? (:max-segments prox))
+                   (= 1 (long (:max-segments prox))))
+      (throw (ex-info "spatial pooler supports one proximal segment per column"
+                      {:max-segments (:max-segments prox)})))
+    (when-not (and (whole-number? (:max-segments distal))
+                   (= 1 (long (:max-segments distal))))
+      (throw (ex-info "spatial pooler has no distal learning; :distal :max-segments must be 1"
+                      {:distal-max-segments (:max-segments distal)})))
+    (when-not (and (whole-number? (:learn-threshold prox))
+                   (>= (long (:learn-threshold prox)) 0))
+      (throw (ex-info "spatial pooler :learn-threshold is inert and must be a non-negative integer"
+                      {:learn-threshold (:learn-threshold prox)})))
+    (when-not (and (number? (:perm-stable-inc prox))
+                   (>= (double (:perm-stable-inc prox)) 0.0)
+                   (< (Math/abs (double (:perm-stable-inc prox))) Double/POSITIVE_INFINITY))
+      (throw (ex-info "spatial pooler :perm-stable-inc is inert and must be non-negative"
+                      {:perm-stable-inc (:perm-stable-inc prox)})))
+    true))
+
 (defn make-sp
   "Create a spatial pooler. Options are comportex-style params merged over
   `defaults`; `:input-size` (default 1000) or `:input-dimensions` sets the
@@ -400,6 +446,7 @@
   ([] (make-sp {}))
   ([opts]
    (let [params (merge-params opts)
+         _ (validate-params params)
          col-dims (vec (map long (:column-dimensions params)))
          ncols (long (reduce * 1 col-dims))
          input-dims (vec (map long (or (:input-dimensions params)
@@ -728,9 +775,21 @@
               :conn-scalars (select-keys conn conn-scalar-keys)}]
     {:meta meta :data (store/encode-arrays-mixed arrays)}))
 
+(defn- checkpoint-int ^long [m k]
+  (let [v (get m k)]
+    (when-not (and (whole-number? v) (<= Long/MIN_VALUE (double v) Long/MAX_VALUE))
+      (throw (ex-info "spatial pooler checkpoint missing or invalid scalar"
+                      {:key k :value v})))
+    (long v)))
+
 (defn decode-sp
   "Rebuild a pooler from `meta` and packed `data` produced by `encode-sp`."
   [meta ^bytes data]
+  (when-not (map? meta)
+    (throw (ex-info "spatial pooler checkpoint meta must be a map" {:meta meta})))
+  (when-not (instance? byte-array-class data)
+    (throw (ex-info "spatial pooler checkpoint data must be a byte array"
+                    {:type (some-> data type)})))
   (when-not (= checkpoint-version (:version meta))
     (throw (ex-info "unsupported spatial pooler checkpoint version" {:version (:version meta)})))
   (let [long-keys (set (map ckey conn-long-keys))
@@ -741,21 +800,83 @@
         ncols (long (:n-columns meta))
         input-size (long (:n-inputs meta))
         scalars (:conn-scalars meta)
+        _ (when-not (map? scalars)
+            (throw (ex-info "spatial pooler checkpoint missing :conn-scalars" {:meta meta})))
+        seg-cap (checkpoint-int scalars :seg-cap)
+        seg-count (checkpoint-int scalars :seg-count)
+        syn-cap (checkpoint-int scalars :syn-cap)
+        syn-count (checkpoint-int scalars :syn-count)
+        num-cells (checkpoint-int scalars :num-cells)
+        scalar-input-size (checkpoint-int scalars :input-size)
+        _ (when-not (and (pos? seg-cap) (<= 0 seg-count seg-cap))
+            (throw (ex-info "spatial pooler checkpoint invalid segment counts"
+                            {:seg-cap seg-cap :seg-count seg-count})))
+        _ (when-not (and (pos? syn-cap) (<= 0 syn-count syn-cap))
+            (throw (ex-info "spatial pooler checkpoint invalid synapse counts"
+                            {:syn-cap syn-cap :syn-count syn-count})))
+        _ (when-not (and (pos? num-cells) (= num-cells ncols))
+            (throw (ex-info "spatial pooler checkpoint num-cells disagrees"
+                            {:num-cells num-cells :n-columns ncols})))
+        _ (when-not (and (pos? scalar-input-size) (= scalar-input-size input-size))
+            (throw (ex-info "spatial pooler checkpoint input-size disagrees"
+                            {:conn-input-size scalar-input-size :n-inputs input-size})))
+        _ (when-not (and (map? params) (validate-params (merge-params params)))
+            (throw (ex-info "spatial pooler checkpoint invalid params" {:params params})))
+        _ (when-not (and (sequential? (:rng meta))
+                         (seq (:rng meta))
+                         (every? #(and (number? %) (whole-number? %)) (:rng meta)))
+            (throw (ex-info "spatial pooler checkpoint invalid rng state" {:rng (:rng meta)})))
+        _ (when-not (and (whole-number? (:timestep meta))
+                         (>= (long (:timestep meta)) 0))
+            (throw (ex-info "spatial pooler checkpoint invalid timestep" {:timestep (:timestep meta)})))
+        _ (when-not (and (whole-number? (:inh-radius meta))
+                         (>= (long (:inh-radius meta)) 0))
+            (throw (ex-info "spatial pooler checkpoint invalid inh-radius" {:inh-radius (:inh-radius meta)})))
         conn (merge scalars
                     (into {} (for [k conn-long-keys] [k (get arrays (ckey k))]))
                     (into {} (for [k conn-double-keys] [k (get arrays (ckey k))])))
         rng (let [v (:rng meta) a (long-array (count v))]
               (dotimes [i (count v)] (aset a i (long (nth v i))))
               a)]
-    (when-not (and (= ncols (long (reduce * 1 col-dims)))
+    (when-not (and (seq col-dims) (every? pos? col-dims)
+                   (= ncols (long (reduce * 1 col-dims))))
+      (throw (ex-info "spatial pooler checkpoint dimensions disagree" {:meta meta})))
+    (when-not (and (seq input-dims) (every? pos? input-dims)
                    (= input-size (long (reduce * 1 input-dims))))
       (throw (ex-info "spatial pooler checkpoint dimensions disagree" {:meta meta})))
-    (doseq [k conn-long-keys]
-      (when-not (instance? long-array-class (get conn k))
-        (throw (ex-info "spatial pooler checkpoint missing long array" {:key k}))))
-    (doseq [k conn-double-keys]
-      (when-not (instance? double-array-class (get conn k))
-        (throw (ex-info "spatial pooler checkpoint missing double array" {:key k}))))
+    (let [expected-long {:seg-cell seg-cap
+                         :seg-head seg-cap
+                         :seg-syn-count seg-cap
+                         :syn-pre syn-cap
+                         :syn-next syn-cap
+                         :syn-seg syn-cap
+                         :syn-pre-next syn-cap
+                         :pre-head (max 1 input-size)
+                         :cell-seg-count num-cells
+                         :mask (max 1 input-size)
+                         :stamp 1
+                         :syn-free-head 1}]
+      (doseq [[k len] expected-long]
+        (let [a (get conn k)]
+          (when-not (instance? long-array-class a)
+            (throw (ex-info "spatial pooler checkpoint missing long array" {:key k})))
+          (when-not (= (long len) (alength ^longs a))
+            (throw (ex-info "spatial pooler checkpoint array length mismatch"
+                            {:key k :expected len :actual (alength ^longs a)})))))
+      (doseq [k conn-double-keys]
+        (let [a (get conn k)]
+          (when-not (instance? double-array-class a)
+            (throw (ex-info "spatial pooler checkpoint missing double array" {:key k})))
+          (when-not (= (long syn-cap) (alength ^doubles a))
+            (throw (ex-info "spatial pooler checkpoint array length mismatch"
+                            {:key k :expected syn-cap :actual (alength ^doubles a)}))))))
+    (doseq [k [:boosts :active-duty-cycles :overlap-duty-cycles]]
+      (let [a (get arrays k)]
+        (when-not (instance? double-array-class a)
+          (throw (ex-info "spatial pooler checkpoint missing state array" {:key k})))
+        (when-not (= (long ncols) (alength ^doubles a))
+          (throw (ex-info "spatial pooler checkpoint state array length mismatch"
+                          {:key k :expected ncols :actual (alength ^doubles a)})))))
     {:params params
      :column-dimensions col-dims
      :input-dimensions input-dims
