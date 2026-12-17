@@ -4,7 +4,8 @@
             [holon.lattice.calibrate :as cal]
             [holon.experts.blend :as blend]
             [holon.memory.gla :as gla]
-            [holon.model.hybrid :as hybrid]))
+            [holon.model.hybrid :as hybrid]
+            [holon.model.unified]))
 
 (deftest hybrid-leans-on-the-expert-that-can-use-context
   (testing "on context-dependent sequences a transition-only delta memory cannot
@@ -179,3 +180,17 @@
         (is (every? #(not= % %) (vec out))))
       (let [out (smix (double-array [0.0 0.0 0.0]) experts [0 1 2] 3)]
         (is (< (Math/abs (- (/ 1.0 3.0) (aget out 0))) 1e-15))))))
+
+
+(deftest pool-options-thread-through-hybrid-and-unified
+  (is (= {:discount 0.995 :temper 1.0} (hybrid/pool-options {})))
+  (is (= {:discount 0.9 :temper 0.25} (hybrid/pool-options {:pool-discount 0.9 :pool-temper 0.25})))
+  (let [h0 (hybrid/make-hybrid {:vocab 6 :seed 61})
+        h1 (hybrid/make-hybrid {:vocab 6 :seed 61 :pool-temper 0.5 :pool-discount 0.9})]
+    (is (= 0.995 (:discount (:pool h0))))
+    (is (= 1.0 (:temper (:pool h0))))
+    (is (= 0.9 (:discount (:pool h1))))
+    (is (= 0.5 (:temper (:pool h1))))
+    (let [u0 (holon.model.unified/make-unified {:hybrid-opts {:vocab 6 :seed 61 :pool-temper 0.25 :pool-discount 0.92}})]
+      (is (= 0.92 (get-in u0 [:hybrid :pool :discount])))
+      (is (= 0.25 (get-in u0 [:hybrid :pool :temper]))))))

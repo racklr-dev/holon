@@ -224,11 +224,25 @@
           (let [lam (/ (- p-top q-top) denom)]
             (recalibrate-mix-region (long n) p lam uniform)))))))
 
+(def default-pool-discount 0.995)
+(def default-pool-temper 1.0)
+
+(defn pool-options
+  "Resolve blend/make-pool options from hybrid options. :pool-discount
+  defaults to 0.995 and :pool-temper to 1.0 (see docs/UNIFIED-RESULTS.md for
+  the temper sweep; untempered weighting had lower mixture loss and faster
+  noise-expert decay in the paired-seed runs)."
+  [{:keys [pool-discount pool-temper]}]
+  {:discount (double (if (some? pool-discount) pool-discount default-pool-discount))
+   :temper (double (if (some? pool-temper) pool-temper default-pool-temper))})
+
 (defn make-hybrid
   "Create a hybrid predictor. Options: :vocab :column-count :sym-width
   :cells-per-column :seed :temp (delta readout temperature) :readout-lr
-  :delta-beta :calibrator (optional online confidence calibrator)."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature?]
+  :delta-beta :calibrator (optional online confidence calibrator) :gla
+  :controller :burst-temperature? :pool-temper and :pool-discount (blend pool
+  update options, defaults 1.0 and 0.995)."
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
@@ -254,7 +268,9 @@
      :calibrator calibrator
      :burst-temperature? (boolean burst-temperature?)
      :n-experts (if gla 3 2)
-     :pool (blend/make-pool (if gla 3 2) {:discount 0.995 :temper 1.0})
+     :pool (blend/make-pool (if gla 3 2)
+                            (pool-options {:pool-discount pool-discount
+                                           :pool-temper pool-temper}))
      :temp (double temp)
      :readout-lr (double readout-lr)
      :delta-beta (double delta-beta)}))

@@ -142,3 +142,65 @@
             mix (blend/observe! pool ps 0)]
         (is (= Double/POSITIVE_INFINITY (aget mix 0)))
         (is (every? #(not= % %) (vec (:log-weights pool))))))))
+
+
+(deftest temper-sweep-signal-and-noise-experts
+  (let [k 4
+        steps 400
+        seeds (range 20)
+        smooth (fn [y]
+                 (let [p (double-array k) o (/ 0.15 (double (dec k)))]
+                   (dotimes [i k] (aset p i o))
+                   (aset p y 0.85) p))
+        uniform (fn [] (let [p (double-array k) u (/ 1.0 (double k))]
+                         (dotimes [i k] (aset p i u)) p))
+        confident (fn [y]
+                    (let [p (uniform)]
+                      (dotimes [i k] (aset p i (/ 0.01 (double (dec k)))))
+                      (aset p y 0.99) p))
+        run (fn [seed temper lucky]
+              (let [rng (java.util.Random. seed)
+                    pool (blend/make-pool 2 {:temper temper :discount 0.995})
+                    [mixloss sigloss peak]
+                    (loop [t 0 mixloss 0.0 sigloss 0.0 peak 0.0]
+                      (if (< t steps)
+                        (let [y (.nextInt rng k)
+                              sp (smooth y)
+                              np (if (< t lucky) (confident y) (uniform))
+                              mix (blend/observe! pool [sp np] (long y))
+                              w (blend/weights pool)]
+                          (recur (inc t)
+                                 (+ mixloss (- (Math/log (Math/max 1e-300 (aget ^doubles mix y)))))
+                                 (+ sigloss (- (Math/log 0.85)))
+                                 (max peak (aget ^doubles w 1))))
+                        [mixloss sigloss peak]))
+                    w (blend/weights pool)]
+                {:excess (/ (- mixloss sigloss) steps)
+                 :peak peak
+                 :noise (aget ^doubles w 1)
+                 :signal (aget ^doubles w 0)}))
+        avg (fn [rs key] (/ (reduce + (map key rs)) (double (count rs))))
+        sweep (fn [lucky]
+                (into {} (for [temper [1.0 0.5 0.25]]
+                           [temper {:excess (avg (map #(run % temper lucky) seeds) :excess)
+                                    :peak (avg (map #(run % temper lucky) seeds) :peak)
+                                    :noise (avg (map #(run % temper lucky) seeds) :noise)
+                                    :signal (avg (map #(run % temper lucky) seeds) :signal)}])))
+        steady (sweep 0)
+        lucky-start (sweep 2)]
+    (testing "every temper keeps final noise weight small/zero and signal dominant"
+      (doseq [t [1.0 0.5 0.25]]
+        (is (< (get-in steady [t :noise]) 1e-3) (str "steady noise weight at temper " t))
+        (is (> (get-in steady [t :signal]) 0.999) (str "steady signal weight at temper " t))
+        (is (< (get-in steady [t :excess]) 0.01)
+            (str "steady mixture excess over signal at temper " t))
+        (is (< (get-in lucky-start [t :noise]) 1e-3) (str "lucky-start final noise at temper " t))
+        (is (> (get-in lucky-start [t :signal]) 0.999) (str "lucky-start signal at temper " t))))
+    (testing "tempering damps the peak noise weight during a lucky noise streak"
+      (is (< (get-in lucky-start [0.25 :peak]) (get-in lucky-start [0.5 :peak])))
+      (is (< (get-in lucky-start [0.5 :peak]) (get-in lucky-start [1.0 :peak]))))
+    (testing "untempered adaptation gives lower average excess loss over the stream"
+      (is (< (get-in steady [1.0 :excess]) (get-in steady [0.5 :excess])))
+      (is (< (get-in steady [0.5 :excess]) (get-in steady [0.25 :excess])))
+      (is (< (get-in lucky-start [1.0 :excess]) (get-in lucky-start [0.5 :excess])))
+      (is (< (get-in lucky-start [0.5 :excess]) (get-in lucky-start [0.25 :excess]))))))

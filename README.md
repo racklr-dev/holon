@@ -48,7 +48,7 @@ The lattice tests cover planted neighbour-weight recovery, non-causal shifted co
 
 ## Real-text LM runs
 
-`holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
+`holon.bench.lm` is the byte-level LM runner and `holon.bench.baselines` is the Jolt bigram baseline. Hybrid/unified pool options `:pool-temper` (default 1.0) and `:pool-discount` (default 0.995) are threaded into `blend/make-pool`; the temper sweep in [UNIFIED-RESULTS.md](docs/UNIFIED-RESULTS.md) kept 1.0 because lower temper raised mixture excess loss/Brier and only damped a transient lucky-streak noise peak. `bench/baselines_torch.py` has matched-parameter Transformer and Mamba-lite baselines; it runs under PyTorch via `uv` as an external reference oracle and is not part of the Jolt runtime.
 
 [LM-RESULTS.md](docs/LM-RESULTS.md) has the numbers. At 2,000 steps on 200 KB slices, GLA (7,360 params, mean of seeds 1-3) reaches 3.064 bpb on TinyStories, about level with Mamba-lite at 3.074, and 4.228 on enwik8 against Mamba-lite's 4.050. Both beat the bigram and matched Transformer. On 1 MB slices with about 13k parameters (seed 1 only), GLA reaches 2.646 and 3.466 bpb; Mamba-lite is at 2.560 and 3.404 and the Transformer at 3.366 and 3.854. Whole 1,024-token passages score 2.628 and 3.469 bpb on 16,384 validation bytes (same-passage run); see [LM-RESULTS.md](docs/LM-RESULTS.md) for the validation-set caveat and the scripted reruns. The optional SwiGLU FFN (`:d-ff`) and causal sliding-window attention (`:swa-window`) branches were ablated in the same document with matched-parameter controls and both 32- and 256-chunk validation: FFN was roughly neutral, and most SWA/combined differences tracked the extra parameters and stayed within the noisy small-sample range, so no resolved gain is claimed. The native GLA kernels are checked against a pure-Jolt reference path (`holon.memory.gla.pure`) and run 5.8x/6.4x faster on the combined train step at the small/large shapes.
 
@@ -60,7 +60,7 @@ jolt -M:test
 jolt test
 ```
 
-For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then run `jolt -A:test -m holon.bench.lm`, or `scripts/run-lm-bench.sh small|large|long` for the scripted comparisons including the torch baselines via `uv run --with torch`. `jolt -A:test scripts/gla-ablation.clj` runs the FFN/SWA ablation and matched-parameter controls, and `jolt -A:test scripts/gla-mutants.clj` runs the finite-difference mutation probe for the FFN/SWA kernels. `docs/LM-RESULTS.md` describes the splits and validation-set caveats.
+For small real-text runs, fetch the slices with `scripts/fetch-lm-data.sh`, then run `jolt -A:test -m holon.bench.lm`, or `scripts/run-lm-bench.sh small|large|long` for the scripted comparisons including the torch baselines via `uv run --with torch`. `jolt -A:test scripts/gla-ablation.clj` runs the FFN/SWA ablation and matched-parameter controls, `jolt -A:test scripts/gla-mutants.clj` runs the finite-difference mutation probe for the FFN/SWA kernels, and `jolt -A:test scripts/pool-temper-sweep.clj` reproduces the pool temper sweep. `docs/LM-RESULTS.md` describes the splits and validation-set caveats.
 
 ## Still to do
 
