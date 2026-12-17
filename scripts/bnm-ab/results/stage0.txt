@@ -1,0 +1,15 @@
+== Stage 0 sanity: one self-only node, 6 channels, stationary Poisson, burn 300 / eval 200 ==
+structure: {:nodes [{:id "r/solo", :level 0, :parents [], :neighbors [], :children []}]}
+holon config: {:channels 6, :decays [0.5 0.93], :forget 0.98, :level-discount 0.95, :prior-weight 0.02, :share {:mu 0.5, :self-same 0.1, :self-cross 0.01, :parent-same 0.2, :parent-cross 0.002, :neighbor-same 0.4, :neighbor-cross 0.001}, :scale-split [0.85 0.15], :max-growth 20.0, :max-branching 0.95, :blend-forget 0.95, :alpha-l1 1.0, :cusum-enabled false, :cusum-warmup 10, :cusum-k 0.5, :cusum-h 8.0, :cusum-forget 0.85, :cusum-level-discount 0.3, :cusum-decay 0.85}
+bnm config: {:bin-days 7, :decays [0.6 0.97], :forget 0.99, :level-discount 0.95, :prior-weight 8.0, :share {:mu 0.8, :self-same 0.6, :self-cross 0.01, :parent-same 0.05, :parent-cross 0.002, :neighbor-same 0.03, :neighbor-cross 0.001}, :scale-split [0.4 0.6], :blend-forget 0.95, :disp-rate 0.02, :max-growth 20.0, :max-branching 0.95, :param-uncertainty true, :pooling true, :shock {:sd 0.4, :volume 20.0}, :level-noise 0.0, :bottom-up #{:country}, :spread-mode :coverage, :scale 1000.0}
+holon forecast sims 64 bnm forecast sims 64 bnm unit 1.0 (bnm :exposure empty => unit 1.0; both models take raw counts)
+channel | y-mean | holon-point | holon-fc-mean | bnm-point | bnm-fc-mean
+0 | 1.880 | 1.890 | 1.900 | 1.927 | 1.935
+1 | 5.135 | 5.131 | 5.104 | 5.274 | 5.241
+2 | 10.290 | 10.245 | 10.263 | 10.460 | 10.437
+3 | 1.000 | 1.004 | 0.992 | 1.020 | 1.021
+4 | 0.455 | 0.468 | 0.467 | 0.472 | 0.481
+5 | 19.825 | 19.882 | 19.888 | 20.400 | 20.359
+one-step metrics over eval window (all channels):
+  holon log-score 1.9365  exceedance-Brier 0.1046  cover80 0.888
+  bnm   log-score 1.9508  exceedance-Brier 0.1074  cover80 0.948
