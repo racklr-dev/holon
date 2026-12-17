@@ -119,7 +119,9 @@
    :cov-forget 0.995
    :cov-qlo 0.1
    :cov-qhi 0.9
-   :cov-min 10.0})
+   :cov-min 10.0
+   :shock {:sd 0.0 :volume 20.0}
+   :level-noise 0.0})
 
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
@@ -221,6 +223,15 @@
                       {:cov-qlo (:cov-qlo cfg) :cov-qhi (:cov-qhi cfg)})))
     (when-not (and (finite? (:cov-min cfg)) (>= (double (:cov-min cfg)) 0.0))
       (throw (ex-info "lattice :cov-min must be non-negative" {:cov-min (:cov-min cfg)})))
+    (let [shock (:shock cfg)]
+      (when-not (map? shock)
+        (throw (ex-info "lattice :shock must be a map" {:shock shock})))
+      (when-not (and (finite? (:sd shock)) (>= (double (:sd shock)) 0.0))
+        (throw (ex-info "lattice :shock :sd must be non-negative" {:shock shock})))
+      (when-not (and (finite? (:volume shock)) (pos? (double (:volume shock))))
+        (throw (ex-info "lattice :shock :volume must be positive" {:shock shock}))))
+    (when-not (and (finite? (:level-noise cfg)) (>= (double (:level-noise cfg)) 0.0))
+      (throw (ex-info "lattice :level-noise must be non-negative" {:level-noise (:level-noise cfg)})))
     (when-not (map? shares)
       (throw (ex-info "lattice :share must be a map" {:share shares})))
     (doseq [k [:mu :self-same :self-cross :parent-same :parent-cross :neighbor-same :neighbor-cross]]
@@ -1455,7 +1466,7 @@
   [model id ^long c]
   (> (regime-strength model id c) 0.0))
 
-(defn forecast
+(defn- forecast-one-step
   "One-step Monte Carlo forecast per node: map id -> {:mean [C means]
   :p-any [C P(count>0)] :lo [..] :hi [..]}. The predictive distribution uses
   each node/channel's online quasi-Poisson dispersion learned from outcomes
@@ -1472,7 +1483,7 @@
   samples or intervals. With :samples? true each node map also has :samples,
   a vector of C double arrays of length :sims in draw order (the same draws
   used for the summary); the default false keeps the output unchanged."
-  ([model] (forecast model {}))
+  ([model] (forecast-one-step model {}))
   ([model {:keys [sims seed nodes samples?] :or {sims 200 seed 1}}]
    (when-not (and (integral? sims) (pos? (long sims)))
      (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
@@ -1586,3 +1597,336 @@
                          (aset hi c (aget sorted (quot (* 9 sims) 10)))))))
                  [id (cond-> {:mean means :p-any p-any :lo lo :hi hi}
                        samples? (assoc :samples (vec (map #(aget samples %) (range C)))))])))))))
+
+
+;; --- multi-step hierarchical forecast (Stage 2 D1) -------------------------------------------
+
+(defn- forecast-select-nodes
+  [model nodes]
+  (if (some? nodes)
+    (let [wanted (set nodes)
+          index (:index model)
+          all-nodes (:nodes model)
+          idxs (loop [xs wanted acc []]
+                 (if (seq xs)
+                   (let [id (first xs)
+                         i (get index id)]
+                     (when-not (some? i)
+                       (throw (ex-info "forecast requested unknown node ids"
+                                       {:requested (vec wanted)})))
+                     (recur (next xs) (conj acc (long i))))
+                   acc))]
+      (mapv (fn [^long i] (all-nodes i)) (sort idxs)))
+    (:nodes model)))
+
+(defn- forecast-needed-order
+  "Node indices in children-before-parents order needed to simulate
+  `forecast-nodes` including their descendant closures."
+  [model forecast-nodes]
+  (let [nodes (:nodes model)
+        index (:index model)
+        n (count nodes)
+        seeds (mapv (fn [node] (long (index (:id node)))) forecast-nodes)
+        needed (loop [stack seeds acc #{}]
+                 (if (seq stack)
+                   (let [i (long (peek stack))
+                         acc (conj acc i)
+                         ^ints ch (:child-idx (nth nodes i))
+                         stack' (loop [j 0 st (pop stack)]
+                                  (if (< j (alength ch))
+                                    (recur (inc j) (conj st (long (aget ch j))))
+                                    st))]
+                     (recur stack' acc))
+                   acc))]
+    (filterv #(contains? needed (long %)) (:order model))))
+
+(defn- sim-node-rate!
+  "Projected one-step rate for node `idx` under simulated histories `hs`
+  into `rates[idx]`, matching predict-rates projection and bottom-up blend."
+  [model idx ^objects hs ^objects rates ^long C ^long sc
+   ^double max-growth ^double max-branching]
+  (let [nodes (:nodes model)
+        node (nth nodes idx)
+        ^doubles own-out (aget rates idx)
+        k (long (:k node))
+        ^ints src (:src node)
+        ^doubles alpha (:alpha node)
+        ^doubles mu (:mu node)
+        ^doubles ybar (:ybar node)
+        ^ints ch (:child-idx node)
+        nch (alength ch)]
+    (dotimes [c C]
+      (let [total (loop [j 0 acc 0.0]
+                    (if (< j k)
+                      (let [^doubles sybar (:ybar (nth nodes (aget src j)))
+                            base (+ (* (long c) k sc) (* (long j) sc))]
+                        (recur (inc j)
+                               (loop [q 0 acc acc]
+                                 (if (< q sc)
+                                   (recur (inc q)
+                                          (+ acc (* (aget alpha (+ base q))
+                                                    (aget sybar (mod q C)))))
+                                   acc))))
+                      acc))
+            share (/ total (Math/max 1e-9 (aget ybar c)))
+            over? (> share max-branching)
+            f (if over? (/ max-branching share) 1.0)
+            mu-c (if over?
+                   (+ (aget mu c) (* (- share max-branching) (aget ybar c)))
+                   (aget mu c))
+            own0 (loop [j 0 acc mu-c]
+                   (if (< j k)
+                     (let [^doubles sh (aget hs (aget src j))
+                           off (+ (* (long c) k sc) (* (long j) sc))]
+                       (recur (inc j)
+                              (loop [q 0 acc acc]
+                                (if (< q sc)
+                                  (recur (inc q)
+                                         (+ acc (* (* f (aget alpha (+ off q)))
+                                                   (aget sh q))))
+                                  acc))))
+                     acc))
+            growth-cap (* max-growth (+ 1.0 (aget ybar c)))
+            own (Math/min (Math/max 0.0 own0) growth-cap)]
+        (aset own-out c
+              (if (zero? nch)
+                own
+                (let [cs (loop [j 0 acc 0.0]
+                           (if (< j nch)
+                             (let [^doubles cr (aget rates (aget ch j))]
+                               (recur (inc j) (+ acc (aget cr c))))
+                             acc))
+                      ^doubles lo (:loss-own node)
+                      ^doubles lc (:loss-ch node)
+                      ^doubles kp (:kappa node)
+                      l1 (aget lo c)
+                      l2 (aget lc c)
+                      widx (/ l2 (+ l1 l2 1e-12))
+                      b (* (aget kp c) cs)
+                      v (+ (* widx own) (* (- 1.0 widx) b))]
+                  (Math/min (Math/max 0.0 v) growth-cap))))))))
+
+(defn- draw-sim-count
+  "One simulated count for node/channel at effective `rate` `lam-c`."
+  ^double [model node ^long c ^double lam-c g]
+  (let [cfg (:config model)
+        ^doubles disp (:disp node)
+        dmin (double (:disp-min cfg))
+        dmax (double (:disp-max cfg))
+        phi (Math/min dmax (Math/max dmin (aget disp c)))
+        integer? (< (aget ^doubles (:frac node) c) 0.5)
+        lam-c (Math/max 0.0 lam-c)
+        raw-p (raw-p-any lam-c phi)
+        q (if (and (not integer?) (:calib? cfg))
+            (calibrated-p-any node c raw-p cfg)
+            raw-p)
+        q (Math/min 0.999999 (Math/max 1e-6 q))]
+    (if integer?
+      (if (> phi (+ 1.0 1e-9))
+        (m/neg-binomial! g lam-c phi)
+        (if (<= lam-c 0.0)
+          0.0
+          (let [base (double (m/poisson! g lam-c))
+                sc (Math/sqrt phi)
+                v (Math/max 0.0 (+ lam-c (* sc (- base lam-c))))
+                fl (Math/floor v)
+                fr (- v fl)]
+            (if (> (m/next-double! g) fr) fl (inc fl)))))
+      (let [u (m/next-double! g)]
+        (if (> u q)
+          0.0
+          (if (<= lam-c 0.0)
+            0.0
+            (let [mean-p (/ lam-c q)
+                  var-p (- (/ (* phi lam-c) q)
+                           (* lam-c lam-c (/ (- 1.0 q) (* q q))))
+                  var-p (Math/max (* 1e-8 mean-p mean-p) var-p)]
+              (if (< var-p (* 1e-12 mean-p mean-p))
+                mean-p
+                (let [shape (/ (* mean-p mean-p) var-p)
+                      scale (/ var-p mean-p)]
+                  (Math/max 0.0 (m/gamma! g shape scale)))))))))))
+
+(defn- forecast-multistep
+  [model {:keys [sims seed samples? horizon paths? shock level-noise]
+          requested-nodes :nodes
+          :or {sims 200 seed 1 horizon 1}}]
+  (let [cfg (:config model)
+        C (long (:channels cfg))
+        S (count (:decays cfg))
+        sc (* S C)
+        nodes (:nodes model)
+        index (:index model)
+        n (count nodes)
+        forecast-nodes (forecast-select-nodes model requested-nodes)
+        order (forecast-needed-order model forecast-nodes)
+        sims (long sims)
+        horizon (long horizon)
+        shock-map (merge (:shock cfg {:sd 0.0 :volume 20.0})
+                         (when (some? shock) shock))
+        shock-sd-base (double (or (:sd shock-map) 0.0))
+        shock-volume (double (or (:volume shock-map) 20.0))
+        level-noise (double (if (some? level-noise) level-noise (:level-noise cfg)))
+        _ (when-not (map? shock-map)
+            (throw (ex-info "forecast :shock must be a map" {:shock shock})))
+        _ (when-not (and (finite? shock-sd-base) (>= shock-sd-base 0.0))
+            (throw (ex-info "forecast :shock :sd must be non-negative" {:shock shock-map})))
+        _ (when-not (and (finite? shock-volume) (pos? shock-volume))
+            (throw (ex-info "forecast :shock :volume must be positive" {:shock shock-map})))
+        _ (when-not (and (finite? level-noise) (>= level-noise 0.0))
+            (throw (ex-info "forecast :level-noise must be non-negative" {:level-noise level-noise})))
+        max-growth (double (:max-growth cfg))
+        max-branching (double (:max-branching cfg))
+        decays (:decays cfg)
+        output-ids (set (map :id forecast-nodes))
+        output-idxs (filterv (fn [idx] (contains? output-ids (:id (nth nodes idx)))) order)
+        hs (object-array n)
+        rates (object-array n)
+        ys (object-array n)
+        shocks (object-array n)
+        levels (object-array n)
+        totals (object-array n)
+        paths (when paths? (object-array n))
+        _ (doseq [idx order]
+            (aset hs idx (double-array sc))
+            (aset rates idx (double-array C))
+            (aset ys idx (double-array C))
+            (aset shocks idx (double-array C))
+            (aset levels idx (double-array C)))
+        _ (doseq [idx output-idxs]
+            (let [tot (object-array C)]
+              (dotimes [c C] (aset tot c (double-array sims)))
+              (aset totals idx tot))
+            (when paths?
+              (let [pp (object-array C)]
+                (dotimes [c C] (aset pp c (double-array (* sims horizon))))
+                (aset paths idx pp))))
+        g (m/rng seed)
+        step (/ level-noise (Math/sqrt 52.0))]
+    (dotimes [s sims]
+      (doseq [idx order]
+        (let [node (nth nodes idx)
+              ^doubles hdst (aget hs idx)
+              ^doubles hsrc (:h node)
+              ^doubles lv (aget levels idx)
+              ^doubles sh (aget shocks idx)
+              ^doubles yb (:ybar node)]
+          (System/arraycopy hsrc 0 hdst 0 sc)
+          (dotimes [c C] (aset lv c 0.0))
+          (if (pos? shock-sd-base)
+            (dotimes [c C]
+              (let [sd (* shock-sd-base
+                          (Math/sqrt (/ shock-volume
+                                        (+ shock-volume (Math/max 0.0 (aget yb c))))))]
+                (aset sh c (Math/exp (- (* sd (m/normal! g)) (* 0.5 sd sd))))))
+            (dotimes [c C] (aset sh c 1.0)))))
+      (dotimes [t horizon]
+        (when (pos? level-noise)
+          (doseq [idx order]
+            (let [^doubles lv (aget levels idx)]
+              (dotimes [c C] (aset lv c (+ (aget lv c) (* step (m/normal! g))))))))
+        (doseq [idx order]
+          (sim-node-rate! model idx hs rates C sc max-growth max-branching))
+        (let [half-var (* 0.5 step step (double (inc t)))]
+          (doseq [idx order]
+            (let [node (nth nodes idx)
+                  ^doubles r (aget rates idx)
+                  ^doubles y (aget ys idx)
+                  ^doubles sh (aget shocks idx)
+                  ^doubles lv (aget levels idx)]
+              (dotimes [c C]
+                (let [lf (if (pos? level-noise)
+                           (Math/exp (- (aget lv c) half-var))
+                           1.0)
+                      eff (* (aget r c) (aget sh c) lf)]
+                  (aset y c (draw-sim-count model node c eff g)))))))
+        (doseq [idx order]
+          (let [^doubles h (aget hs idx)
+                ^doubles y (aget ys idx)]
+            (dotimes [sidx S]
+              (let [d (double (nth decays sidx))
+                    off (* sidx C)]
+                (dotimes [c C]
+                  (aset h (+ off c)
+                        (+ (* d (aget h (+ off c))) (* (- 1.0 d) (aget y c)))))))))
+        (doseq [idx output-idxs]
+          (let [^doubles y (aget ys idx)
+                ^objects tot (aget totals idx)
+                ^objects pp (when paths? (aget paths idx))]
+            (dotimes [c C]
+              (let [^doubles ta (aget tot c)]
+                (aset ta s (+ (aget ta s) (aget y c))))
+              (when pp
+                (let [^doubles pa (aget pp c)]
+                  (aset pa (+ (* s horizon) t) (aget y c)))))))))
+    (into {}
+          (for [node forecast-nodes]
+            (let [idx (long (index (:id node)))
+                  ^objects tot (aget totals idx)
+                  ^objects pp (when paths? (aget paths idx))
+                  means (double-array C)
+                  p-any (double-array C)
+                  lo (double-array C)
+                  hi (double-array C)]
+              (dotimes [c C]
+                (let [^doubles a (aget tot c)
+                      ssum (loop [k 0 acc 0.0]
+                             (if (< k sims) (recur (inc k) (+ acc (aget a k))) acc))
+                      any (loop [k 0 cnt 0]
+                            (if (< k sims)
+                              (recur (inc k) (if (pos? (aget a k)) (inc cnt) cnt))
+                              cnt))
+                      sorted (java.util.Arrays/copyOf a (int sims))]
+                  (java.util.Arrays/sort sorted)
+                  (aset means c (/ ssum (double sims)))
+                  (aset p-any c (/ (double any) (double sims)))
+                  (aset lo c (aget sorted (quot sims 10)))
+                  (aset hi c (aget sorted (quot (* 9 sims) 10)))))
+              [(:id node)
+               (cond-> {:mean means :p-any p-any :lo lo :hi hi}
+                 samples? (assoc :samples (vec (map #(aget tot %) (range C))))
+                 paths? (assoc :paths (vec (map #(aget pp %) (range C)))))])))))
+
+(defn forecast
+  "Monte Carlo forecast per node: map id -> {:mean [C means] :p-any [C
+  P(count>0)] :lo [..] :hi [..]}. With horizon 1 (default) and no optional
+  shock/level noise/paths, this is the one-step forecast unchanged. With
+  :horizon h > 1, simulates h bins forward per path from the current state:
+  histories/baseline/excitation propagate per path, bottom-up child blends
+  use the same projection/max-branching rules, draws use the node/channel
+  dispersion and fractional exceedance calibration, and optional
+  :shock {:sd .. :volume ..} (persistent mean-one lognormal multiplier per
+  path/node/channel, volume-faded) and :level-noise (mean-one lognormal
+  random walk with 52-bin sd; defaults from config, both off by default)
+  widen paths. Summaries are over period totals (sum over h bins): :samples
+  when true are period-total draws per simulation (C arrays of length sims),
+  and :paths when true are per-bin draws per simulation (C arrays of length
+  sims*horizon, indexed (+ (* s horizon) t)); summing each path's bins equals
+  the totals sample. Default :shock in config is off ({:sd 0 :volume 20}),
+  :level-noise 0."
+  ([model] (forecast model {}))
+  ([model {:keys [sims seed nodes samples? horizon paths? shock level-noise]
+           :or {sims 200 seed 1 horizon 1} :as opts}]
+   (when-not (and (integral? sims) (pos? (long sims)))
+     (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
+   (when-not (and (integral? horizon) (pos? (long horizon)))
+     (throw (ex-info "forecast :horizon must be a positive integer" {:horizon horizon})))
+   (let [cfg (:config model)
+         shock-map (merge (:shock cfg {:sd 0.0 :volume 20.0})
+                          (when (some? shock) shock))
+         _ (when-not (map? shock-map)
+             (throw (ex-info "forecast :shock must be a map" {:shock shock})))
+         shock-sd (double (or (:sd shock-map) 0.0))
+         shock-volume (double (or (:volume shock-map) 20.0))
+         _ (when-not (and (finite? shock-sd) (>= shock-sd 0.0))
+             (throw (ex-info "forecast :shock :sd must be non-negative" {:shock shock-map})))
+         _ (when-not (and (finite? shock-volume) (pos? shock-volume))
+             (throw (ex-info "forecast :shock :volume must be positive" {:shock shock-map})))
+         level-noise (double (if (some? level-noise) level-noise (:level-noise cfg)))
+         _ (when-not (and (finite? level-noise) (>= level-noise 0.0))
+             (throw (ex-info "forecast :level-noise must be non-negative" {:level-noise level-noise})))
+         paths? (boolean paths?)]
+     (if (and (= 1 (long horizon)) (not paths?)
+              (zero? shock-sd) (zero? level-noise))
+       (forecast-one-step model opts)
+       (forecast-multistep model (assoc opts :horizon (long horizon)))))))

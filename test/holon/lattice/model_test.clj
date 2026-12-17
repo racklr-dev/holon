@@ -885,7 +885,9 @@
                  {:cov-bins 1} {:cov-bins 2.5}
                  {:cov-lo 1.0 :cov-hi 0.0} {:cov-forget 0.0}
                  {:cov-qlo 0.5 :cov-qhi 0.4} {:cov-qlo 0.0}
-                 {:cov-min -1.0}]]
+                 {:cov-min -1.0}
+                 {:shock nil} {:shock {:sd -0.1}} {:shock {:sd 0.2 :volume 0}}
+                 {:level-noise -0.1}]]
       (is (thrown? Exception (lat/create m bad))
           (str "bad stage 2B config should be rejected: " bad)))))
 
@@ -1049,3 +1051,127 @@
                       (and (< (Math/abs (- (aget got 0) (aget all 0))) 1e-12)
                            (>= (aget got 0) 0.0))))
                   ids)))))
+
+
+(deftest multi-step-forecast-default-equality-paths-and-validation
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]} {:channels 2})
+        g (m/rng 31)
+        bins (vec (for [t (range 80)]
+                    (let [a (double-array 2)]
+                      (aset a 0 (double (m/poisson! g (if (< t 40) 2.0 3.0))))
+                      (aset a 1 (double (m/poisson! g 1.5)))
+                      a)))
+        m (reduce (fn [mm t] (lat/observe! mm t {"a" (nth bins t)})) m0 (range 80))
+        f-one (lat/forecast m {:sims 48 :seed 7 :samples? true})
+        f-h1 (lat/forecast m {:sims 48 :seed 7 :horizon 1 :samples? true})
+        f-a (lat/forecast m {:sims 48 :seed 11 :horizon 4 :samples? true :paths? true})
+        f-b (lat/forecast m {:sims 48 :seed 11 :horizon 4 :samples? true :paths? true})
+        f-c (lat/forecast m {:sims 48 :seed 12 :horizon 4 :samples? true :paths? true})
+        a-map (get f-a "a")
+        b-map (get f-b "a")
+        ^objects paths (:paths a-map)
+        ^objects totals (:samples a-map)]
+    (is (= (vec (:mean (get f-one "a"))) (vec (:mean (get f-h1 "a")))))
+    (is (= (vec (:lo (get f-one "a"))) (vec (:lo (get f-h1 "a")))))
+    (is (= (vec (:hi (get f-one "a"))) (vec (:hi (get f-h1 "a")))))
+    (is (every? true? (map (fn [^doubles x ^doubles y] (java.util.Arrays/equals x y))
+                           (:samples (get f-one "a")) (:samples (get f-h1 "a")))))
+    (is (= (vec (:mean a-map)) (vec (:mean b-map))) "same seed deterministic horizon>1")
+    (doseq [c (range 2)]
+      (let [^doubles pa (nth paths c)
+            ^doubles ta (nth totals c)
+            n (* 48 4)]
+        (is (= n (alength pa)))
+        (is (= 48 (alength ta)))
+        (dotimes [s 48]
+          (let [sum (loop [t 0 acc 0.0]
+                      (if (< t 4)
+                        (recur (inc t) (+ acc (aget pa (+ (* s 4) t))))
+                        acc))]
+            (is (< (Math/abs (- sum (aget ta s))) 1e-9)
+                (str "path sum equals total sample c=" c " sim=" s))))
+        (let [sum (loop [s 0 acc 0.0] (if (< s 48) (recur (inc s) (+ acc (aget ta s))) acc))
+              mean (/ sum 48.0)
+              any (loop [s 0 cnt 0] (if (< s 48) (recur (inc s) (if (pos? (aget ta s)) (inc cnt) cnt)) cnt))
+              sorted (java.util.Arrays/copyOf ta 48)]
+          (java.util.Arrays/sort sorted)
+          (is (< (Math/abs (- mean (aget ^doubles (:mean a-map) c))) 1e-9))
+          (is (< (Math/abs (- (/ (double any) 48.0) (aget ^doubles (:p-any a-map) c))) 1e-9))
+          (is (= (aget sorted (quot 48 10)) (aget ^doubles (:lo a-map) c)))
+          (is (= (aget sorted (quot (* 9 48) 10)) (aget ^doubles (:hi a-map) c)))
+          (is (<= (aget ^doubles (:lo a-map) c) (aget ^doubles (:hi a-map) c)))))
+      (is (not= (vec (:mean a-map)) (vec (:mean (get f-c "a")))) "different seed differs"))
+    (doseq [bad [{:horizon 0} {:horizon -2} {:horizon 1.5}
+                 {:shock "nope"} {:shock {:sd -0.1}} {:shock {:sd 0.2 :volume 0}}
+                 {:level-noise -0.1}]]
+      (is (thrown? Exception (lat/forecast m (merge {:sims 8} bad)))
+          (str "bad multi-step forecast option " bad)))
+    (is (thrown? Exception (lat/forecast m {:sims 8 :horizon 2 :nodes ["nope"]})))))
+
+(deftest multi-step-forecast-hierarchy-shock-noise-and-synthetic-coverage
+  (let [struct {:nodes [{:id "c1" :level 0}
+                        {:id "c2" :level 0}
+                        {:id "p" :level 1 :children ["c1" "c2"]}]}
+        g0 (m/rng 55)
+        mkbin (fn []
+                (let [c1v (double (m/poisson! g0 2.0))
+                      c2v (double (m/poisson! g0 1.0))
+                      pv (+ c1v (double (m/poisson! g0 1.0)))]
+                  {"c1" (double-array [c1v])
+                   "c2" (double-array [c2v])
+                   "p" (double-array [pv])}))
+        m (reduce (fn [mm t] (lat/observe! mm t (mkbin)))
+                  (lat/create struct {:channels 1}) (range 60))
+        f (lat/forecast m {:sims 32 :seed 3 :horizon 3 :nodes ["p"] :samples? true :paths? true})]
+    (is (= #{"p"} (set (keys f))))
+    (is (= 1 (count (:paths (get f "p")))))
+    (is (= (* 32 3) (alength ^doubles (first (:paths (get f "p"))))))
+    (is (every? #(every? (fn [v] (and (>= (double v) 0.0) (< (Math/abs (double v)) 1e30)))
+                        (vec %))
+                (:paths (get f "p")))))
+  ;; one-node synthetic multi-step coverage, shocks/level noise widen intervals
+  (let [g (m/rng 9)
+        bins (vec (repeatedly 600 #(double (m/poisson! g 2.0))))
+        train (fn [cfg]
+                (reduce (fn [mm t]
+                          (lat/observe! mm t {"a" (double-array [(nth bins t)])}))
+                        (lat/create {:nodes [{:id "a" :level 0}]} (merge {:channels 1} cfg))
+                        (range 300)))
+        m (train {})
+        m-shock (train {:shock {:sd 0.4 :volume 20.0}})
+        m-noise (train {:level-noise 2.0})
+        f0 (get (lat/forecast m {:sims 96 :seed 4 :horizon 5 :samples? true}) "a")
+        f-shock (get (lat/forecast m-shock {:sims 96 :seed 4 :horizon 5}) "a")
+        f-noise (get (lat/forecast m-noise {:sims 96 :seed 4 :horizon 5 :samples? true}) "a")
+        width (fn [fm] (- (aget ^doubles (:hi fm) 0) (aget ^doubles (:lo fm) 0)))
+        variance (fn [fm]
+                   (let [^doubles ta (first (:samples fm))
+                         n (alength ta)
+                         mean (/ (loop [i 0 s 0.0] (if (< i n) (recur (inc i) (+ s (aget ta i))) s))
+                                 (double n))]
+                     (/ (loop [i 0 s 0.0]
+                          (if (< i n)
+                            (let [d (- (aget ta i) mean)]
+                              (recur (inc i) (+ s (* d d))))
+                            s))
+                        (double n))))
+        covres
+        (loop [t 300 mm m cov 0 n 0]
+          (if (< t 600)
+            (let [fc (get (lat/forecast mm {:sims 64 :seed t :horizon 5}) "a")
+                  ^doubles lo (:lo fc)
+                  ^doubles hi (:hi fc)
+                  inside (if (and (<= (aget lo 0) (reduce + (subvec bins t (+ t 5))))
+                                   (<= (reduce + (subvec bins t (+ t 5))) (aget hi 0)))
+                           1 0)
+                  mm2 (reduce (fn [mx k]
+                                (lat/observe! mx (+ t k)
+                                              {"a" (double-array [(nth bins (+ t k))])}))
+                              mm (range 5))]
+              (recur (+ t 5) mm2 (+ cov inside) (inc n)))
+            {:cov (/ (double cov) (double n)) :n n}))]
+    (is (> (double (width f-shock)) (* 1.2 (double (width f0))))
+        (str "shock widens period range " (width f-shock) " vs " (width f0)))
+    (is (> (double (variance f-noise)) (* 1.05 (double (variance f0))))
+        (str "level noise raises period variance " (variance f-noise) " vs " (variance f0)))
+    (is (<= 0.72 (:cov covres) 0.92) (str "multi-step coverage " covres))))

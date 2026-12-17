@@ -43,7 +43,8 @@ holon `holon.lattice.model/create` with `{:channels 6}` (merged config):
  :calib-edges [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0]
  :calib-shrink 1.0 :calib-forget 0.999
  :coverage? true :cov-bins 256 :cov-lo -12.0 :cov-hi 4.0
- :cov-forget 0.995 :cov-qlo 0.1 :cov-qhi 0.9 :cov-min 10.0}
+ :cov-forget 0.995 :cov-qlo 0.1 :cov-qhi 0.9 :cov-min 10.0
+ :shock {:sd 0.0 :volume 20.0} :level-noise 0.0}
 ```
 
 bnm `bnm.model/create` with `{}` (merged config):
@@ -115,7 +116,14 @@ false` restores sample 10/90 quantiles and `:calib? false` disables the
 exceedance table. holon `forecast` has an opt-in `:samples? true` returning
 `:samples` (vector of C double arrays of the exact draws in draw order)
 alongside the existing summary; default false leaves the output unchanged
-(tested in `test/holon/lattice/model_test.clj`).
+(tested in `test/holon/lattice/model_test.clj`). Stage 2 D1 adds `:horizon`
+(default 1; horizon 1 with no paths/shock/level-noise is byte-identical to
+the one-step forecast), `:paths? true` per-bin sampled paths per simulation
+(C arrays of sims*horizon indexed `(+ (* s horizon) t)`), and optional
+`:shock {:sd :volume}` / `:level-noise` (defaults off) propagated through
+simulated histories and bottom-up blends; `:samples? true` for horizon > 1
+returns period-total samples (C arrays of length sims) whose values equal
+each path's sum across bins.
 
 ## Shared frozen metrics (`src/bnm_ab/metrics.clj`)
 
@@ -231,6 +239,9 @@ BNM_AB_UNITS=raw BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1
 BNM_AB_UNITS=normalized BNM_AB_MC_SEEDS=1,2 scripts/bnm-ab/run.sh stage1b > /tmp/stage1b-norm.out
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b.edn
 scripts/bnm-ab/run.sh report-1b scripts/bnm-ab/results/stage1b-normalized.edn
+BNM_AB_HORIZON_MODE=synthetic scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-syn.out
+BNM_AB_HORIZON_MODE=raw scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-raw.out
+BNM_AB_HORIZON_MODE=normalized scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-norm.out
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -242,6 +253,10 @@ runs worlds 1..12; reference included in pinned run).
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
 reproducible (timings still print to stdout during a run).
 
+bcbe86272f8e5a832b17f7eb798b7a1f965505be918c14a4dd223783df94cda5  src/bnm_ab/stage2d_horizon.clj
+c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
+2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
+0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
 ```
 6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
@@ -254,7 +269,7 @@ eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/met
 5c89f6938c26f911075f33e9a13d9dac85b5b524f3a313a9671a2a7e4b07012f  src/bnm_ab/stage1b_prep.clj
 801302a30a1cf9aac600eb157dca8df5046e5d4fdb76c3dc8050925307eb0248  src/bnm_ab/stage1b.clj
 62e18e0e80d9142f0f34b00b8834995516633f30b91844ab72bc9a2f6594a114  src/bnm_ab/world.clj
-bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
+bbc7ee902395126619faff4878bbeaa9e8f19e1fed25b9bdfd422f09cdb79c24  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
 8018f87d0bfbb983f742ac0a3bac3cac00404ef945a12b85bc704ab0f08761f1  results/stage1a-multiworld.edn

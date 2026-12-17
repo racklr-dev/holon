@@ -365,6 +365,44 @@ CUSUM on level .95 with raw Anscombe residuals
 closes recovery but overreacts on bursty raw GDELT (raw Stage 1b Brier/ECE
 degraded); dispersion standardization with `:cusum-forget` 0.98 recovers both.
 
+## Stage 2 D1: multi-step hierarchical forecast (horizon 13)
+
+`holon.lattice.model/forecast` now accepts `:horizon` (default 1; horizon 1
+with no paths/shock/level-noise is byte-identical to the one-step forecast,
+tested), `:paths? true` (per-bin path samples per simulation, C arrays of
+length sims*horizon indexed `(+ (* s horizon) t)`; each path's sum equals
+its period-total `:samples` entry), and optional `:shock {:sd :volume}`
+(persistent mean-one lognormal multiplier per path/node/channel, volume
+faded) and `:level-noise` (mean-one lognormal random walk, 52-bin sd); both
+default off in config (`:shock {:sd 0.0 :volume 20.0}`, `:level-noise 0.0`).
+For horizon > 1 each simulation propagates node histories, baseline and
+excitation through the same projected/max-branching own-rate and bottom-up
+child blend used by `predict-rates`, then draws integer NB/dispersion-scaled
+Poisson or fractional calibrated zero-inflated Gamma counts. Summaries
+(`:mean :p-any :lo :hi`) are over period totals. Tests cover horizon-1
+identity, seed determinism, path/total sums, subset child closure, validation,
+shock/level-noise widening, and horizon-5 synthetic period coverage (~0.85).
+
+Paired comparison to `bnm.model/forecast` horizon 13, one fixed paired MC
+seed (1), sims 64, non-overlapping 13-bin periods (synthetic: worlds 1..12,
+origins 500..682; Stage 1b: 7 periods from bin 669; metrics on period totals):
+
+| contract | model | CRPS | Brier | 80% cov | ECE | paired holon-bnm CRPS (wins) | Brier |
+|---|---|---:|---:|---:|---:|---:|---:|
+| synthetic 12w | bnm | 3.81779 | 0.00001 | 0.9121 | 0.0003 | | |
+| synthetic 12w | holon | 3.35319 | 0.00000 | 0.7735 | 0.0000 | -0.46460 ± 1.49963 (10,590/15,120) | -0.00001 |
+| Stage 1b raw | bnm | 91.23260 | 0.02105 | 0.7711 | 0.0071 | | |
+| Stage 1b raw | holon | 85.58682 | 0.02120 | 0.6685 | 0.0094 | -5.64577 ± 142.300 (6,637/11,130) | +0.00015 |
+| Stage 1b normalized | bnm | 6.66137 | 0.02129 | 0.7650 | 0.0046 | | |
+| Stage 1b normalized | holon | 6.31093 | 0.02013 | 0.6403 | 0.0051 | -0.35044 ± 7.670 (6,431/11,130) | -0.00116 |
+
+Holon horizon-13 CRPS beats bnm on all three contracts and synthetic/period
+ECE is close or better, with synthetic coverage 0.7735 near nominal; raw and
+normalized GDELT period coverage under-cover (0.669/0.640 vs bnm 0.771/0.765)
+because one-step dispersion/coverage calibration has not yet been extended
+to period totals, which Stage 2 D3 period calibration addresses. Outputs are
+in `scripts/bnm-ab/results/stage2d-horizon-{synthetic,raw,normalized}.txt`.
+
 ## Gaps and go/no-go (updated after Stage 2 C)
 
 Stage 2 C adds a smoother baseline (`:level-discount 0.96`) and enables a
@@ -432,4 +470,7 @@ e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT bins 469..768 source extract
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv
 b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937  subset.norm.tsv
+c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
+2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
+0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
 ```

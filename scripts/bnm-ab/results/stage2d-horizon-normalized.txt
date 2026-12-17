@@ -1,0 +1,5 @@
+=== stage1b normalized periods rows 11130 horizon 13 sims 64 mc-seed 1
+method   crps      brier     cover80  ece
+bnm      6.66137   0.02129   0.7650   0.0046
+holon    6.31093   0.02013   0.6403   0.0051
+paired holon-bnm: n=11130 crps mean -0.35044 sd 7.66954 wins 6431 | brier mean -0.00116 sd 0.04923 wins 1673

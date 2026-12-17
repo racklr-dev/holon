@@ -10,7 +10,7 @@ disk and never edited.
 - `run.sh` — builds a temporary Jolt `deps.edn` with holon + bnm + augur
   v0.30.0 + dodeca v0.1.4 and runs:
   `stage0`, `stage1a`, `stage1a-mw`, `stage1b-filter`, `stage1b-prep`,
-  `stage1b`, `report`, `report-mw`, `report-1b`.
+  `stage1b`, `stage2d-horizon`, `report`, `report-mw`, `report-1b`.
 - `src/bnm_ab/metrics.clj` — frozen shared metrics (Poisson log score,
   exceedance Brier, empirical CRPS, 10/90 coverage, reliability/ECE,
   AUROC/AUPRC, top-K/zeroed link metrics); includes self-test.
@@ -27,11 +27,15 @@ disk and never edited.
 - `src/bnm_ab/stage1b_prep.clj`, `stage1b.clj`, `report_1b.clj` — GDELT early
   subset structure/raw-count preparation, one-step A/B vs persistence, 3-bin
   mean, running climatology and bnm, report.
+- `src/bnm_ab/stage2d_horizon.clj` — Stage 2 D1 horizon-13 paired period-total
+  comparison of holon multi-step forecast vs bnm.model forecast on synthetic
+  worlds and both Stage 1b contracts.
 - `contract.md` — contract note, configs verbatim, metrics, world/subset
   selection, commands and hashes.
 - `results/` — pinned outputs: `stage0.txt`, `stage1a.edn` (legacy
   seed-12345 reference), `stage1a-multiworld.edn` + report (timings stripped),
   `stage1b.edn` raw + report, `stage1b-normalized.edn` normalized + report,
+  `stage2d-horizon-{synthetic,raw,normalized}.txt` horizon-13 reports,
   `gdelt-subset-manifest.edn` (contains structure and exposures),
   `gdelt-subset-structure.edn`, `gdelt-subset-hashes.txt`.
 - `docs/BNM-AB-RESULTS.md` — result tables, gaps and go/no-go.

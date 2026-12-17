@@ -1,0 +1,5 @@
+=== stage1b raw periods rows 11130 horizon 13 sims 64 mc-seed 1
+method   crps      brier     cover80  ece
+bnm      91.23260   0.02105   0.7711   0.0071
+holon    85.58682   0.02120   0.6685   0.0094
+paired holon-bnm: n=11130 crps mean -5.64577 sd 142.29998 wins 6637 | brier mean 0.00015 sd 0.05554 wins 1422

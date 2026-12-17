@@ -1,0 +1,5 @@
+=== synthetic worlds[1 2 3 4 5 6 7 8 9 10 11 12] rows 15120 horizon 13 sims 64 mc-seed 1
+method   crps      brier     cover80  ece
+bnm      3.81779   0.00001   0.9121   0.0003
+holon    3.35319   0.00000   0.7735   0.0000
+paired holon-bnm: n=15120 crps mean -0.46460 sd 1.49963 wins 10590 | brier mean -0.00001 sd 0.00007 wins 253

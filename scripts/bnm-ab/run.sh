@@ -14,7 +14,7 @@ fi
 
 MODE="${1:-}"
 case "$MODE" in
-  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b) ;;
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|report|report-mw|report-1b) ;;
   *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
 
@@ -64,6 +64,9 @@ case "$MODE" in
     ;;
   stage1b)
     (cd "$WORK" && env BNM_AB_UNITS="${BNM_AB_UNITS:-raw}" BNM_AB_MC_SEEDS="${BNM_AB_MC_SEEDS:-1}" jolt -m bnm-ab.stage1b)
+    ;;
+  stage2d-horizon)
+    (cd "$WORK" && env BNM_AB_HORIZON_MODE="${BNM_AB_HORIZON_MODE:-synthetic}" ${BNM_AB_WORLDS:+BNM_AB_WORLDS=$BNM_AB_WORLDS} jolt -m bnm-ab.stage2d-horizon)
     ;;
   *)
     (cd "$WORK" && jolt -m "bnm-ab.$MODE")
