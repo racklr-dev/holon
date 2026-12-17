@@ -6,9 +6,10 @@
 
   Each token step:
   1. the hybrid issues a calibrated mixture over the next token; temperature
-     comes from the previous lattice forecast/emergent/growth state, TM burst
-     rate warms it, and the controller selects the active expert set and
-     internal sweeps;
+     comes from the previous emergent disagreement, normalized outcome
+     surprise and growth state (not from forecast interval width; lattice
+     forecasts are write-only), TM burst rate warms it, and the controller
+     selects the active expert set and internal sweeps;
   2. on learning steps the hybrid experts, pool and calibrator update;
   3. the token's pre-observation scope path is resolved first, so any pending
      lattice forecast for that scope is checked against this token's surprise
@@ -20,9 +21,10 @@
      sparse active-node updates that count only active children;
   5. the controller routes the top active lattice node(s) for this scope
      (default budget 1), emergent parent features feed the sweep/forecast
-     budget, and a Monte Carlo lattice forecast is issued for those nodes;
-     its interval width, emergent disagreement and growth set the next token
-     mixture temperature;
+     budget, and a Monte Carlo lattice forecast is issued for those nodes and
+     kept write-only for later outcome scoring; emergent disagreement, the
+     current normalized outcome surprise and growth set the next token mixture
+     temperature;
   6. a forecast-ledger entry for the hybrid top-1 prediction is issued and
      resolved.
 
@@ -145,15 +147,6 @@
           {:pending pending :covered 0 :total 0 :errors 0.0}
           node-ids))
 
-(defn- forecast-relative-width ^double [forecast node-id]
-  (if-let [f (and forecast node-id (get forecast node-id))]
-    (let [^doubles lo (:lo f)
-          ^doubles hi (:hi f)
-          ^doubles mean (:mean f)
-          m (Math/max 0.05 (aget mean 0))]
-      (/ (Math/abs (- (aget hi 0) (aget lo 0))) (* 2.0 m)))
-    0.0))
-
 (defn step!
   "Process one token `x` in the unified stream. Returns [unified' info]."
   [{:keys [hybrid runtime controller ledger pending-forecasts step] :as u} x learn?]
@@ -229,13 +222,13 @@
                            (merge (:pending resolved)
                                   (into {} (map (fn [[node-id f]] [node-id f]) forecast)))
                            (:pending resolved))
-                rel-width (forecast-relative-width forecast (first active-ids))
-                temp-next (max 0.75
-                               (min 2.0
-                                    (+ 1.0
-                                       (* 0.25 (Math/min 1.0 em-disagreement))
-                                       (* 0.25 (Math/min 1.0 (Math/max 0.0 rel-width)))
-                                       (if grow? 0.2 0.0))))]
+                temp-next
+                (max 0.75
+                     (min 2.0
+                          (+ 1.0
+                             (* 0.25 (Math/min 1.0 (Math/max 0.0 em-disagreement)))
+                             (* 0.25 (Math/min 1.0 (Math/max 0.0 norm-surprise)))
+                             (if grow? 0.2 0.0))))]
             {:rt rt :info2 info2 :ctrl ctrl :grow? grow?
              :forecast-miss? forecast-miss? :resolved resolved
              :active-ids active-ids :emergent coarse-feat

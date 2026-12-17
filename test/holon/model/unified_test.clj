@@ -78,7 +78,7 @@
           "lattice routing budget defaults to top-1 even when the expert budget is 4")
       (is (<= 1 (:lattice-sweeps info) 3))
       (is (> (:next-mix-temperature info) 1.0)
-          "lattice forecast/emergent feedback feeds back into the next token temperature")
+          "emergent disagreement and outcome surprise feed back into the next token temperature")
       (is (> (:mean-sweeps stats) 1.0))
       (is (map? (:forecast info)))
       (is (contains? (:forecast info) (first (:lattice-active info))))
@@ -166,3 +166,61 @@
       (is (= [] (vec (:apical-sdr ur))))
       (is (= [] (:apical-input ir)) "reset clears the apical context"))
     (is (seq (vec (:apical-sdr ua2))))))
+
+
+(defn- max-em-disagreement [info]
+  (if-let [d (:disagreement (:emergent info))]
+    (let [^doubles d d]
+      (loop [c 0 m 0.0]
+        (if (< c (alength d)) (recur (inc c) (max m (aget d c))) m)))
+    0.0))
+
+(defn- forecast-width [info]
+  (if-let [f (and (:forecast info) (get (:forecast info) (first (:lattice-active info))))]
+    (let [^doubles lo (:lo f)
+          ^doubles hi (:hi f)
+          ^doubles mean (:mean f)
+          m (Math/max 0.05 (aget mean 0))]
+      (/ (Math/abs (- (aget hi 0) (aget lo 0))) (* 2.0 m)))
+    0.0))
+
+(deftest temperature-feedback-uses-outcomes-not-forecast-width
+  (let [seq [0 1 2 3 4 5 0 1 2 3 4 5 0 1 2 3 4 5 0 1 2 3 4 5]
+        u0 (unified/make-unified
+            {:hybrid-opts {:vocab 6 :seed 61}
+             :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+             :lattice-cfg {:channels 1 :forget 0.995 :prior-weight 6.0
+                           :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+                                   :parent-same 0.05 :parent-cross 0.002
+                                   :neighbor-same 0.08 :neighbor-cross 0.001}}})
+        infos (loop [i 0 u (unified/reset-sequence u0) acc []]
+                (if (< i (count seq))
+                  (let [[u' info] (unified/step! u (nth seq i) true)]
+                    (recur (inc i) u' (conj acc info)))
+                  acc))
+        checked
+        (mapv (fn [info]
+                (let [em (max-em-disagreement info)
+                      ns (double (:normalized-surprise info))
+                      grow (if (:growth? info) 0.2 0.0)
+                      expected (max 0.75 (min 2.0 (+ 1.0
+                                                     (* 0.25 (Math/min 1.0 (Math/max 0.0 em)))
+                                                     (* 0.25 (Math/min 1.0 (Math/max 0.0 ns)))
+                                                     grow)))
+                      width (forecast-width info)
+                      with-width (max 0.75 (min 2.0 (+ expected
+                                                       (* 0.25 (Math/min 1.0 (Math/max 0.0 width))))))]
+                  {:actual (double (:next-mix-temperature info))
+                   :expected expected
+                   :width width
+                   :with-width with-width}))
+              infos)
+        visible (filterv #(> (double (:width %)) 0.05) checked)]
+    (is (pos? (count visible)) "some steps issue a forecast with positive interval width")
+    (is (every? true?
+                (mapv #(< (Math/abs (- (double (:actual %)) (double (:expected %)))) 1e-12)
+                      checked))
+        "next temperature follows emergent disagreement, outcome surprise and growth")
+    (is (some true? (mapv #(> (- (double (:with-width %)) (double (:actual %))) 0.005)
+                          visible))
+        "forecast interval width does not enter the next temperature")))

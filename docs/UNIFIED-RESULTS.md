@@ -9,7 +9,7 @@
 
 Run A used 300 GLA pretraining epochs; run B used 600. In both, the lattice node count equals the discovered fine and coarse scopes, every token ran exactly two experts, and the scopes were created during the stream rather than predeclared. Run B has lower accuracy because the vocabulary and sequence set are harder for the tiny GLA model; it is a smoke test of the loop, not a quality result.
 
-The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed the lattice forecast/emergent/growth feedback into the next token's mixture temperature, score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
+The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed emergent disagreement, normalized outcome surprise and growth into the next token's mixture temperature (forecast interval width is not read back; forecasts stay write-only), score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
 
 
 ## Pool temper sweep (U6)
@@ -121,3 +121,51 @@ multi-channel isolation (only the shifted channel alarms), lazy sparse decay
 and config validation. The threshold is deliberately conservative and assumes
 roughly unit-variance residuals; a small low-rate shift (for example 0.2 -> 1)
 stays below the alarm threshold while fixed forgetting is still adapting.
+
+
+## Forecast-width to temperature feedback ablation (D1)
+
+The unified loop previously set the next token's `:mix-temperature` from
+`1 + 0.25*min(1, emergent-disagreement) + 0.25*min(1, forecast-relative-width) + (grow? 0.2)`,
+where `forecast-relative-width` was `(hi-lo)/(2*mean)` of the just-issued
+Monte Carlo lattice forecast. That read a forecast back as state, against the
+write-only forecast rule. We ablated the width term against dropping it
+(emergent + growth only), a fixed `1.0`, and an outcome-driven term
+`0.25*min(1, normalized-surprise)` from the current token's hybrid loss before
+the next token.
+
+Probe18 loop (6000 random bytes, seed 7):
+
+| Temperature source | Loss | Accuracy | Ledger Brier | Mean sweeps | Nodes |
+|---|---:|---:|---:|---:|---:|
+| forecast width (old) | 5.546489 | 0.00383 | 0.003921 | 2.122 | 340 |
+| outcome surprise | 5.546143 | 0.00383 | 0.003883 | 2.126 | 340 |
+| no width (emergent + growth) | 5.547165 | 0.00383 | 0.004087 | 2.275 | 340 |
+| fixed 1.0 | 5.548575 | 0.00383 | 0.004454 | 2.287 | 340 |
+
+The same ordering held on probe18-style runs with seeds 11, 13 and 17 (6000
+bytes each): mean loss 5.5466 width, 5.5462 outcome, 5.5473 no-width, 5.5484
+fixed; mean Brier 0.00421 width, 0.00409 outcome, 0.00434 no-width, 0.00456
+fixed. Outcome surprise beat forecast width on loss and Brier on all four
+seeds. On the structured sequence benchmark (vocab 6, GLA pretrained 300
+epochs, 3 sequences, 20 epochs, seeds 61-65; accuracy was 0.94306 in every
+row), the width term was the worst of the four:
+
+| Temperature source | Mean loss | Mean ledger Brier |
+|---|---:|---:|
+| forecast width (old) | 0.174746 | 0.046296 |
+| outcome surprise | 0.172573 | 0.045825 |
+| no width (emergent + growth) | 0.171796 | 0.045637 |
+| fixed 1.0 | 0.170740 | 0.045424 |
+
+The width term gave no clear benefit: its random-byte loss came with lower
+sweeps but was beaten by outcome surprise, and it was worse than every
+alternative on structured sequences. Fixed 1.0 was marginally best on the
+structured task but degraded random-byte calibration. We therefore removed
+the forecast-width coupling. The next temperature is now
+`clamp(1 + 0.25*min(1, emergent-disagreement) + 0.25*min(1, normalized-surprise) + (grow? 0.2), 0.75, 2.0)`:
+emergent disagreement and growth come from model state and policy, normalized
+surprise is the current token's outcome, and the Monte Carlo forecast is only
+written to pending/ledger entries and scored later. `forecast-relative-width`
+is gone; `test/holon/model/unified_test.clj` checks that width is positive on
+issued forecasts and does not enter the next temperature.
