@@ -4,6 +4,7 @@
   scale check. Run from an empty work directory (run.sh stage2d-live) because
   bnm.train reads data/bins and writes data/runs relative to cwd."
   (:require [bnm-ab.live :as live]
+            [bnm-ab.lattice-adapter :as la]
             [bnm.geo :as geo]
             [bnm.model :as bmodel]
             [bnm.series :as series]
@@ -72,7 +73,7 @@
         _ (doseq [r (vals r1)] (.close ^java.io.Reader r))
         st0 (structure/build vols {})
         bm0 (bmodel/create st0 {})
-        hm0 (lat/create st0 {:channels 6})
+        hm0 (la/create-holon st0 {:channels 6})
         rm0 (live/routing-model st0 {})
         [r2 stream] (open)
         stream (->> stream
@@ -100,7 +101,7 @@
                      (let [st-b (structure/build (series/volumes (:bm st)) {})
                            bm' (bmodel/restructure (:bm st) st-b)
                            st-h (structure/build (series/volumes (:rm st)) {})
-                           hm' (lat/restructure (:hm st) st-h)
+                           hm' (la/restructure-holon (:hm st) st-h)
                            rm' (live/restructure-routing (:rm st) {})
                            ids-b (mapv :id (:nodes bm'))
                            ids-h (mapv :id (:nodes hm'))
@@ -259,7 +260,7 @@
         nodes (:nodes st)
         ids (mapv :id nodes)
         t1 (System/nanoTime)
-        m0 (lat/create st {:channels 6})
+        m0 (la/create-holon st {:channels 6})
         create-ms (/ (double (- (System/nanoTime) t1)) 1e6)
         leaves (filter #(re-find #"\|" %) ids)
         countries (filter #(re-matches #"[A-Z]{3}" %) ids)
@@ -277,11 +278,11 @@
         obs-w (mk-obs active-world)
         index (:index m0)
         r-s (bench-ms #(lat/observe! m0 1 obs-s {:active active-small}) 2 15)
-        mw (lat/create st {:channels 6})
+        mw (la/create-holon st {:channels 6})
         r-w (bench-ms #(lat/observe! mw 1 obs-w {:active active-world}) 1 4)
         full-obs (into {} (for [id ids]
                             [id (double-array [1.0 0.5 0.2 0.1 0.0 0.0])]))
-        md (lat/create st {:channels 6})
+        md (la/create-holon st {:channels 6})
         r-d (bench-ms #(lat/observe! md 1 full-obs) 1 3)]
     {:nodes (count nodes)
      :build-ms build-ms

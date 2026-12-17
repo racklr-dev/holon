@@ -4,6 +4,7 @@
   :exposure map is empty so bnm.model/unit is 1.0 and :scale does not scale
   observations, matching holon's raw counts."
   (:require [bnm-ab.metrics :as mt]
+            [bnm-ab.lattice-adapter :as la]
             [bnm-ab.world :as w]
             [bnm.model :as bnm]
             [holon.lattice.model :as lat]
@@ -13,13 +14,13 @@
 
 (defn make-model [kind structure cfg]
   (if (= kind :holon)
-    (lat/create structure (merge {:channels 6} (or cfg {})))
+    (la/create-holon structure (or cfg {}))
     (bnm/create structure (or cfg {}))))
 
 (defn model-config [kind]
   (let [s {:nodes [{:id "r/solo" :level 0 :parents [] :neighbors [] :children []}]}]
     (if (= kind :holon)
-      (:config (lat/create s {:channels 6}))
+      (:config (la/create-holon s {:channels 6}))
       (:config (bnm/create s {})))))
 
 (defn observe-model! [kind model t obs]

@@ -75,8 +75,7 @@
   regime-active? expose the signal. :cusum-enabled false turns detection off,
   leaving no regime arrays and unchanged learning."
   (:require [augur.math :as m]
-            [augur.calibrate :as ac]
-            [clojure.string :as str]))
+            [augur.calibrate :as ac]))
 
 (set! *unchecked-math* true)
 
@@ -161,6 +160,8 @@
       (throw (ex-info "lattice :prior-weight must be positive" {:prior-weight (:prior-weight cfg)})))
     (when-not (boolean? (:pooling cfg))
       (throw (ex-info "lattice :pooling must be a boolean" {:pooling (:pooling cfg)})))
+    (when (and (some? (:kind-fn cfg)) (not (ifn? (:kind-fn cfg))))
+      (throw (ex-info "lattice :kind-fn must be a function of node id" {:kind-fn (:kind-fn cfg)})))
     (when-not (and (finite? (:max-growth cfg)) (pos? (double (:max-growth cfg))))
       (throw (ex-info "lattice :max-growth must be positive" {:max-growth (:max-growth cfg)})))
     (when-not (and (finite? (:max-branching cfg)) (pos? (double (:max-branching cfg))))
@@ -265,21 +266,15 @@
       :parent [(:parent-same s) (:parent-cross s)]
       :neighbor [(:neighbor-same s) (:neighbor-cross s)])))
 
-(defn- kind-of-id
-  "Node kind by id syntax (bnm.geo patterns) when no :kind is given."
-  [id]
-  (cond (= id "world") :world
-        (str/starts-with? id "r/") :region
-        (str/starts-with? id "s/") :subregion
-        (re-matches #"[A-Z]{3}\|[A-Z]{3}" id) :dyad
-        (re-matches #"[A-Z]{3}:[A-Z]{3}\|[A-Z]{3}:[A-Z]{3}" id) :pair
-        (str/ends-with? id ":*") :rest
-        (re-matches #"[A-Z]{3}:[A-Z]{3}" id) :actor
-        (re-matches #"[A-Z]{3}\.[A-Z0-9]+" id) :province
-        :else :country))
-
-(defn- node-kind [n]
-  (or (:kind n) (kind-of-id (:id n))))
+(defn node-kind
+  "Resolve a node's kind generically: explicit node :kind, else the config
+  :kind-fn applied to its id, else :default. Callers that want pooling by
+  kind must annotate structures with :kind or supply :kind-fn."
+  [cfg n]
+  (or (:kind n)
+      (when-let [kf (:kind-fn cfg)]
+        (kf (:id n)))
+      :default))
 
 (defn- default-share
   ^double [cfg src-kind ^long s ^long c ^long c2]
@@ -363,7 +358,7 @@
         k (count srcs)
         src (int-array (map (comp index first) srcs))
         node {:id id
-              :kind (node-kind n)
+              :kind (node-kind cfg n)
               :level (:level n)
               :parents (vec (filter has? (:parents n)))
               :neighbors (vec (filter has? (:neighbors n)))

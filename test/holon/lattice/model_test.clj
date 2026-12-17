@@ -1214,16 +1214,16 @@
     (is (every? finite? (vec (:mean (get (lat/forecast m {:sims 24 :seed 5 :horizon 3 :nodes ["p"]}) "p")))))))
 
 (deftest restructure-link-retention-and-pool-reuse
-  (let [s0 {:nodes [{:id "p" :level 1 :children ["c1"]}
-                    {:id "c1" :level 0}]}
+  (let [s0 {:nodes [{:id "p" :kind :country :level 1 :children ["c1"]}
+                    {:id "c1" :kind :country :level 0}]}
         m0 (reduce (fn [m t]
                      (lat/observe! m t {"p" (double-array [(+ 1.0 (double (mod t 3)))])
                                         "c1" (double-array [(double (mod t 2))])}))
                    (lat/create s0 {:channels 1}) (range 30))
         pool (lat/learn-pool m0)
-        s1 {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
-                    {:id "c1" :level 0}
-                    {:id "c2" :level 0 :neighbors ["c1"]}]}
+        s1 {:nodes [{:id "p" :kind :country :level 1 :children ["c1" "c2"]}
+                    {:id "c1" :kind :country :level 0}
+                    {:id "c2" :kind :country :level 0 :neighbors ["c1"]}]}
         m1 (lat/restructure m0 s1)
         p1 (lat/node m1 "p")
         c1 (lat/node m1 "c1")
@@ -1245,29 +1245,34 @@
       (is (identical? pool (:pool m-np)))
       (is (= want (arr-vec (:mu-share (lat/node m-np "c2"))))))))
 
-(deftest node-kind-classification-and-pool-roundtrip
-  (doseq [[id kind] [["world" :world]
-                     ["r/asia" :region]
-                     ["s/western-asia" :subregion]
-                     ["USA|FRA" :dyad]
-                     ["USA:GOV|USA:OPP" :pair]
-                     ["USA:*" :rest]
-                     ["USA:GOV" :actor]
-                     ["USA.12" :province]
-                     ["USA" :country]]]
-    (let [m (lat/create {:nodes [{:id id :level 0}]} {:channels 1})]
-      (is (= kind (:kind (lat/node m id)))
-          (str id " should be " kind " got " (:kind (lat/node m id))))))
-  (let [m (lat/create {:nodes [{:id "x" :kind :custom :level 0}]} {:channels 1})]
-    (is (= :custom (:kind (lat/node m "x")))))
-  (let [g (m/rng 12)
+(deftest node-kind-resolution-and-pool-roundtrip
+  (is (= :default (:kind (lat/node (lat/create {:nodes [{:id "otherwise" :level 0}]}
+                                             {:channels 1})
+                                 "otherwise")))
+      "unkinded nodes get the generic :default kind")
+  (is (every? #(= :default (:kind (lat/node (lat/create {:nodes [{:id % :level 0}]} {:channels 1}) %)))
+              ["r/asia" "s/western-asia" "USA|FRA" "USA:GOV" "USA.12" "USA:*" "world"])
+      "core does not apply bnm id regexes")
+  (is (= :custom (:kind (lat/node (lat/create {:nodes [{:id "x" :kind :custom :level 0}]}
+                                             {:channels 1})
+                                 "x"))))
+  (let [m (lat/create {:nodes [{:id "USA" :level 0}]}
+                      {:channels 1 :kind-fn (fn [id] (if (re-matches #"[A-Z]{3}" id) :country :other))})]
+    (is (= :country (:kind (lat/node m "USA")))))
+  (let [m (lat/create {:nodes [{:id "explicit" :kind :given :level 0}]}
+                      {:channels 1 :kind-fn (constantly :ignored)})]
+    (is (= :given (:kind (lat/node m "explicit")))
+        "explicit :kind wins over :kind-fn"))
+  (is (thrown? Exception (lat/create {:nodes [{:id "a" :level 0}]}
+                                     {:channels 1 :kind-fn 42})))
+  (let [struct (fn [] {:nodes [{:id "USA" :level 0 :neighbors ["FRA"]}
+                               {:id "FRA" :level 0 :neighbors ["USA"]}]})
+        g (m/rng 12)
         m (reduce (fn [mm t]
                     (let [a (double-array [(double (m/poisson! g 2.0))])
                           b (double-array [(double (m/poisson! g 1.0))])]
                       (lat/observe! mm t {"USA" a "FRA" b})))
-                  (lat/create {:nodes [{:id "USA" :level 0 :neighbors ["FRA"]}
-                                       {:id "FRA" :level 0 :neighbors ["USA"]}]}
-                              {:channels 1})
+                  (lat/create (struct) {:channels 1 :kind-fn (constantly :country)})
                   (range 40))
         pool (lat/learn-pool m)
         data (lat/pool->data pool)
@@ -1279,9 +1284,7 @@
     (doseq [k (keys (:shares pool))]
       (is (= (vec (aget ^doubles (get (:shares pool) k)))
              (vec (aget ^doubles (get (:shares restored) k))))))
-    (let [m2 (lat/create {:nodes [{:id "USA" :level 0 :neighbors ["FRA"]}
-                                  {:id "FRA" :level 0 :neighbors ["USA"]}]}
-                         {:channels 1} pool)
+    (let [m2 (lat/create (struct) {:channels 1 :kind-fn (constantly :country)} pool)
           ^doubles mu-share (:mu-share (lat/node m2 "USA"))
           want (nth (get-in pool [:mu :country]) 0)]
       (is (true? (get-in m2 [:config :pooling])))

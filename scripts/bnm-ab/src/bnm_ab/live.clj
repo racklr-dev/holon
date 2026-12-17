@@ -5,7 +5,8 @@
   normalizes observations with bnm.series exposure EMA (rate 0.08, scale
   1000) and feeds holon.lattice.model (sparse active observe by default),
   issuing holon multi-step forecasts at the same origins as bnm.train."
-  (:require [bnm.events :as ev]
+  (:require [bnm-ab.lattice-adapter :as la]
+            [bnm.events :as ev]
             [bnm.geo :as geo]
             [bnm.model :as bnm]
             [bnm.series :as series]
@@ -143,7 +144,7 @@
                       (let [year-changed? (or (not every)
                                               (not= (year-of b) (year-of start)))
                             [hm rm] (if (and restructure? year-changed?)
-                                      [(lat/restructure hm (structure/build (series/volumes rm) structure-opts))
+                                      [(la/restructure-holon hm (structure/build (series/volumes rm) structure-opts))
                                        (restructure-routing rm structure-opts)]
                                       [hm rm])
                             restructures (if (and restructure? year-changed?)
@@ -217,7 +218,7 @@
     (when-not vols
       (throw (ex-info "no bins in stream at or after from" {:from from :data-dir data-dir})))
     (let [structure (structure/build vols structure-opts)
-          hm (lat/create structure (merge {:channels 6} holon-config))
+          hm (la/create-holon structure holon-config)
           rm (routing-model structure cfg)
           [r2 s2] (open-stream data-dir sources bins)
           year-of #(bin-year % bin-days)

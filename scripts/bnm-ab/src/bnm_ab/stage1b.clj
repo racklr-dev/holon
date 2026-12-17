@@ -7,6 +7,7 @@
   reported."
   (:require [bnm-ab.metrics :as mt]
             [bnm-ab.adapter :as a]
+            [bnm-ab.lattice-adapter :as la]
             [bnm.model :as bnm]
             [holon.lattice.model :as lat]
             [augur.math :as m]
@@ -65,7 +66,7 @@
         idx (into {} (map-indexed (fn [i id] [id i]) ids))
         bins (load-bins structure units)
         nb (count bins)
-        hm0 (lat/create structure {:channels 6})
+        hm0 (la/create-holon structure {:channels 6})
         bm0 (bnm/create structure {})
         base-rngs (mapv (fn [s] (m/rng (+ 424242 (long s)))) mc-seeds)
         log-sum (double-array 5)

@@ -1,0 +1,73 @@
+(ns bnm-ab.lattice-adapter
+  "bnm-specific concrete adapter around the generic holon lattice model.
+
+  holon.lattice.model knows nothing about bnm ids or kinds: it resolves a
+  node's kind from explicit :kind, optional config :kind-fn, or :default.
+  This adapter owns bnm.geo/kind classification, annotates structures with
+  explicit :kind before create/restructure, and exposes the bnm-compatible
+  holon construction/pooling wrappers and share defaults used by the A/B
+  harness. Normalization/routing state (exposure EMA, volumes) lives with
+  the live adapter; this namespace owns structure kind annotation and
+  construction wrappers."
+  (:require [bnm.geo :as geo]
+            [holon.lattice.model :as lat]))
+
+(def bnm-share
+  "bnm.model's sparse hierarchical prior share map, mirrored by holon's
+  bnm-like defaults (the adapter keeps the concrete reference here)."
+  {:mu 0.8
+   :self-same 0.6 :self-cross 0.01
+   :parent-same 0.05 :parent-cross 0.002
+   :neighbor-same 0.03 :neighbor-cross 0.001})
+
+(def default-config
+  "Default holon config merged by `create-holon` (bnm has six channels)."
+  {:channels 6})
+
+(defn kind-of
+  "bnm node kind from the bnm.geo id syntax: :world :region :subregion
+  :dyad :pair :rest :actor :province :country."
+  [id]
+  (geo/kind id))
+
+(defn annotate-node
+  "A structure node with explicit :kind (existing :kind wins, else bnm.geo
+  kind of the id)."
+  [node]
+  (if (:kind node)
+    node
+    (assoc node :kind (kind-of (:id node)))))
+
+(defn annotate-structure
+  "Structure with every node carrying explicit :kind so core pooling sees
+  bnm kinds without bnm regexes in the library."
+  [structure]
+  (if (:nodes structure)
+    (assoc structure :nodes (mapv annotate-node (:nodes structure)))
+    structure))
+
+(defn create-holon
+  "Create a holon lattice model over a bnm structure (nodes annotated with
+  :kind) with adapter defaults merged with `config`."
+  ([structure] (create-holon structure {}))
+  ([structure config]
+   (lat/create (annotate-structure structure) (merge default-config config))))
+
+(defn restructure-holon
+  "Restructure a holon model to a new bnm structure (nodes annotated with
+  :kind), carrying learned state per holon.lattice.model/restructure."
+  [model structure]
+  (lat/restructure model (annotate-structure structure)))
+
+(defn add-node
+  "Add one annotated node to a holon model."
+  [model node]
+  (lat/add-node model (annotate-node node)))
+
+(defn learn-pool
+  "Empirical-Bayes pool over the model's kinds (generic core implementation)."
+  [model]
+  (lat/learn-pool model))
+
+(defn pool->data [pool] (lat/pool->data pool))
+(defn data->pool [data] (lat/data->pool data))

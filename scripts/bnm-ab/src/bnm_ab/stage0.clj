@@ -1,5 +1,6 @@
 (ns bnm-ab.stage0
   (:require [bnm-ab.metrics :as mt]
+            [bnm-ab.lattice-adapter :as la]
             [bnm.model :as bnm]
             [holon.lattice.model :as lat]
             [augur.math :as m]))
@@ -16,7 +17,7 @@
 
 (defn run []
   (mt/self-test)
-  (let [hm (lat/create structure {:channels 6})
+  (let [hm (la/create-holon structure {:channels 6})
         bm (bnm/create structure {})
         g (m/rng 42)
         burn 300 eval 200
@@ -56,7 +57,7 @@
         mean (fn [xs] (/ (reduce + (map double xs)) (double (count xs))))]
     (println "== Stage 0 sanity: one self-only node, 6 channels, stationary Poisson, burn 300 / eval 200 ==")
     (println "structure:" (pr-str structure))
-    (println "holon config:" (pr-str (:config (lat/create structure {:channels 6}))))
+    (println "holon config:" (pr-str (:config (la/create-holon structure {:channels 6}))))
     (println "bnm config:" (pr-str (:config (bnm/create structure {}))))
     (println "holon forecast sims" sims "bnm forecast sims" sims
              "bnm unit" (bnm/unit (bnm/create structure {}))

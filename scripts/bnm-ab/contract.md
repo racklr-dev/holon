@@ -139,11 +139,20 @@ Stage 2 D2 adds pooling by node kind and structure restructuring:
   per-[kind source-kind] source share arrays (`:shares {[kind src-kind]
   double[C*S*C]}`), weighted by data over prior with hand-set shares as one
   node of evidence (`pool-prior-weight 1.0`), clamped mu shares to
-  [0.02, 0.8]. Node kinds come from an optional structure `:kind` or the
-  bnm.geo id patterns (`world`, `r/...`, `s/...`, `XXX|YYY`, actor pairs,
-  `XXX:*`, `XXX:SEC`, `XXX.NN`, else country). `pool->data`/`data->pool`
-  convert arrays for EDN storage. Quiet nodes (no typical rate) contribute
-  nothing; missing kind/source-kind entries fall back to hand-set shares.
+  [0.02, 0.8]. Core kind resolution is generic with no bnm imports or id
+  regexes: explicit node `:kind`, else optional config `:kind-fn` (IFn
+  id->kind, validated), else `:default`. Callers wanting pooling by kind
+  annotate structures with `:kind` or supply `:kind-fn`. `pool->data`/
+  `data->pool` convert arrays for EDN storage. Quiet nodes (no typical rate)
+  contribute nothing; missing kind/source-kind entries fall back to hand-set
+  shares. bnm's concrete classification lives in the harness adapter
+  `scripts/bnm-ab/src/bnm_ab/lattice_adapter.clj`: `bnm-ab.lattice-adapter`
+  owns `geo/kind` (world/r/s/dyad/pair/rest/actor/province/country),
+  `annotate-structure` (explicit `:kind` on every node before create or
+  restructure), `create-holon`/`restructure-holon`/`learn-pool` wrappers and
+  the bnm share/config defaults. Every harness path (stage0, Stage 1a/1b,
+  Stage 2d horizon/live, scale) constructs/restructures through the adapter,
+  and `scripts/bnm-ab/run.sh stage2d-adapter` runs its tests.
 - `restructure` creates a model over a new structure with a fresh learned
   pool (unless `:pooling` false, then reuses the old pool), copies all
   learned node arrays (`:h :ybar :mu :smu :tmu :kappa :sk :tk :loss-own
@@ -155,7 +164,11 @@ Stage 2 D2 adds pooling by node kind and structure restructuring:
   structure (`:parents :neighbors :children :sources :kinds`) so links are
   retained/added/dropped as the structure changes, new nodes/sources start
   fresh at prior (no stats leakage, no resurrection after drop/readd), and
-  old arrays are not mutated. `:pooling` must be boolean.
+  old arrays are not mutated. `:pooling` must be boolean. Core carries only
+  generic node arrays and `:bin`/`:stats` top-level state; bnm-specific
+  exposure/volumes live in the live routing state, and calibration/spread
+  evaluation state stays in the adapter/evaluation workflow, not in
+  holon.lattice.model.
 
 Stage 2 D2 live ingestion (`scripts/bnm-ab/src/bnm_ab/live.clj`): reads
 binned TSV source records with bnm.train's `bin-records`/`merged`/`bin-year`
@@ -293,6 +306,7 @@ BNM_AB_HORIZON_MODE=synthetic scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage
 BNM_AB_HORIZON_MODE=raw scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-raw.out
 BNM_AB_HORIZON_MODE=normalized scripts/bnm-ab/run.sh stage2d-horizon > /tmp/stage2d-norm.out
 scripts/bnm-ab/run.sh stage2d-live > /tmp/stage2d-live.out
+scripts/bnm-ab/run.sh stage2d-adapter
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -304,33 +318,34 @@ runs worlds 1..12; reference included in pinned run).
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
 reproducible (timings still print to stdout during a run).
 
-bcbe86272f8e5a832b17f7eb798b7a1f965505be918c14a4dd223783df94cda5  src/bnm_ab/stage2d_horizon.clj
+Stage 2 D2 live adapter/scale (generic core kinds + bnm adapter):
+
+```
+3d9d4a9b74b5fcec413a336dc3c03f2a6718c3783da0e10b64c322e2e527e8da  src/bnm_ab/stage2d_horizon.clj
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
-
-Stage 2 D2 live adapter/scale:
-fc61755afd675df37ed1389c7100d67db549407eaeb7ac75d6cc20574d18fb46  src/bnm_ab/stage2d_live.clj
-522b37ba2bfe68594b2da75a75394de7e487facdf542f6bd5cca399fc5319ece  src/bnm_ab/live.clj
-07912c6bb4b637f24d3192b6e8f0f9fbb2770fc9845abba0c966f9c365957537  results/stage2d-live.txt
-61c5901d3a28ca4b988ac5418b90b7e0e19893df8c31f618df065085ecd5bc11  run.sh
-b3e3e9eec44e394e9a473f78b221d8fe3f4e9b81aceb36293d259e01c622b57d  holon/src/holon/lattice/model.clj
-```
-6d39e70b0a764dc78bd5e17aa78d3584beeb0ee113dfbb53cc58a572f7447407  src/bnm_ab/adapter.clj
+e2baf562a47658123460f36035af5d49b25a3097d361c57536cef18c23e2c430  holon/src/holon/lattice/model.clj
+deae6bf97cf7103b72452f68079fcb811435a8b9ee0d500011346466671886f1  src/bnm_ab/lattice_adapter.clj
+e3f2d8b9c70b48f014c37412aa3a1c6422873938bae344b21db95745c82496e1  src/bnm_ab/lattice_adapter_test.clj
+678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
+886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
+8ed5325297a39a992542adde8ad092fbd79c3346474420f273c750f63e446acc  results/stage2d-live.txt (timings machine-dependent)
+9f4a43f02492108fea7c19534805a74596ca2ad224074cae1785cee237479563  run.sh
+d2a69d2e2d706592857bf44494b4c27de53928b953bd885b9b99f0119c5184bb  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
 7d7678faaaeebc612b0a1193414f580cf4ecb2b35165e0590ecb3bc7430b8963  src/bnm_ab/report_mw.clj
 435e307759294db04c4778489b98054430552c2d2bd611fe6b5923a2dfb9cf20  src/bnm_ab/report.clj
-6f09b0299fdf928d040c8c892d6f98452e0cea2fa15c26d63d29f5ae82396d79  src/bnm_ab/stage0.clj
+e73bc97ee46a11c1c23a38db9187bc205833546b7eb8987d42db5a43d133a98d  src/bnm_ab/stage0.clj
 2a8816607e68bfdaae908ddd49cdb3d6e198602e910962e6dc94b7524c9997dc  src/bnm_ab/stage1a_mw.clj
 57931b125a2606dc13d190d4890b71a42f5f85403dcc3bae8c2ace473b9a3651  src/bnm_ab/stage1a.clj
 5c89f6938c26f911075f33e9a13d9dac85b5b524f3a313a9671a2a7e4b07012f  src/bnm_ab/stage1b_prep.clj
-801302a30a1cf9aac600eb157dca8df5046e5d4fdb76c3dc8050925307eb0248  src/bnm_ab/stage1b.clj
+ba6c65696d862c3163af1cd6d35dd17aa226a36ac8c5ceaf4418840f7b8cea18  src/bnm_ab/stage1b.clj
 62e18e0e80d9142f0f34b00b8834995516633f30b91844ab72bc9a2f6594a114  src/bnm_ab/world.clj
-bbc7ee902395126619faff4878bbeaa9e8f19e1fed25b9bdfd422f09cdb79c24  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
-8018f87d0bfbb983f742ac0a3bac3cac00404ef945a12b85bc704ab0f08761f1  results/stage1a-multiworld.edn
+38b4eb62cd3c1e9ea303405e865eda53874138a629a388842caf547ff8a98cc2  results/stage1a-multiworld.edn
 c23501823cf5942fcb13b62dc90238fcb79acdf9d238827846354e88bac491e5  results/stage1b.edn (raw, 2 MC seeds)
 1aefe3df6eccb3c709944c4f00d3c286257c011a66fa4700b92ed11a7c25d17e  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn

@@ -226,12 +226,12 @@ min/median over runs after warmup; timings vary by machine):
 
 | Row | Result |
 |---|---:|
-| structure build | ~0.6 s |
-| holon create | ~2.3 s |
+| structure build | ~0.5 s |
+| holon create | ~1.4 s |
 | model node arrays | 208 MB |
-| lat/observe! sparse, 64 active (closure 64) | 6.06 / 9.18 ms |
-| lat/observe! sparse, realistic active 71 ids incl world (closure 4550) | 772 / 885 ms |
-| lat/observe! dense all 7530 nodes | 878 / 914 ms |
+| lat/observe! sparse, 64 active (closure 64) | 5.92 / 6.22 ms |
+| lat/observe! sparse, realistic active 71 ids incl world (closure 4550) | 602 / 627 ms |
+| lat/observe! dense all 7530 nodes | 714 / 752 ms |
 
 Sparse observation skips inactive nodes (64-active closure does not scan the
 other ~7466 nodes), while the `world` hierarchy closure keeps most heavy

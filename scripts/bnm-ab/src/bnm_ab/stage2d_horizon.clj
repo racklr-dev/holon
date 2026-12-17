@@ -5,6 +5,7 @@
   paired forecast MC seed (1) per origin, sims 64; origins are spaced by 13
   bins after burn-in so periods do not overlap."
   (:require [bnm-ab.metrics :as mt]
+            [bnm-ab.lattice-adapter :as la]
             [bnm-ab.world :as w]
             [bnm-ab.stage1b :as s1b]
             [bnm.model :as bnm]
@@ -158,7 +159,7 @@
         nrows (atom 0)]
     (doseq [ws worlds]
       (let [obs (:bins (w/generate-observations :seed ws :bins 700))
-            hm0 (lat/create structure {:channels C})
+            hm0 (la/create-holon structure {:channels C})
             bm0 (bnm/create structure {})]
         (loop [t 0 hm hm0 bm bm0]
           (when (< t 700)
@@ -177,7 +178,7 @@
         norm? (= units "normalized")
         origins (vec (range 200 291 horizon))
         origin-set (set origins)
-        hm0 (lat/create structure {:channels C})
+        hm0 (la/create-holon structure {:channels C})
         bm0 (bnm/create structure {})
         acc (init-acc)
         nrows (atom 0)]
