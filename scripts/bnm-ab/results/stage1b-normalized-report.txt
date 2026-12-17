@@ -4,11 +4,11 @@ persistence    2.02545 2.02545 0.26313 0.96141 0.7346 0.3140
 three-bin-mean 1.38534 1.38534 0.23646 0.91138 0.7909 0.2917
 climatology    1.41925 1.41925 0.20070 1.16525 0.8158 0.2393
 bnm            1.18861 1.18861 0.10961 0.80924 0.8636 0.0209
-holon          1.19384 1.19384 0.10694 0.79792 0.8411 0.0256
+holon          1.19384 1.19384 0.10695 0.79810 0.8411 0.0256
 volume strata (low / mid / high burn-in volume terciles):
 persistence    low[log 1.3493 brier 0.3087 crps 0.1241 cov 0.7712] mid[log 1.9339 brier 0.3981 crps 0.4019 cov 0.7483] high[log 2.7931 brier 0.0826 crps 2.3583 cov 0.6844]
 three-bin-mean low[log 0.6541 brier 0.2960 crps 0.1165 cov 0.8037] mid[log 1.0159 brier 0.3563 crps 0.3741 cov 0.8342] high[log 2.4860 brier 0.0570 crps 2.2435 cov 0.7348]
 climatology    low[log 0.3548 brier 0.2990 crps 0.1165 cov 0.8674] mid[log 0.9652 brier 0.2863 crps 0.3961 cov 0.9192] high[log 2.9377 brier 0.0168 crps 2.9832 cov 0.6606]
 bnm            low[log 0.3294 brier 0.1926 crps 0.0940 cov 0.8976] mid[log 0.8703 brier 0.1252 crps 0.3017 cov 0.8758] high[log 2.3662 brier 0.0110 crps 2.0320 cov 0.8173]
-holon          low[log 0.3328 brier 0.1897 crps 0.0958 cov 0.8428] mid[log 0.8790 brier 0.1208 crps 0.3072 cov 0.8441] high[log 2.3698 brier 0.0103 crps 1.9908 cov 0.8363]
-paired holon - bnm: {:crps-mean -0.01131437069548239, :brier-sd 0.08997985323344666, :crps-wins 159539, :log-wins 76821, :brier-wins 123310, :n-log 159000, :log-mean 0.005224279338460239, :n-dist 318000, :crps-sd 0.7426690944429669, :brier-mean -0.0026698520108588836}
+holon          low[log 0.3328 brier 0.1898 crps 0.0959 cov 0.8428] mid[log 0.8790 brier 0.1208 crps 0.3071 cov 0.8442] high[log 2.3698 brier 0.0103 crps 1.9913 cov 0.8364]
+paired holon - bnm: {:crps-mean -0.011137358206609606, :brier-sd 0.08993660715661579, :crps-wins 159577, :log-wins 76821, :brier-wins 123206, :n-log 159000, :log-mean 0.005224279338460239, :n-dist 318000, :crps-sd 0.741694359111678, :brier-mean -0.0026560442462657233}

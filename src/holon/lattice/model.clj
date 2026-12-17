@@ -32,23 +32,32 @@
   zero observations) so child sums stay fresh and match dense blending.
 
   Forecasts learn online from realized outcomes, never from forecast samples
-  or intervals. Each node/channel tracks quasi-Poisson dispersion (adaptive
-  EWMA of squared pre-update residuals over the point prediction, rate up to
+  or intervals. Calibration residuals use the projected pre-update one-step
+  rate from `predict-rates` (the same issued point rate forecast and scoring
+  use; `:calib-pred` on each node records it), not the unprojected learning
+  `:lam`. Each node/channel tracks quasi-Poisson dispersion (adaptive
+  EWMA of squared pre-update residuals over that issued point rate, rate up to
   :disp-rate 0.2 falling to :disp-rate-min 0.005; :disp-min/:disp-max clamp it),
   an exceedance calibration table of P(y>0) over :calib-edges (shrunk by
   :calib-shrink, discounted by :calib-forget), and a histogram of outcome
-  log1p-residuals around the pre-update point prediction (:cov-bins 256 over
+  log1p-residuals around the issued point rate (:cov-bins 256 over
   :cov-lo -12 to :cov-hi 4, discount :cov-forget 0.995). Integer-valued
   channels forecast discrete counts: negative binomial when dispersion > 1,
   dispersion-scaled Poisson with stochastic rounding when dispersion <= 1.
   Channels that have observed fractional values forecast zero-inflated Gamma
-  with the calibrated exceedance probability and dispersion. With :coverage?
+  with the calibrated exceedance probability and dispersion; the exceedance
+  table is updated for every channel but applied only to fractional channels.
+  For integer channels dispersion <= 1 uses a dispersion-scaled Poisson draw
+  with stochastic rounding as an underdispersion approximation, and :p-any
+  is the empirical sample exceedance fraction. With :coverage?
   true (default), :lo/:hi are the 10/90 residual quantiles (:cov-qlo 0.1,
   :cov-qhi 0.9, applied once at least :cov-min 10 effective bins are seen);
   :coverage? false restores sample quantiles, and :calib? false disables the
   exceedance table. Calibration uses only observed outcomes and the
-  pre-update point prediction, so calling forecast does not change learning
-  and does not feed forecast values back into calibration.
+  pre-update projected point rate, so calling forecast does not change learning
+  and does not feed forecast values back into calibration. The raw P(y>0)
+  used to bin fractional exceedance updates is Poisson for dispersion <= 1
+  (the zero-inflated Gamma branch is then calibrated by its outcome table).
 
   Change detection is optional and off by default (:cusum-enabled false).
   When enabled each node/channel runs a two-sided CUSUM on Anscombe residuals
@@ -270,7 +279,7 @@
           (aset prior (+ row-start i) (* f (aget prior (+ row-start i)))))))
     node))
 
-(declare refresh! refresh-node!)
+(declare refresh! refresh-node! predict-rates)
 
 (defn- ones ^doubles [^long n]
   (let [a (double-array n)]
@@ -311,6 +320,7 @@
               :r (double-array C)
               :lam-own (double-array C)
               :lam (double-array C)
+              :calib-pred (double-array C)
               :lam-ch (double-array C)
               :chsum (double-array C)
               :kappa (ones C)
@@ -607,7 +617,7 @@
     (dotimes [slot (count active-idxs)]
       (let [node (nodes (long (nth active-idxs slot)))
             ^doubles y (aget ys slot)
-            ^doubles lam (:lam node)
+            ^doubles lam (:calib-pred node)
             ^doubles sp (:cusum-pos node)
             ^doubles sn (:cusum-neg node)
             ^longs flags (:regime-flag node)
@@ -808,8 +818,19 @@
                  (aset rs c (* (aget rs c)
                                (Math/pow cusum-decay
                                          (double (- bin (inc last))))))))))))
-     ;; predictions before update
+     ;; predictions before update: :lam from predict-all! feeds learning/history;
+     ;; calibration/CUSUM use the projected one-step rates issued by
+     ;; predict-rates (same cap and recursive blend as forecast/scoring)
      (predict-all! model (when sparse? active-idxs))
+     (let [issued (if sparse?
+                    (predict-rates model (mapv (fn [i] (:id (nodes (long i))))
+                                               active-idxs))
+                    (predict-rates model))]
+       (doseq [i active-idxs]
+         (let [node (nodes (long i))
+               ^doubles src (get issued (:id node))
+               ^doubles dst (:calib-pred node)]
+           (System/arraycopy src 0 dst 0 C))))
      (when cusum?
        (update-cusum! model active-idxs ys bin))
      ;; learn each active node from fixed inputs into its own arrays
@@ -878,7 +899,7 @@
                             edges (:calib-edges cfg)
                             K (count edges)
                             rho-cal (double (:calib-forget cfg))
-                            ^doubles lam (:lam node)
+                            ^doubles lam (:calib-pred node)
                             ^doubles disp (:disp node)]
                         (dotimes [c C]
                           (let [raw-p (raw-p-any (Math/max 0.0 (aget lam c)) (aget disp c))
@@ -899,7 +920,7 @@
                             elo (double (:cov-lo cfg))
                             ehi (double (:cov-hi cfg))
                             rho-res (double (:cov-forget cfg))
-                            ^doubles lam (:lam node)]
+                            ^doubles lam (:calib-pred node)]
                         (dotimes [c C]
                           (let [yc (aget y c)
                                 pred (Math/max 0.0 (aget lam c))
@@ -923,7 +944,7 @@
                           dmax (double (:disp-max cfg))
                           rmax (double (:disp-rate cfg))
                           rmin (double (:disp-rate-min cfg))
-                          ^doubles lam (:lam node)
+                          ^doubles lam (:calib-pred node)
                           ^doubles obs-c (:obs node)]
                       (dotimes [c C]
                         (let [pred (Math/max 0.0 (aget lam c))
@@ -1355,7 +1376,8 @@
   observed fractional values draw zero-inflated Gamma with an online
   exceedance calibration table learned from outcomes. With :coverage? true
   (default) :lo/:hi are calibrated 10/90 bounds from the node/channel's
-  learned outcome log-residual quantiles around the point rate; with
+  learned outcome log-residual quantiles around the issued point rate (from
+  predict-rates, matching calibration in observe!); with
   :coverage? false they are the sample 10/90 quantiles. Calibration only
   reads realized outcomes and the point prediction, never prior forecast
   samples or intervals. With :samples? true each node map also has :samples,

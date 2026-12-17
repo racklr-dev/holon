@@ -92,7 +92,9 @@ order and deterministic behavior). Shared `sims = 64`. bnm empirical horizon-1
 totals and holon `:samples` are reduced identically: sample mean, fraction
 `> 0`, sorted indices `(quot n 10)` / `(quot (* 9 n) 10)` for 10/90 bounds.
 
-Stage 2 B holon forecast calibration is outcome-driven only: per-node/channel
+Stage 2 B holon forecast calibration is outcome-driven only and centered on
+the projected pre-update one-step rate from `predict-rates` (the issued
+forecast/scoring rate, recorded in node `:calib-pred`): per-node/channel
 adaptive quasi-Poisson dispersion from squared pre-update residuals (integer
 channels draw negative binomial for dispersion > 1 and dispersion-scaled
 Poisson with stochastic rounding otherwise; channels that have observed
@@ -250,8 +252,8 @@ bd375f3e16362af3d2ed2146dd9312f57bdc83293bd5f86a8b94c9605700affe  run.sh
 ec556004f46d1a5229f9ab1cee80f067cbf439d9f7a98df623bd8d51a47b751d  results/stage0.txt
 b13af5815e6476be1bc55e52c8252cfc0e8d31cd87ddbc13dd5d253e9bd29485  results/stage1a.edn (pinned seed-12345 legacy reference)
 d76d1d51fa9d5326579fa5e9f848555c72ccec36d0543760f97af7593d994b6e  results/stage1a-multiworld.edn
-51ec272d92f8daf14bce3ab4e8ffed16d4f4aa788482809ced7106590166ef62  results/stage1b.edn (raw, 2 MC seeds)
-a322a48b1fe3f26329fd2cc2939922f1efd60a9d383cf18ef369b4277c97991a  results/stage1b-normalized.edn
+18477bd06c02fe36f2cb63f059532aeaff3cdc398456a93ded44c4e5f0091ce1  results/stage1b.edn (raw, 2 MC seeds)
+4ee270c4ba9c6c48124e0da6a984fb27e5d3391867c53ad3a921292857032821  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 84221aaf075e004c08b5032879acbef4ced42fd65673fdd417dab8ca420d698d  results/gdelt-subset-structure.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768

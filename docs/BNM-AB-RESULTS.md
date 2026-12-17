@@ -226,12 +226,12 @@ Raw contract, two nested forecast MC seeds `[1 2]` (159,000 point rows;
 | 3-bin mean | 9.96413 | 0.13611 | 14.39682 | 0.4856 | 0.1093 |
 | running climatology | 11.16679 | 0.13587 | 19.05261 | 0.4932 | 0.1201 |
 | bnm | 7.02630 | 0.10890 | 11.18204 | 0.8648 | 0.0109 |
-| holon | 6.87935 | 0.10652 | 10.79186 | 0.7986 | 0.0232 |
+| holon | 6.87935 | 0.10655 | 10.79087 | 0.7985 | 0.0232 |
 
 Paired holon - bnm on the same rows (n-log 159,000, n-dist 318,000): log
-`-0.14695` mean (holon lower on 88,776 log rows), Brier `-0.00237` mean
-(holon lower on 124,162 row-seeds), CRPS `-0.39018` mean (holon lower on
-175,322 row-seeds); paired Brier sd 0.0715, CRPS sd 10.857 (dominated by
+`-0.14695` mean (holon lower on 88,776 log rows), Brier `-0.00234` mean
+(holon lower on 124,176 row-seeds), CRPS `-0.39117` mean (holon lower on
+174,965 row-seeds); paired Brier sd 0.0716, CRPS sd 10.775 (dominated by
 high-volume nodes). Stage 2 B calibration moves holon to nominal coverage
 (0.799 vs target 0.80; bnm 0.865) and cuts ECE from 0.118 to 0.023 (bnm
 0.011), while holon now also leads bnm on mean Brier and CRPS. Both models
@@ -248,11 +248,11 @@ rows; 318,000 distributional row-seeds):
 | 3-bin mean | 1.38534 | 0.23646 | 0.91138 | 0.7909 | 0.2917 |
 | running climatology | 1.41925 | 0.20070 | 1.16525 | 0.8158 | 0.2393 |
 | bnm | 1.18861 | 0.10961 | 0.80924 | 0.8636 | 0.0209 |
-| holon | 1.19384 | 0.10694 | 0.79792 | 0.8411 | 0.0256 |
+| holon | 1.19384 | 0.10695 | 0.79810 | 0.8411 | 0.0256 |
 
 Paired holon - bnm (n-log 159,000, n-dist 318,000): log mean `+0.00522`
-(holon lower on 76,821 log rows), Brier mean `-0.00267` (holon lower on
-123,310 row-seeds), CRPS mean `-0.01131` (holon lower on 159,539 row-seeds);
+(holon lower on 76,821 log rows), Brier mean `-0.00266` (holon lower on
+123,206 row-seeds), CRPS mean `-0.01114` (holon lower on 159,577 row-seeds);
 Stage 2 B moves holon from Brier 0.213/CRPS 0.836/ECE 0.269 to Brier
 0.107/CRPS 0.798/ECE 0.026, now ahead of bnm on mean Brier and CRPS, close on
 ECE (bnm 0.021) and slightly behind on log (1.1938 vs 1.1886) and coverage
@@ -279,8 +279,8 @@ high stratum (slightly behind in low/mid), with coverage close to nominal in
 each stratum. Raw-contract macro equals micro too; its high-volume raw strata
 dominate absolute log/CRPS: bnm low/mid/high log 2.38/5.06/13.64, Brier
 0.193/0.125/0.0087, CRPS 1.28/4.09/28.17, coverage 0.912/0.880/0.803; holon
-log 2.39/5.03/13.22, Brier 0.187/0.123/0.0089, CRPS 1.27/4.06/27.05,
-coverage 0.765/0.806/0.825. The full low/mid/high table for all five methods
+log 2.39/5.03/13.22, Brier 0.188/0.123/0.0088, CRPS 1.27/4.06/27.05,
+coverage 0.764/0.806/0.825. The full low/mid/high table for all five methods
 is in `scripts/bnm-ab/results/stage1b-report.txt` and
 `stage1b-normalized-report.txt`.
 
@@ -288,11 +288,18 @@ is in `scripts/bnm-ab/results/stage1b-report.txt` and
 
 Stage 2 B changes `holon.lattice.model` forecasting only; learning point
 rates and link weights are unchanged. Every calibration parameter is learned
-from realized outcomes and the pre-update point prediction; forecast samples
-and intervals never enter learning or calibration (`forecast` is read-only
-for model state, and tests verify forecasts issued between observes leave
-dispersion, residual histogram, calibration table and subsequent bounds
-bit-identical).
+from realized outcomes and the pre-update projected one-step point rate
+issued by `predict-rates` (stored on the node as `:calib-pred`, the same
+projected/blended rate forecast and evaluation score); dispersion, the
+exceedance table raw probability and the coverage residual histogram all use
+that exact rate, not the unprojected learning `:lam`. A two-node
+strong-excitation projection test verifies `:calib-pred` equals the issued
+`predict-rates` value, dispersion matches the projected-rate formula, and
+coverage stays near nominal on the projection-different stream. Forecast
+samples and intervals never enter learning or calibration (`forecast` is
+read-only for model state, and tests verify forecasts issued between
+observes leave dispersion, residual histogram, calibration table and
+subsequent bounds bit-identical).
 
 - Dispersion: per-node/channel adaptive EWMA of squared pre-update residuals
   over the point mean (`:disp-rate` 0.2 cap falling to `:disp-rate-min`
@@ -303,7 +310,7 @@ bit-identical).
   zero-inflated Gamma with an online isotonic exceedance table over
   `:calib-edges` (`:calib-shrink` 1, `:calib-forget` 0.999).
 - Coverage: each node/channel keeps a lazily decayed histogram of outcome
-  `log1p(y) - log1p(pred)` residuals (`:cov-bins` 256 over `[-12, 4]`,
+  `log1p(y) - log1p(issued-pred)` residuals (`:cov-bins` 256 over `[-12, 4]`,
   `:cov-forget` 0.995). Once `:cov-min` 10 effective bins are seen, forecast
   `:lo/:hi` are the learned 10/90 residual quantiles around the point rate
   (`:cov-qlo` 0.1, `:cov-qhi` 0.9), moving 80% interval coverage toward
@@ -375,8 +382,8 @@ See `scripts/bnm-ab/contract.md` and
 
 ```
 d76d1d51fa9d5326579fa5e9f848555c72ccec36d0543760f97af7593d994b6e  results/stage1a-multiworld.edn
-51ec272d92f8daf14bce3ab4e8ffed16d4f4aa788482809ced7106590166ef62  results/stage1b.edn (raw, 2 MC seeds)
-a322a48b1fe3f26329fd2cc2939922f1efd60a9d383cf18ef369b4277c97991a  results/stage1b-normalized.edn
+18477bd06c02fe36f2cb63f059532aeaff3cdc398456a93ded44c4e5f0091ce1  results/stage1b.edn (raw, 2 MC seeds)
+4ee270c4ba9c6c48124e0da6a984fb27e5d3391867c53ad3a921292857032821  results/stage1b-normalized.edn
 e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-subset-manifest.edn
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT bins 469..768 source extract
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv

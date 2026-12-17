@@ -885,3 +885,75 @@
                  {:cov-min -1.0}]]
       (is (thrown? Exception (lat/create m bad))
           (str "bad stage 2B config should be rejected: " bad)))))
+
+
+(deftest calibration-uses-projected-issued-rates
+  (let [struct {:nodes [{:id "a" :level 0 :neighbors ["b"]}
+                        {:id "b" :level 0 :neighbors ["a"]}]}
+        m0 (lat/create struct (cfg {:channels 2 :max-branching 0.3 :alpha-l1 0.0
+                                    :share {:mu 0.05 :self-same 0.05 :self-cross 0.005
+                                            :parent-same 0.05 :parent-cross 0.005
+                                            :neighbor-same 0.8 :neighbor-cross 0.02}}))
+        g (m/rng 123)
+        obs-bin (fn []
+                  {"a" (double-array [(double (m/poisson! g 20.0))
+                                      (double (m/poisson! g 1.0))])
+                   "b" (double-array [(double (m/poisson! g 20.0))
+                                      (double (m/poisson! g 1.0))])})
+        m (reduce (fn [m t] (lat/observe! m t (obs-bin))) m0 (range 160))
+        rates (lat/predict-rates m)
+        ^doubles pa (get rates "a")
+        ^doubles ua (:lam (lat/node m "a"))
+        diff (max (Math/abs (- (aget pa 0) (aget ua 0)))
+                  (Math/abs (- (aget pa 1) (aget ua 1))))]
+    (is (> diff 0.05) (str "projection should differ for test, diff " diff))
+    (let [^doubles disp (:disp (lat/node m "a"))
+          prev-disp (aget disp 0)
+          prev-disp1 (aget disp 1)
+          before-rates (lat/predict-rates m)
+          ^doubles before-a (get before-rates "a")
+          yb (double-array [20.0 1.0])
+          m2 (lat/observe! m 160 {"a" yb "b" yb})
+          nd (lat/node m2 "a")
+          ^doubles pred (:calib-pred nd)
+          ^doubles after-lam (:lam nd)]
+      (is (< (Math/abs (- (aget pred 0) (aget before-a 0))) 1e-9)
+          "calibration prediction is the projected issued rate")
+      (is (> (Math/abs (- (aget after-lam 0) (aget before-a 0))) 0.01)
+          "the unprojected :lam differs on this case")
+      (let [eta (max 0.005 (min 0.2 (/ 1.0 (+ 10.0 (* 0.25 161.0)))))
+            dev (- 20.0 (aget before-a 0))
+            dep (/ (* dev dev) (aget before-a 0))
+            expected (+ (* (- 1.0 eta) prev-disp) (* eta dep))]
+        (is (< (Math/abs (- (aget ^doubles (:disp nd) 0) expected)) 1e-9))
+        (is (< (Math/abs (- (aget ^doubles (:disp nd) 1)
+                             (+ (* (- 1.0 eta) prev-disp1)
+                                (* eta (/ (Math/pow (- 1.0 (aget before-a 1)) 2.0)
+                                          (aget before-a 1))))))
+               1e-9))))
+    ;; coverage remains near nominal on the projection-different stream
+    (let [g2 (m/rng 321)
+          obs-bin2 (fn []
+                     {"a" (double-array [(double (m/poisson! g2 20.0))
+                                         (double (m/poisson! g2 1.0))])
+                      "b" (double-array [(double (m/poisson! g2 20.0))
+                                         (double (m/poisson! g2 1.0))])})
+          [m3 cov n]
+          (loop [t 160 m m cov 0 n 0]
+            (if (< t 360)
+              (let [fc (lat/forecast m {:sims 64 :seed (+ 17 t)})
+                    bin (obs-bin2)
+                    c (reduce + (for [id ["a" "b"]]
+                                  (let [^doubles y (get bin id)
+                                        ^doubles lo (:lo (get fc id))
+                                        ^doubles hi (:hi (get fc id))]
+                                    (double (count (filter true?
+                                                           (for [k (range 2)]
+                                                             (and (>= (aget y k) (aget lo k))
+                                                                  (<= (aget y k) (aget hi k))))))))))
+                    m' (lat/observe! m t bin)]
+                (recur (inc t) m' (+ cov c) (+ n 4)))
+              [m cov n]))]
+      (is (<= 0.70 (/ (double cov) (double n)) 0.90)
+          (str "projection-stream coverage " (/ (double cov) (double n))))
+      (is (map? (lat/forecast m3 {:sims 8}))))))
