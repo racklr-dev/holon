@@ -75,3 +75,49 @@ with apical on (1.0 every seed) and never with apical off (0.0 every seed).
 `test/holon/model/hybrid_test.clj` and `unified_test.clj` cover the task,
 default-off identity, first-token empty cue, option validation, unified reset
 and no-current-token leakage.
+
+
+## Residual CUSUM regime flags and adaptive forgetting (U5)
+
+`holon.lattice.model` gains an optional per-node, per-channel change detector;
+it is off by default (`:cusum-enabled false`) and leaves predictions and
+learning bit-identical until an alarm fires. The detector is a two-sided
+CUSUM on Anscombe residuals `2*(sqrt(y+3/8) - sqrt(pred+3/8))` of the
+pre-update prediction. Configuration defaults:
+
+| key | default | role |
+| --- | --- | --- |
+| `:cusum-enabled` | `false` | enable detection and adaptive forgetting |
+| `:cusum-warmup` | `10` | prior observations per channel before monitoring |
+| `:cusum-k` | `0.5` | CUSUM slack (standardized residual units) |
+| `:cusum-h` | `8.0` | alarm threshold |
+| `:cusum-forget` | `0.85` | `:forget` target while adapting |
+| `:cusum-level-discount` | `0.3` | `:level-discount` target while adapting |
+| `:cusum-decay` | `0.85` | per-active-bin decay of adaptation strength |
+
+An alarm writes the bin to that channel's `regime-flag` and sets its
+`regime-strength` to 1; the alarmed channel then uses a fast forgetting rate
+and steep local-level discount, interpolated by strength, and both decay back
+by `:cusum-decay` until strength drops below `1e-3` to zero. `regime-flag`,
+`regime-strength` and `regime-active?` expose the signal. The timestamped flag
+stays on the last alarm bin; strength is what decays. In sparse mode, bins a
+node skips while inactive decay its strength lazily by the bin gap.
+
+Synthetic Poisson sweep (`scripts/lattice-regime-sweep.clj`, 15 seeds,
+base `:forget 0.98`/`:level-discount 0.95`, one node): with a rate shift
+1 -> 5 at bin 500 (300 post-shift bins), fixed forgetting recovers to within
+25% of the new rate in 22.0 bins on average and has post-shift squared error
+1686.6; CUSUM alarms once on every seed, recovers in 10.13 bins and has
+squared error 1633.7, faster and lower on all 15 seeds (42 active adaptation
+bins per seed on average before decaying to zero). On stationary Poisson
+streams of 2000 bins per seed: rates 1, 5 and 10 raise zero alarms and match
+fixed squared error exactly; rate 2 raises 1 alarm in 30,000 bins with squared
+error 4109.2 vs 4108.7 (a 0.01% difference) and strength decays to zero within
+42 bins. Stationary false alarms are transient; no alarm persists.
+
+`test/holon/lattice/model_test.clj` covers the shift recovery comparison, the
+off path's identity and determinism, stationary non-regression and decay,
+multi-channel isolation (only the shifted channel alarms), lazy sparse decay
+and config validation. The threshold is deliberately conservative and assumes
+roughly unit-variance residuals; a small low-rate shift (for example 0.2 -> 1)
+stays below the alarm threshold while fixed forgetting is still adapting.

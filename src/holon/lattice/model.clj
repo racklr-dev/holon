@@ -26,7 +26,20 @@
   shrinks weak/moderate true links (lower it if graph magnitudes matter more
   than pruning noise links). Sparse observation (:active) updates the
   requested and observed nodes plus their descendants (absent children get
-  zero observations) so child sums stay fresh and match dense blending."
+  zero observations) so child sums stay fresh and match dense blending.
+
+  Change detection is optional and off by default (:cusum-enabled false).
+  When enabled each node/channel runs a two-sided CUSUM on Anscombe residuals
+  of the pre-update prediction: :cusum-k (0.5) slack, :cusum-h (8.0) alarm
+  threshold, :cusum-warmup (10) observations before a channel is monitored.
+  An alarm writes the current bin to that channel's timestamped regime flag
+  (:regime-flag) and sets :regime-strength to 1. For the alarmed channel,
+  :regime-strength temporarily moves :forget toward :cusum-forget (0.85) and
+  :level-discount toward :cusum-level-discount (0.3); it decays by
+  :cusum-decay (0.85) per active bin, drops to zero below 1e-3, and skipped
+  sparse bins decay lazily. regime-flag, regime-strength and regime-active?
+  expose the signal. With the default off path there are no regime arrays
+  and learning is unchanged."
   (:require [augur.math :as m]))
 
 (set! *unchecked-math* true)
@@ -47,7 +60,14 @@
    :max-growth 20.0
    :max-branching 0.95
    :blend-forget 0.95
-   :alpha-l1 1.0})
+   :alpha-l1 1.0
+   :cusum-enabled false
+   :cusum-warmup 10
+   :cusum-k 0.5
+   :cusum-h 8.0
+   :cusum-forget 0.85
+   :cusum-level-discount 0.3
+   :cusum-decay 0.85})
 
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
@@ -90,6 +110,21 @@
       (throw (ex-info "lattice :blend-forget must be in (0,1)" {:blend-forget (:blend-forget cfg)})))
     (when-not (and (finite? (:alpha-l1 cfg)) (>= (double (:alpha-l1 cfg)) 0.0))
       (throw (ex-info "lattice :alpha-l1 must be a non-negative number" {:alpha-l1 (:alpha-l1 cfg)})))
+    (when-not (and (integral? (:cusum-warmup cfg)) (>= (long (:cusum-warmup cfg)) 0))
+      (throw (ex-info "lattice :cusum-warmup must be a non-negative integer"
+                      {:cusum-warmup (:cusum-warmup cfg)})))
+    (when-not (and (finite? (:cusum-k cfg)) (>= (double (:cusum-k cfg)) 0.0))
+      (throw (ex-info "lattice :cusum-k must be a non-negative number" {:cusum-k (:cusum-k cfg)})))
+    (when-not (and (finite? (:cusum-h cfg)) (pos? (double (:cusum-h cfg))))
+      (throw (ex-info "lattice :cusum-h must be positive" {:cusum-h (:cusum-h cfg)})))
+    (when-not (and (finite? (:cusum-forget cfg)) (< 0.0 (double (:cusum-forget cfg)) 1.0))
+      (throw (ex-info "lattice :cusum-forget must be in (0,1)" {:cusum-forget (:cusum-forget cfg)})))
+    (when-not (and (finite? (:cusum-level-discount cfg))
+                   (< 0.0 (double (:cusum-level-discount cfg)) 1.0000000001))
+      (throw (ex-info "lattice :cusum-level-discount must be in (0,1]"
+                      {:cusum-level-discount (:cusum-level-discount cfg)})))
+    (when-not (and (finite? (:cusum-decay cfg)) (<= 0.0 (double (:cusum-decay cfg)) 1.0))
+      (throw (ex-info "lattice :cusum-decay must be in [0,1]" {:cusum-decay (:cusum-decay cfg)})))
     (when-not (map? shares)
       (throw (ex-info "lattice :share must be a map" {:share shares})))
     (doseq [k [:mu :self-same :self-cross :parent-same :parent-cross :neighbor-same :neighbor-cross]]
@@ -203,7 +238,18 @@
               :sk (double-array C)
               :tk (double-array C)
               :loss-own (ones C)
-              :loss-ch (ones C)}]
+              :loss-ch (ones C)}
+        node (if (:cusum-enabled cfg)
+               (let [flags (long-array C)
+                     lasts (long-array C)]
+                 (dotimes [c C] (aset flags c -1) (aset lasts c -1))
+                 (assoc node
+                        :cusum-pos (double-array C)
+                        :cusum-neg (double-array C)
+                        :regime-flag flags
+                        :regime-strength (double-array C)
+                        :regime-last lasts))
+               node)]
     (fill-prior! node cfg C S sc)
     node))
 
@@ -459,6 +505,47 @@
        (doseq [node (:nodes model)] (own-rate! model node))
        (doseq [i (:order model)] (blend-node! model (nth (:nodes model) i)))))))
 
+(defn- update-cusum!
+  "Update per-node/channel two-sided CUSUM accumulators on Anscombe residuals
+  after predictions are made and before learning. Channels with fewer than
+  :cusum-warmup prior observations are skipped. On an alarm set the
+  timestamped regime flag and strength=1 for that channel and reset both
+  accumulators."
+  [model active-idxs ys bin]
+  (let [cfg (:config model)
+        C (long (:channels cfg))
+        k (double (:cusum-k cfg))
+        h (double (:cusum-h cfg))
+        warmup (long (:cusum-warmup cfg))
+        nodes (:nodes model)]
+    (dotimes [slot (count active-idxs)]
+      (let [node (nodes (long (nth active-idxs slot)))
+            ^doubles y (aget ys slot)
+            ^doubles lam (:lam node)
+            ^doubles sp (:cusum-pos node)
+            ^doubles sn (:cusum-neg node)
+            ^longs flags (:regime-flag node)
+            ^doubles strength (:regime-strength node)
+            ^doubles obs-count (:obs node)]
+        (dotimes [c C]
+          (let [pred (Math/max 0.0 (aget lam c))
+                yc (aget y c)
+                resid (* 2.0 (- (Math/sqrt (+ yc 0.375))
+                                (Math/sqrt (+ pred 0.375))))
+                sp' (Math/max 0.0 (+ (aget sp c) resid (- k)))
+                sn' (Math/max 0.0 (+ (aget sn c) (- resid) (- k)))]
+            (if (< (aget obs-count c) (double warmup))
+              nil
+              (if (or (>= sp' h) (>= sn' h))
+                (do
+                  (aset flags c bin)
+                  (aset strength c 1.0)
+                  (aset sp c 0.0)
+                  (aset sn c 0.0))
+                (do
+                  (aset sp c sp')
+                  (aset sn c sn'))))))))))
+
 (defn- validate-observation!
   [model obs]
   (when-not (map? obs)
@@ -554,16 +641,50 @@
              (let [idx (index id)]
                (when (or (nil? pos) (contains? pos idx))
                  (aset ys (if sparse? (long (get pos idx)) (long idx)) arr))))
-         rho (double (:forget cfg))
-         level-rho (double (:level-discount cfg))
+         rho0 (double (:forget cfg))
+         level0 (double (:level-discount cfg))
+         cusum? (boolean (:cusum-enabled cfg))
+         cusum-forget (double (:cusum-forget cfg))
+         cusum-level (double (:cusum-level-discount cfg))
+         cusum-decay (double (:cusum-decay cfg))
+         regime-eps 1.0e-3
+         ^doubles rho-c (double-array C)
+         ^doubles level-c (double-array C)
          decays (:decays cfg)]
+     ;; decay regime strength for bins this node missed while inactive
+     (when cusum?
+       (doseq [i active-idxs]
+         (let [node (nodes (long i))
+               ^doubles rs (:regime-strength node)
+               ^longs lasts (:regime-last node)]
+           (dotimes [c C]
+             (let [last (aget lasts c)]
+               (when (and (>= last 0) (> bin (inc last)))
+                 (aset rs c (* (aget rs c)
+                               (Math/pow cusum-decay
+                                         (double (- bin (inc last))))))))))))
      ;; predictions before update
      (predict-all! model (when sparse? active-idxs))
+     (when cusum?
+       (update-cusum! model active-idxs ys bin))
      ;; learn each active node from fixed inputs into its own arrays
      (let [se (loop [slot 0 se 0.0]
                 (if (< slot m)
                   (let [node (nodes (long (nth active-idxs slot)))
                         ^doubles y (aget ys slot)
+                        ^doubles rs (when cusum? (:regime-strength node))
+                        _ (dotimes [c C]
+                            (let [s (if rs (Math/min 1.0 (aget rs c)) 0.0)]
+                              (aset rho-c c (if (pos? s)
+                                              (- rho0 (* s (- rho0 cusum-forget)))
+                                              rho0))
+                              (aset level-c c (if (pos? s)
+                                                (- level0 (* s (- level0 cusum-level)))
+                                                level0))))
+                        rho-max (loop [c 0 mx rho0]
+                                  (if (< c C)
+                                    (recur (inc c) (max mx (aget rho-c c)))
+                                    mx))
                         ^doubles own (:lam-own node)
                         ^doubles r (:r node)
                         ^doubles alpha (:alpha node)
@@ -579,25 +700,28 @@
                     (dotimes [c C]
                       (aset obs-count c (+ (aget obs-count c) 1.0))
                       (aset r c (/ (aget y c) (Math/max 1e-9 (aget own c)))))
-                    ;; baseline E step
+                    ;; baseline E step (per-channel local level reset)
                     (dotimes [c C]
-                      (aset smu c (+ (* level-rho (aget smu c)) (* (aget r c) (aget mu c))))
-                      (aset tmu c (+ (* level-rho (aget tmu c)) 1.0)))
+                      (let [lr (aget level-c c)]
+                        (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
+                        (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
                     ;; source E steps
                     (dotimes [j k]
                       (let [^doubles sh (:h (nth nodes (aget src j)))
                             joff (* j sc)]
                         (dotimes [q sc]
                           (let [hq (aget sh q)]
-                            (aset ta (+ joff q) (+ (* rho (aget ta (+ joff q))) hq))
+                            (aset ta (+ joff q) (+ (* rho-max (aget ta (+ joff q))) hq))
                             (when (not= hq 0.0)
                               (dotimes [c C]
-                                (let [idx (+ (* (long c) k sc) joff q)]
-                                  (aset sa idx (+ (* rho (aget sa idx))
+                                (let [rc (aget rho-c c)
+                                      idx (+ (* (long c) k sc) joff q)]
+                                  (aset sa idx (+ (* rc (aget sa idx))
                                                   (* (aget r c) (aget alpha idx) hq))))))))))
                     ;; running mean
                     (dotimes [c C]
-                      (aset ybar c (+ (* rho (aget ybar c)) (* (- 1.0 rho) (aget y c)))))
+                      (let [rc (aget rho-c c)]
+                        (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c))))))
                     ;; bottom-up blend track record (only nodes with children)
                     (let [^ints ch (:child-idx node)
                           nch (alength ch)]
@@ -624,8 +748,9 @@
                                   ec (- (Math/log1p (aget y c)) (Math/log1p (Math/max 0.0 (aget lm-ch c))))]
                               (aset lo c (+ (* rb (aget lo c)) (* eo eo)))
                               (aset lc c (+ (* rb (aget lc c)) (* ec ec))))
-                            (aset sk c (+ (* rho (aget sk c)) (aget y c)))
-                            (aset tk c (+ (* rho (aget tk c)) (aget obs-ch c)))
+                            (let [rc (aget rho-c c)]
+                              (aset sk c (+ (* rc (aget sk c)) (aget y c)))
+                              (aset tk c (+ (* rc (aget tk c)) (aget obs-ch c))))
                             (aset kappa c (/ (+ (* wp 1.0) (aget sk c))
                                              (+ (* wp 1.0) (aget tk c))))))))
                     (let [e (loop [c 0 acc 0.0]
@@ -647,8 +772,18 @@
                (dotimes [c C]
                  (aset h (+ off c)
                        (+ (* d (aget h (+ off c))) (* (- 1.0 d) (aget y c)))))))))
-       ;; refresh only active nodes
-       (doseq [i active-idxs] (refresh-node! model (nodes (long i))))
+       ;; refresh only active nodes; decay regime strength after using it and
+       ;; record this bin so skipped updates decay lazily
+       (doseq [i active-idxs]
+         (let [node (nodes (long i))]
+           (refresh-node! model node)
+           (when cusum?
+             (let [^doubles rs (:regime-strength node)
+                   ^longs lasts (:regime-last node)]
+               (dotimes [c C]
+                 (let [v (* cusum-decay (aget rs c))]
+                   (aset rs c (if (< v regime-eps) 0.0 v))
+                   (aset lasts c bin)))))))
        (assoc model
               :bin bin
               :stats (-> (:stats model)
@@ -973,6 +1108,29 @@
             (recur (inc s)
                    (+ acc (aget alpha (+ (* (long target-c) k sc) (* (long j) sc) (* (long s) C) source-c))))
             acc))))))
+
+(defn regime-flag
+  "Last CUSUM alarm bin for node `id` channel `c`, or -1 when none/disabled."
+  ^long [model id ^long c]
+  (let [nd (get (:nodes model) ((:index model) id))]
+    (if-let [flags (:regime-flag nd)]
+      (aget ^longs flags c)
+      -1)))
+
+(defn regime-strength
+  "Current decaying regime adaptation strength for node `id` channel `c`
+  in [0,1], or 0.0 when disabled/not adapting."
+  ^double [model id ^long c]
+  (let [nd (get (:nodes model) ((:index model) id))]
+    (if-let [rs (:regime-strength nd)]
+      (aget ^doubles rs c)
+      0.0)))
+
+(defn regime-active?
+  "True when node `id` channel `c` has been observed in a regime window and
+  its adaptation strength is still positive."
+  [model id ^long c]
+  (> (regime-strength model id c) 0.0))
 
 (defn forecast
   "One-step Monte Carlo forecast per node: map id -> {:mean [C means]

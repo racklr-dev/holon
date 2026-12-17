@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.bench.hawkes :as hawkes]
             [holon.lattice.ledger :as ledger]
-            [holon.lattice.model :as lat]))
+            [holon.lattice.model :as lat]
+            [augur.math :as m]))
 
 (defn- cfg [overrides]
   (merge {:channels 1
@@ -530,3 +531,177 @@
     (is (thrown? Exception (lat/forecast m {:sims 2 :nodes ["nope"]})))
     (is (thrown? Exception (lat/predict-rates m ["nope"])))
     (is (thrown? Exception (lat/emergent-features m ["nope"])))))
+
+
+(defn- cusum-obs [^double v]
+  (let [a (double-array 1)] (aset a 0 v) a))
+
+(defn- shift-run
+  "Stream a Poisson rate shift 1 -> 5 through one node at `seed`, with
+  optional CUSUM. Returns post-shift squared prediction error, steps until
+  the prediction is within 25% of the new rate (above 3), alarm count, last
+  flag bin, active steps and final strength."
+  [seed cusum?]
+  (let [g (m/rng (+ 1000 seed))
+        pre 500 post 300
+        model0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                           (cfg {:cusum-enabled cusum?}))]
+    (loop [t 0 md model0 post-err 0.0 recover nil alarms 0 active 0]
+      (if (< t (+ pre post))
+        (let [rate (if (< t pre) 1.0 5.0)
+              arr (cusum-obs (double (m/poisson! g rate)))
+              pred (aget ^doubles (get (lat/predict-rates md) "dst") 0)
+              md2 (lat/observe! md t {"dst" arr})
+              flag (lat/regime-flag md2 "dst" 0)
+              st (lat/regime-strength md2 "dst" 0)
+              recover (if (and (nil? recover) (>= t pre)
+                               (> pred 3.0) (< (Math/abs (- pred 5.0)) 1.5))
+                        (- t pre) recover)]
+          (recur (inc t) md2
+                 (if (>= t pre) (+ post-err (* (- pred (aget arr 0))
+                                              (- pred (aget arr 0)))) post-err)
+                 recover
+                 (if (= t flag) (inc alarms) alarms)
+                 (if (pos? st) (inc active) active)))
+        {:post post-err :recover (or recover post) :alarms alarms
+         :flag (lat/regime-flag md "dst" 0) :model md
+         :active active :strength (lat/regime-strength md "dst" 0)}))))
+
+(deftest cusum-detects-shift-recovers-faster-and-decays-back
+  (let [seeds (range 1 16)
+        fixed (mapv #(shift-run % false) seeds)
+        cus    (mapv #(shift-run % true) seeds)
+        mean (fn [f xs] (/ (reduce + (map f xs)) (double (count xs))))]
+    (testing "every seed alarms after the shift and recovers faster than fixed forgetting"
+      (is (every? #(>= (long (:flag %)) 500) cus))
+      (is (every? #(<= (long (:flag %)) 530) cus))
+      (is (every? #(pos? (long (:alarms %))) cus))
+      (is (every? true? (mapv (fn [a b] (< (double (:recover b)) (double (:recover a))))
+                              fixed cus))
+          (str "fixed " (mapv :recover fixed) " cusum " (mapv :recover cus)))
+      (is (< (double (mean :recover cus)) (double (mean :recover fixed))))
+      (is (< (double (mean :post cus)) (double (mean :post fixed)))))
+    (testing "alarm strength decays to zero (no persistent regime flag)"
+      (is (every? #(<= (long (:active %)) 60) cus))
+      (is (every? #(zero? (double (:strength %))) cus)))))
+
+(deftest cusum-default-off-is-inert-and-deterministic
+  (let [stream (mapv (fn [t] (cusum-obs (double (mod t 3)))) (range 20))
+        run (fn [overrides]
+              (reduce (fn [[preds m] [t arr]]
+                        [(conj preds (vec (get (lat/predict-rates m) "dst")))
+                         (lat/observe! m t {"dst" arr})])
+                      [[] (lat/create {:nodes [{:id "dst" :level 0}]} (cfg overrides))]
+                      (map vector (range) stream)))]
+    (let [[p-default m-default] (run {})
+          [p-false m-false] (run {:cusum-enabled false})]
+      (is (= p-default p-false) "default matches explicit :cusum-enabled false")
+      (is (every? #(= -1 (long (lat/regime-flag % "dst" 0))) [m-default m-false]))
+      (is (every? #(zero? (double (lat/regime-strength % "dst" 0))) [m-default m-false]))
+      (is (every? #(not (lat/regime-active? % "dst" 0)) [m-default m-false])))
+    ;; enabled detection with no alarm leaves predictions untouched
+    (let [[p-off _] (run {:cusum-enabled false})
+          [p-on m-on] (run {:cusum-enabled true})]
+      (is (= -1 (long (lat/regime-flag m-on "dst" 0)))
+          "the short constant-mod stream raises no alarm")
+      (is (= p-off p-on) "until an alarm fires the CUSUM path is observationally identical"))))
+
+(deftest cusum-stationary-no-regression-and-no-false-persistent-alarms
+  (let [run-stat
+        (fn [seed rate cusum?]
+          (let [g (m/rng (+ 3000 seed))
+                m0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                               (cfg {:cusum-enabled cusum?}))]
+            (loop [t 0 md m0 pe 0.0 alarms 0 active 0 max-run 0 run 0]
+              (if (< t 1000)
+                (let [arr (cusum-obs (double (m/poisson! g rate)))
+                      pred (aget ^doubles (get (lat/predict-rates md) "dst") 0)
+                      md2 (lat/observe! md t {"dst" arr})
+                      st (lat/regime-strength md2 "dst" 0)
+                      active? (pos? st)
+                      run (if active? (inc run) 0)]
+                  (recur (inc t) md2
+                         (+ pe (* (- pred (aget arr 0)) (- pred (aget arr 0))))
+                         (if (= t (lat/regime-flag md2 "dst" 0)) (inc alarms) alarms)
+                         (if active? (inc active) active)
+                         (max max-run run) run))
+                {:pe pe :alarms alarms :active active :max-run max-run
+                 :model md}))))]
+    (doseq [rate [2.0 10.0]]
+      (let [seeds (range 1 11)
+            fixed (mapv #(run-stat % rate false) seeds)
+            cus (mapv #(run-stat % rate true) seeds)
+            total (fn [k xs] (reduce + (map k xs)))]
+        (is (<= (double (total :pe cus)) (* 1.01 (double (total :pe fixed))))
+            (str "stationary rate " rate " squared error regressed: "
+                 (total :pe cus) " vs " (total :pe fixed)))
+        (is (<= (long (total :alarms cus)) 2)
+            (str "too many stationary false alarms at rate " rate))
+        (is (every? #(<= (long (:max-run %)) 45) cus)
+            "an alarm never stays active beyond the decay window")
+        (is (<= (long (total :active cus)) 100)
+            "regime adaptation stays a small fraction of stationary steps")))))
+
+(deftest cusum-multichannel-flags-only-the-shifted-channel
+  (let [g (m/rng 77)
+        m0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                       (cfg {:channels 2 :cusum-enabled true
+                             :share {:mu 0.5 :self-same 0.1 :self-cross 0.0
+                                     :parent-same 0.2 :parent-cross 0.0
+                                     :neighbor-same 0.4 :neighbor-cross 0.0}}))]
+    (let [m (reduce (fn [md t]
+                      (let [a (double-array 2)]
+                        (aset a 0 (double (m/poisson! g (if (< t 150) 1.0 8.0))))
+                        (aset a 1 (double (m/poisson! g 2.0)))
+                        (lat/observe! md t {"dst" a})))
+                    m0 (range 200))
+          f0 (lat/regime-flag m "dst" 0)
+          f1 (lat/regime-flag m "dst" 1)]
+      (is (>= f0 150) "shifted channel raised a timestamped alarm")
+      (is (= -1 f1) "stationary channel was not flagged")
+      (is (zero? (double (lat/regime-strength m "dst" 1))))
+      (is (not (lat/regime-active? m "dst" 1)))
+      (is (not (lat/regime-active? m "dst" 0))
+          "alarm adaptation decayed back by the end of the stream"))))
+
+(deftest cusum-sparse-inactive-nodes-decay-lazily
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
+                       (cfg {:cusum-enabled true}))
+        obs-b (fn [v] {"b" (cusum-obs v)})
+        alarm-at (loop [t 0 md m0]
+                   (if (< t 300)
+                     (let [v (if (< t 100) 1.0 5.0)
+                           md2 (lat/observe! md t (obs-b v))]
+                       (if (and (>= t 100) (>= (long (lat/regime-flag md2 "b" 0)) 100))
+                         [t md2]
+                         (recur (inc t) md2)))
+                     [nil md]))
+        [t-alarm m-alarm] alarm-at]
+    (is (some? t-alarm) "node b alarmed after the shift")
+    (is (pos? (double (lat/regime-strength m-alarm "b" 0))))
+    ;; keep only node a active for 60 bins so b is skipped while time advances
+    (let [m-skip (reduce (fn [md t]
+                           (lat/observe! md t {"a" (cusum-obs 1.0)} {:active ["a"]}))
+                         m-alarm
+                         (range (inc t-alarm) (+ t-alarm 61)))
+          m-back (lat/observe! m-skip (+ t-alarm 61)
+                               {"a" (cusum-obs 1.0) "b" (cusum-obs 1.0)}
+                               {:active ["a" "b"]})]
+      (is (= 0.0 (double (lat/regime-strength m-skip "b" 0)))
+          "skipped bins decay b's regime strength, not hold it forever")
+      (is (= 0.0 (double (lat/regime-strength m-back "b" 0)))
+          "b reactivates with no stale adaptation strength")
+      (is (not (lat/regime-active? m-back "b" 0))))))
+
+(deftest cusum-config-validation
+  (doseq [bad [{:cusum-warmup -1} {:cusum-warmup 1.5}
+               {:cusum-k -0.1} {:cusum-h 0.0} {:cusum-h -2.0}
+               {:cusum-forget 0.0} {:cusum-forget 1.0}
+               {:cusum-level-discount 0.0} {:cusum-level-discount 1.5}
+               {:cusum-decay -0.1} {:cusum-decay 1.2}]]
+    (is (thrown? Exception (lat/create {:nodes [{:id "a" :level 0}]} (cfg bad)))
+        (str "bad cusum config should be rejected: " bad)))
+  (is (map? (lat/create {:nodes [{:id "a" :level 0}]}
+                        (cfg {:cusum-enabled true :cusum-k 0.5 :cusum-h 8.0
+                              :cusum-forget 0.85 :cusum-level-discount 0.3
+                              :cusum-decay 0.85})))))
