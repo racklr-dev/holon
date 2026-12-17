@@ -32,7 +32,8 @@
             [holon.memory.gla :as gla]
             [holon.readout :as ro]
             [holon.rng :as rng]
-            [holon.sdr :as sdr]))
+            [holon.sdr :as sdr]
+            [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
 
@@ -46,76 +47,150 @@
     (dotimes [i V] (aset a i u))
     a))
 
-(defn- softmax ^doubles [^doubles z]
-  (let [n (alength z)
-        mx (loop [i 0 m (- (Double/MAX_VALUE))]
-             (if (< i n) (recur (inc i) (Math/max (double m) (aget z i))) m))
-        out (double-array n)
-        s (loop [i 0 s 0.0]
-            (if (< i n)
-              (let [e (Math/exp (- (aget z i) mx))]
-                (aset out i e)
-                (recur (inc i) (+ s e)))
-              s))]
-    (dotimes [i n] (aset out i (/ (aget out i) s)))
-    out))
+(defn- softmax-region ^doubles [^long n ^doubles z]
+  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles z]
+    (let [out (double-array n)
+          mx (loop [i 0 m (- 1.7976931348623157E308)]
+               (if (< i n)
+                 (let [v (aget z i)]
+                   (recur (inc i) (if (> v m) v m)))
+                 m))
+          s (loop [i 0 s 0.0]
+              (if (< i n)
+                (let [e (Math/exp (- (aget z i) mx))]
+                  (aset out i e)
+                  (recur (inc i) (+ s e)))
+                s))]
+      (dotimes [i n] (aset out i (/ (aget out i) s)))
+      out)))
 
-(defn- argmax ^long [^doubles p]
-  (let [n (alength p)]
-    (loop [i 0 bi 0 bv (- (Double/MAX_VALUE))]
+(defn- softmax ^doubles [^doubles z]
+  (softmax-region (long (alength z)) z))
+
+(defn- argmax-region ^long [^long n ^doubles p]
+  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles p]
+    (loop [i 0 bi 0 bv (- 1.7976931348623157E308)]
       (if (< i n)
-        (if (> (aget p i) bv) (recur (inc i) i (aget p i)) (recur (inc i) bi bv))
+        (let [v (aget p i)]
+          (if (> v bv)
+            (recur (inc i) i v)
+            (recur (inc i) bi bv)))
         bi))))
 
+(defn- argmax ^long [^doubles p]
+  (argmax-region (long (alength p)) p))
+
+(defn- norm-entropy-region ^double [^long n ^doubles p]
+  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles p]
+    (let [e (loop [i 0 s 0.0]
+              (if (< i n)
+                (let [pi (aget p i)]
+                  (recur (inc i)
+                         (if (> pi 1e-12)
+                           (- s (* pi (Math/log pi)))
+                           s)))
+                s))]
+      (if (<= n 1)
+        0.0
+        (let [v (/ e (Math/log (double n)))]
+          (if (< v 0.0)
+            0.0
+            (if (> v 1.0) 1.0 v)))))))
+
 (defn- norm-entropy ^double [^doubles p]
-  (let [V (alength p)
-        e (loop [i 0 s 0.0]
-            (if (< i V)
-              (let [pi (aget p i)]
-                (recur (inc i) (if (> pi 1e-12) (- s (* pi (Math/log pi))) s)))
-              s))]
-    (if (<= V 1) 0.0 (Math/min 1.0 (Math/max 0.0 (/ e (Math/log (double V))))))))
+  (norm-entropy-region (long (alength p)) p))
+
+(defn- selected-mix-region ^doubles
+  [^long m ^long V ^doubles w ^doubles stack ^longs ids ^double total]
+  (native ^{:specialize [V] :max-variants 16}
+          [^long m ^long V ^doubles w ^doubles stack ^longs ids ^double total]
+    (let [out (double-array V)]
+      (dotimes [k m]
+        (let [i (aget ids k)
+              wi (/ (aget w i) total)
+              base (* k V)]
+          (dotimes [c V]
+            (aset out c (+ (aget out c) (* wi (aget stack (+ base c))))))))
+      out)))
 
 (defn- selected-mix
   "Weighted mixture of the selected expert distributions using pool weights
   renormalised over the selection."
   [^doubles w expert-probs selected ^long V]
-  (let [out (double-array V)
-        total (loop [ids selected acc 0.0]
-                (if (seq ids)
-                  (let [i (long (first ids)) wi (aget w i)]
-                    (recur (next ids) (+ acc wi)))
-                  acc))]
+  (let [selected (vec selected)
+        total (reduce (fn [acc id]
+                        (+ acc (aget w (long id))))
+                      0.0 selected)]
     (if (<= total 1e-12)
-      (let [u (/ 1.0 (double V))] (dotimes [c V] (aset out c u)) out)
-      (do
-        (doseq [id selected]
-          (let [i (long id) wi (/ (aget w i) total)
-                ^doubles p (nth expert-probs i)]
-            (dotimes [c V] (aset out c (+ (aget out c) (* wi (aget p c)))))))
-        out))))
+      (let [out (double-array V) u (/ 1.0 (double V))]
+        (dotimes [c V] (aset out c u))
+        out)
+      (let [m (count selected)
+            ids (long-array m)
+            stack (double-array (* m V))]
+        (loop [ks (seq selected) k 0]
+          (when ks
+            (let [i (long (first ks))]
+              (aset ids k i)
+              (System/arraycopy ^doubles (nth expert-probs i) 0 stack (* k V) V)
+              (recur (next ks) (inc k)))))
+        (selected-mix-region (long m) V w stack ids (double total))))))
+
+(defn- max-prob-region ^double [^long n ^doubles p]
+  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles p]
+    (loop [i 0 m 0.0]
+      (if (< i n)
+        (let [v (aget p i)]
+          (recur (inc i) (if (> v m) v m)))
+        m))))
 
 (defn- max-prob ^double [^doubles p]
-  (let [n (alength p)]
-    (loop [i 0 m 0.0]
-      (if (< i n) (recur (inc i) (max m (aget p i))) m))))
+  (max-prob-region (long (alength p)) p))
+
+(defn- apply-temperature-region ^doubles
+  [^long n ^doubles p ^double beta]
+  (native ^{:specialize [n] :max-variants 16}
+          [^long n ^doubles p ^double beta]
+    (let [out (double-array n)
+          inv (/ 1.0 beta)
+          total (loop [i 0 s 0.0]
+                  (if (< i n)
+                    (let [pi (aget p i)
+                          base (if (> pi 1e-300) pi 1e-300)
+                          v (Math/pow base inv)]
+                      (aset out i v)
+                      (recur (inc i) (+ s v)))
+                    s))]
+      (dotimes [i n] (aset out i (/ (aget out i) total)))
+      out)))
 
 (defn- apply-temperature
   "Temperature-scale a probability distribution: p^(1/beta), renormalized.
   beta > 1 flattens (raises entropy); beta < 1 sharpens."
   ^doubles [^doubles p ^double beta]
-  (if (< (Math/abs (- beta 1.0)) 1e-9)
-    p
-    (let [n (alength p)
-          out (double-array n)
-          inv (/ 1.0 beta)
-          total (loop [i 0 s 0.0]
-                  (if (< i n)
-                    (let [v (Math/pow (Math/max eps (aget p i)) inv)]
-                      (aset out i v)
-                      (recur (inc i) (+ s v)))
-                    s))]
-      (dotimes [i n] (aset out i (/ (aget out i) total)))
+  (let [n (alength p)]
+    (if (< (Math/abs (- beta 1.0)) 1e-9)
+      p
+      (apply-temperature-region (long n) p (double beta)))))
+
+(defn- recalibrate-scale-region ^doubles
+  [^long n ^doubles p ^long top ^double q-top ^double scale]
+  (native ^{:specialize [n] :max-variants 16}
+          [^long n ^doubles p ^long top ^double q-top ^double scale]
+    (let [out (double-array n)]
+      (dotimes [i n]
+        (if (= i top)
+          (aset out i q-top)
+          (aset out i (* (aget p i) scale))))
+      out)))
+
+(defn- recalibrate-mix-region ^doubles
+  [^long n ^doubles p ^double lam ^double uniform]
+  (native ^{:specialize [n] :max-variants 16}
+          [^long n ^doubles p ^double lam ^double uniform]
+    (let [out (double-array n)]
+      (dotimes [i n]
+        (aset out i (+ (* (- 1.0 lam) (aget p i)) (* lam uniform))))
       out)))
 
 (defn- recalibrate-top
@@ -136,21 +211,15 @@
       p
 
       (> q-top p-top)
-      (let [scale (/ (- 1.0 q-top) rest-mass)
-            out (double-array n)]
-        (dotimes [i n]
-          (aset out i (if (= i top) q-top (* (aget p i) scale))))
-        out)
+      (let [scale (/ (- 1.0 q-top) rest-mass)]
+        (recalibrate-scale-region (long n) p (long top) q-top scale))
 
       :else
       (let [denom (- p-top uniform)]
         (if (<= denom 1e-15)
           p
-          (let [lam (/ (- p-top q-top) denom)
-                out (double-array n)]
-            (dotimes [i n]
-              (aset out i (+ (* (- 1.0 lam) (aget p i)) (* lam uniform))))
-            out))))))
+          (let [lam (/ (- p-top q-top) denom)]
+            (recalibrate-mix-region (long n) p lam uniform)))))))
 
 (defn make-hybrid
   "Create a hybrid predictor. Options: :vocab :column-count :sym-width

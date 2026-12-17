@@ -58,3 +58,21 @@
         mix (blend/pool-probs pool [(double-array [0.2 0.8]) (double-array [0.5 0.5])])]
     (is (< (Math/abs (- 1.0 (reduce + (vec mix)))) 1e-12))
     (is (< (Math/abs (- 0.35 (aget mix 0))) 1e-12))))
+
+(deftest native-pool-matches-reference-values
+  (let [pool (blend/make-pool 3 {:discount 0.9 :temper 0.5})
+        exps (mapv (fn [i]
+                     (let [a (double-array 7)]
+                       (dotimes [c 7] (aset a c (+ 0.05 (* 0.11 (+ c i)))))
+                       a))
+                   (range 3))
+        w0 (blend/weights pool)
+        mix0 (blend/pool-probs pool exps)
+        mix1 (blend/observe! pool exps 2)
+        mix-expected [0.15999999999999998 0.26999999999999996 0.38 0.49
+                      0.6000000000000001 0.71 0.8200000000000001]]
+    (is (every? #(< (Math/abs (- (/ 1.0 3.0) (double %))) 1e-15) (vec w0)))
+    (doseq [[e a] (map vector mix-expected (vec mix0))]
+      (is (< (Math/abs (- (double e) (double a))) 1e-15)))
+    (doseq [[e a] (map vector mix-expected (vec mix1))]
+      (is (< (Math/abs (- (double e) (double a))) 1e-15)))))

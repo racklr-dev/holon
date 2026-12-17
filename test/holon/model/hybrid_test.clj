@@ -120,3 +120,17 @@
                (argmax ^doubles (:mix info)))
             (str "low-q calibration flipped argmax for token " tok))
         (is (not= (:pre-calibration-confidence info) (:calibrated-confidence info)))))))
+
+(deftest native-mixture-helpers-match-reference-values
+  (let [h0 (hybrid/make-hybrid {:vocab 6 :seed 61 :calibrator (cal/make-calibrator {})})
+        seq [0 1 2 3 4 5 0 1 2 3 4 5]
+        [h1] (hybrid/run-sequence h0 seq 3)
+        info (loop [i 0 h h1 prev 4 ctx [0 1 2] last-info nil]
+               (if (< i 12)
+                 (let [[h' info] (hybrid/step-token h prev ctx (nth seq i) true)]
+                   (recur (inc i) h' (nth seq i) (conj ctx (nth seq i)) info))
+                 last-info))
+        expected [0.05528714586929885 0.029378120138051807 0.029378120138051807
+                  0.029378120138051807 0.029378120138051807 0.8272003735784937]]
+    (doseq [[e a] (map vector expected (vec ^doubles (:mix info)))]
+      (is (< (Math/abs (- (double e) (double a))) 1e-12)))))

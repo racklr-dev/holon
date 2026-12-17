@@ -75,3 +75,21 @@
       (is (>= total 6))
       (is (>= (/ (double correct) (double total)) 0.8)
           (str "readout accuracy " correct "/" total)))))
+
+(deftest native-readout-matches-reference-values
+  (let [rd (ro/make-readout 8 32)
+        x (long-array [1 3 5 9])
+        lg (ro/logits rd x)
+        pr (ro/predict rd x)
+        pr2 (ro/observe! rd x 3 0.25)
+        sm (ro/softmax (double-array [0.1 -0.2 0.5 0.0]))
+        ^doubles w (:weights rd)]
+    (is (every? zero? (vec lg)))
+    (is (every? #(< (Math/abs (- 0.125 (double %))) 1e-15) (vec pr)))
+    (is (every? #(< (Math/abs (- 0.125 (double %))) 1e-15) (vec pr2)))
+    (doseq [idx [97 99 101 105]]
+      (is (< (Math/abs (- 0.21875 (aget w idx))) 1e-15)))
+    (let [expected [0.24169299155630958 0.17905057195598673
+                    0.3605635740505056 0.21869286243719813]]
+      (doseq [[e a] (map vector expected (vec sm))]
+        (is (< (Math/abs (- (double e) (double a))) 1e-15))))))
