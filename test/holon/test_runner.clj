@@ -39,6 +39,7 @@
             [holon.agent.goals-test]
             [holon.agent.preference-test]
             [holon.agent.attention-test]
+            [holon.agent.state-test]
             [holon.agent.loop-test]))
 
 (def test-namespaces
@@ -81,6 +82,7 @@
     holon.agent.goals-test
     holon.agent.preference-test
     holon.agent.attention-test
+    holon.agent.state-test
     holon.agent.loop-test])
 
 (defn -main [& _]

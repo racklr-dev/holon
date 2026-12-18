@@ -57,6 +57,6 @@
         on (toys/t6-train true 1200 3)
         off-score (toys/t6-score off)
         on-score (toys/t6-score on)]
-    ;; attention should reach a higher or equal greedy score; if it is neutral
-    ;; the module stays optional per the plan
-    (is (>= on-score off-score) (str "attention on " on-score " off " off-score))))
+    ;; attention should reach a higher greedy score here (measured 1/3 vs 0);
+    ;; if it were neutral it would stay optional per the plan
+    (is (> on-score off-score) (str "attention on " on-score " off " off-score))))
