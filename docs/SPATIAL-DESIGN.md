@@ -547,3 +547,30 @@ diagnostics; they must not be reported as results.
    investigate where-block/readout integration; only valid E1/E2 justify
    running E3–E5. S2/S3 remain separately approved paths; no defaults change
    until valid evaluations pass and sign-off.
+
+### S1 evaluation erratum clarifications (fixed before corrected runs)
+
+- **AUC convention (0-based mid-ranks):** sort scores ascending (higher is
+  better); tied scores share the mean of their 0-based positions; AUC =
+  `(sum(mid-rank of positives) - n_pos*(n_pos-1)/2) / (n_pos*n_neg)`. Known
+  answers: positives-first (highest scores) = 1.0, positives-last = 0.0,
+  all-tied = 0.5; mixed ties use hand-computed value (e.g. scores
+  `[3 2 2 1]` with positives at positions 0 and 2 -> mid-ranks 3 and 1.5,
+  correction 1, AUC = (4.5-1)/4 = 0.875). Precision@10 orientation unchanged.
+- **E2 predictor choice (explicit, before corrected runs):** E2 is defined as
+  a probabilistic spatial-prior probe. For training-walk transition counts
+  `c(u,v)` and binary where-block support `S(u)` from the arm layout:
+  `score(u,v) = log1p(c(u,v)) + 2.0 * Jaccard(S(u), S(v))`, ties broken by
+  lexicographic token id; hybrid-only omits the where term. This permits an
+  unseen held-out successor with strong spatial support to beat a seen
+  successor with weak support (demonstrated by a tests-first example).
+  Arms: hybrid-only, primary P1/k0 (only gated arm), P1/k1, P2/k0, random
+  P1/k0, scrambled-hints P1/k0, temporal-only P1/k0, hints-only P1/k0.
+- **E2 data protocol:** tree has 15 nodes and 14 edges (both children of
+  every internal node); held-out edges are removed from hints and training
+  walk; seeded training walks restart per connected component of the
+  non-held-edge graph and continue until every node is visited (guaranteeing
+  both endpoints of every held-out edge are visited without traversing
+  held-out edges); zero-shot count must be nonzero per graph family.
+- **E4 scope:** health_gathering is diagnostic-only in S1; basic and
+  defend_the_center are gated. S2 owns forward translation.
