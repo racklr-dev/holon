@@ -453,3 +453,71 @@ mean (episodes 150-199); paired-seed bootstrap 10,000 seed 20261217.
 Implementation is tests-first (generic policy epsilon option default off
 bit-identical); no engine default changes. Artifacts will live under
 `demos/doom/results/effectiveness-v2/`.
+
+## Doom effectiveness round v3: defend-focused agent arms + 200-episode ceilings (pre-registered 2026-12-18)
+
+Status: pre-registered before v3 adapter tests/code or runs. Official
+scenarios, official 12-episode reference, and engine/agent defaults are
+unchanged. V2 accepted artifacts (`0f8e427`) remain the control/baseline
+reference; no parameter is retroactively tuned on the 12-episode reference.
+
+### V3-A 200-episode ceiling curves
+
+Seeds 1-5, 200 episodes/seed, official configs/thresholds/max-steps/frame-skip,
+20-episode block curves (`0-19,...,180-199`) and pooled mean/reached/steps/
+per-seed, paired-seed bootstrap 10,000 resamples seed 20261217:
+
+- `defend_the_center`: `agent` and `linear-q` (official configs).
+- `basic`: `agent`, `linear-q`, and `scripted` reference (official configs).
+- Optional health curve: `explore-eps0.1` agent on `health_gathering` for
+  200 episodes, seeds 1-5, compared against the accepted v2 200-episode
+  `linear-q` and `agent` curves from `0f8e427`.
+
+### V3-B defend-focused agent arms at the 60-episode budget
+
+All arms run on all three gated scenarios (`basic`, `health_gathering`,
+`defend_the_center`), seeds 1-5 x 60 episodes, official thresholds, paired
+seeds, and all arms reported. Scenario copies change only the listed adapter
+option/action-group value; official scenario files are never edited. The
+`default` agent and equal-budget baselines (`linear-q`, `scripted`, `random`)
+are reused from accepted v2 artifacts for comparisons.
+
+| arm | fixed adapter option/value |
+|---|---|
+| `policy-eta-0.01` | scenario policy `:eta 0.01` (5x official 0.002; all other policy opts unchanged) |
+| `policy-tau-0.5` | scenario policy `:tau 0.5` (sharper softmax; all other opts unchanged) |
+| `joint-action-group` | scenario `:action-groups` replaced by one 6-way product group of the scenario's two official groups in official order: basic/defend values (`turn x fire`) = `[[:left :off] [:left :on] [:still :off] [:still :on] [:right :off] [:right :on]]`; health values (`turn x move`) = `[[:left :still] [:left :forward] [:still :still] [:still :forward] [:right :still] [:right :forward]]`; group `:id :compound`, `:components` = official group ids in order. Adapter `actions-map` expands the selected compound value into the official component action map sent to the sidecar; one policy group/action selection means shared credit/reward update across both components (tests-first: all 6 actions map to distinct component pairs, action round-trip, one scalar update credits the chosen compound action jointly; official files/hashes unchanged). No engine change. |
+| `eps-0.1-eta-0.01` | scenario policy `:epsilon 0.2?` NO: fixed `:epsilon 0.1 :eta 0.01` (health exploration lever + defend step-size lever; existing generic epsilon option) |
+
+### V3-C pre-registered adoption/effectiveness rule
+
+Strongest equal-budget baseline per scenario is fixed from accepted v2-A
+60-episode pooled means: `basic` scripted (57.0267), `health_gathering`
+linear-Q (516.2667), `defend_the_center` linear-Q (5.8733); paired-seed
+differences use the v2 per-seed baseline means. All CIs are paired-seed
+bootstrap 10,000 resamples seed 20261217.
+
+- **Non-inferiority** on scenario S: paired bootstrap lower bound of
+  (arm - strongest baseline_S) > `-delta_S` with pre-registered deltas
+  `delta_basic = 15.0`, `delta_health = 15.0`, `delta_defend = 0.3`.
+- **Superiority** on scenario S: paired bootstrap lower bound > 0.
+- **Absolute effectiveness floors** (all three required):
+  - basic: pooled mean reward >= 0.0 AND reached >= 240/300 episodes (80%);
+  - defend_the_center: pooled mean reward >= 4.0 (no reached floor);
+  - health_gathering: pooled mean reward >= 500.0 AND reached >= 180/300 (60%).
+- An arm is **adopted** iff either:
+  - Branch A: non-inferiority on all three gated scenarios AND all three
+    absolute floors met; or
+  - Branch B: superiority on at least one gated scenario AND
+    non-inferiority (no regression) on all three gated scenarios (floors
+    still reported, not required for this branch), matching the
+    pre-registered superiority alternative.
+- If multiple arms pass, select the passing arm with highest health pooled
+  mean, tie highest defend pooled mean, tie lexicographic arm name. Report
+  all arms, controls, per-seed and block curves, and failures; if no arm
+  passes, root-cause again; do not relax gates post hoc.
+
+If an arm is adopted, the mechanism is committed as the new Doom default
+via a PREREGISTRATION amendment, official 12-episode and long-horizon
+artifacts are rerun under it, and before/after are recorded in
+`docs/DOOM-RESULTS.md`. Artifacts: `demos/doom/results/effectiveness-v3/`.
