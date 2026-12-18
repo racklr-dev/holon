@@ -28,14 +28,29 @@
                 :else nil))
             (rest req)))))
 
+(defn- repo-root
+  "The repo root resolved from this test's own source file, so the walk does
+  not depend on the process working directory."
+  []
+  (let [r (io/resource "holon/layout_test.clj")]
+    (if (and r (= "file" (.getProtocol ^java.net.URL r)))
+      (-> (io/file (java.net.URI. (str r)))
+          .getParentFile .getParentFile .getParentFile str)
+      (System/getProperty "user.dir"))))
+
+(defn src-files
+  "All engine source files under `root`."
+  [root]
+  (let [src-root (io/file root "src" "holon")]
+    (->> (file-seq src-root)
+         (filter #(and (.isFile ^java.io.File %)
+                       (str/ends-with? (.getName ^java.io.File %) ".clj")))
+         (sort-by #(.getPath ^java.io.File %)))))
+
 (defn layout-violations
   "All layout violations under `root` (repo root string)."
   [root]
-  (let [src-root (io/file root "src" "holon")
-        files (->> (file-seq src-root)
-                   (filter #(and (.isFile ^java.io.File %)
-                                 (str/ends-with? (.getName ^java.io.File %) ".clj")))
-                   (sort-by #(.getPath ^java.io.File %)))
+  (let [files (src-files root)
         violations (atom [])]
     (doseq [^java.io.File f files]
       (let [rel (subs (.getPath f) (inc (count root)))
@@ -51,7 +66,10 @@
     @violations))
 
 (deftest src-is-engine-only
-  (is (empty? (layout-violations ".")))
+  (let [root (repo-root)]
+    (is (>= (count (src-files root)) 20)
+        (str "expected to scan the engine sources under " root))
+    (is (empty? (layout-violations root))))
   (let [tmp (str (System/getProperty "java.io.tmpdir") "/holon-layout-test-" (System/nanoTime))
         f (io/file tmp "src/holon/bad.clj")]
     (.mkdirs (.getParentFile f))
