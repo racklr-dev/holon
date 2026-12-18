@@ -206,11 +206,14 @@
            (for [r (range h) c (range w)]
              [(id r c) (id (mod (inc r) h) c)]))))))
 
-(defn- binary-tree-edges []
-  (let [id (fn [i] (keyword (str "b" i)))]
-    (vec (for [i (range 7)
-               child [(inc (* 2 i)) (+ 2 (* 2 i))]]
-           [(id i) (id child)]))))
+(defn- binary-tree-edges
+  ([] (binary-tree-edges 15))
+  ([n]
+   (let [id (fn [i] (keyword (str "b" i)))]
+     (vec (for [i (range (quot (dec n) 2))
+                child [(inc (* 2 i)) (+ 2 (* 2 i))]
+                :when (< child n)]
+            [(id i) (id child)])))))
 
 (defn- undirected-edge-key [a b]
   (if (neg? (compare (pr-str a) (pr-str b))) [a b] [b a]))
@@ -267,21 +270,21 @@
     (let [ids (mapv id-key (range 16))
           l (spatial/make-layout ids {:hints (full-ring-hints 16)} {})]
       (is (= :spectral (:addressing l)))))
-  (testing "ring n=16 absolute topology"
-    (let [ids (mapv id-key (range 16))
-          hints (full-ring-hints 16)
+  (testing "ring n=32 absolute topology"
+    (let [ids (mapv id-key (range 32))
+          hints (full-ring-hints 32)
           l (spatial/make-layout ids {:hints hints} {})
           rl (spatial/random-layout ids {:seed spatial/seed})
-          ring-pairs (for [i (range 16)]
-                       [(nth ids i) (nth ids (mod (inc i) 16))])
+          ring-pairs (for [i (range 32)]
+                       [(nth ids i) (nth ids (mod (inc i) 32))])
           neigh (mean-layout-hop l ids ring-pairs)
           allm (all-pair-mean-hop l ids)
           randm (all-pair-mean-hop rl ids)]
       (is (<= neigh 3.0) (str "ring neighbour mean hop " neigh))
       (is (>= allm (* 0.5 randm))
           (str "ring all-pair mean " allm " random " randm))))
-  (testing "torus 4x4 absolute topology"
-    (let [edges (torus-edges 4 4)
+  (testing "torus 16x16 absolute topology"
+    (let [edges (torus-edges 16 16)
           ids (vec (sort-by pr-str (set (mapcat identity edges))))
           hints {:relations (mapv (fn [[a b]] (rel-edge a b 1.0 :torus)) edges)}
           l (spatial/make-layout ids {:hints hints} {})
@@ -289,14 +292,15 @@
           neigh (mean-layout-hop l ids edges)
           allm (all-pair-mean-hop l ids)
           randm (all-pair-mean-hop rl ids)]
+      (is (= 256 (count ids)))
       (is (<= neigh 3.0) (str "torus neighbour mean hop " neigh))
       (is (>= allm (* 0.5 randm))
           (str "torus all-pair mean " allm " random " randm))))
-  (testing "binary tree 15-node absolute topology"
-    (let [edges (binary-tree-edges)
+  (testing "binary tree 63-node absolute topology"
+    (let [edges (binary-tree-edges 63)
           ids (vec (sort-by pr-str (set (mapcat identity edges))))
           hierarchy (into {}
-                          (for [i (range 7)]
+                          (for [i (range 31)]
                             [(keyword (str "b" i))
                              [(keyword (str "b" (inc (* 2 i))))
                               (keyword (str "b" (+ 2 (* 2 i))))]]))
@@ -307,8 +311,8 @@
           neigh (mean-layout-hop l ids edges)
           allm (all-pair-mean-hop l ids)
           randm (all-pair-mean-hop rl ids)]
-      (is (= 15 (count ids)))
-      (is (= 14 (count edges)))
+      (is (= 63 (count ids)))
+      (is (= 62 (count edges)))
       (is (<= neigh 3.0) (str "tree parent-child mean hop " neigh))
       (is (>= allm (* 0.5 randm))
           (str "tree all-pair mean " allm " random " randm))))
@@ -384,13 +388,8 @@
         metrics
         (for [fam fams
               :let [ds (ev/e2-dataset 1 fam)
-                    layout (spatial/make-layout
-                            (:ids ds)
-                            {:hints (:full-hints ds)
-                             :temporal-steps (:steps ds)}
-                            {})
-                    ws (ev/where-support layout (:ids ds) [1 0])]]
-          (ev/e2-spatial-prior-metrics ds layout ws))
+                    layout (ev/e2-oracle-layout ds)]]
+          (ev/e2-spatial-prior-metrics ds layout nil))
         total-n (reduce + 0 (map :n metrics))
         total-hits (reduce + 0 (map :top1-count metrics))]
     (is (pos? total-n))

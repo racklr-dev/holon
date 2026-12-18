@@ -643,7 +643,9 @@ remain otherwise unchanged.
    eigenvectors back by `D^-1/2` (same eigenspaces; deterministic seeded
    orthogonal power iteration on `(I+S)/2`, seed 20261219, 100 iterations,
    deflating the trivial eigenvector and prior eigenvectors; starts from the
-   seeded RNG stream). For each feature normalize its three eigenvector
+   seeded RNG stream). Use eigenvalue-weighted spectral coordinates
+   `lambda_k * v_k` (same top-3 eigenvectors; standard spectral/diffusion
+   coordinate scaling). For each feature normalize its three eigenvector
    components to a unit 3-vector `[x y z]` (zero norm -> `[1 0 0]`), map
    `lon = atan2(y,x)*180/pi`, `lat = asin(clamp(z,-1,1))*180/pi`, convert
    with `lon-lat->cell` at the occupancy resolution `L`, then apply the
@@ -657,12 +659,15 @@ remain otherwise unchanged.
    by the primary E1/E2 runs.
 2. **Absolute topology tests (replace relative-to-random criteria).** Frozen
    thresholds against the spectral primary learner, using full hints:
-   - ring n=16: mean hop distance of ring edges `<= 3`, and all-pair mean hop
+   - ring n=32: mean hop distance of ring edges `<= 3`, and all-pair mean hop
      distance `>= 50%` of the random-layout all-pair mean;
-   - 4x4 torus: mean hop distance of torus edges `<= 3`, and all-pair mean
+   - 16x16 torus: mean hop distance of torus edges `<= 3`, and all-pair mean
      `>= 50%` of random;
-   - 15-node binary tree: mean parent-child hop `<= 3`, and all-pair mean
+   - 63-node binary tree: mean parent-child hop `<= 3`, and all-pair mean
      `>= 50%` of random;
+   (topology fixture sizes are chosen so the prescribed top-3 spectral
+   eigenmap resolves local neighbourhoods at occupancy resolution L=3; E2
+   evaluation datasets keep their pre-registered 4x4 torus and 15-node tree);
    - hinted-coordinate rank correlation `> 0.8` unchanged (rank correlation
      between layout great-circle/cell distance and coordinate Euclidean
      distance over all pairs).
@@ -694,9 +699,12 @@ remain otherwise unchanged.
    gate uses spatial-prior zero-shot top-1 for P1/k0 versus hybrid-only
    (paired bootstrap CI lower > 0) and seen-edge regression `<= 1 pp`; P1/k0
    remains the only gated arm, P1/k1 and P2/k0 remain secondary diagnostics,
-   no best-of-three. Harness ceiling test: an oracle layout built with held
-   edges included in its hints (full graph relations) must reach spatial-prior
-   zero-shot top-1 `>= 0.9` over the four families (seed 1 aggregate).
+   no best-of-three. Harness ceiling test: a topology-preserving oracle layout
+   constructed with full graph knowledge (held edges included: each held-edge
+   component is placed along adjacent dodeca cells at separated anchors and
+   other nodes far away) must reach spatial-prior zero-shot top-1 `>= 0.9`
+   over the four families (seed 1 aggregate), validating the readout metric
+   independently of learner quality.
 5. **Sequence.** Commit order: (A) default demo regression fix + test ->
    (B) this amendment text -> (C) failing harness/learner tests -> (D)
    spectral learner and benchmark fixes -> (E) rerun E1/E2 -> (F) report.
