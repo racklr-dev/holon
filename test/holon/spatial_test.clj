@@ -1,0 +1,447 @@
+(ns holon.spatial-test
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [holon.agent.state :as state]
+            [holon.spatial :as spatial]
+            [holon.store :as store]))
+
+(defn- approx? [a b] (< (Math/abs (- (double a) (double b))) 1e-9))
+
+(defn- rel [a b & {:keys [weight kind] :or {weight 1.0 kind :generic}}]
+  {:a a :b b :weight weight :kind kind})
+
+(defn- vector-length [xs]
+  (Math/sqrt (reduce + 0.0 (map #(* (double %) (double %)) xs))))
+
+(deftest dodeca-integration-and-resolution
+  (testing "occupancy resolution rule (A2)"
+    (let [r100 (spatial/choose-resolution 100)
+          r627 (spatial/choose-resolution 627)
+          r2000 (spatial/choose-resolution 2000)
+          r7700 (spatial/choose-resolution 7700)
+          r15360 (spatial/choose-resolution 15360)]
+      (is (= 3 (:L r100)))
+      (is (= 960 (:M r100)))
+      (is (= 4 (:L r627)) "Doom width 627 -> L=4 (3840 >= 1254, 960 < 1254)")
+      (is (= 3840 (:M r627)))
+      (is (approx? (/ 627.0 3840.0) (:occupancy r627)))
+      (is (false? (:occupancy-exception? r627)))
+      (is (= 5 (:L r2000)) "960<4000 and 3840<4000 -> L=5")
+      (is (= 5 (:L r7700)))
+      (is (true? (:occupancy-exception? r7700)))
+      (is (true? (:occupancy-exception? r15360)))
+      (is (thrown? Exception (spatial/choose-resolution 15361)))))
+  (testing "dodeca cell ids are stable longs with parent/resolution hierarchy"
+    (let [c1 (spatial/lon-lat->cell [-0.1276 51.5074] 10)
+          c2 (spatial/lon-lat->cell [-0.1276 51.5074] 10)
+          p (spatial/cell-parent c1)]
+      (is (integer? c1))
+      (is (= c1 c2) "deterministic lon-lat->cell")
+      (is (= 10 (spatial/cell-resolution c1)))
+      (is (= 9 (spatial/cell-resolution p)))
+      (is (= p (spatial/cell-parent c1 9)))
+      (is (= p (spatial/lon-lat->cell (spatial/cell->lon-lat p) 9)))))
+  (testing "neighbor/hop distance symmetric and parent tables stable"
+    (let [c (spatial/lon-lat->cell [-0.1276 51.5074] 4)
+          nbrs (spatial/cell-neighbors c)]
+      (is (some? c))
+      (is (not-any? #(= % c) nbrs))
+      (is (every? #(= 1 (spatial/hop-distance c %)) nbrs))
+      (is (every? #(= 1 (spatial/hop-distance % c)) (take 2 nbrs))))))
+
+(deftest hint-parsing-and-validation
+  (testing "nil hints parse to empty map"
+    (is (= {} (spatial/parse-hints nil))))
+  (testing "valid hints accepted and canonicalized"
+    (let [h {:coordinates {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]}
+             :relations [{:a :a :b :b :weight 0.8 :kind :call}]
+             :groups {:g [:a :b]}
+             :hierarchy {:root [:a :b]}}]
+      (is (= h (spatial/parse-hints h)))))
+  (testing "malformed hints rejected"
+    (is (thrown? Exception
+                 (spatial/parse-hints {:coordinates {:a [1.0 2.0]}})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:coordinates {:a [1.0 Double/NaN 0.0]}})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:coordinates {:a [1.0 Double/POSITIVE_INFINITY 0.0]}})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:relations [{:a :a :b :b :weight -1.0}]})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:relations [{:a :a}]})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:hierarchy {:a [:b] :b [:a]}})))
+    (is (thrown? Exception
+                 (spatial/parse-hints {:hierarchy {:a [:x] :b [:x]}})))
+    (is (thrown? Exception (spatial/parse-hints {:unknown 1})))))
+
+(deftest affinity-sources-weights-and-shares
+  (let [ids [:a :b :c :d]
+        hints {:coordinates {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]
+                             :c [3.0 0.0 0.0] :d [10.0 0.0 0.0]}
+               :relations [(rel :a :b :weight 1.0 :kind :call)
+                           (rel :a :c :weight 0.5 :kind :call)
+                           (rel :a :b :weight 0.5 :kind :call)]
+               :groups {:g1 [:a :b :c]}
+               :hierarchy {:root [:a :b] :b [:c]}}
+        srcs (spatial/hint-affinities ids hints)]
+    (testing "hint affinities symmetric, diagonal 1, normalized [0,1]"
+      (doseq [k [:coordinates :relations :groups :hierarchy]
+              :let [a (get srcs k)]]
+        (is (some? a) (str "missing source " k))
+        (doseq [i (range 4)]
+          (is (= 1.0 (double (spatial/affinity-value a i i)))))
+        (doseq [i (range 4) j (range 4)]
+          (is (approx? (spatial/affinity-value a i j)
+                       (spatial/affinity-value a j i)))
+          (is (<= 0.0 (double (spatial/affinity-value a i j)) 1.0)))))
+    (testing "coordinate RBF ordering and duplicate relation summing"
+      (let [ac (get srcs :coordinates)
+            ar (get srcs :relations)]
+        (is (> (spatial/affinity-value ac 0 1)
+               (spatial/affinity-value ac 0 2)))
+        (is (> (spatial/affinity-value ac 0 2)
+               (spatial/affinity-value ac 0 3)))
+        (is (> (spatial/affinity-value ar 0 1)
+               (spatial/affinity-value ar 0 2)))))
+    (testing "group and hierarchy semantics"
+      (let [ag (get srcs :groups)
+            ah (get srcs :hierarchy)]
+        (is (> (spatial/affinity-value ag 0 1) 0.0))
+        (is (= (spatial/affinity-value ag 0 1)
+               (spatial/affinity-value ag 0 2)))
+        (is (approx? 1.0 (spatial/affinity-value ag 0 1)))
+        (is (> (spatial/affinity-value ah 1 2)
+               (spatial/affinity-value ah 0 2))
+            "parent-child closer than grandparent")
+        (is (approx? 0.0 (spatial/affinity-value ah 0 3))
+            "unrelated hierarchy family 0")))
+    (testing "temporal affinity symmetric/diagonal/positive for coactivity"
+      (let [at (spatial/temporal-affinity ids [[:a] [:a :b] [:b :c] [:c]])]
+        (doseq [i (range 4)] (is (= 1.0 (double (spatial/affinity-value at i i)))))
+        (is (approx? (spatial/affinity-value at 0 1)
+                     (spatial/affinity-value at 1 0)))
+        (is (> (spatial/affinity-value at 0 1) 0.0))
+        (is (> (spatial/affinity-value at 0 1)
+               (spatial/affinity-value at 0 3)))))
+    (testing "combined affinity and per-source shares use fixed weights"
+      (let [all (assoc srcs :temporal (spatial/temporal-affinity ids [[:a :b] [:b :c] [:d]]))
+            comb (spatial/combine-affinities ids all spatial/source-weights)
+            shares (:source-shares comb)]
+        (is (= (set (keys all)) (set (:active-sources comb))))
+        (is (< (Math/abs (- 1.0 (reduce + 0.0 (vals shares)))) 1e-9)
+            (str "shares should sum to 1: " shares))
+        (is (= spatial/source-weights {:temporal 1.0 :coordinates 1.0
+                                       :relations 1.0 :groups 0.5 :hierarchy 0.5}))
+        (doseq [i (range 4)] (is (= 1.0 (double (spatial/affinity-value (:A comb) i i)))))
+        (let [only-rel (spatial/combine-affinities
+                        ids {:relations (get srcs :relations)} {})]
+          (is (= {:relations 1.0} (:source-shares only-rel))))))))
+
+(deftest diffusion-embedding-determinism-and-native-equality
+  (let [ids [:a :b :c :d]
+        A (:A (spatial/combine-affinities
+               ids {:relations (get (spatial/hint-affinities
+                                     ids {:relations [(rel :a :b) (rel :b :c)
+                                                      (rel :c :d) (rel :d :a)]})
+                                    :relations)}
+               {}))
+        R1 (spatial/seeded-projection 4 64 spatial/seed)
+        R2 (spatial/seeded-projection 4 64 spatial/seed)]
+    (testing "seeded projection deterministic"
+      (is (instance? (Class/forName "[D") R1))
+      (is (= 256 (alength ^doubles R1)))
+      (is (every? true? (for [i (range 256)] (= (aget ^doubles R1 i)
+                                               (aget ^doubles R2 i))))))
+    (testing "diffusion embedding matches manual polynomial and both kernels"
+      (let [Rsmall (double-array [1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0]) ; 4x2
+            fi (spatial/diffusion-embedding-interpreted
+                A Rsmall {:beta 0.5 :terms 5})
+            fn (spatial/diffusion-embedding-native
+                A Rsmall {:beta 0.5 :terms 5})
+            fm (spatial/diffusion-embedding A Rsmall {:beta 0.5 :terms 5 :native true})]
+        (is (= (alength ^doubles fi) 8))
+        (is (every? true? (for [i (range 8)]
+                            (< (Math/abs (- (aget ^doubles fi i)
+                                            (aget ^doubles fn i))) 1e-9))))
+        (is (every? true? (for [i (range 8)]
+                            (= (aget ^doubles fm i) (aget ^doubles fn i)))))
+        ;; manual dense polynomial for tiny 4x2 case
+        (let [rows (mapv #(spatial/affinity-row A %) (range 4))
+              sums (mapv #(reduce + 0.0 (vals %)) rows)
+              ahat (mapv (fn [row s] (into {} (for [[j w] row]
+                                                  [j (/ (double w) (max 1e-12 s))])))
+                         rows sums)
+              matmul (fn [M V] ; M dense sparse rows over R nxd, V flat nxd
+                       (vec (for [i (range 4)
+                                  :let [acc (double-array 2)]
+                                  :do (doseq [[j w] (nth M i)]
+                                        (dotimes [k 2]
+                                          (aset acc k (+ (aget acc k)
+                                                         (* (double w)
+                                                            (aget ^doubles V (+ (* (long j) 2) k)))))))]
+                              (vec (for [k (range 2)] (aget acc k))))))
+              Rv (vec (for [i (range 4)]
+                        (vec (for [k (range 2)] (aget ^doubles Rsmall (+ (* i 2) k))))))
+              F (loop [t 1 V Rv F Rv coeff 0.5]
+                  (if (< t 5)
+                    (let [V2 (matmul ahat V)
+                          Vflat (double-array (mapcat identity V2))
+                          Vnext (mapv (fn [i]
+                                        (mapv #(aget ^doubles Vflat (+ (* i 2) %))
+                                              (range 2))) (range 4))
+                          F2 (mapv (fn [i] (mapv #(+ (double %) (* coeff (double %2)))
+                                                 (nth F i) (nth Vnext i))) (range 4))]
+                      (recur (inc t) Vnext F2 (* coeff 0.5)))
+                    F))
+              expected (vec (mapcat identity F))]
+          (is (every? true? (for [i (range 8)]
+                              (< (Math/abs (- (aget ^doubles fi i)
+                                              (double (nth expected i)))) 1e-9)))))))))
+
+(deftest som-kernels-native-interpreted-equality
+  (let [f (double-array [0.0 0.0 1.0 0.0 0.5 0.5])
+        proto-a (double-array [0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2])
+        proto-b (double-array proto-a)
+        dists (long-array [0 1 2 1])]
+    (is (= (spatial/bmu-scan-interpreted proto-a f 2 4 2)
+           (spatial/bmu-scan-native proto-b f 2 4 2)))
+    (spatial/som-update-interpreted proto-a f 2 4 2 dists 0.25 1.5)
+    (spatial/som-update-native proto-b f 2 4 2 dists 0.25 1.5)
+    (is (every? true? (for [i (range 12)]
+                        (< (Math/abs (- (aget proto-a i) (aget proto-b i))) 1e-9))))))
+
+(defn- ring-hints [n]
+  {:relations (vec (for [i (range n)]
+                     (rel (keyword (str "r" i))
+                          (keyword (str "r" (mod (inc i) n)))
+                          :kind :ring)))})
+
+(def ^:delay ring-layout
+  (delay (spatial/make-layout
+          (mapv #(keyword (str "r" %)) (range 16))
+          {:hints (ring-hints 16)} {:kernels :native})))
+
+(deftest layout-determinism-topology-and-bounds
+  (let [ids (mapv #(keyword (str "i" %)) (range 12))
+        hints {:relations [(rel :i0 :i1) (rel :i1 :i2) (rel :i2 :i3)]
+               :groups {:g [:i4 :i5 :i6 :i7]}
+               :hierarchy {:root [:i8 :i9] :i9 [:i10 :i11]}}
+        l1 (spatial/make-layout ids {:hints hints} {:kernels :native})
+        l2 (spatial/make-layout ids {:hints hints} {:kernels :native})
+        li (spatial/make-layout ids {:hints hints} {:kernels :interpreted})]
+    (testing "layout determinism and persisted metadata"
+      (is (= (spatial/layout-hash l1) (spatial/layout-hash l2)))
+      (is (= (vec (:addresses l1)) (vec (:addresses l2))))
+      (is (= 12 (:n l1)))
+      (is (= 3 (:L l1)))
+      (is (approx? (/ 12.0 960.0) (:occupancy l1)))
+      (is (number? (:collision-displaced l1)))
+      (is (contains? l1 :collision-displaced-fraction))
+      (is (contains? l1 :source-shares)))
+    (testing "native vs interpreted full layout addresses match"
+      (is (= (vec (:addresses l1)) (vec (:addresses li))))
+      (is (= (spatial/layout-hash l1) (spatial/layout-hash li))))
+    (testing "unique addresses"
+      (is (= 12 (count (set (:addresses l1)))))))
+  (testing "ring topology preservation"
+    (let [l @ring-layout
+          ids (mapv #(keyword (str "r" %)) (range 16))
+          hops (for [i (range 16)]
+                 (spatial/layout-hop-distance l (nth ids i)
+                                              (nth ids (mod (inc i) 16))))
+          frac (double (/ (count (filter #(<= (long %) 3) hops)) (count hops)))]
+      (is (> frac 0.8) (str "ring edge proximity fraction " frac " hops " (vec hops)))))
+  (testing "two clusters separated"
+    (let [ids (vec (concat (map #(keyword (str "a" %)) (range 8))
+                           (map #(keyword (str "b" %)) (range 8))))
+          rels (vec (concat
+                     (for [i (range 8) j (range (inc i) 8)]
+                       (rel (nth ids i) (nth ids j)))
+                     (for [i (range 8 16) j (range (inc i) 16)]
+                       (rel (nth ids i) (nth ids j)))))
+          l (spatial/make-layout ids {:hints {:relations rels}} {:kernels :native})
+          within-a (for [i (range 8) j (range (inc i) 8)]
+                     (spatial/layout-hop-distance l (nth ids i) (nth ids j)))
+          across (for [i (range 8) j (range 8 16)]
+                   (spatial/layout-hop-distance l (nth ids i) (nth ids j)))
+          ma (/ (reduce + 0.0 within-a) (count within-a))
+          mb (/ (reduce + 0.0 across) (count across))]
+      (is (< ma (- mb 1.0)) (str "within " ma " across " mb))))
+  (testing "tree parent-child closer than non-tree"
+    (let [ids [:root :a :b :a1 :a2 :b1]
+          hier {:root [:a :b] :a [:a1 :a2] :b [:b1]}
+          rels (vec (for [[p cs] hier c cs] (rel p c)))
+          l (spatial/make-layout ids {:hints {:hierarchy hier :relations rels}}
+                                 {:kernels :native})
+          pc (for [[p cs] hier c cs] (spatial/layout-hop-distance l p c))
+          non (for [i (range (count ids)) j (range (inc i) (count ids))
+                    :let [p (nth ids i) q (nth ids j)]
+                    :when (not (or (some #{[p q]} (for [[pp cs] hier c cs] [pp c]))
+                                   (some #{[q p]} (for [[pp cs] hier c cs] [pp c]))))]
+                (spatial/layout-hop-distance l p q))
+          mpc (/ (reduce + 0.0 pc) (count pc))
+          mno (/ (reduce + 0.0 non) (count non))]
+      (is (< mpc mno) (str "parent-child " mpc " non-tree " mno))))
+  (testing "hinted coordinates honored (rank correlation > 0.8)"
+    (let [coords {:c0 [0.0 0.0 0.0] :c1 [1.0 0.0 0.0] :c2 [2.0 0.0 0.0]
+                  :c3 [3.0 0.0 0.0] :c4 [4.0 1.0 0.0] :c5 [5.0 1.0 0.0]
+                  :c6 [6.0 2.0 0.0] :c7 [7.0 2.0 0.0] :c8 [8.0 3.0 0.0]
+                  :c9 [9.0 3.0 0.0] :c10 [10.0 4.0 0.0] :c11 [11.0 4.0 0.0]}
+          ids (vec (sort (keys coords)))
+          l (spatial/make-layout ids {:hints {:coordinates coords}}
+                                 {:kernels :native})
+          euclid (fn [[x1 y1 z1] [x2 y2 z2]]
+                   (Math/sqrt (+ (* (- x1 x2) (- x1 x2))
+                                 (* (- y1 y2) (- y1 y2))
+                                 (* (- z1 z2) (- z1 z2)))))
+          sph-dist (fn [id1 id2]
+                     (let [[lon1 lat1] (spatial/cell->lon-lat
+                                        (spatial/layout-address l id1))
+                           [lon2 lat2] (spatial/cell->lon-lat
+                                        (spatial/layout-address l id2))
+                           r (Math/toRadians)
+                           a1 (r lat1) b1 (r lon1) a2 (r lat2) b2 (r lon2)
+                           dlat (- a2 a1) dlon (- b2 b1)
+                           h (+ (* (Math/sin (/ dlat 2.0)) (Math/sin (/ dlat 2.0)))
+                                (* (Math/cos a1) (Math/cos a2)
+                                   (Math/sin (/ dlon 2.0)) (Math/sin (/ dlon 2.0))))]
+                       (* 2.0 (Math/asin (Math/min 1.0 (Math/sqrt h))))))
+          pairs (for [i (range 12) j (range (inc i) 12)] [(nth ids i) (nth ids j)])
+          xs (mapv #(euclid (get coords (first %)) (get coords (second %))) pairs)
+          ys (mapv #(sph-dist (first %) (second %)) pairs)
+          rank (fn [vs]
+                 (let [idx (sort-by vs (range (count vs)))
+                       ranks (double-array (count vs))]
+                   (doseq [r (range (count idx))]
+                     (aset ranks (nth idx r) (double r)))
+                   (vec ranks)))
+          rx (rank xs) ry (rank ys)
+          mx (/ (reduce + 0.0 rx) (count rx))
+          my (/ (reduce + 0.0 ry) (count ry))
+          num (reduce + 0.0 (map (fn [a b] (* (- a mx) (- b my))) rx ry))
+          den (Math/sqrt (* (reduce + 0.0 (map #(* (- % mx) (- % mx)) rx))
+                            (reduce + 0.0 (map #(* (- % my) (- % my)) ry))))]
+      (is (> (/ num den) 0.8) (str "coordinate rank correlation " (/ num den)))))
+  (testing "offline runtime bound and wall time reported"
+    (let [t0 (System/nanoTime)
+          l @ring-layout
+          ms (/ (double (- (System/nanoTime) t0)) 1e6)]
+      (println (format "spatial offline layout ring16 wall %.1f ms" ms))
+      (is (< ms 30000.0) (str "offline layout wall " ms " ms"))
+      (is (some? (spatial/layout-hash l))))))
+
+(deftest coordinate-addressing-path
+  (testing "geo coordinate direct projection matches dodeca lon-lat->cell"
+    (let [ids [:a :b :c]
+          coords {:a [0.0 0.0 0.0] :b [0.01 0.01 0.0] :c [-0.02 0.03 0.0]}
+          l (spatial/make-layout ids {:hints {:coordinates coords}}
+                                 {:addressing :coordinate :frame :geo :resolution 23})]
+      (is (= :coordinate (:addressing l)))
+      (is (= 23 (:L l)))
+      (is (= (spatial/lon-lat->cell [0.0 0.0] 23)
+             (spatial/layout-address l :a)))
+      (is (= (spatial/lon-lat->cell [0.01 0.01] 23)
+             (spatial/layout-address l :b)))
+      (is (= 3 (:n l)))
+      (is (contains? l :occupancy))
+      (is (contains? l :collision-displaced))
+      (is (contains? l :source-shares))))
+  (testing "abstract 3D coordinate projection deterministic and ordered"
+    (let [ids [:a :b]
+          coords {:a [0.0 0.0 1.0] :b [1.0 0.0 0.0]}
+          l (spatial/make-layout ids {:hints {:coordinates coords}}
+                                 {:addressing :coordinate :frame :abstract
+                                  :resolution 6})]
+      (is (some? (spatial/layout-address l :a)))
+      (is (not= (spatial/layout-address l :a)
+                (spatial/layout-address l :b))))))
+
+(deftest where-block-widths-sparsity-and-off-path
+  (let [ids (mapv #(keyword (str "r" %)) (range 16))
+        l @ring-layout
+        base (long-array [0 2 5])
+        wb0 (spatial/where-block l (subvec ids 0 8) {:parent-resolution 1 :k 0})
+        wb1 (spatial/where-block l (subvec ids 0 8) {:parent-resolution 1 :k 1})
+        wb2 (spatial/where-block l (subvec ids 0 8) {:parent-resolution 2 :k 0})]
+    (testing "widths, sparsity and k spread"
+      (is (= 60 (:width wb0)))
+      (is (= 60 (:width wb1)))
+      (is (= 240 (:width wb2)))
+      (is (<= (:support-size wb0) 8))
+      (is (>= (:support-size wb1) (:support-size wb0)))
+      (is (approx? (/ (double (:support-size wb0)) 60.0) (:sparsity wb0)))
+      (is (every? (fn [[idx w]] (and (<= 0 idx 59) (> w 0.0) (<= w 1.0)))
+                  (:support wb0)))
+      (is (every? (fn [[idx w]] (and (<= 0 idx 239) (> w 0.0) (<= w 1.0)))
+                  (:support wb2))))
+    (testing "where bits appended at fixed offsets beyond base/token block; off path identical"
+      (let [bits (spatial/where-bits l (subvec ids 0 8) {:k 0})
+            ext (spatial/append-where-block base 100 l (subvec ids 0 8) {:k 0})
+            extv (vec ext)]
+        (is (= (vec base) (subvec extv 0 3)) "original/token bits unchanged")
+        (is (every? #(<= 100 % 159) (subvec extv 3)))
+        (is (= (sort (distinct (concat (vec base) (map #(+ 100 %) (vec bits)))))
+               extv))
+        (is (= (vec base) (vec (spatial/append-where-block base 100 nil ids))))
+        (is (= (vec base) (vec (spatial/append-where-block base 100 l [] {:k 0}))))))
+    (testing "latency budgets: where-block <= 0.1 ms at 16 items, total overhead <= 0.3 ms"
+      (let [ids16 (mapv #(keyword (str "r" %)) (range 16))]
+        ;; warm up
+        (dotimes [_ 100] (spatial/append-where-block base 627 l ids16 {:k 0}))
+        (let [n 2000
+              t0 (System/nanoTime)]
+          (dotimes [_ n]
+            (spatial/where-block l ids16 {:k 0}))
+          (let [ms (/ (double (- (System/nanoTime) t0)) 1e6 n)]
+            (println (format "where-block 16 items mean %.4f ms" ms))
+            (is (<= ms 0.1) (str "where-block ms " ms))))
+        (let [n 2000 t0 (System/nanoTime)]
+          (dotimes [_ n]
+            (spatial/append-where-block base 627 l ids16 {:k 0}))
+          (let [ms (/ (double (- (System/nanoTime) t0)) 1e6 n)]
+            (println (format "append-where-block 16 items mean %.4f ms" ms))
+            (is (<= ms 0.3) (str "append-where-block ms " ms))))))))
+
+(deftest random-layout-scramble-and-persistence
+  (let [ids [:a :b :c :d :e :f]
+        hints {:relations [(rel :a :b) (rel :b :c)]
+               :groups {:g [:a :b :c]}
+               :coordinates {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]
+                             :c [2.0 0.0 0.0] :d [3.0 0.0 0.0]
+                             :e [4.0 0.0 0.0] :f [5.0 0.0 0.0]}}
+        r1 (spatial/random-layout ids {:seed 7})
+        r2 (spatial/random-layout ids {:seed 7})
+        sc1 (spatial/scramble-hints hints 7)
+        sc2 (spatial/scramble-hints hints 7)
+        l (spatial/make-layout ids {:hints hints} {:kernels :native})]
+    (testing "random layout deterministic and valid"
+      (is (= (vec (:addresses r1)) (vec (:addresses r2))))
+      (is (= 6 (count (set (:addresses r1)))))
+      (is (= :random (:addressing r1)))
+      (is (= 6 (:n r1))))
+    (testing "scrambled hints deterministic, preserve structure, change ids"
+      (is (= sc1 sc2))
+      (is (= 2 (count (:relations sc1))))
+      (is (= 1 (count (:groups sc1))))
+      (is (= 6 (count (:coordinates sc1))))
+      (is (not= sc1 hints)))
+    (testing "versioned persistence round-trip EDN and ModelStore"
+      (let [st (spatial/layout->state l)
+            rt (spatial/state->layout (edn/read-string (pr-str st)))
+            ms (store/memory-store)]
+        (is (= (spatial/layout-hash l) (spatial/layout-hash rt)))
+        (is (= (vec (:addresses l)) (vec (:addresses rt))))
+        (is (= (vec (:coarse-index l)) (vec (:coarse-index rt))))
+        (is (= (:n rt) 6))
+        (is (= (:L rt) 3))
+        (is (= (:occupancy rt) (:occupancy l)))
+        (is (= (:collision-displaced rt) (:collision-displaced l)))
+        (is (= (state/encode l) (state/encode rt)))
+        (store/write! ms {:spatial-layout st} [] [])
+        (let [got (spatial/state->layout (store/read-part ms :spatial-layout))]
+          (is (= (spatial/layout-hash l) (spatial/layout-hash got))))
+        (is (thrown? Exception
+                     (spatial/state->layout (assoc st :version :holon.spatial/layout/v999))))))
+    (testing "runtime table budget <= 5 MB"
+      (is (<= (spatial/runtime-table-bytes l) (* 5 1024 1024))))))

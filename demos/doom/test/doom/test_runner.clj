@@ -5,6 +5,7 @@
             [clojure.test :as t]
             [doom.actions-test]
             [doom.agent-test]
+            [doom.spatial-tracker-test]
             [doom.attention-eval-test]
             [doom.baselines-test]
             [doom.classify-test]
@@ -20,7 +21,8 @@
     doom.scenarios-test
     doom.baselines-test
     doom.attention-eval-test
-    doom.agent-test])
+    doom.agent-test
+    doom.spatial-tracker-test])
 
 (defn sidecar-configured? []
   (or (seq (System/getenv "DOOM_PYTHON"))
