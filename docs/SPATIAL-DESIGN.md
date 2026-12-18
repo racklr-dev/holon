@@ -1380,7 +1380,7 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    epoch if any address changes. Sleep update is not a stream event and is
    reported separately and amortized in budget. E6 family `n_max` values:
    ring32-rewire 32, torus4x4-new-items 20, clusters15-rewire 15,
-   coords12-move 12 (all <=32, so batch/sleep size <=32). Event/sleep order:
+   coords24-move 24 (all <=32, so batch/sleep size <=32). Event/sleep order:
    events are numbered 1..2000; at event 1000 process event 1000 under the
    pre-change graph/hints, commit, record checkpoint 1000, then apply the
    change event plus hint sweep, then run the sleep scheduled at 1000 using
@@ -1408,16 +1408,17 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
       existing torus nodes (`n_max=20`), include them in hints/stream.
     - `clusters15-rewire`: E2 clusters15 base+redundant hints/walk; at event
       1000 rewire 2 connector/chord edges deterministically.
-    - `coords12-move`: 12-node hinted-coordinate path/ring graph; at event
-      1000 move two coordinate anchors by fixed `[+1,0,0]` offsets and update
-      coordinate hints.
+    - `coords24-move`: 24-node hinted-coordinate path/ring graph (needed so
+      the fixed 96 unique non-edge negative set exists; pre-run correction
+      from the 12-node draft); at event 1000 move two coordinate anchors by
+      fixed `[+1,0,0]` offsets and update coordinate hints.
     Held-out edge set H: define `G_union` per family/seed as the union of
     relation edges over pre- and post-change graphs, excluding edges added by
     the change event itself and excluding edges incident to new items added by
     the change event; H = every 5th canonical edge of that remaining old-edge
     set (sorted by pr-str), i.e. for these changes every 5th canonical edge of
     initial G0. H is absent from hints and stream at all times and is used for
-    E2-style zero-shot metrics at every checkpoint. `coords12-move` encodes
+    E2-style zero-shot metrics at every checkpoint. `coords24-move` encodes
     proximity directly in coordinates; it is reported separately as the
     coordinate-tracking/adaptation family and is NOT pooled into adoption
     criteria (a)/(b), which are pooled/evaluated over graph families
@@ -1463,7 +1464,7 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     no-repulsion end mean pairwise cosine >= online+0.20 and occupied coarse
     cells <=50% of online; (e) all controls and failures reported; no
     critic/credit claims. Pooling: criteria (a)/(b) evaluate graph families
-    ring32-rewire/torus4x4-new-items/clusters15-rewire only; coords12-move is
+    ring32-rewire/torus4x4-new-items/clusters15-rewire only; coords24-move is
     reported separately. Criteria (c)-(e) report all families with graph-family
     summaries driving adoption.
 11. **Tests first for S1b implementation (before any S1b run).**
