@@ -301,11 +301,13 @@
 
 (defn run
   [{:keys [data-dir sources from eval-from eval-to every sims config
-           hold-scored? out-path tag seed-offset holon-extra]
+           hold-scored? out-path tag seed-offset holon-extra slice-sha256
+           archive-dir]
     :or {data-dir "/Users/yogthos/src/bayesian-news-model/data/bins"
          sources ["gdelt"] from 1979 eval-from 2000 eval-to 2026 every 13
          sims 100 hold-scored? false out-path "/tmp/stage3-holon.edn"
-         tag "q" seed-offset 0 holon-extra {}}}]
+         tag "q" seed-offset 0 holon-extra {} slice-sha256 nil
+         archive-dir nil}}]
   (let [bnm-cfg (merge bnm/defaults config)
         bin-days (long (:bin-days bnm-cfg))
         year-of #(live/bin-year % bin-days)
@@ -454,9 +456,11 @@
         all-m (split-of results (when hold-scored?
                                   (into (:kept-dev result) (:kept-conf result))))
         summary {:tag tag
+                 :slice-sha256 slice-sha256
                  :contract {:sources sources :from from :eval-from eval-from
                             :eval-to eval-to :every every :sims sims
                             :seed-offset seed-offset
+                            :slice-sha256 slice-sha256
                             :data-dir data-dir
                             :reference-config bnm-cfg :holon-config hcfg
                             :holon-extra holon-extra
@@ -476,8 +480,15 @@
                                :all (diag-finalize (diag-merge (:diag-dev result)
                                                                (:diag-conf result)))}
                  :periods (vec results)}
-        _ (spit out-path (pr-str summary))]
+        _ (spit out-path (pr-str summary))
+        _ (when archive-dir
+            (io/make-parents (str archive-dir "/x"))
+            (io/copy (io/file dev-scored-path)
+                     (io/file archive-dir "scored-dev.edn"))
+            (io/copy (io/file conf-scored-path)
+                     (io/file archive-dir "scored-confirm.edn")))]
     (println "=== stage3 holon" tag "===")
+    (println "slice sha256" (or slice-sha256 "-"))
     (println "contract bins" (:nbin result) "entries" (:nent result) "periods" (count results)
              "nodes" (count (:nodes (:model (:state result)))) "-> see out" out-path)
     (println "dev     (2000-2024)" (count dev-res) "periods")
@@ -513,5 +524,7 @@
               :tag (env-str "BNM_AB_STAGE3_TAG" "q")
               :out-path (env-str "BNM_AB_STAGE3_OUT" "/tmp/stage3-holon.edn")
               :seed-offset (env-long "BNM_AB_STAGE3_SEED_OFFSET" 0)
+              :slice-sha256 (env-str "BNM_AB_STAGE3_SLICE_SHA" nil)
+              :archive-dir (env-str "BNM_AB_STAGE3_ARCHIVE_DIR" nil)
               :holon-extra holon-extra}]
     (run opts)))
