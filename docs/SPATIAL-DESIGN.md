@@ -1309,13 +1309,14 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    `w = 2.0` if `dt=1` else `1.0`. Deterministic order:
    `[T, dt, pr-str min(x,y), pr-str max(x,y)]` with `dt` ascending and
    `<` by `pr-str`; no duplicate pair within a `(T,dt)` batch; self-pairs
-   skipped. Each emitted pair is one "stream event" for E6 x-axes, churn and
-   budgets. E6 stream steps are defined with one active token per step, so a
-   budgeted stream step emits at most `W-1 = 7` pair events (one per prior
-   window offset) plus `S=8` repulsion samples = at most 15 pair updates.
-   Dynamic traces are not used. A separate synthetic `k=16` active-set stress
-   step (16 active ids in one step) is measured and reported as a stress row
-   gated only by O(n) memory (no 0.1 ms/step gate).
+   skipped. For E6, each stream step (one active token per step) is counted
+   as one "stream event" for E6 x-axes, checkpoints, change/sleep numbering,
+   churn and budgets; that step's emitted pair events are its attraction
+   updates (at most `W-1 = 7` pair events, one per prior window offset, plus
+   `S=8` repulsion samples = at most 15 pair updates). Dynamic traces are not
+   used. A separate synthetic `k=16` active-set stress step (16 active ids in
+   one step) is measured and reported as a stress row gated only by O(n)
+   memory (no 0.1 ms/step gate).
 4. **Attraction update.** Fixed `eta0 = 0.05`, `kappa = 32`; per-feature
    `eta_a = eta0 / (1 + k_a/kappa)`. For an attraction event (pair event or
    hint event, weight `w`), compute `alpha_a = eta_a * w`,
@@ -1418,8 +1419,11 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     the change event itself and excluding edges incident to new items added by
     the change event; H = every 5th canonical edge of that remaining old-edge
     set (sorted by pr-str), i.e. for these changes every 5th canonical edge of
-    initial G0. H is absent from hints and stream at all times and is used for
-    E2-style zero-shot metrics at every checkpoint. `coords24-move` encodes
+    initial G0. H is absent from hints and stream at all times (E6 stream
+    walks never traverse H edges and the E6 harness filters any within-window
+    co-occurrence pair in H from attraction events/accumulator; graph-family
+    hints relations exclude H; coords24-move is reported separately) and H is
+    used for E2-style zero-shot metrics at every checkpoint. `coords24-move` encodes
     proximity directly in coordinates; it is reported separately as the
     coordinate-tracking/adaptation family and is NOT pooled into adoption
     criteria (a)/(b), which are pooled/evaluated over graph families
@@ -1436,12 +1440,14 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     Metrics: learning-curve checkpoints at stream events
     `[100,200,400,600,800,1000,1050,1100,1200,1300,1400,1500,1600,1800,2000]`:
     E1-style association AUC on current relation graph G edges vs a fixed
-    set of **96 unique seeded random non-edge pairs** of `G_union` (excluding
-    G_union edges and H; sampled once per family/seed before the stream using
-    RNG seed `(+ 20261219 seed)`, two uniform draws with rejection per pair,
-    canonical sorted pairs, stored sorted by pr-str, used unchanged at every
-    checkpoint; tie-aware mid-rank hop proximity of current quantized
-    addresses), E2-style zero-shot MRR/hit@3/matched-subset on held-out H by
+    set of **unique seeded random non-edge pairs** of `G_union` (excluding
+    G_union edges and H; target 96 pairs, or all available non-edge pairs
+    when fewer than 96 exist — pre-run correction: clusters15 has 72
+    available non-edge pairs — sampled once per family/seed before the
+    stream using RNG seed `(+ 20261219 seed)`, two uniform draws with
+    rejection per pair, canonical sorted pairs, stored sorted by pr-str, used
+    unchanged at every checkpoint; tie-aware mid-rank hop proximity of
+    current quantized addresses), E2-style zero-shot MRR/hit@3/matched-subset on held-out H by
     hop distance (no where-block), analytic chance; events-to-recovery after
     event 1000 = first checkpoint where online AUC on post-change G is within
     `0.05` absolute of final `batch-end` AUC on post-change G and remains
