@@ -603,10 +603,11 @@ Remaining gaps before drop-in claims:
    normalized uses production bnm exposure state with fractional normalized
    counts handled by holon's zero-inflated Gamma branch.
 
-Recommendation: **no-go on claiming drop-in replacement**, confirmed by the
-bounded Stage 3 real-data backtest (raw BSS, Brier, top-k, CRPS and coverage
-all worse than bnm; mean log error tied, calibrated BSS comparable). bnm
-remains the reference and is untouched.
+Recommendation: **no-go on claiming drop-in replacement** for Holon's
+defaults against bnm v4-q (raw BSS, Brier, top-k, CRPS and coverage all
+worse than bnm; mean log error tied, calibrated BSS comparable). A
+matched-dispersion configuration arm is tracked in Phase 4 before treating
+that as a model verdict. bnm remains the reference and is untouched.
 
 ## Pinned hashes
 
@@ -741,16 +742,18 @@ AUC/AP/P@10/R@10 model/history; paired period bootstrap 1000 reps seed
 | all | holon | 142920 (1791) | -4.9% / +6.1% / -4.8% | .9051 | .1254 | .227 | .014 | .01330 |
 | all | bnm | 142948 (1827) | +2.4% / +7.4% / -5.4% | .9119 | .1413 | .273 | .016 | .01262 |
 
-Paired bootstrap differences (mean [95% CI], win fraction):
+Paired bootstrap differences (mean [95% CI], win = P(holon better) with
+each metric's direction applied, so lower Brier differences win when
+negative):
 - dev: BSS raw -11.14 [-15.88, -7.00] (win 0.000), BSS cal -3.85
   [-6.22, +0.55] (0.064), Brier raw +0.00095 [+0.00093, +0.00097]
-  (1.000), P@10 -0.198 [-0.325, -0.100], R@10 -0.0138 [-0.0206, -0.0071].
+  (0.000), P@10 -0.198 [-0.325, -0.100], R@10 -0.0138 [-0.0206, -0.0071].
 - confirm: BSS raw -5.77 [-10.11, -3.09] (0.000), BSS cal +0.40
   [-0.78, +1.49] (0.769), Brier raw +0.00054 [+0.00006, +0.00096]
-  (0.988), P@10 +0.045 [-0.143, +0.243], R@10 +0.0025 [-0.0074, +0.0122].
+  (0.012), P@10 +0.045 [-0.143, +0.243], R@10 +0.0025 [-0.0074, +0.0122].
 - all: BSS raw -7.37 [-10.75, -4.69] (0.000), BSS cal -1.12
   [-3.28, +0.77] (0.144), BSS hist +0.53 [-0.10, +1.25] (0.946),
-  Brier raw +0.00068 [+0.00032, +0.00096] (1.000), P@10 -0.043
+  Brier raw +0.00068 [+0.00032, +0.00096] (0.000), P@10 -0.043
   [-0.182, +0.109], R@10 -0.0025 [-0.0108, +0.0061].
 
 Pooled totals (all 11 periods, bnm report.txt vs holon totals-map; n is
@@ -767,18 +770,24 @@ period-averaged rows per report convention):
 | coverage80 | 0.6451 | 0.8022 |
 | PIT tenths x10 (normalized to %) | 3 3 3 3 3 4 9 17 24 32 | 7 8 9 10 11 11 11 9 8 12 |
 
-Verdict: **no-go on replacing bnm** on this bounded real-data backtest.
-Holon's mean log error is essentially tied/slightly ahead (0.04506 vs
-0.04519) and calibrated escalation BSS is statistically comparable (all
--1.12 points, CI crosses zero), but raw BSS is significantly worse
-(-7.37 points, CI entirely negative), Brier raw is worse, top-k P/R is
+Verdict: **no-go for Holon defaults against bnm v4-q** on this bounded
+real-data backtest; a like-for-like configuration is untested. Review
+pointed out that the Holon arm ran with its default forecast shock sd 0.0
+while bnm v4-q used `:shock {:sd 0.4 :volume 20.0}` and
+`:param-uncertainty true`; the lattice supports `:shock` with the same
+shape, so this is configuration rather than capability. The losses sit
+where a missing shock would put them: mean log error is tied/slightly ahead
+(0.04506 vs 0.04519) and calibrated escalation BSS is statistically
+comparable (all -1.12 points, CI crosses zero), but raw BSS is significantly
+worse (-7.37 points, CI entirely negative), Brier raw is worse, top-k P/R is
 worse especially on dev, CRPS is 0.0495 vs 0.0348, coverage is 0.645 vs
 0.802 with PIT piled at the high end (ranges too narrow/undercovered), and
-median error is much worse (0.074 vs 0.046). The pre-registered model gaps
-(holon shock 0.0 vs bnm 0.4, no posterior parameter uncertainty, no
-bottom-up subset, holon cusum/defaults) plus the 0.02% row-set drift at
-restructure boundaries are recorded as Stage 3 gaps for Phase 4 if pursued.
-The full 2000-2024 106-period run remains unrun (~2h+/model ceiling); this
-verdict applies to the bounded pre-registered slice. bnm stays the
+median error is much worse (0.074 vs 0.046). Phase 4 records the
+matched-dispersion rerun (Holon `:shock {:sd 0.4 :volume 20.0}`), the
+q50=0/volume-stratum diagnostic, the 2018 burn-in sensitivity arm, and the
+reproducible bnm baseline runner; posterior parameter uncertainty is not
+implemented in holon.lattice.model and remains a model gap. The 0.02%
+row-set drift at restructure boundaries and the full 2000-2024 106-period
+run (unrun, ~2h+/model ceiling) remain recorded gaps. bnm stays the
 reference implementation and is untouched.
 

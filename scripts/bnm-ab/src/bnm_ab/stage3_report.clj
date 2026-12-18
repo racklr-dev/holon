@@ -112,6 +112,15 @@
     (java.util.Arrays/sort s)
     (aget s (max 0 (min (dec (alength s)) (int (Math/floor (* p (dec (alength s))))))))))
 
+(def ^:private higher-is-better
+  "Metrics where a larger holon - bnm difference favors holon; Brier error
+  differences are the opposite (lower is better)."
+  #{:bss-raw-diff :bss-cal-diff :bss-hist-diff
+    :p10-diff :r10-diff :p10-hist-diff :r10-hist-diff})
+
+(defn- holon-better? [k ^double v]
+  (if (higher-is-better k) (pos? v) (neg? v)))
+
 (defn- paired-bootstrap [h-stats b-stats periods nboot seed]
   (let [periods (vec periods)
         m (count periods)
@@ -128,7 +137,8 @@
         (doseq [k ks]
           (let [v (double (get d k))]
             (aset ^doubles (get arrs k) i v)
-            (when (pos? v) (aset ^longs (get wins k) 0 (inc (aget ^longs (get wins k) 0))))))))
+            (when (holon-better? k v)
+              (aset ^longs (get wins k) 0 (inc (aget ^longs (get wins k) 0))))))))
     (into {}
           (for [k ks]
             [k {:mean (mean (vec (get arrs k)))
@@ -288,7 +298,8 @@
           (when escalation-h (print-esc "holon" escalation-h))
           (when escalation-b (print-esc "bnm  " escalation-b))
           (when bootstrap
-            (println "paired period-bootstrap (holon - bnm, 1000 reps seed" seed "):")
+            (println "paired period-bootstrap (holon - bnm, 1000 reps seed" seed
+                     "; win = P(holon better)):")
             (doseq [k [:bss-raw-diff :bss-cal-diff :bss-hist-diff
                        :brier-raw-diff :brier-cal-diff
                        :p10-diff :r10-diff :p10-hist-diff :r10-hist-diff]]

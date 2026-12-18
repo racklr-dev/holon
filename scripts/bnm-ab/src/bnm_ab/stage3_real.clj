@@ -159,13 +159,70 @@
 (defn- period-year [label]
   (parse-long (subs (str label) 0 4)))
 
+(defn- diag-blank []
+  {:n 0 :q50-zero 0 :actual-zero 0
+   :sum-mean 0.0 :sum-q10 0.0 :sum-q50 0.0 :sum-q90 0.0
+   :sum-actual 0.0 :sum-last 0.0})
+
+(defn- diag-row-add [m k r]
+  (let [prev (get m k (diag-blank))
+        q50 (double (:q50 r))
+        act (double (:actual r))]
+    (assoc m k
+           (-> prev
+               (update :n inc)
+               (update :q50-zero + (if (< (Math/abs q50) 1e-12) 1 0))
+               (update :actual-zero + (if (< (Math/abs act) 1e-12) 1 0))
+               (update :sum-mean + (double (:mean r)))
+               (update :sum-q10 + (double (:q10 r)))
+               (update :sum-q50 + q50)
+               (update :sum-q90 + (double (:q90 r)))
+               (update :sum-actual + act)
+               (update :sum-last + (double (:last r)))))))
+
+(defn- diag-acc
+  "Accumulate scored escalation rows by volume stratum, kind and channel,
+  plus kind/stratum rolled across channels and the overall total."
+  [acc rows]
+  (reduce
+   (fn [m r]
+     (if (and (contains? heval/scored-kinds (:level r))
+              (heval/escalation-row? r))
+       (let [lvl (:level r) st (:stratum r) ch (:channel r)]
+         (-> m
+             (diag-row-add [:overall] r)
+             (diag-row-add [:kind-stratum lvl st] r)
+             (diag-row-add [:kind-stratum-channel lvl st ch] r)))
+       m))
+   acc rows))
+
+(defn- diag-merge [a b]
+  (merge-with (fn [x y]
+                (merge-with (fn [u v] (if (number? u) (+ u v) v)) x y))
+              a b))
+
+(defn- diag-finalize [acc]
+  (into {}
+        (for [[k s] acc
+              :let [n (long (:n s))]]
+          [k (cond-> s
+               (pos? n)
+               (assoc :frac-q50-zero (/ (double (:q50-zero s)) (double n))
+                      :frac-actual-zero (/ (double (:actual-zero s)) (double n))
+                      :mean-forecast (/ (double (:sum-mean s)) (double n))
+                      :mean-q10 (/ (double (:sum-q10 s)) (double n))
+                      :mean-q50 (/ (double (:sum-q50 s)) (double n))
+                      :mean-q90 (/ (double (:sum-q90 s)) (double n))
+                      :mean-actual (/ (double (:sum-actual s)) (double n))
+                      :mean-last (/ (double (:sum-last s)) (double n))))])))
+
 (defn run
   [{:keys [data-dir sources from eval-from eval-to every sims config
-           hold-scored? out-path tag seed-offset]
+           hold-scored? out-path tag seed-offset holon-extra]
     :or {data-dir "/Users/yogthos/src/bayesian-news-model/data/bins"
          sources ["gdelt"] from 1979 eval-from 2000 eval-to 2026 every 13
          sims 100 hold-scored? false out-path "/tmp/stage3-holon.edn"
-         tag "q" seed-offset 0}}]
+         tag "q" seed-offset 0 holon-extra {}}}]
   (let [bnm-cfg (merge bnm/defaults config)
         bin-days (long (:bin-days bnm-cfg))
         year-of #(live/bin-year % bin-days)
@@ -188,7 +245,7 @@
         structure (structure/build vols structure-opts)
         ;; initial routing model mirrors bnm series exposure/volumes
         rm (live/routing-model structure bnm-cfg)
-        hcfg (holon-config bnm-cfg)
+        hcfg (merge (holon-config bnm-cfg) holon-extra)
         hm (la/create-holon structure hcfg)
         state0 (la/eval-state hm {:spread-mode (:spread-mode bnm-cfg :coverage)})
         [r2 s2] (live/open-stream data-dir sources nil)
@@ -202,10 +259,11 @@
           (loop [stream (seq stream) state state0 rm rm
                  period nil start nil actual {} hist {} clim {}
                  pending nil results [] nbin 0 nent 0
-                 kept-dev [] kept-conf []]
+                 kept-dev [] kept-conf [] diag-dev {} diag-conf {}]
             (if-not stream
               {:results results :nbin nbin :nent nent :state state
                :kept-dev kept-dev :kept-conf kept-conf
+               :diag-dev diag-dev :diag-conf diag-conf
                :finish-ms (/ (double (- (System/nanoTime) started)) 1e6)}
               (let [[b by-source] (first stream)
                     p (period-of b)
@@ -230,6 +288,10 @@
                                    (into kept-dev scored) kept-dev)
                         kept-conf (if (and hold-scored? r (= split :confirm))
                                     (into kept-conf scored) kept-conf)
+                        diag-dev (if (and r (= split :dev))
+                                   (diag-acc diag-dev (:rows r)) diag-dev)
+                        diag-conf (if (and r (= split :confirm))
+                                    (diag-acc diag-conf (:rows r)) diag-conf)
                         year-changed? (or (not every) (not= year (year-of start)))
                         rm (if (and year-changed? (:restructure? bnm-cfg true))
                              (live/restructure-routing rm structure-opts)
@@ -267,13 +329,13 @@
                                      "s")
                             (flush))]
                     (recur (next stream) state rm p b {} hist clim pending results
-                           nbin nent kept-dev kept-conf))
+                           nbin nent kept-dev kept-conf diag-dev diag-conf))
                   (let [[hm' rm' obs] (live/observe-bin (:model state) rm b by-source {:sparse? false})
                         state (assoc state :model hm')
                         actual' (add-actual actual obs)]
                     (recur (next stream) state rm' p (or start b) actual'
                            hist clim pending results (inc nbin) (+ nent (count obs))
-                           kept-dev kept-conf))))))
+                           kept-dev kept-conf diag-dev diag-conf))))))
           (finally
             (heval/close-scored! dev-w)
             (heval/close-scored! conf-w)
@@ -292,6 +354,7 @@
                             :seed-offset seed-offset
                             :data-dir data-dir
                             :bnm-config bnm-cfg :holon-config hcfg
+                            :holon-extra holon-extra
                             :spread-mode (:spread-mode bnm-cfg :coverage)
                             :nodes-initial (count (:nodes structure))
                             :nodes-final (count (:nodes (:model (:state result))))
@@ -302,6 +365,10 @@
                             :confirm-scored-path conf-scored-path
                             :finish-ms (:finish-ms result)}
                  :dev dev-m :confirm conf-m :all all-m
+                 :diagnostics {:dev (diag-finalize (:diag-dev result))
+                               :confirm (diag-finalize (:diag-conf result))
+                               :all (diag-finalize (diag-merge (:diag-dev result)
+                                                               (:diag-conf result)))}
                  :periods (vec results)}
         _ (spit out-path (pr-str summary))]
     (println "=== stage3 holon" tag "===")
@@ -312,12 +379,20 @@
     (println "confirm (2025-2026)" (count conf-res) "periods")
     (print-metrics "holon confirm" conf-m)
     (print-metrics "holon all    " all-m)
+    (when-let [d (get-in summary [:diagnostics :all [:overall]])]
+      (println "diag q50=0 frac" (format "%.4f" (double (:frac-q50-zero d 0.0)))
+               "actual=0 frac" (format "%.4f" (double (:frac-actual-zero d 0.0)))
+               "mean-q50" (format "%.5f" (double (:mean-q50 d 0.0)))
+               "mean-actual" (format "%.5f" (double (:mean-actual d 0.0)))))
     (println "out" out-path)
     summary))
 
 (defn -main [& _]
   (let [cfg-str (System/getenv "BNM_AB_STAGE3_CONFIG")
         cfg (if cfg-str (edn/read-string cfg-str) v4-q-config)
+        extra-str (System/getenv "BNM_AB_STAGE3_HOLON_EXTRA")
+        holon-extra (if (and extra-str (not (str/blank? extra-str)))
+                      (edn/read-string extra-str) {})
         sources (mapv str (str/split (env-str "BNM_AB_STAGE3_SOURCES" "gdelt") #","))
         opts {:data-dir (env-str "BNM_AB_DATA_DIR"
                                  "/Users/yogthos/src/bayesian-news-model/data/bins")
@@ -331,5 +406,6 @@
               :hold-scored? (= "1" (env-str "BNM_AB_STAGE3_HOLD_SCORED" "0"))
               :tag (env-str "BNM_AB_STAGE3_TAG" "q")
               :out-path (env-str "BNM_AB_STAGE3_OUT" "/tmp/stage3-holon.edn")
-              :seed-offset (env-long "BNM_AB_STAGE3_SEED_OFFSET" 0)}]
+              :seed-offset (env-long "BNM_AB_STAGE3_SEED_OFFSET" 0)
+              :holon-extra holon-extra}]
     (run opts)))

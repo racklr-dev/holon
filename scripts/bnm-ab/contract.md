@@ -469,10 +469,19 @@ pooled totals from the bnm report vs holon totals-map (bnm's tenths-scaled
 PIT values are normalized to proportions). A bounded pre-registered subset
 (2023-2026 slice hash 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499,
 2024 dev / 2025-26 confirm, 100 sims, 11 scored periods) is documented with
-the verdict (no-go on replacing bnm) in docs/BNM-AB-RESULTS.md; full 2000-2024
-dev remains unrun because of the measured ~2h+/model ceiling. Result
-artifacts: results/stage3-bounded-report.txt and
-results/stage3-bounded-bnm-report.txt.
+the verdict (no-go for Holon defaults against bnm v4-q; matched-dispersion
+arm pending) in docs/BNM-AB-RESULTS.md; full 2000-2024 dev remains unrun
+because of the measured ~2h+/model ceiling. Result artifacts:
+results/stage3-bounded-report.txt and results/stage3-bounded-bnm-report.txt.
+The bnm baseline lane is reproducible without touching the bnm checkout via
+`run-bnm-baseline.sh` and `stage3_bnm_baseline.clj` (same v4-q config; run
+dir under BNM_AB_BNM_WORK/data/runs/<name>). Paired bootstrap win fractions
+use P(holon better) with metric direction applied. `run.sh stage3-diag`
+reads the `:diagnostics` section of holon summaries (q50=0 fraction and
+forecast mean/q50/q90 vs actual by kind and volume stratum) and the bnm
+rows/*.tsv files. `BNM_AB_STAGE3_HOLON_EXTRA` is an EDN map merged into the
+holon config and recorded in the summary contract (used for the matched
+`:shock {:sd 0.4 :volume 20.0}` arm).
 
 ## Repository layout
 
@@ -517,11 +526,14 @@ e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/sta
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
-ae79c95feafdefa1316e9a4c6c0b03f29f3b1b6d2f92977452e9f939ed0e97b5  run.sh
-592fcfa1db263f6b311570d8e1cbc0ea4847fb3231183f9ed0f9b667d9e0ca59  src/bnm_ab/stage3_real.clj
-6a2881a7ae42c555db676d969207d1dc13dc917dc8207c16bf89aa56aa5227c8  src/bnm_ab/stage3_report.clj
+1aef9f7ac4defbeeaab45220453f6cfdb8e8c1ddedd85e0914c861cfccd04e0b  run.sh
+2bb0e6b3685e881f26e22042241f21953eef31d5026035a36bb9e4716b9f2f8e  src/bnm_ab/stage3_real.clj
+a7d4b7be5c80422bbbb2e666e21333ca271b0fc6d892e177193319e84a8a1001  src/bnm_ab/stage3_report.clj
+cade3575396256a9d60b633d5f751fd42e93412ba1f717a490fd6367da064592  src/bnm_ab/stage3_diag.clj
 5ecca6a3f581e69fec41214b58e8eaf0b4b8ee117245bb94ab95f748896b3ae5  results/stage3-bounded-bnm-report.txt
-b3c94bf8a5a3c04c572cc2ca92a18d6a3f90409d70a98a2463f11d2e2d19b8d6  results/stage3-bounded-report.txt
+11a00619fa9aa019a88376031d3bdbc582f7c2ade743821b9f0f0d1923467702  run-bnm-baseline.sh
+234a28ba04eb6f124117c6cc364b613df0a9424c64e9a4a23b7934334915d80c  stage3_bnm_baseline.clj
+6ce570a90f9a817f5cd4e7941508af32cd2a720acf3bfa688b8cbbbbac9a6464  results/stage3-bounded-report.txt
 d2a69d2e2d706592857bf44494b4c27de53928b953bd885b9b99f0119c5184bb  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
