@@ -1040,8 +1040,7 @@ weights is an S1b online source-weighting item, not a gate change.
 3. **Unchanged protocol.** Keep families (ring16/torus4x4/clusters15),
    redundant hints, held-out exclusion, MRR + hit@3/hit@5 primary metric,
    matched-distance subset, all controls, count-only seen-edge gate unchanged
-   by where support, paired bootstrap (10,000 resamples seed 20261219? keep
-   seed 20261217), and P1/k0 as the only gated primary arm. Report
+   by where support, paired bootstrap (10,000 resamples seed 20261217), and P1/k0 as the only gated primary arm. Report
    hints-only-p1-k0 as the source ablation diagnostic; do not promote it to
    primary. Add a diagnostic for old hop-first ranking in metrics/rows.
 4. **Sequence.** Amendment text -> failing harness tests -> score fix ->
