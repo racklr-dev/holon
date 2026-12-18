@@ -488,3 +488,62 @@ pairwise hop distance (>0.8); clusters are separated (`within < between - 1`
 hop); tree parent-child mean hop < non-tree mean hop; hinted-coordinate
 proximity rank correlation is reported separately and never gated per
 amendment #1. This correction is committed before any E1-E5 evaluation run.
+
+### S1 evaluation erratum (harness-only amendment, before corrected E1–E4 runs)
+
+Engine and adoption gates stay frozen. This amendment changes only the
+evaluation harness and E2/E4 evaluation scope. The partial E1/E2 outputs at
+commit 5d73245 are invalid as evidence and are moved to
+`demos/doom/results/spatial-s1/superseded/` as superseded harness
+diagnostics; they must not be reported as results.
+
+1. **E1 ROC-AUC orientation and ties.** The previous `auc-and-p10` ranked
+   descending scores with rank 0 = best but applied an ascending rank-sum
+   formula, so all positives first scored 0.0 (expected 1.0), positives last
+   scored 1.0 (expected 0.0), and all tied scored 0.0 (expected 0.5). Fix
+   with a tie-aware **mid-rank** AUC: sort ascending by score (highest = worst
+   rank orientation) or equivalently compute mid-ranks for ties and use
+   standard Mann-Whitney AUC = (sum of positive mid-ranks - n_pos*(n_pos-1)/2)
+   / (n_pos*n_neg), where tied scores share the mean rank and ties resolved
+   by index are not allowed. Known-answer tests first: positives-first = 1.0,
+   positives-last = 0.0, all-tied = 0.5, plus a mixed case with ties.
+   Precision@10 keeps its existing correct orientation. Negative generation
+   (24 unique negatives, no ring-edge collisions) is retained.
+2. **E2 invalidity and corrected protocol.** The previous E2 is structurally
+   uninformative: (a) ring and tree rows had n-zero-edges = 0 (removing every
+   5th edge disconnected them/single-start walk missed endpoints); (b) the
+   tree generator added only the left child (7 edges, not a 15-node binary
+   tree); (c) the readout used integer seen counts + 0.5*where-overlap so an
+   unseen held-out successor (max 0.5 on P1/k0) could never beat a seen
+   successor (>=1.0), determining zero-shot accuracy by rule rather than
+   layout; (d) temporal-only and hints-only layout arms required by the
+   common protocol were missing. Corrected E2:
+   - both children per internal tree node (15 nodes -> 14 undirected edges);
+   - hold out only edges whose endpoints remain connected in the training
+     graph (or restart walks per connected component), and use seeded walks/
+     restarts that guarantee both endpoints of every held-out edge are
+     visited without traversing held-out edges; assert nonzero zero-shot
+     count per family (ring/torus/tree/clusters) and tree coverage;
+   - replace the count readout with the actual hybrid/TM predictor with where
+     bits appended to its predictor input SDR per A3, or explicitly redefine
+     E2 under this amendment as a probabilistic spatial-prior probe
+     (documented choice); in either case a test must demonstrate the primary
+     predictor CAN select an unseen successor (e.g. a seen successor with
+     weak where support vs an unseen one with strong spatial support);
+   - arms include temporal-only and hints-only layout arms in addition to
+     hybrid-only, P1/k0 (primary, no best-of-three), P1/k1, P2/k0, random
+     P1/k0, scrambled-hints P1/k0; mechanical held-out exclusion tests must
+     cover the actual E2 (and E3) datasets, not only a synthetic helper.
+3. **E4 scope.** Because S1 integrates heading only (no forward translation),
+   `health_gathering` is **diagnostic-only** in S1 (reported, not gated);
+   `defend_the_center` and `basic` remain gated. Calibrated forward
+   translation arrives with S2 under its own amendment.
+4. **Sequence and decision gate.** Commit order: (1) this erratum amendment
+   and superseded labeling; (2) failing harness tests first covering AUC
+   known answers, tree children/coverage, nonzero zero-shot counts, predictor
+   unseen-successor selection, and actual-dataset exclusion; (3) corrected
+   E2/E1 harness; (4) rerun E1/E2 and report with the decision gate: corrected
+   E1 failure -> investigate layout learning; E1 passes but E2 fails ->
+   investigate where-block/readout integration; only valid E1/E2 justify
+   running E3–E5. S2/S3 remain separately approved paths; no defaults change
+   until valid evaluations pass and sign-off.
