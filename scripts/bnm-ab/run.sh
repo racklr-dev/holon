@@ -14,7 +14,7 @@ fi
 
 MODE="${1:-}"
 case "$MODE" in
-  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|report|report-mw|report-1b) ;;
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|stage3-real|stage3-report|report|report-mw|report-1b) ;;
   *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
 
@@ -73,6 +73,12 @@ case "$MODE" in
     ;;
   stage2d-eval)
     (cd "$WORK" && env BNM_AB_EVAL_MODE="${BNM_AB_EVAL_MODE:-parity}" ${BNM_AB_WORLDS:+BNM_AB_WORLDS=$BNM_AB_WORLDS} jolt -m bnm-ab.stage2d-eval)
+    ;;
+  stage3-real)
+    (cd "$WORK" && env BNM_AB_DATA_DIR="${BNM_AB_DATA_DIR:-$BNM_DIR/data/bins}" ${BNM_AB_STAGE3_CONFIG:+BNM_AB_STAGE3_CONFIG=$BNM_AB_STAGE3_CONFIG} ${BNM_AB_STAGE3_FROM:+BNM_AB_STAGE3_FROM=$BNM_AB_STAGE3_FROM} ${BNM_AB_STAGE3_EVAL_FROM:+BNM_AB_STAGE3_EVAL_FROM=$BNM_AB_STAGE3_EVAL_FROM} ${BNM_AB_STAGE3_EVAL_TO:+BNM_AB_STAGE3_EVAL_TO=$BNM_AB_STAGE3_EVAL_TO} ${BNM_AB_STAGE3_SIMS:+BNM_AB_STAGE3_SIMS=$BNM_AB_STAGE3_SIMS} ${BNM_AB_STAGE3_HOLD_SCORED:+BNM_AB_STAGE3_HOLD_SCORED=$BNM_AB_STAGE3_HOLD_SCORED} ${BNM_AB_STAGE3_TAG:+BNM_AB_STAGE3_TAG=$BNM_AB_STAGE3_TAG} ${BNM_AB_STAGE3_OUT:+BNM_AB_STAGE3_OUT=$BNM_AB_STAGE3_OUT} ${BNM_AB_STAGE3_SEED_OFFSET:+BNM_AB_STAGE3_SEED_OFFSET=$BNM_AB_STAGE3_SEED_OFFSET} jolt -m bnm-ab.stage3-real)
+    ;;
+  stage3-report)
+    (cd "$WORK" && env BNM_AB_STAGE3_SUMMARY="${BNM_AB_STAGE3_SUMMARY:-/tmp/stage3-holon.edn}" ${BNM_AB_STAGE3_BNM_RUN:+BNM_AB_STAGE3_BNM_RUN=$BNM_AB_STAGE3_BNM_RUN} ${BNM_AB_STAGE3_REPORT_OUT:+BNM_AB_STAGE3_REPORT_OUT=$BNM_AB_STAGE3_REPORT_OUT} jolt -m bnm-ab.stage3-report)
     ;;
   *)
     (cd "$WORK" && jolt -m "bnm-ab.$MODE")

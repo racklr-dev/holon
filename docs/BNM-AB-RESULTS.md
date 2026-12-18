@@ -640,3 +640,47 @@ D4 pins:
 e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  store_test.clj
 b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  lattice_adapter.clj
 ```
+
+## Stage 3: real-data `bnm.train --every 13` backtest (bounded pre-registered subset)
+
+Protocol (registered before looking at the subset results): the full
+2000-2024 / 106-period run at 100 simulation draws is beyond this shared
+host's practical budget for a single interactive round: the real-data smoke
+(97 weekly bins, 3 forecasts at sims=8) took ~6 min, mostly Jolt TSV parsing
+(~1.7 s/bin) and ~4.5 s/forecast, projecting ~2 h+ per model for the full
+dev+confirm stream at sims=100. The bounded subset is therefore:
+
+- Data: GDELT weekly bins 2765..2969 (2023-01-02 through 2026-11) extracted
+  verbatim from `bayesian-news-model/data/bins/gdelt.tsv`; source bin slice
+  hash pinned below.
+- Initial structure: built from first-year (2023) volumes, exactly
+  `bnm.train` two-pass protocol; stream starts at bin 2765 (2023), yearly
+  restructure at the same period/year boundaries as `bnm.train`.
+- Eval window: `--eval-from 2024 --eval-to 2026 --every 13 --sims 100`,
+  forecast seed = period quotient `p` (same as `bnm.train`). This gives
+  2024-Q1..2024-Q4 (4 dev origins) and 2025-Q1..2026-Q2 (6 confirm
+  origins), 10 scored periods with identical labels/bins/nodes/channels for
+  bnm and holon.
+- Config: `bnm.train` baseline uses the v4-q `args.edn` config (decays
+  [0.6 0.97], forget 0.99, level-discount 0.95, prior-weight 8.0, bnm share,
+  scale-split [0.4 0.6], blend-forget 0.95, disp-rate 0.02, max-growth 20,
+  max-branching 0.95, param-uncertainty true, pooling true, level-noise 0,
+  bottom-up #{:country}, spread-mode :symmetric, scale 1000). Holon receives
+  the shared parameters verbatim (`holon-config` in `stage3_real.clj`) and
+  keeps holon-owned defaults (cusum enabled, calibrate/coverage defaults,
+  forecast shock sd 0.0 vs bnm default 0.4, no posterior parameter
+  uncertainty, no `:bottom-up` subset). Those are model differences to
+  report as gaps, not tuning knobs.
+- Scoring: bnm lanes scored by `bnm.eval` (from the bnm subset run), holon by
+  `holon.lattice.eval` (bit-compatible, Stage 2 D3 parity); period spread
+  calibration `:symmetric`, probability calibration `:probability` learned
+  online at issued-before-outcome timing on both sides. Escalation metrics
+  pooled over scored kinds/channels; totals per kind/channel from bnm
+  `report.txt` vs holon summary `:totals-map`; paired period bootstrap
+  (1000 resamples, seed 20261217) for Brier skill/top-k differences.
+- Commands (reproducible):
+  `BNM_AB_STAGE3_FROM=2023 BNM_AB_STAGE3_EVAL_FROM=2024 BNM_AB_STAGE3_EVAL_TO=2026 BNM_AB_STAGE3_SIMS=100 BNM_AB_DATA_DIR=<slice>/bins BNM_AB_STAGE3_TAG=q-subset BNM_AB_STAGE3_OUT=/tmp/stage3-holon-subset.edn scripts/bnm-ab/run.sh stage3-real`
+  and `BNM_AB_STAGE3_SUMMARY=/tmp/stage3-holon-subset.edn BNM_AB_STAGE3_BNM_RUN=<bnm-subset-run-dir> scripts/bnm-ab/run.sh stage3-report`.
+  bnm baseline: `jolt -e '(load-file "run_bnm.clj")'` in a temp dir with
+  `bnm.train/run` and the same slice/config/name.
+

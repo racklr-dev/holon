@@ -445,6 +445,21 @@ of walking cyclic connection links; reset keeps the shared cell for inference
 copies and a learning reset invalidates both handles. Tests cover stale
 learning rejection and that the fresh handle still learns.
 
+## Stage 3 real-data driver
+
+`run.sh stage3-real` runs `bnm-ab.stage3-real` over a GDELT weekly slice or
+the full stream with the `bnm.train --every 13` protocol: first-year volumes
+structure, normalized bnm.series observations, yearly restructure at period
+boundaries, issued-before-outcome forecasts, online spread/calibration and
+climate/history updates, split by dev (<=2024) / confirm (>=2025). Writes
+period-scored files and an EDN summary. `run.sh stage3-report` compares the
+holon summary/scored rows against a bnm.train run directory over the same
+period labels with pooled escalation scores, paired period bootstrap for
+Brier skill/top-k and pooled totals from the bnm report vs holon totals-map.
+A bounded pre-registered subset (2023-2026 slice, 2024 dev / 2025-26
+confirm, 100 sims) is documented in docs/BNM-AB-RESULTS.md; full 2000-2024
+dev remains unrun because of the measured ~2h+/model ceiling.
+
 ## Pinned sha256 hashes (current)
 
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
@@ -478,7 +493,9 @@ e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/sta
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
-80f803096ace496739ad15fb5a7a97aa23baceb5c36a295dfd364d8261d32da1  run.sh
+ae79c95feafdefa1316e9a4c6c0b03f29f3b1b6d2f92977452e9f939ed0e97b5  run.sh
+ba9de687868181902016102d2ad0542d749487dca690e3ff603fc31439c44323  src/bnm_ab/stage3_real.clj
+ab3ca2be97ed9434ac5a6d252c2fb164b074e006ea821366526f23b83d7acf8b  src/bnm_ab/stage3_report.clj
 d2a69d2e2d706592857bf44494b4c27de53928b953bd885b9b99f0119c5184bb  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj
