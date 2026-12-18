@@ -117,3 +117,13 @@
         (str "end-to-end median " (get-in r [:e2e :median]) " ms"))
     (is (<= (double (get-in r [:e2e :p99])) 5.0)
         (str "end-to-end p99 " (get-in r [:e2e :p99]) " ms"))))
+
+
+(deftest phase8-conv-latency-budget-at-full-width
+  (let [scenario (sc/load-scenario :basic_pixels_conv)
+        r (run/measure-latency scenario {:steps 1000 :seed 1 :frame-skip 4})]
+    (is (= 627 (:feature-width r)))
+    (is (<= (double (get-in r [:e2e :median])) 2.0)
+        (str "Phase 8 conv end-to-end median " (get-in r [:e2e :median]) " ms"))
+    (is (<= (double (get-in r [:e2e :p99])) 5.0)
+        (str "Phase 8 conv end-to-end p99 " (get-in r [:e2e :p99]) " ms"))))

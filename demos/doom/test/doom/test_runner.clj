@@ -9,12 +9,14 @@
             [doom.baselines-test]
             [doom.classify-test]
             [doom.pixels-test]
+            [doom.conv-test]
             [doom.scenarios-test]))
 
 (def unit-namespaces
   '[doom.classify-test
     doom.actions-test
     doom.pixels-test
+    doom.conv-test
     doom.scenarios-test
     doom.baselines-test
     doom.attention-eval-test
