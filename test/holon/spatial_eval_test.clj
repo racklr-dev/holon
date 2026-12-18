@@ -182,3 +182,218 @@
       (is (true? (:all-ok report)))
       (is (true? (:scrambled-zero? report)))
       (is (true? (:random-source-free? report))))))
+
+;; --- second corrected run: spectral primary learner + redesigned benchmarks ---
+
+(defn- rel-edge [a b w kind]
+  {:a a :b b :weight w :kind kind})
+
+(defn- id-key [i] (keyword (str "s" i)))
+
+(defn- full-ring-hints [n]
+  {:relations (vec (concat
+                    (for [i (range n)]
+                      (rel-edge (id-key i) (id-key (mod (inc i) n)) 1.0 :ring))
+                    (for [i (range n)]
+                      (rel-edge (id-key i) (id-key (mod (+ i 2) n)) 0.5 :ring2))))})
+
+(defn- torus-edges [w h]
+  (let [id (fn [r c] (keyword (str "t" (+ (* r w) c))))]
+    (vec (distinct
+          (concat
+           (for [r (range h) c (range w)]
+             [(id r c) (id r (mod (inc c) w))])
+           (for [r (range h) c (range w)]
+             [(id r c) (id (mod (inc r) h) c)]))))))
+
+(defn- binary-tree-edges []
+  (let [id (fn [i] (keyword (str "b" i)))]
+    (vec (for [i (range 7)
+               child [(inc (* 2 i)) (+ 2 (* 2 i))]]
+           [(id i) (id child)]))))
+
+(defn- undirected-edge-key [a b]
+  (if (neg? (compare (pr-str a) (pr-str b))) [a b] [b a]))
+
+(defn- mean-layout-hop [layout ids pairs]
+  (let [hs (for [[a b] pairs]
+             (double (spatial/layout-hop-distance layout a b)))]
+    (/ (reduce + 0.0 hs) (double (count hs)))))
+
+(defn- all-pair-mean-hop [layout ids]
+  (mean-layout-hop layout ids
+                   (for [i (range (count ids))
+                         j (range (inc i) (count ids))]
+                     [(nth ids i) (nth ids j)])))
+
+(defn- coordinate-rank-corr [layout ids coords]
+  (let [euclid (fn [[x1 y1 z1] [x2 y2 z2]]
+                 (Math/sqrt (+ (* (- x1 x2) (- x1 x2))
+                               (* (- y1 y2) (- y1 y2))
+                               (* (- z1 z2) (- z1 z2)))))
+        sph-dist (fn [id1 id2]
+                   (let [[lon1 lat1] (spatial/cell->lon-lat
+                                      (spatial/layout-address layout id1))
+                         [lon2 lat2] (spatial/cell->lon-lat
+                                      (spatial/layout-address layout id2))
+                         r (fn [x] (Math/toRadians x))
+                         a1 (r lat1) b1 (r lon1) a2 (r lat2) b2 (r lon2)
+                         dlat (- a2 a1) dlon (- b2 b1)
+                         h (+ (* (Math/sin (/ dlat 2.0)) (Math/sin (/ dlat 2.0)))
+                              (* (Math/cos a1) (Math/cos a2)
+                                 (Math/sin (/ dlon 2.0)) (Math/sin (/ dlon 2.0))))]
+                     (* 2.0 (Math/asin (Math/min 1.0 (Math/sqrt h))))))
+        pairs (for [i (range (count ids))
+                    j (range (inc i) (count ids))]
+                [(nth ids i) (nth ids j)])
+        xs (mapv #(euclid (get coords (first %)) (get coords (second %))) pairs)
+        ys (mapv #(sph-dist (first %) (second %)) pairs)
+        rank (fn [vs]
+               (let [idx (sort-by #(nth vs %) (range (count vs)))
+                     ranks (double-array (count vs))]
+                 (doseq [r (range (count idx))]
+                   (aset ranks (long (nth idx r)) (double r)))
+                 (vec ranks)))
+        rx (rank xs) ry (rank ys)
+        mx (/ (reduce + 0.0 rx) (count rx))
+        my (/ (reduce + 0.0 ry) (count ry))
+        num (reduce + 0.0 (map (fn [a b] (* (- a mx) (- b my))) rx ry))
+        den (Math/sqrt (* (reduce + 0.0 (map #(* (- % mx) (- % mx)) rx))
+                          (reduce + 0.0 (map #(* (- % my) (- % my)) ry))))]
+    (/ num den)))
+
+(deftest spectral-primary-learner-absolute-topology
+  (testing "default trained addressing is spectral eigenmap"
+    (let [ids (mapv id-key (range 16))
+          l (spatial/make-layout ids {:hints (full-ring-hints 16)} {})]
+      (is (= :spectral (:addressing l)))))
+  (testing "ring n=16 absolute topology"
+    (let [ids (mapv id-key (range 16))
+          hints (full-ring-hints 16)
+          l (spatial/make-layout ids {:hints hints} {})
+          rl (spatial/random-layout ids {:seed spatial/seed})
+          ring-pairs (for [i (range 16)]
+                       [(nth ids i) (nth ids (mod (inc i) 16))])
+          neigh (mean-layout-hop l ids ring-pairs)
+          allm (all-pair-mean-hop l ids)
+          randm (all-pair-mean-hop rl ids)]
+      (is (<= neigh 3.0) (str "ring neighbour mean hop " neigh))
+      (is (>= allm (* 0.5 randm))
+          (str "ring all-pair mean " allm " random " randm))))
+  (testing "torus 4x4 absolute topology"
+    (let [edges (torus-edges 4 4)
+          ids (vec (sort-by pr-str (set (mapcat identity edges))))
+          hints {:relations (mapv (fn [[a b]] (rel-edge a b 1.0 :torus)) edges)}
+          l (spatial/make-layout ids {:hints hints} {})
+          rl (spatial/random-layout ids {:seed spatial/seed})
+          neigh (mean-layout-hop l ids edges)
+          allm (all-pair-mean-hop l ids)
+          randm (all-pair-mean-hop rl ids)]
+      (is (<= neigh 3.0) (str "torus neighbour mean hop " neigh))
+      (is (>= allm (* 0.5 randm))
+          (str "torus all-pair mean " allm " random " randm))))
+  (testing "binary tree 15-node absolute topology"
+    (let [edges (binary-tree-edges)
+          ids (vec (sort-by pr-str (set (mapcat identity edges))))
+          hierarchy (into {}
+                          (for [i (range 7)]
+                            [(keyword (str "b" i))
+                             [(keyword (str "b" (inc (* 2 i))))
+                              (keyword (str "b" (+ 2 (* 2 i))))]]))
+          hints {:relations (mapv (fn [[a b]] (rel-edge a b 1.0 :tree)) edges)
+                 :hierarchy hierarchy}
+          l (spatial/make-layout ids {:hints hints} {})
+          rl (spatial/random-layout ids {:seed spatial/seed})
+          neigh (mean-layout-hop l ids edges)
+          allm (all-pair-mean-hop l ids)
+          randm (all-pair-mean-hop rl ids)]
+      (is (= 15 (count ids)))
+      (is (= 14 (count edges)))
+      (is (<= neigh 3.0) (str "tree parent-child mean hop " neigh))
+      (is (>= allm (* 0.5 randm))
+          (str "tree all-pair mean " allm " random " randm))))
+  (testing "hinted-coordinate rank correlation > 0.8"
+    (let [coords {:c0 [0.0 0.0 0.0] :c1 [1.0 0.0 0.0] :c2 [2.0 0.0 0.0]
+                  :c3 [3.0 0.0 0.0] :c4 [4.0 1.0 0.0] :c5 [5.0 1.0 0.0]
+                  :c6 [6.0 2.0 0.0] :c7 [7.0 2.0 0.0] :c8 [8.0 3.0 0.0]
+                  :c9 [9.0 3.0 0.0] :c10 [10.0 4.0 0.0] :c11 [11.0 4.0 0.0]}
+          ids (vec (sort-by pr-str (keys coords)))
+          l (spatial/make-layout ids {:hints {:coordinates coords}} {})
+          corr (coordinate-rank-corr l ids coords)]
+      (is (> corr 0.8) (str "coordinate rank correlation " corr)))))
+
+(deftest e1-redesigned-fixtures-and-oracle-ceiling
+  (doseq [seed [1 2 3 4 5]]
+    (testing (str "E1 redesigned seed " seed)
+      (let [ds (ev/e1-dataset seed)
+            ids (:ids ds)
+            n (count ids)
+            held (:held ds)
+            held-keys (set (map (fn [[a b]] (undirected-edge-key a b)) held))
+            training-edge-keys
+            (set (map (fn [[a b]] (undirected-edge-key a b))
+                      (:training-edges ds)))
+            full-edge-keys
+            (set (map (fn [[a b]] (undirected-edge-key a b)) (:full-edges ds)))
+            rel-keys (set (map (fn [r]
+                                 (undirected-edge-key (:a r) (:b r)))
+                               (get-in ds [:hints :relations])))
+            walk (:walk ds)]
+        (is (= 32 n))
+        (is (= 8 (count held)))
+        (is (= 24 (count (:negatives ds))))
+        (is (= 24 (count (set (map (fn [[i j]]
+                                     (undirected-edge-key (nth ids i) (nth ids j)))
+                                   (:negatives ds))))))
+        (is (every? (fn [[i j]]
+                      (not (contains? full-edge-keys
+                                      (undirected-edge-key (nth ids i)
+                                                           (nth ids j)))))
+                    (:negatives ds))
+            "negatives are seeded random non-edges of full hint graph")
+        (is (empty? (filter held-keys rel-keys))
+            "held-out relations absent from training hints")
+        (is (every? (fn [i]
+                      (contains? rel-keys
+                                 (undirected-edge-key
+                                  (nth ids i)
+                                  (nth ids (mod (+ i 2) 32)))))
+                    (range 32))
+            "second-neighbour relations retained for inferability")
+        (is (= 240 (count walk)))
+        (is (every? (fn [[u v]]
+                      (and (contains? training-edge-keys
+                                      (undirected-edge-key u v))
+                           (not (contains? held-keys
+                                           (undirected-edge-key u v)))))
+                    (map vector walk (rest walk)))
+            "temporal walk traverses only training non-held edges")
+        (let [oracle-layout
+              (spatial/make-layout ids
+                                   {:hints (:full-hints ds)
+                                    :temporal-steps (:steps ds)}
+                                   {})
+              metrics (ev/e1-metrics oracle-layout ids
+                                     (:positives ds) (:negatives ds))]
+          (is (>= (double (:auc metrics)) 0.95)
+              (str "oracle full-hints E1 AUC " (:auc metrics)
+                   " must reach >= 0.95")))))))
+
+(deftest e2-spatial-prior-oracle-top1
+  (let [fams [:ring :torus :tree :clusters]
+        metrics
+        (for [fam fams
+              :let [ds (ev/e2-dataset 1 fam)
+                    layout (spatial/make-layout
+                            (:ids ds)
+                            {:hints (:full-hints ds)
+                             :temporal-steps (:steps ds)}
+                            {})
+                    ws (ev/where-support layout (:ids ds) [1 0])]]
+          (ev/e2-spatial-prior-metrics ds layout ws))
+        total-n (reduce + 0 (map :n metrics))
+        total-hits (reduce + 0 (map :top1-count metrics))]
+    (is (pos? total-n))
+    (is (>= (/ (double total-hits) (double total-n)) 0.9)
+        (str "oracle spatial-prior zero-shot top-1 " total-hits "/" total-n
+             " must reach >= 0.9"))))
