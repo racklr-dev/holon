@@ -34,3 +34,17 @@ Design provenance for the lattice, store and backtest pieces is the sibling chec
 ## pymdp (MIT)
 
 `holon.agent.preference` ports the expected-utility formula (`calc_expected_utility`) and the mutual-information state information gain (`calc_states_info_gain` / `spm_MDP_G`) from `infer-actively/pymdp` `pymdp/legacy/control.py`.
+
+## OpenCog attention / ECAN (AGPL-3.0 with linking exception)
+
+`holon.agent.attention` adapts the economic attention network model (STI/LTI
+currency, wages, rent collection, importance diffusion, Hebbian link
+creation/updating, forgetting below the LTI floor, attentional focus and
+goal bias) from `opencog/attention`: `WARentCollectionAgent.cc`,
+`AFRentCollectionAgent.cc`, `WAImportanceDiffusionAgent.cc`,
+`AFImportanceDiffusionAgent.cc`, `ImportanceDiffusionBase.cc`,
+`RentCollectionBaseAgent.cc`, `HebbianCreationAgent.cc`,
+`HebbianUpdatingAgent.cc`, `ForgettingAgent.cc`,
+`attentionbank/bank/StochasticImportanceDiffusion.cc` and
+`AttentionalFocusCB.cc`. It is a self-contained Clojure/Jolt implementation
+of those equations, not a line-by-line C++ port.
