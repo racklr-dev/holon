@@ -669,7 +669,7 @@ remain otherwise unchanged.
    Clusters remain separated (`within < between - 1` hop).
 3. **E1 redesign.** Ring n=32; full hint graph contains first-neighbour
    relations `i<->i+1` weight 1.0 plus redundant second-neighbour relations
-   `i<->i+12` weight 0.5, so held-out pairs are inferable via alternative
+   `i<->i+2` weight 0.5, so held-out pairs are inferable via alternative
    paths. Hold out every 4th first-neighbour edge (8 positive pairs), excluding
    it from all training affinities and temporal counts; training hints retain
    all second-neighbour relations and non-held first-neighbour relations.
