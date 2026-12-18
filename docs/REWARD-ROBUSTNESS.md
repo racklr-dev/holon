@@ -552,3 +552,35 @@ All existing Round 2 arms A0-A4, primary metric, gates 1-5, paired-seed
 bootstrap, traces, latency and reporting requirements stand. A5/A6/D1 are
 added arms/diagnostics evaluated under the same gates; no defaults change
 unless all gates pass.
+
+### Round 2 test-design amendment (before implementation/arms): corrected C1 mechanism test
+
+Supersedes the two-state chain threshold (`early V >= 5.0`) in the Round 2
+amendment above. That threshold was an arithmetic error: with alpha 0.002
+per-episode progress is bounded by alpha regardless of lambda, so 50 two-step
+episodes cannot reach the target under TD(0) or TD(lambda). No algorithm
+semantics or arm/gate thresholds change; no arm has been run.
+
+Documented minimal reproduction (replacing traces, clear at episode boundary,
+alpha 0.002, gamma 0.95, 50 episodes, early `[0 2]` -> kill `[1 2]` ->
+terminal reward 10): TD(0) early V 0.98665 / kill V 1.85332; lambda=0.8 early
+V 1.61015 / kill V 1.82179 (lambda=1.0: 1.7663 / 1.8139). This is a relative
+early-state speedup (1.63x); absolute convergence is alpha-bound. It is kept
+as the documented minimal reproduction, not as an absolute-V threshold test.
+
+Pre-registered C1 mechanism test (relative, not absolute): 3-state chain
+early -> mid -> kill -> terminal reward 10, each state = its own feature plus
+one shared feature, alpha 0.002, gamma 0.95, 200 identical episodes (clear
+traces at episode boundary). Assert:
+1. C1 lambda=0.8 early-state V >= 1.25 x TD(0) early-state V (reference
+   simulation: 4.561 vs 3.237 = 1.41x; 5-state/200 eps gives 1.26x,
+   3-state/50 eps 1.54x);
+2. lambda=0 is bit-identical to TD(0);
+3. critic traces clear at episode boundary and on adapter manual reset;
+4. terminal no-bootstrap;
+5. state persistence round-trip with critic traces is bit-exact.
+
+Failing-first: before implementation `:lambda` is ignored so the ratio is 1.0
+and assertion 1 fails. The toy demonstrates relative propagation speedup
+only; whether that is enough in Doom is decided by the quick-kill aligned V-G
+bias gate on the real arms, not by this toy.
