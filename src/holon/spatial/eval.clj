@@ -1,7 +1,8 @@
 (ns holon.spatial.eval
   "S1 evaluation harness: held-out-edge exclusion, corrected E1 association
   quality and E2 spatial-prior generalization, E3 snapshot dataset builder,
-  and shared bootstrap/budget helpers. E4 Doom lives in doom.spatial-eval."
+  and shared bootstrap/budget helpers. E4 evaluation lives in the demo
+  adapter namespace outside the engine."
   (:require [clojure.string :as str]
             [holon.rng :as rng]
             [holon.spatial :as spatial]))
