@@ -1193,9 +1193,14 @@ unchanged); engine defaults untouched.
 
 1. **Turn-rate calibration protocol (A10).** `health_gathering`, seed 1,
    frame-skip 4, labels/objects on, synchronous PLAYER; 12 turn decisions
-   alternating `:left`/`:right` (6 each), move still, no fire. A valid
-   observation requires a reference label with the same `:name` and bbox
-   `:w/:h` visible before and after the action; bearing degrees =
+   alternating `:left`/`:right` (6 each), move still, no fire. Pre-run
+   harness correction (observed sidecar labels change bbox width/height
+   slightly with view perspective under turns, so exact w/h equality yielded
+   only n=1 valid pair): visible labels before/after are matched one-to-one
+   greedily by same `:name` and smallest relative bbox-size cost
+   `|1 - w2/w1| + |1 - h2/h1|`, keeping only pairs whose bearing shift sign
+   matches the turn direction; the lowest-cost valid pair is used per
+   decision. Bearing degrees =
    `normalize(center_x - width/2) * 45` (normalize by width/2, clamp
    [-1,1]), delta bearing = post - pre, tics = raw tic delta (or frame-skip
    4). Per-observation rate = `|delta_bearing_deg| / tics`. Fit set = valid
