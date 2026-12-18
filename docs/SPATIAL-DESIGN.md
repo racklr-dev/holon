@@ -1302,12 +1302,13 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    events)`, counting changes caused by online steps, hint sweeps and sleep.
 3. **Event stream definition (same stream as S1).** A stream is a sequence of
    steps `S_t` (sets of active feature ids). From it generate unordered pair
-   events matching S1 temporal-affinity support: for each step `t` and
-   `dt = 0..W-1` where `W=8` and `t+dt<T`, for every distinct pair
-   `{x,y}` with `x in S_t, y in S_{t+dt}` (dt=0: unordered pairs within
-   `S_t`), emit one event weight `w = 2.0` if `dt=1` else `1.0`.
-   Deterministic order: `[t, dt, pr-str min(x,y), pr-str max(x,y)]` with
-   `<` by `pr-str`; no duplicate pair within a `(t,dt)` batch; self-pairs
+   events matching S1 temporal-affinity support in chronological arrival
+   order: for each current step `T` and `dt = 0..W-1` where `W=8` and
+   `T-dt >= 0`, for every distinct pair `{x,y}` with `x in S_{T-dt}`,
+   `y in S_T` (dt=0: unordered pairs within `S_T`), emit one event weight
+   `w = 2.0` if `dt=1` else `1.0`. Deterministic order:
+   `[T, dt, pr-str min(x,y), pr-str max(x,y)]` with `dt` ascending and
+   `<` by `pr-str`; no duplicate pair within a `(T,dt)` batch; self-pairs
    skipped. Each emitted pair is one "stream event" for E6 x-axes, churn and
    budgets. E6 stream steps are defined with one active token per step, so a
    budgeted stream step emits at most `W-1 = 7` pair events (one per prior
