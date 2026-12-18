@@ -1260,7 +1260,7 @@ unchanged); engine defaults untouched.
    runs. E4 artifacts use official scenarios unchanged; no defaults changed;
    no critic/credit claims.
 
-### S1b pre-registration amendment (online experience-driven map + E6) — design draft for review; no implementation
+### S1b pre-registration amendment (online experience-driven map + E6) — amended per review; frozen before implementation
 
 This amendment is design-only and requires review before any S1b code. S1 is
 unchanged and signed off; S1b implements the experience-driven map and E6.
@@ -1309,9 +1309,12 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    Deterministic order: `[t, dt, pr-str min(x,y), pr-str max(x,y)]` with
    `<` by `pr-str`; no duplicate pair within a `(t,dt)` batch; self-pairs
    skipped. Each emitted pair is one "stream event" for E6 x-axes, churn and
-   budgets. A stream step with `k` active context items processes `O(k^2)`
-   pair updates (at `k=16`, <=240 pair-update equivalents including repulsion
-   samples). Dynamic traces are not used.
+   budgets. E6 stream steps are defined with one active token per step, so a
+   budgeted stream step emits at most `W-1 = 7` pair events (one per prior
+   window offset) plus `S=8` repulsion samples = at most 15 pair updates.
+   Dynamic traces are not used. A separate synthetic `k=16` active-set stress
+   step (16 active ids in one step) is measured and reported as a stress row
+   gated only by O(n) memory (no 0.1 ms/step gate).
 4. **Attraction update.** Fixed `eta0 = 0.05`, `kappa = 32`; per-feature
    `eta_a = eta0 / (1 + k_a/kappa)`. For an attraction event (pair event or
    hint event, weight `w`), compute `alpha_a = eta_a * w`,
@@ -1375,14 +1378,24 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    fixed `lambda_sleep = 0.25`; clamped anchors unchanged; k unchanged.
    Re-quantize all features with hysteresis/unique-address rule and commit one
    epoch if any address changes. Sleep update is not a stream event and is
-   reported separately and amortized in budget.
+   reported separately and amortized in budget. E6 family `n_max` values:
+   ring32-rewire 32, torus4x4-new-items 20, clusters15-rewire 15,
+   coords12-move 12 (all <=32, so batch/sleep size <=32). Event/sleep order:
+   events are numbered 1..2000; at event 1000 process event 1000 under the
+   pre-change graph/hints, commit, record checkpoint 1000, then apply the
+   change event plus hint sweep, then run the sleep scheduled at 1000 using
+   updated hints/accumulated events before event 1001. At other multiples of
+   500 (500,1500,2000) process the event, run sleep, then record the
+   checkpoint.
 9. **Budgets, memory, determinism.** Target online step cost **<=0.1 ms per
-   stream step at k=16 active context items** on a quiet host (median and
-   mean; sleep sweep reported separately plus amortized); memory **O(n)**
-   (positions/k/address/versions plus capped 8n affinity accumulator plus
-   input hints; no M^2 hop tables). Global seed `20261219`; `birth-rng`
-   `20261219`, `rep-rng` `20261220`; no wall-clock dependence; repeated runs
-   bit-identical.
+   E6 stream step (one active token per step; <=7 pair events + 8 repulsion
+   samples)** on a quiet host (median and mean; sleep sweep reported
+   separately plus amortized). A separate `k=16` active-set stress row reports
+   runtime and must satisfy O(n) memory/no M^2 tables but is not gated by the
+   0.1 ms target. Memory **O(n)** (positions/k/address/versions plus capped
+   8n affinity accumulator plus input hints; no M^2 hop tables). Global seed
+   `20261219`; `birth-rng` `20261219`, `rep-rng` `20261220`; no wall-clock
+   dependence; repeated runs bit-identical.
 10. **E6 protocol.** Synthetic streams use the same graph families as E1/E2
     plus a hinted-coordinate family; seeds 1-5; each stream has 2000 stream
     events with a defined change at event 1000:
@@ -1398,9 +1411,17 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     - `coords12-move`: 12-node hinted-coordinate path/ring graph; at event
       1000 move two coordinate anchors by fixed `[+1,0,0]` offsets and update
       coordinate hints.
-    Each family has a fixed held-out edge set H (every 5th canonical edge of
-    the union graph, absent from hints/stream for zero-shot evaluation) plus
-    current relation graph G for association AUC. Arms: `online` (full rule),
+    Held-out edge set H: define `G_union` per family/seed as the union of
+    relation edges over pre- and post-change graphs, excluding edges added by
+    the change event itself and excluding edges incident to new items added by
+    the change event; H = every 5th canonical edge of that remaining old-edge
+    set (sorted by pr-str), i.e. for these changes every 5th canonical edge of
+    initial G0. H is absent from hints and stream at all times and is used for
+    E2-style zero-shot metrics at every checkpoint. `coords12-move` encodes
+    proximity directly in coordinates; it is reported separately as the
+    coordinate-tracking/adaptation family and is NOT pooled into adoption
+    criteria (a)/(b), which are pooled/evaluated over graph families
+    ring32-rewire, torus4x4-new-items, clusters15-rewire only. Arms: `online` (full rule),
     `batch-end` (S1 batch eigenmap on final top-8 event graph + final hints,
     quantized at end only), `frozen-layout` (S1 batch layout on baseline hints
     + first 100 events, quantized, frozen positions/addresses afterward; new
@@ -1412,8 +1433,12 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     20261217, percentile 95% CI.
     Metrics: learning-curve checkpoints at stream events
     `[100,200,400,600,800,1000,1050,1100,1200,1300,1400,1500,1600,1800,2000]`:
-    E1-style association AUC on current relation graph G edges vs 24 seeded
-    random non-edges (tie-aware mid-rank hop proximity of current quantized
+    E1-style association AUC on current relation graph G edges vs a fixed
+    set of **96 unique seeded random non-edge pairs** of `G_union` (excluding
+    G_union edges and H; sampled once per family/seed before the stream using
+    RNG seed `(+ 20261219 seed)`, two uniform draws with rejection per pair,
+    canonical sorted pairs, stored sorted by pr-str, used unchanged at every
+    checkpoint; tie-aware mid-rank hop proximity of current quantized
     addresses), E2-style zero-shot MRR/hit@3/matched-subset on held-out H by
     hop distance (no where-block), analytic chance; events-to-recovery after
     event 1000 = first checkpoint where online AUC on post-change G is within
@@ -1432,9 +1457,15 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     is censored (>1000) on at least 3 of 4 families; (c) bounded churn:
     online mean address churn <=100 per 1000 events on every family and mean
     address persistence >=0.99, while no-hysteresis churn >=2x online on every
-    family; (d) collapse control: no-repulsion end mean pairwise cosine
-    >= online+0.20 and occupied coarse cells <=50% of online; (e) all controls
-    and failures reported; no critic/credit claims.
+    family (if this control separation fails because raw cell changes are
+    rare, report the measured churn and mark the hysteresis benefit
+    unsupported; the adoption rule is unchanged); (d) collapse control:
+    no-repulsion end mean pairwise cosine >= online+0.20 and occupied coarse
+    cells <=50% of online; (e) all controls and failures reported; no
+    critic/credit claims. Pooling: criteria (a)/(b) evaluate graph families
+    ring32-rewire/torus4x4-new-items/clusters15-rewire only; coords12-move is
+    reported separately. Criteria (c)-(e) report all families with graph-family
+    summaries driving adoption.
 11. **Tests first for S1b implementation (before any S1b run).**
     Deterministic event ordering/weights; attraction eta decay and symmetric
     normalization; clamped coordinate anchors/hint events/weights; birth
@@ -1446,4 +1477,5 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     epoch; order-independent determinism & repeated-run exactness; churn per
     1000 events; E6 fixtures/change events; E6 learning curve/AUC/MRR/
     recovery/identity/churn/collapse metrics; controls behavior; latency
-    <=0.1 ms/step at k=16 and O(n) memory/no M^2 tables.
+    <=0.1 ms/E6 singleton-active stream step, separate k=16 stress row runtime
+    measurement, and O(n) memory/no M^2 tables.
