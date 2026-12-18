@@ -920,6 +920,143 @@
                          (* v (aget b1 k)))))))
           proto)))))
 
+;; --- primary spectral eigenmap learner --------------------------------------
+
+(def ^:private spectral-iters 100)
+
+(defn- symmetric-normalized-csr [A]
+  (let [rows (:rows A)
+        n (count rows)
+        sqrtd (double-array n)]
+    (dotimes [i n]
+      (let [s (double (reduce + 0.0 (vals (get rows i))))]
+        (aset sqrtd i (Math/sqrt (max 1.0e-12 s)))))
+    (let [row-ptr (long-array (inc n))
+          cols-list (java.util.ArrayList.)
+          vals-list (java.util.ArrayList.)]
+      (dotimes [i n]
+        (doseq [[j w] (sort-by (comp long key) (get rows i))]
+          (let [j (long j)
+                s (/ (double w) (* (aget sqrtd i) (aget sqrtd j)))]
+            (when (not= s 0.0)
+              (.add cols-list j)
+              (.add vals-list s))))
+        (aset row-ptr (inc i) (long (.size cols-list))))
+      {:n n
+       :sqrtd sqrtd
+       :row-ptr row-ptr
+       :cols (long-array (.toArray cols-list))
+       :vals (double-array (.toArray vals-list))})))
+
+(defn- csr-matvec ^doubles [^longs rp ^longs cols ^doubles vals
+                            ^doubles v ^long n]
+  (let [out (double-array n)]
+    (dotimes [i n]
+      (let [start (aget rp i)
+            end (aget rp (inc i))]
+        (loop [e start acc 0.0]
+          (if (< e end)
+            (recur (inc e)
+                   (+ acc (* (aget vals e)
+                             (aget v (aget cols e)))))
+            (aset out i acc)))))
+    out))
+
+(defn- vec-dot ^double [^doubles a ^doubles b ^long n]
+  (loop [i 0 s 0.0]
+    (if (< i n)
+      (recur (inc i) (+ s (* (aget a i) (aget b i))))
+      s)))
+
+(defn- normalize-vec! [^doubles v ^long n]
+  (let [norm (Math/sqrt (vec-dot v v n))]
+    (if (> norm 1.0e-12)
+      (do (dotimes [i n] (aset v i (/ (aget v i) norm)))
+          true)
+      false)))
+
+(defn- orth-against! [^doubles w orth-vecs ^long n]
+  (doseq [^doubles u orth-vecs]
+    (let [p (vec-dot w u n)]
+      (dotimes [i n]
+        (aset w i (- (aget w i) (* p (aget u i)))))))
+  w)
+
+(defn- spectral-right-eigenvectors
+  "Top three non-trivial right eigenvectors of Ahat = D^-1 A via symmetric
+  normalized adjacency S = D^-1/2 A D^-1/2, shifted power iteration on
+  (I+S)/2 with deterministic seeded starts and deflation."
+  [A]
+  (let [n (long (:n A))
+        {:keys [sqrtd row-ptr cols vals]} (symmetric-normalized-csr A)
+        ^longs rp row-ptr
+        ^longs cs cols
+        ^doubles vs vals
+        rng-obj (rng/make-rng seed)
+        u0 (double-array n)]
+    (dotimes [i n] (aset u0 i (aget ^doubles sqrtd i)))
+    (normalize-vec! u0 n)
+    (if (< n 2)
+      []
+      (loop [k 0 prev []]
+        (if (< k 3)
+          (let [start (double-array n)]
+            (dotimes [i n]
+              (aset start i
+                    (- (* 2.0 (double (rng/next-double! rng-obj))) 1.0)))
+            (let [orth0 (vec (cons u0 prev))]
+              (orth-against! start orth0 n)
+              (when-not (normalize-vec! start n)
+                ;; deterministic fallback orthogonal basis vector
+                (dotimes [i n] (aset start i 0.0))
+                (aset start (mod k n) 1.0)
+                (orth-against! start orth0 n)
+                (normalize-vec! start n))
+              (let [orth (vec (cons u0 prev))
+                    v (loop [iter 0 v start]
+                        (if (< iter spectral-iters)
+                          (let [sv (csr-matvec rp cs vs v n)
+                                w (double-array n)]
+                            (dotimes [i n]
+                              (aset w i (* 0.5 (+ (aget v i) (aget sv i)))))
+                            (orth-against! w orth n)
+                            (if (normalize-vec! w n)
+                              (recur (inc iter) w)
+                              v))
+                          v))]
+                (recur (inc k) (conj prev v)))))
+          ;; convert symmetric eigenvectors S -> right eigenvectors of Ahat,
+          ;; weighted by their eigenvalues (same eigenspaces; stable diffusion
+          ;; coordinate scale).
+          (mapv (fn [^doubles u]
+                  (let [su (csr-matvec rp cs vs u n)
+                        lam (vec-dot u su n)
+                        r (double-array n)]
+                    (dotimes [i n]
+                      (aset r i (/ (* lam (aget u i))
+                                   (aget ^doubles sqrtd i))))
+                    r))
+                prev))))))
+
+(defn- spectral-sphere-vectors [A]
+  (let [n (long (:n A))
+        vecs (spectral-right-eigenvectors A)]
+    (vec (for [i (range n)]
+           (let [x (if (>= (count vecs) 1) (aget ^doubles (nth vecs 0) i) 0.0)
+                 y (if (>= (count vecs) 2) (aget ^doubles (nth vecs 1) i) 0.0)
+                 z (if (>= (count vecs) 3) (aget ^doubles (nth vecs 2) i) 0.0)
+                 norm (Math/sqrt (+ (* x x) (* y y) (* z z)))]
+             (if (> norm 1.0e-12)
+               [(/ x norm) (/ y norm) (/ z norm)]
+               [1.0 0.0 0.0]))))))
+
+(defn- sphere-vector->cell [vec3 L]
+  (let [[x y z] vec3
+        lon (* (/ 180.0 3.141592653589793) (Math/atan2 y x))
+        lat (* (/ 180.0 3.141592653589793)
+               (Math/asin (max -1.0 (min 1.0 z))))]
+    (lon-lat->cell [lon lat] L)))
+
 (defn- som-train
   "Train Kohonen SOM on the diffusion embedding F (flat nxd) returning
   assignment BMU cell indices for each item (sorted by item index)."
@@ -1105,6 +1242,55 @@
         :neighbors neighbors
         :cell-index (:cell-index tables)}))))
 
+(defn- layout-from-spectral
+  [ids channels opts]
+  (let [{:keys [hints temporal-steps weights sources]} channels
+        h (parse-hints hints)
+        srcs (or sources
+                 (let [hsrc (hint-affinities ids h)]
+                   (cond-> hsrc
+                     temporal-steps (assoc :temporal (temporal-affinity ids temporal-steps)))))
+        comb (combine-affinities ids srcs (or weights source-weights))
+        res (choose-resolution (count ids))
+        L (:L res)
+        tables (get-resolution-tables L)
+        n (count ids)
+        cells ^longs (:cells tables)
+        neighbors (:neighbors tables)
+        cell-index (:cell-index tables)
+        sphere-vecs (spectral-sphere-vectors (:A comb))
+        targets (mapv (fn [v]
+                        (let [cell (sphere-vector->cell v L)]
+                          (long (or (get cell-index cell)
+                                    (throw (ex-info "spectral cell missing from resolution table"
+                                                    {:cell cell :L L}))))))
+                      sphere-vecs)
+        occupied (atom #{})
+        assigned (int-array n)
+        displaced (atom 0)]
+    (dotimes [i n]
+      (let [[ai disp?] (assign-unique-index (nth targets i) cells neighbors @occupied)]
+        (swap! occupied conj ai)
+        (when disp? (swap! displaced inc))
+        (aset assigned i (int ai))))
+    (let [addresses (long-array n)]
+      (dotimes [i n]
+        (aset addresses i (aget cells (aget assigned i))))
+      (finish-layout
+       ids addresses L opts
+       {:layout-kind :trained :addressing :spectral
+        :M (:M tables)
+        :occupancy (/ (double n) (double (:M tables)))
+        :collision-displaced @displaced
+        :collision-displaced-fraction (if (pos? n) (/ (double @displaced) n) 0.0)
+        :source-weights (:weights comb)
+        :source-shares (:source-shares comb)
+        :active-sources (:active-sources comb)
+        :spectral-iterations spectral-iters
+        :cells cells
+        :neighbors neighbors
+        :cell-index cell-index}))))
+
 (defn- coordinate-target-cell [id coords frame R]
   (let [[x y z] (get coords id)]
     (when (nil? x)
@@ -1188,10 +1374,11 @@
                      :cell-index (:cell-index tables)}))))
 
 (defn make-layout
-  "Build a layout: :som (default), :coordinate (A9, direct projection), or
-  :random. channels: {:hints map :temporal-steps seq :weights map}.
-  opts: {:addressing :som|:coordinate|:random, :kernels :native|:interpreted,
-  :seed, :resolution, :frame}."
+  "Build a layout: :spectral eigenmap (default primary learner),
+  :coordinate (A9, direct projection), :random, or opt-in diagnostic :som
+  (diffusion+SOM refinement). channels: {:hints map :temporal-steps seq
+  :weights map}. opts: {:addressing :spectral|:coordinate|:random|:som,
+  :kernels :native|:interpreted, :seed, :resolution, :frame}."
   ([ids channels] (make-layout ids channels {}))
   ([ids channels opts]
    (let [ids (vec (sort-by pr-str ids))]
@@ -1199,9 +1386,10 @@
        (throw (ex-info "spatial layout requires non-empty ids" {})))
      (when (not= (count ids) (count (distinct ids)))
        (throw (ex-info "spatial layout ids must be distinct" {:ids ids})))
-     (case (or (:addressing opts) :som)
+     (case (or (:addressing opts) :spectral)
        :random (random-layout ids opts)
        :coordinate (layout-from-coordinates ids channels opts)
+       :spectral (layout-from-spectral ids channels opts)
        :som (layout-from-som ids channels opts)
        (throw (ex-info "unknown addressing mode" {:addressing (:addressing opts)}))))))
 
