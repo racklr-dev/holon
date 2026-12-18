@@ -143,7 +143,9 @@ Two store formats share the `ModelStore` parts/nodes layout (newsroom's
 `world_parts`/`world_nodes` tables already store arbitrary named parts, node id/level/
 links/data):
 
-- Compat format `:format :bnm-compat/1`:
+- Compat format `:format :bnm-compat/v1` (Jolt's EDN reader cannot read a
+  keyword token whose name starts with a digit after `/`, so the header uses
+  a readable version keyword; the spec's intent is unchanged):
   - `:header` = `{:format :bnm-compat/1 :lattice-version 1 :config ... :tracked ...
     :bin ... :exposure ... :stats ... :calibration ... :spread ... :pool ...
     :unit ...}`
@@ -213,11 +215,10 @@ links/data):
 
 - **Namespace shadowing**: `bnm-compat` provides `src/bnm/core.clj` while depending on
   bnm for domain namespaces (`bnm.geo`, `bnm.events`, `bnm.time`, `bnm.store`, etc.).
-  The project dependency/path order must load the compat `bnm.core` first; tests assert
-  the facade marker resolves and run parity against the external bnm oracle via a
-  separate classpath/namespace runner if needed. If shadowing cannot be made robust
-  in Jolt's dependency loader, fallback is `bnm-compat.core` plus a one-line namespace
-  shim; decision recorded in implementation commit.
+  Decision: project `:paths ["src" ...]` precede dependency paths in Jolt, so the
+  compat `bnm.core` wins in this project; a test asserts the `compat-facade` marker var
+  and the two-phase oracle runner uses a bnm-only temp classpath without `src`. No
+  namespace shim is needed.
 - **Snapshot state gaps**: Holon-only fields have no bnm snapshot equivalent; neutral
   initialization must not alter posterior-predictive forecasts/learning. Tests compare
   imported snapshot forecasts vs bnm on the same snapshot; if an old field materially
@@ -230,3 +231,28 @@ links/data):
   call without changing facade semantics.
 - **No engine changes for compatibility**: if parity exposes a generic engine gap,
   fix it in `src/holon` generically with tests and keep bnm-domain mapping here.
+
+## Implementation status
+
+Implemented under `projects/bnm-compat`:
+
+- `src/bnm/core.clj` is the loaded facade (`compat-facade` marker); `bnm-compat.adapter`,
+  `state`, `outlook`, `store`, `snapshot` and `slice` hold the domain mapping,
+  ingestion/learning, forecast/outlook/track, persistence and evaluation code.
+- Config `:kind-fn` is set to the adapter's bnm kind rule as the generic Holon track
+  fallback for ids of nodes dropped by a restructure (their live registered forecasts
+  still score under their bnm kind; the stored `:lattice-config` strips the function
+  and `load` reattaches it).
+- Compat header format is `:bnm-compat/v1` (see storage section for why).
+- Oracle artifacts committed under `fixtures/` (`synthetic-parity.edn`,
+  `slice-parity.edn`, `synthetic-seed.bnm`, `synthetic-seed-expected.edn`) are
+  regenerated with `oracle/run.sh {synthetic|slice|snapshot}` on a bnm-only classpath.
+- `jolt -M:test` from `projects/bnm-compat` runs 11 tests / 174 assertions: synthetic
+  daily-stream parity (0 diffs; max numeric diff ~7e-12), newsroom-like slice parity
+  (8 quarters, 0 diffs; max numeric diff ~2.3e-12) plus committed metrics report in
+  `results/slice-report.edn` / `.txt`, legacy snapshot deep/sample-level parity,
+  continuation, transparent load/first-save rewrite, explicit `import!`, drivers
+  subset-read checks, and SQLite save-what-changed transition counts.
+- `run-forecast` passes `:workers` through from opts or config when supplied; Phase 4
+  C1 will make Holon use its core-count default and bounded pool without changing
+  facade semantics.
