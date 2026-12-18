@@ -321,3 +321,126 @@ established on T6b, not on corrected T6. Attention remains opt-in.
 Final green gates: engine suite 289 tests / 19,275 assertions; demo unit 35
 tests / 264 assertions; demo + sidecar integration 42 tests / 292 assertions
 (rerun at end). No R3 mechanism implemented.
+
+## Round 2: combined critic + R3 round (pre-registered 2026-12-18)
+
+Status: pre-registered before implementing or running any Round 2 arm; no
+tuning; all mechanisms opt-in and option-off bit-identical; official scenario
+files and artifacts untouched unless a mechanism is adopted by all gates.
+Motivation from verified Round 1 traces: quick-kill aligned states are rare
+(46/3545 default decisions) and TD(0) with alpha 0.002 moves V by only ~0.03
+per visit, so V stays ~13 below realized discounted return G (default
+-4.67 vs +8.18); kill spikes also cause large same-state policy jumps
+(delta ~18). This round tests two critic-side mechanisms plus the actor-side
+variance bound.
+
+### Mechanisms (fixed values, opt-in)
+
+**C1 critic TD(lambda)** — `holon.agent.value` option `:lambda` (default 0.0
+= TD(0), bit-identical and no trace state added).
+- Replacing eligibility traces over the same sparse phi: current step
+  `t = inc (:step critic)`; for existing sparse trace entries `f` with
+  `{:step s :v e}`, decay lazily to `e' = e * (gamma*lambda)^(t-s)`; active
+  features get `e = 1.0` with `:step t`; weight update for every retained
+  trace feature `f`: `w[f] += alpha_f * delta * e[f]`. Sparse trace table
+  `{feature {:step t :v e}}`, cap 4096 entries, prune `|e| < 1e-5` after
+  decay/update (drop smallest |e| when over cap). Lambda=0 or absent uses the
+  existing TD(0) path exactly (no `:step`/`:traces` keys added).
+- Critic traces clear at episode boundaries: terminal step in
+  `holon.agent.loop/step!` and adapter manual reset
+  (`doom.run/reset-agent-episode`) alongside `policy/clear-traces`; clearing
+  empties the sparse trace table without changing weights/visits/step.
+- API: new `value/learn-with-state!` (and `learn-with-stats!` returning
+  `[critic' delta stats]`) returns the updated critic map (traces/step) and
+  delta; `learn!` returns delta for compatibility; `loop/step!` carries
+  `critic'` in the agent. **Lambda_c = the agent's policy `:lambda`**
+  (Doom basic/health/defend policy lambda 0.8; toys use their own policy
+  lambda) — no new hyperparameter.
+- Critic steps are mutated in place as before; trace table state is carried
+  in the critic map and persisted by `holon.agent.state`.
+
+**C2 critic visit-scaled step** — `holon.agent.value` option `:visit-kappa`
+(default nil = off, bit-identical/no visits array added).
+- kappa = 50 fixed. Per-feature step size
+  `alpha_f = alpha0 * (1 + kappa / (1 + k_f))` evaluated BEFORE incrementing
+  the visit count `k_f` (first visit `alpha0*(1+kappa)`, decaying toward
+  alpha0). State `:visits` long array of width n mutated in place; active
+  features (all retained trace features if combined with C1) are incremented
+  once per weight update. Off path leaves critic map/learning unchanged.
+
+**R3 actor advantage scale/clip** — `holon.agent.policy` option
+`:advantage-scale {:rate 0.05 :inner-clip 3.0 :floor 1.0 :clip 5.0}` used
+with `:advantage-baseline` (R1 previous-history median); invalid without
+`:advantage-baseline`. Actor-side variance bound (intentional bias, NOT
+unbiased):
+- Let `a = delta - baseline` be the R1 previous-history advantage (warm start
+  advantage 0). State under policy `:advantage-scale`: `{:loc :s :samples
+  :last-advantage :last-scaled}` with the fixed parameters above.
+- First sample (warm start): `loc = a`, `s = |a|`,
+  `scaled = clamp(a / max(floor, s), -clip, clip)`.
+- Subsequent samples: `robust = max(floor, s)`;
+  `clamped = clamp(a, loc - inner-clip*robust, loc + inner-clip*robust)`;
+  `loc' = loc + rate*(clamped - loc)`;
+  `s' = (1-rate)*s + rate*|clamped|`;
+  `scaled = clamp(a / max(floor, s'), -clip, clip)`.
+- Policy weight update uses `scaled` (so `|scaled advantage| <= clip = 5.0`);
+  weights/traces/eta unchanged; critic still learns from the raw TD error.
+  Option off: policy state/updates bit-identical to R1 previous-history
+  baseline. `scaled` is recorded as update-signal/clipped advantage; raw `a`
+  remains `:advantage` in diagnostics.
+
+### Arms (basic raw+shaping, seeds 1-5 x 12; health/defend with mechanism on; toys with mechanism on)
+
+- **A0 control**: raw+shaping, no mechanisms (known -234.38 / 13/60; trace
+  runner re-measures for paired/quick-kill reporting and must reproduce it).
+- **A1 = R3**: R1 previous-history baseline (`:advantage-baseline
+  {:window 101}`) + R3 `:advantage-scale {:rate 0.05 :inner-clip 3.0
+  :floor 1.0 :clip 5.0}`.
+- **A2 = C1**: critic TD(lambda) with critic `:lambda` = agent policy
+  `:lambda` (Doom basic/health/defend 0.8; toys their own policy lambda);
+  R1/R3 off.
+- **A3 = C2**: critic visit-scaled step `:visit-kappa 50`; lambda 0 (TD(0));
+  R1/R3 off.
+- **A4 = best critic arm + R3**: choose between A2 (C1) and A3 (C2) by
+  smaller |quick-kill aligned V-G bias| over all 12 episodes (primary metric
+  below); tie within 1e-9 -> higher basic raw+shaping mean. A4 enables the
+  chosen critic mechanism plus R1 previous-history baseline and R3 (same
+  fixed values as A1). Report the selection arithmetic.
+
+Per-channel reward normalization is deferred (Round 1 hypothesis (ii) not
+supported). Doom adapter option plumbing: `doom.agent/make-agent` and
+`doom.run/run-agent` accept `:critic` (merged into critic opts),
+`:advantage-baseline`, and `:advantage-scale`; Doom arms pass C1 critic lambda
+computed from the scenario's policy `:lambda`. Official scenario files and
+defaults are unchanged.
+
+### Metrics, gates and reporting
+
+Primary metric: quick-kill aligned V-G bias (`enemy visible`, `|bearing| <=
+0.12`, `time-to-kill <= 3 decisions`) over all 12 episodes with n reported;
+target `|bias| <= 3.0` in the final third of training (episodes 8-11).
+Secondary: all-12 bias, critic V/G groups, group update norms, post-spike
+windows, basic mean/reached/steps/fire-on, health/defend mean/reached, toys
+T1-T8/T6b numbers, latency.
+
+An arm is adopted as engine default only if ALL hold:
+1. basic raw+shaping mean >= -72.63 and reached >= 27/60;
+2. health mean >= 469.73 and reached >= 29/60 (within 15 mean / 3 reached of
+   484.73/32); defend mean >= 1.92 and reached >= 37/60 (within 0.3 mean / 3
+   reached of 2.22/40);
+3. toys T1-T8 pass their pre-registered thresholds and T6b attention-on >=
+   0.9 with on >= off;
+4. quick-kill aligned |V-G bias| <= 3.0 in the final third (episodes 8-11);
+5. realtime at 627 width with the arm's mechanisms on: median <= 2 ms,
+   p99 <= 5 ms on a quiet host (defend_the_center, frame-skip 4, 1200 steps,
+   mechanism options passed; TD(lambda) sparse table update included).
+
+Otherwise the arm stays opt-in. Reporting: arm table (basic mean/reached/
+steps/fire-on, health, defend, quick-kill bias all-12 and final third with n,
+toys, latency); paired-seed bootstrap intervals vs raw control and vs
+shaped-only for every arm with per-seed diffs (10,000 resamples seed
+20261217, 5 seed clusters); per-decision traces for episodes 0,1,5,11 and
+V-vs-G / group-norm / post-spike tables as in Round 1 (including critic trace
+norm, per-feature alpha stats and advantage-scale state); results appended to
+this file; if adopted, PREREG amendment #3 + full official rerun (all Doom
+scenarios/policies/ablations/traces/latency) and T1-T8 table update.
