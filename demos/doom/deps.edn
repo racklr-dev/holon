@@ -1,4 +1,4 @@
-{:paths ["src" "../../src"]
+{:paths ["src" "../../src" "../../bench/src"]
  :deps {io.github.jlt-commons/dodeca
        {:git/url "https://github.com/jlt-commons/dodeca"
         :git/tag "v0.1.4"

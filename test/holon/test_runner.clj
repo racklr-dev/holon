@@ -44,7 +44,9 @@
             [holon.agent.robustness-round2-test]
             [holon.agent.loop-test]
             [holon.spatial-test]
-            [holon.spatial-eval-test]))
+            [holon.spatial-eval-test]
+            [holon.spatial-online-test]
+))
 
 (def test-namespaces
   '[holon.store-test
@@ -91,7 +93,8 @@
     holon.agent.robustness-round2-test
     holon.agent.loop-test
     holon.spatial-test
-    holon.spatial-eval-test])
+    holon.spatial-eval-test
+    holon.spatial-online-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]

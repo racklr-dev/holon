@@ -282,3 +282,115 @@ a diagnostic and is not gated. E3 is a single-repository case study only
 E3 limitation). E4 health_gathering is diagnostic-only in S1; no S2
 translation was implemented. No defaults change; S1b/S1c/deferred backlog/
 S2/S3 remain separate design/approval paths.
+
+## S1b online experience-driven map + E6 (implementation and evaluation)
+
+S1b implementation was added tests-first per the accepted pre-registration
+(933d560, a27c3cf, 3163a22, 0409e7d, plus the pre-run negative-set correction
+now recorded for torus old G_union 56 and clusters15 72 available non-edge
+pairs). Engine additions are generic: `src/holon/spatial/online.clj` (online
+per-feature map, attraction/repulsion, birth, hysteresis/address epochs,
+capped O(n) affinity accumulator, sleep consolidation, persistence) and two
+generic wrappers in `src/holon/spatial.clj` (`resolution-table`,
+`spectral-unit-vectors`). Benchmark harness lives in
+`bench/src/holon/bench/spatial_e6.clj`; tests are
+`test/holon/spatial_online_test.clj` and
+`bench/test/holon/bench/spatial_e6_test.clj`; runner is
+`demos/doom/src/doom/spatial_e6.clj`; artifacts are committed under
+`demos/doom/results/spatial-s1b/` (`e6.edn`, `e6-trials.jsonl`,
+`e6-summary.edn`, `e6-criteria.edn`, `e6-latency.edn`). S1 defaults and
+artifacts are untouched.
+
+**Pre-registered adoption outcome: FAIL (all-gates false, adopt? false); no
+default change.** All controls and failures are reported below; no
+critic/credit claims.
+
+### Latency, stress row, and memory
+
+Singleton E6 stream step (one active token, <=7 pair events + 8 repulsion
+samples; 300 measured steps after 100 warmup): **mean 0.0598 ms, median
+0.051 ms, p99 0.365 ms** — meets the <=0.1 ms mean/median target. Sleep sweep
+reported separately: mean 4.94 ms per consolidation (2 sweeps; amortized
+0.0697 ms/stream-step at the 500-event trigger). Separate `k=16` active-set
+stress row (not gated by 0.1 ms): 19.59 ms measured runtime during this run
+(host was running unrelated CPU jobs; 960 pair updates + 8 repulsion samples,
+n=16), O(n) state with capped degree-8 accumulator and no M^2 hop table.
+
+### E6 end-of-stream means (5 seeds; checkpoint 2000)
+
+| family | arm | AUC | zero-shot MRR | churn/1000 | persistence | mean cos | coarse cells |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ring32-rewire | online | .9478 | .2343 | 106.7 | .9966 | .1424 | 16.8 |
+| ring32-rewire | batch-end | .9621 | .2592 | 0 | 1.0000 | -.0308 | 18.8 |
+| ring32-rewire | frozen-layout | .9635 | .2421 | 0 | 1.0000 | -.0313 | 17.6 |
+| ring32-rewire | random-init | .8947 | .1925 | 200.7 | .9937 | .1264 | 15.4 |
+| ring32-rewire | no-repulsion | .9262 | .2458 | 77.5 | .9976 | .4481 | 13.0 |
+| ring32-rewire | no-hysteresis | .9497 | .2368 | 334.7 | .9895 | .1424 | 16.4 |
+| torus4x4-new-items | online | .6948 | .1278 | 63.1 | .9965 | .4758 | 12.2 |
+| torus4x4-new-items | batch-end | .7375 | .1476 | 0 | 1.0000 | -.0415 | 14.6 |
+| torus4x4-new-items | frozen-layout | .7481 | .1041 | 0 | 1.0000 | -.0372 | 18.4 |
+| torus4x4-new-items | random-init | .6728 | .1490 | 135.1 | .9933 | .4201 | 12.2 |
+| torus4x4-new-items | no-repulsion | .6932 | .1882 | 51.4 | .9971 | .8023 | 8.8 |
+| torus4x4-new-items | no-hysteresis | .6958 | .1286 | 295.4 | .9835 | .4758 | 11.8 |
+| clusters15-rewire | online | .9322 | .2832 | 63.0 | .9958 | .2889 | 7.6 |
+| clusters15-rewire | batch-end | .9527 | .2469 | 0 | 1.0000 | -.0692 | 10.6 |
+| clusters15-rewire | frozen-layout | .9145 | .3132 | 0 | 1.0000 | -.0673 | 7.8 |
+| clusters15-rewire | random-init | .9511 | .2806 | 87.5 | .9942 | .0410 | 7.6 |
+| clusters15-rewire | no-repulsion | .9254 | .2713 | 39.7 | .9973 | .5870 | 6.0 |
+| clusters15-rewire | no-hysteresis | .9327 | .2727 | 150.4 | .9899 | .2889 | 8.2 |
+| coords24-move | online | 1.0000 | .6500 | 6.0 | .9997 | -.0417 | 20.0 |
+| coords24-move | batch-end | .9779 | .3483 | 0 | 1.0000 | -.0399 | 15.2 |
+| coords24-move | frozen-layout | .9512 | .2038 | 0 | 1.0000 | -.0388 | 13.2 |
+| coords24-move | random-init | 1.0000 | .6500 | 6.0 | .9998 | -.0417 | 20.0 |
+| coords24-move | no-repulsion | 1.0000 | .6500 | 6.0 | .9997 | -.0417 | 20.0 |
+| coords24-move | no-hysteresis | 1.0000 | .6500 | 6.0 | .9997 | -.0417 | 20.0 |
+
+`coords24-move` is the separate coordinate-tracking family (clamped anchors;
+random-init/no-repulsion/no-hysteresis coincide) and is excluded from pooled
+adoption criteria (a)/(b). Online mean learning curves (all arms/checkpoints
+in `e6-trials.jsonl`): ring AUC by checkpoint 100..2000 =
+.599/.599/.599/.915/.923/.919/.929/.928/.931/.930/.929/.942/.945/.947/.948,
+MRR = .258/.258/.258/.218/.276/.224/.240/.238/.232/.235/.229/.242/.243/.232/.234;
+torus AUC = .562/.562/.562/.651/.662/.666/.679/.683/.695/.696/.696/.694/.693/.698/.695,
+MRR = .263/.263/.263/.160/.152/.134/.112/.112/.115/.112/.107/.110/.110/.113/.128;
+clusters AUC = .626/.626/.561/.944/.954/.964/.939/.937/.939/.939/.945/.931/.928/.928/.932,
+MRR = .236/.236/.277/.390/.364/.391/.355/.373/.349/.347/.350/.348/.327/.306/.283;
+coords AUC = 1.000 throughout, MRR .750 through checkpoint 1000 then .650.
+
+### Adoption criteria detail
+
+- **(a) end non-inferiority/beat — FAIL.** Pooled paired bootstrap (15
+  graph-family/seed pairs, 10,000 resamples seed 20261217): online - batch-end
+  AUC mean -0.0258, 95% CI [-0.0406, -0.0141]; zero-shot MRR mean -0.0028,
+  95% CI [-0.0286, +0.0239]; both lower bounds are <= -0.02. Per-seed AUC
+  differences are negative on 14/15 pairs (clusters seed1 +0.0040 is the only
+  positive).
+- **(b) recovery — FAIL.** Online median recovery 50 events; ring seeds
+  50/50/50/50/400; clusters all 50; torus 1000/censored/50/50/censored
+  (seeds 2 and 5 censored >1000). Criterion requires every graph-family/seed
+  <=500 and median <=500 (the torus censored seeds fail the every seed rule)
+  and frozen-layout censored on >=3 of 4 families; frozen-layout recovered at
+  50 events in 19/20 family/seed runs (only clusters seed3 censored), so 0/4
+  families are censored. Frozen baseline layout remains competitive after the
+  small relation changes because most edges/negatives are unchanged.
+- **(c) bounded churn — FAIL.** Online mean churn/1000 by family: ring 106.7
+  (exceeds <=100; per-seed 96.5-118.5), torus 63.1, clusters 63.0, coords 6.0.
+  Mean address persistence .9963 passes >=.99. No-hysteresis separation passes
+  (ring 334.7, torus 295.4, clusters 150.4; all >=2x online), so hysteresis
+  benefit is supported but the churn bound is missed on ring.
+- **(d) collapse control — FAIL.** Pooled graph-family means: no-repulsion
+  end mean pairwise cosine 0.6125 >= online 0.3024 + 0.20 passes; occupied
+  coarse cells no-repulsion 9.27 vs online 12.2 fails <=50% of online (<=6.1).
+  Online collapse diagnostic: ring cos .1424/16.8 cells, torus .4758/12.2,
+  clusters .2889/7.6; no-repulsion: .4481/13.0, .8023/8.8, .5870/6.0.
+- **(e) all arms/controls reported — PASS.** All six arms, four families,
+  five seeds, all checkpoints, curves, recovery, churn, persistence, and
+  collapse diagnostics are in `demos/doom/results/spatial-s1b/`; no
+  critic/credit claims.
+
+S1b is therefore not adopted as a default: end-of-stream online association
+is slightly below batch-end (and pool lower bounds miss the -0.02 margin),
+torus new-item recovery is not uniformly within 500 events, ring churn
+slightly exceeds 100/1000, and the no-repulsion occupancy separation misses
+the <=50% criterion even though cosine separation passes. S1 remains the
+signed-off default; S1c and deferred backlog remain separate approval paths.

@@ -1442,9 +1442,9 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     E1-style association AUC on current relation graph G edges vs a fixed
     set of **unique seeded random non-edge pairs** of `G_union` (excluding
     G_union edges and H; target 96 pairs, or all available non-edge pairs
-    when fewer than 96 exist — pre-run correction: clusters15 has 72
-    available non-edge pairs — sampled once per family/seed before the
-    stream using RNG seed `(+ 20261219 seed)`, two uniform draws with
+    when fewer than 96 exist — pre-run correction: torus old G_union has 56
+    and clusters15 has 72 available non-edge pairs — sampled once per
+    family/seed before the stream using RNG seed `(+ 20261219 seed)`, two uniform draws with
     rejection per pair, canonical sorted pairs, stored sorted by pr-str, used
     unchanged at every checkpoint; tie-aware mid-rank hop proximity of
     current quantized addresses), E2-style zero-shot MRR/hit@3/matched-subset on held-out H by

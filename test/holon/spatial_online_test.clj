@@ -1,0 +1,635 @@
+(ns holon.spatial-online-test
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [dodeca.utils.unsigned :as u]
+            [holon.spatial :as spatial]
+            [holon.spatial.online :as online]))
+
+(defn- approx?
+  ([a b] (approx? a b 1e-9))
+  ([a b tol] (< (Math/abs (- (double a) (double b))) (double tol))))
+
+(defn- canonical-pair [a b]
+  (if (neg? (compare (pr-str a) (pr-str b))) [a b] [b a]))
+
+(defn- unit-length [v]
+  (Math/sqrt (reduce + 0.0 (map (fn [x] (* (double x) (double x))) v))))
+
+(defn- norm [v]
+  (let [l (unit-length v)]
+    (if (> l 1.0e-12)
+      (mapv #(/ (double %) l) v)
+      [1.0 0.0 0.0])))
+
+(defn- cell-center-unit [cell]
+  (let [[lon lat] (spatial/cell->lon-lat cell)
+        lonr (Math/toRadians (double lon))
+        latr (Math/toRadians (double lat))]
+    [(* (Math/cos latr) (Math/cos lonr))
+     (* (Math/cos latr) (Math/sin lonr))
+     (Math/sin latr)]))
+
+(defn- pick-cells []
+  (let [c0 (long (first (spatial/all-cells 3)))
+        n0 (vec (spatial/cell-neighbors c0))
+        c1 (long (first n0))
+        n1 (vec (spatial/cell-neighbors c1))
+        n0set (set n0)
+        c2 (long (first (remove #(or (= (long %) c0)
+                                      (contains? n0set (long %))
+                                      (= (long %) c1))
+                                  n1)))]
+    [c0 c1 c2]))
+
+(defn- feature [state id] (online/feature-state state id))
+(defn- pos [state id] (:u (feature state id)))
+
+(deftest constants-and-map-construction
+  (is (= :holon.spatial.online/v1 online/layout-version))
+  (is (= 20261219 online/seed))
+  (is (= 20261219 online/birth-seed))
+  (is (= 20261220 online/rep-seed))
+  (is (= 0.05 online/eta0))
+  (is (= 32 online/kappa))
+  (is (= 8 online/temporal-window))
+  (is (= 100 online/hint-sweep-interval))
+  (is (= 8 online/repulsion-samples))
+  (is (= 0.5 online/repulsion-cos-threshold))
+  (is (= 0.005 online/repulsion-eta))
+  (is (= 0.05 online/jitter-sigma))
+  (is (= 8 online/affinity-degree-cap))
+  (is (= 500 online/sleep-interval))
+  (is (= 0.25 online/lambda-sleep))
+  (let [m (online/make-map {:n-max 20})
+        cp (online/snapshot m)]
+    (is (= online/layout-version (:version cp)))
+    (is (= 20 (:n-max cp)))
+    (is (= 3 (:L cp)))
+    (is (= 0 (:address-epoch cp)))
+    (is (= 0 (:stream-event-count cp)))
+    (is (= 0 (:consolidations cp)))
+    (is (= [] (online/tracked-ids m)))
+    (is (empty? (:features cp)))))
+
+(deftest deterministic-pair-events-order-and-weights
+  (testing "within-step pairs dt=0 weight 1, sorted canonical"
+    (let [evs (online/pair-events [] #{:b :a})]
+      (is (= 1 (count evs)))
+      (is (= {:a :a :b :b :w 1.0 :dt 0} (first evs)))))
+  (testing "chronological window dt ascending with dt=1 weight 2"
+    (let [evs (online/pair-events [[:c] [:b]] [:a])]
+      (is (= 2 (count evs)))
+      (is (= {:a :a :b :b :w 2.0 :dt 1} (nth evs 0)))
+      (is (= {:a :a :b :c :w 1.0 :dt 2} (nth evs 1)))))
+  (testing "duplicate unordered pair within a dt batch is emitted once"
+    (let [evs (online/pair-events [[:a :b]] [:a :b])]
+      (is (= 2 (count evs)))
+      (is (= [1.0 2.0] (mapv :w evs)))
+      (is (= [0 1] (mapv :dt evs)))
+      (is (every? #(and (= :a (:a %)) (= :b (:b %))) evs))))
+  (testing "self pairs skipped"
+    (is (empty? (online/pair-events [[:a]] [:a])))
+    (is (empty? (online/pair-events [] [:a])))
+    (let [evs (online/pair-events [[:a]] [:a :b])]
+      (is (= 2 (count evs)))
+      (is (= [1.0 2.0] (mapv :w evs)))
+      (is (= [0 1] (mapv :dt evs))))))
+
+(deftest attraction-eta-decay-and-symmetric-normalization
+  (is (approx? 0.05 (online/eta 0)))
+  (is (approx? (/ 0.05 (+ 1.0 (/ 1.0 32.0))) (online/eta 1)))
+  (is (approx? 0.025 (online/eta 32)))
+  (let [ua [1.0 0.0 0.0]
+        ub [0.0 1.0 0.0]
+        ka 1
+        kb 3
+        w 2.0
+        r (online/attract-vectors ua ub ka kb w)
+        aa (* (online/eta ka) w)
+        ab (* (online/eta kb) w)
+        ua* (norm (mapv (fn [x y] (+ (double x) (* aa (- (double y) (double x))))) ua ub))
+        ub* (norm (mapv (fn [x y] (+ (double x) (* ab (- (double y) (double x))))) ub ua))]
+    (is (= 2 (:ka r)))
+    (is (= 4 (:kb r)))
+    (is (approx? 1.0 (unit-length (:ua r))))
+    (is (approx? 1.0 (unit-length (:ub r))))
+    (is (every? true? (map #(approx? %1 %2) (:ua r) ua*)))
+    (is (every? true? (map #(approx? %1 %2) (:ub r) ub*)))
+    (testing "zero norm retains old vector"
+      (let [z (online/attract-vectors [1.0 0.0 0.0] [-1.0 0.0 0.0] 0 0 10.0)]
+        (is (= [1.0 0.0 0.0] (:ua z)))
+        (is (= [-1.0 0.0 0.0] (:ub z)))))))
+
+(deftest step-attraction-updates-simultaneously-and-increments-k
+  (let [m0 (online/make-map
+            {:n-max 4
+             :eta-rep 0.0
+             :initial-features
+             {:a {:u [1.0 0.0 0.0] :k 1}
+              :b {:u [0.0 1.0 0.0] :k 3}}})
+        m1 (online/step m0 [:b])
+        before (online/snapshot m1)
+        ua (:u (get-in before [:features :a]))
+        ub (:u (get-in before [:features :b]))
+        r (online/attract-vectors ua ub 1 3 2.0)
+        m2 (online/step m1 [:a])
+        after (online/snapshot m2)]
+    (is (= 2 (:stream-event-count after)))
+    (is (= 2 (get-in after [:features :a :k])))
+    (is (= 4 (get-in after [:features :b :k])))
+    (is (every? true? (map (fn [x y] (approx? x y 1e-8))
+                           (get-in after [:features :a :u]) (:ua r))))
+    (is (every? true? (map (fn [x y] (approx? x y 1e-8))
+                           (get-in after [:features :b :u]) (:ub r))))))
+
+(deftest hint-events-order-weights-and-coordinate-anchors
+  (let [hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                           {:a :b :b :c :weight 0.5 :kind :x}]
+               :groups {:g [:a :b :c]}
+               :hierarchy {:root [:a :b] :b [:c]}}
+        evs (online/hint-events [:a :b :c] hints)]
+    (is (= [:relations :relations :groups :groups :groups
+            :hierarchy :hierarchy :hierarchy]
+           (mapv :source evs)))
+    (is (= [[:a :b] [:b :c]]
+           (vec (take 2 (map (fn [e] [(:a e) (:b e)]) evs)))))
+    (is (approx? 1.0 (:w (nth evs 0))))
+    (is (approx? 0.5 (:w (nth evs 1))))
+    (is (every? #(approx? 0.5 (:w %)) (subvec evs 2 5)))
+    (let [hier (subvec evs 5)
+          wmap (into {} (map (fn [e] [[(:a e) (:b e)] (:w e)]) hier))]
+      (is (= [[:a :b] [:a :c] [:b :c]]
+             (mapv (fn [e] [(:a e) (:b e)]) hier)))
+      (is (approx? 2.0 (/ (get wmap [:a :b]) (get wmap [:a :c])) 1e-9)
+          "hierarchy S1 affinity ratio 0.5 / 0.25 = 2")
+      (is (approx? 0.25 (get wmap [:a :b])))
+      (is (approx? 0.375 (get wmap [:b :c])))
+      (is (every? #(> (:w %) 0.0) hier))))
+  (testing "coordinate clamping mapping is centroid/max-radius normalized"
+    (let [coords {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0] :c [0.0 1.0 1.0]}
+          m (online/make-map {:n-max 4 :hints {:coordinates coords}})
+          m1 (online/step m [:a])
+          m2 (online/step m1 [:b])
+          m3 (online/step m2 [:c])
+          pa (norm [-1.0 -1.0 -1.0])
+          pb (norm [2.0 -1.0 -1.0])
+          pc (norm [-1.0 2.0 2.0])]
+      (is (= [:a :b :c] (online/tracked-ids m3)))
+      (is (every? true? (map #(approx? %1 %2 1e-9) (pos m3 :a) pa)))
+      (is (every? true? (map #(approx? %1 %2 1e-9) (pos m3 :b) pb)))
+      (is (every? true? (map #(approx? %1 %2 1e-9) (pos m3 :c) pc)))
+      (is (true? (:anchor? (feature m3 :a))))
+      (testing "anchors never move under attraction or hint sweeps"
+        (let [m4 (online/change-hints
+                  m3 {:coordinates coords
+                      :relations [{:a :a :b :b :weight 1.0 :kind :x}
+                                  {:a :c :b :b :weight 1.0 :kind :x}]})]
+          (is (every? true? (map #(approx? %1 %2 1e-12) (pos m4 :a) pa)))
+          (is (every? true? (map #(approx? %1 %2 1e-12) (pos m4 :c) pc)))
+          (is (> (:k (feature m4 :b)) (:k (feature m3 :b))))))))
+  (testing "hint sweep updates positions and k, not stream-event count"
+    (let [m0 (online/make-map
+              {:n-max 4 :eta-rep 0.0
+               :initial-features
+               {:a {:u [1.0 0.0 0.0] :k 1}
+                :b {:u [0.0 1.0 0.0] :k 1}}})
+          m1 (online/change-hints m0 {:relations
+                                      [{:a :a :b :b :weight 1.0 :kind :x}]})
+          cp (online/snapshot m1)]
+      (is (= 0 (:stream-event-count cp)))
+      (is (= 2 (get-in cp [:features :a :k])))
+      (is (= 2 (get-in cp [:features :b :k])))
+      (is (not= (get-in cp [:features :a :u]) [1.0 0.0 0.0])))))
+
+(deftest birth-centroid-jitter-and-anchor-rules
+  (testing "first birth uses jitter from seed, k=1, version 0, deterministic"
+    (let [m1 (online/make-map {:n-max 4})
+          m2 (online/step m1 [:a])
+          m3 (online/step (online/make-map {:n-max 4}) [:a])
+          cp2 (online/snapshot m2)
+          cp3 (online/snapshot m3)]
+      (is (= cp2 cp3))
+      (is (approx? 1.0 (unit-length (get-in cp2 [:features :a :u]))))
+      (is (= 1 (get-in cp2 [:features :a :k])))
+      (is (= 0 (get-in cp2 [:features :a :version])))
+      (is (= 1 (get-in cp2 [:features :a :birth-event])))
+      (is (false? (get-in cp2 [:features :a :anchor?])))
+      (is (= 0 (:address-epoch cp2)) "birth alone does not bump epoch")
+      (is (= 0 (:address-change-count cp2)))))
+  (testing "second birth uses centroid of active context plus seeded jitter"
+    (let [m1 (online/step (online/make-map {:n-max 4}) [:a])
+          ua (pos m1 :a)
+          m2 (online/step m1 [:b])
+          ub (pos m2 :b)
+          cp2 (online/snapshot m2)]
+      (let [dot (reduce + 0.0 (map (fn [x y] (* (double x) (double y))) ua ub))]
+        (is (> dot 0.90)))
+      (is (= 2 (get-in cp2 [:features :b :birth-event])))
+      (is (= 2 (get-in cp2 [:features :b :k]))
+          "birth k=1 then dt=1 pair event increments to 2")
+      (is (not= (get-in cp2 [:features :a :addr])
+                (get-in cp2 [:features :b :addr])))))
+  (testing "coordinate-hinted feature birth is clamped anchor, no leakage"
+    (let [coords {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]}
+          m1 (online/step (online/make-map {:n-max 4 :hints {:coordinates coords}}) [:a])
+          m2 (online/step m1 [:b])]
+      (is (true? (:anchor? (feature m1 :a))))
+      (is (true? (:anchor? (feature m2 :b))))
+      (is (not= (pos m2 :a) (pos m2 :b))))))
+
+(deftest repulsion-law-sampling-seed-threshold-and-skips
+  (testing "pure repulsion update matches symmetric normalized formula"
+    (let [ux [1.0 0.0 0.0]
+          uy [0.6 0.8 0.0]
+          eta 0.005
+          rx (norm (mapv (fn [a b] (+ (double a) (* eta (- (double a) (double b))))) ux uy))
+          ry (norm (mapv (fn [a b] (+ (double a) (* eta (- (double a) (double b))))) uy ux))
+          r (online/repel-update ux uy eta)]
+      (is (approx? 1.0 (unit-length (:ux r))))
+      (is (approx? 1.0 (unit-length (:uy r))))
+      (is (every? true? (map #(approx? %1 %2) (:ux r) rx)))
+      (is (every? true? (map #(approx? %1 %2) (:uy r) ry)))))
+  (testing "8 samples applied sequentially, deterministic, near pair only"
+    (let [ua [1.0 0.0 0.0]
+          ub [(/ 3.0 5.0) (/ 4.0 5.0) 0.0]
+          m (online/make-map
+             {:n-max 4 :eta-rep 0.005
+              :initial-features {:a {:u ua} :b {:u ub}}})
+          m1 (online/apply-repulsion m)
+          m2 (online/apply-repulsion m)
+          cp1 (online/snapshot m1)
+          cp2 (online/snapshot m2)
+          expected (reduce (fn [[x y] _]
+                             (let [r (online/repel-update x y 0.005)]
+                               [(:ux r) (:uy r)]))
+                           [ua ub] (range 8))]
+      (is (= cp1 cp2) "seeded repulsion deterministic")
+      (is (not= (:rep-rng-state cp1) (:rep-rng-state (online/snapshot m))))
+      (is (every? true? (map #(approx? %1 %2 1e-8)
+                             (get-in cp1 [:features :a :u]) (first expected))))
+      (is (every? true? (map #(approx? %1 %2 1e-8)
+                             (get-in cp1 [:features :b :u]) (second expected))))
+      (is (= 1 (get-in cp1 [:features :a :k])) "repulsion does not change k")))
+  (testing "threshold is strict cosine > 0.5"
+    (let [ua [1.0 0.0 0.0]
+          ub [0.5 (Math/sqrt 0.75) 0.0]
+          m (online/make-map
+             {:n-max 4 :eta-rep 0.005
+              :initial-features {:a {:u ua} :b {:u ub}}})
+          cp (online/snapshot (online/apply-repulsion m))]
+      (is (== 0.5 (reduce + 0.0 (map (fn [x y] (* (double x) (double y)))
+                                    ua ub))))
+      (is (= (get-in cp [:features :a :u]) ua))
+      (is (= (get-in cp [:features :b :u]) ub))))
+  (testing "related, same-group, same-tree, and anchor pairs are skipped"
+    (doseq [[label hints]
+            [[:relation {:relations [{:a :a :b :b :weight 1.0 :kind :x}]}]
+             [:group {:groups {:g [:a :b]}}]
+             [:hierarchy {:hierarchy {:root [:a :b]}}]
+             [:anchor {}]]]
+      (let [feats (cond-> {:a {:u [1.0 0.0 0.0]} :b {:u [1.0 0.0 0.0]}}
+                    (= label :anchor) (assoc :a {:u [1.0 0.0 0.0] :anchor? true}))
+            m (online/make-map
+               {:n-max 4 :eta-rep 0.005 :hints hints :initial-features feats})
+            cp (online/snapshot (online/apply-repulsion m))
+            expected-reason (case label :relation :relation
+                              :group :group :hierarchy :hierarchy :anchor :anchor)]
+        (is (= (get-in cp [:features :a :u]) [1.0 0.0 0.0]) (str label))
+        (is (= (get-in cp [:features :b :u]) [1.0 0.0 0.0]) (str label))
+        (is (= expected-reason (online/repulsion-skip-reason m :a :b))
+            (str label))))))
+
+(deftest hysteresis-epoch-version-atomic-commit-and-unique-address
+  (let [[c0 c1 c2] (pick-cells)
+        c3 (long (first (filter (fn [c]
+                                  (let [c (long c)
+                                        u (cell-center-unit c)]
+                                    (and (not= c c0) (not= c c1) (not= c c2)
+                                         (>= (spatial/hop-distance c0 c) 2)
+                                         (>= (spatial/hop-distance c1 c) 2)
+                                         (= c (online/raw-cell 3 u)))))
+                                (spatial/all-cells 3))))
+        u0 (cell-center-unit c0)
+        u1 (cell-center-unit c1)
+        u2 (cell-center-unit c2)
+        u3 (cell-center-unit c3)]
+    (is (= c0 (online/raw-cell 3 u0)))
+    (is (= c1 (online/raw-cell 3 u1)))
+    (is (= c2 (online/raw-cell 3 u2)))
+    (is (= 1 (spatial/hop-distance c0 c1)))
+    (is (>= (spatial/hop-distance c0 c2) 2))
+    (testing "1-hop raw change retains address with margin 1"
+      (let [m (online/make-map
+               {:n-max 4 :hysteresis-margin 1
+                :initial-features {:a {:u u1 :addr c0}}})
+            m1 (online/commit-addresses m [:a] {:reason :step})
+            cp (online/snapshot m1)]
+        (is (= c0 (get-in cp [:features :a :addr])))
+        (is (= 0 (get-in cp [:features :a :version])))
+        (is (= 0 (:address-epoch cp)))
+        (is (= 0 (:address-change-count cp)))))
+    (testing ">=2-hop raw change re-addresses, bumps version/epoch/count"
+      (let [m (online/make-map
+               {:n-max 4 :hysteresis-margin 1
+                :initial-features {:a {:u u2 :addr c0}}})
+            m1 (online/commit-addresses m [:a] {:reason :step})
+            cp (online/snapshot m1)
+            old-cp (online/snapshot m)]
+        (is (= c2 (get-in cp [:features :a :addr])))
+        (is (= 1 (get-in cp [:features :a :version])))
+        (is (= 1 (:address-epoch cp)))
+        (is (= 1 (:address-change-count cp)))
+        (is (= c0 (get-in old-cp [:features :a :addr]))
+            "old state unchanged by commit")
+        (let [ch (peek (:address-changes cp))]
+          (is (= {:epoch 1 :id :a :old c0 :new c2 :version 1 :reason :step} ch)))))
+    (testing "margin 0 re-addresses on any raw cell change"
+      (let [m (online/make-map
+               {:n-max 4 :hysteresis-margin 0
+                :initial-features {:a {:u u1 :addr c0}}})
+            cp (online/snapshot (online/commit-addresses m [:a] {:reason :step}))]
+        (is (= c1 (get-in cp [:features :a :addr])))
+        (is (= 1 (:address-epoch cp)))
+        (is (= 1 (get-in cp [:features :a :version])))))
+    (testing "force re-address (anchor hint change) overrides 1-hop retention"
+      (let [m (online/make-map
+               {:n-max 4 :hysteresis-margin 1
+                :initial-features {:a {:u u1 :addr c0}}})
+            cp (online/snapshot
+                (online/commit-addresses m [:a] {:reason :hint :force #{:a}}))]
+        (is (= c1 (get-in cp [:features :a :addr])))
+        (is (= 1 (get-in cp [:features :a :version])))))
+    (testing "atomic multi-feature changes share one epoch increment"
+      (let [m (online/make-map
+               {:n-max 4
+                :initial-features {:a {:u u2 :addr c0}
+                                   :b {:u u3 :addr c1}}})
+            cp (online/snapshot
+                (online/commit-addresses m [:a :b] {:reason :step}))]
+        (is (= 1 (:address-epoch cp)))
+        (is (= 1 (get-in cp [:features :a :version])))
+        (is (= 1 (get-in cp [:features :b :version])))
+        (is (= 2 (:address-change-count cp)))
+        (is (= 2 (count (:address-changes cp))))
+        (is (= [1 1] (mapv :epoch (:address-changes cp))))
+        (let [aa (get-in cp [:features :a :addr])
+              ab (get-in cp [:features :b :addr])]
+          (is (not= aa ab) "addresses unique after atomic commit")
+          (is (= c2 aa) "first sorted id takes free raw target")
+          (is (= c3 ab) "second id takes its own free raw target"))))
+    (testing "no-op commit does not increment epoch"
+      (let [m (online/make-map
+               {:n-max 4 :hysteresis-margin 1
+                :initial-features {:a {:u u0 :addr c0}}})
+            cp (online/snapshot (online/commit-addresses m [:a] {:reason :step}))]
+        (is (= 0 (:address-epoch cp)))
+        (is (= 0 (:address-change-count cp)))))))
+
+(deftest capped-top-eight-affinity-accumulator-eviction
+  (let [a0 (reduce (fn [aff p]
+                     (online/add-affinity aff :a p (double (inc p)) ))
+                   {} (range 8))
+        deg (fn [aff id] (count (get aff id {})))]
+    (is (= 8 (deg a0 :a)))
+    (is (= 1 (deg a0 0)))
+    (testing "9th heavier edge evicts smallest weight incident edge"
+      (let [a1 (online/add-affinity a0 :a :p9 100.0)]
+        (is (= 8 (deg a1 :a)))
+        (is (contains? (get a1 :a) :p9))
+        (is (not (contains? (get a1 :a) 0)))
+        (is (not (contains? (get a1 0 {}) :a))
+            "evicted edge removed from both endpoints")))
+    (testing "tie evicts lexicographically largest partner id"
+      (let [base {:a {:p1 1.0 :p2 2.0 :p3 3.0 :p4 4.0
+                      :p5 5.0 :p6 6.0 :p7 7.0 :p8 8.0}}
+            aff1 (online/add-affinity base :a :p9 1.0)]
+        (is (= 8 (count (get aff1 :a))))
+        (is (contains? (get aff1 :a) :p1))
+        (is (not (contains? (get aff1 :a) :p9)))
+        (is (not (contains? (get aff1 :p9 {}) :a)))
+        (let [aff2 (online/add-affinity base :a :p0 1.0)]
+          (is (= 8 (count (get aff2 :a))))
+          (is (contains? (get aff2 :a) :p0))
+          (is (not (contains? (get aff2 :a) :p1))
+              "tie p0/p1 evicts lexicographically largest partner p1"))))
+    (testing "edge addition updates both endpoints symmetrically"
+      (let [aff (online/add-affinity {} :a :b 2.5)]
+        (is (= 2.5 (get-in aff [:a :b])))
+        (is (= 2.5 (get-in aff [:b :a])))))))
+
+(deftest sleep-consolidation-blend-anchor-and-trigger
+  (is (false? (online/sleep-scheduled? 499 false)))
+  (is (true? (online/sleep-scheduled? 500 false)))
+  (is (true? (online/sleep-scheduled? 1000 false)))
+  (is (true? (online/sleep-scheduled? 1500 false)))
+  (is (true? (online/sleep-scheduled? 2000 false)))
+  (is (false? (online/sleep-scheduled? 0 false)))
+  (is (true? (online/sleep-scheduled? 123 true)))
+  (let [hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                           {:a :b :b :c :weight 1.0 :kind :x}
+                           {:a :c :b :d :weight 1.0 :kind :x}]
+               :coordinates {:d [1.0 0.0 0.0]}}
+        m0 (online/make-map
+            {:n-max 8 :hints hints :eta-rep 0.0
+             :initial-features
+             {:a {:u [1.0 0.0 0.0] :k 2}
+              :b {:u [0.0 1.0 0.0] :k 5}
+              :c {:u [0.0 0.0 1.0] :k 7}
+              :d {:u [0.0 1.0 0.0] :k 3 :anchor? true}}})
+        m1 (online/change-hints m0 hints)
+        cp0 (online/snapshot m1)
+        target (:positions (online/batch-layout m1 {:include-coordinates? false}))
+        m2 (online/consolidate m1)
+        cp1 (online/snapshot m2)]
+    (is (= 1 (:consolidations cp1)))
+    (is (= (:stream-event-count cp0) (:stream-event-count cp1))
+        "sleep is not a stream event")
+    (is (= (get-in cp0 [:features :d :u]) (get-in cp1 [:features :d :u]))
+        "clamped anchor unchanged by sleep")
+    (is (= (mapv #(get-in cp0 [:features % :k]) [:a :b :c :d])
+           (mapv #(get-in cp1 [:features % :k]) [:a :b :c :d]))
+        "sleep does not change k")
+    (doseq [id [:a :b :c]]
+      (let [old (get-in cp0 [:features id :u])
+            tgt (get target id)
+            exp (norm (mapv (fn [o t]
+                              (+ (* (- 1.0 online/lambda-sleep) (double o))
+                                 (* online/lambda-sleep (double t))))
+                            old tgt))
+            got (get-in cp1 [:features id :u])]
+        (is (every? true? (map #(approx? %1 %2 1e-8) got exp))
+            (str "sleep blend mismatch for " id))))
+    (is (every? #(approx? 1.0 (unit-length (get-in cp1 [:features % :u])))
+                [:a :b :c :d]))
+    (is (= cp1 (online/snapshot (online/consolidate m1)))
+        "sleep deterministic repeated"))
+  (testing "anchor-only sleep increments consolidation count but no epoch"
+    (let [m (online/make-map
+             {:n-max 4 :hints {:coordinates {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]}}
+              :initial-features {:a {:u [1.0 0.0 0.0] :anchor? true}
+                                 :b {:u [0.0 1.0 0.0] :anchor? true}}})
+          cp (online/snapshot (online/consolidate m))]
+      (is (= 1 (:consolidations cp)))
+      (is (= 0 (:address-epoch cp))))))
+
+(deftest persistence-checkpoint-restore-exact-and-version-errors
+  (let [hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                           {:a :b :b :c :weight 0.5 :kind :x}]
+               :coordinates {:c [0.0 0.0 0.0] :d [1.0 1.0 1.0]}}
+        m (online/make-map {:n-max 8 :hints hints})
+        m (reduce online/step m [[:a] [:b] [:c] [:d] [:a :b] [:b :c] [:a :c] [:d]])
+        m (online/change-hints
+            m {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                           {:a :b :b :d :weight 1.0 :kind :x}]
+               :coordinates {:c [0.0 0.0 0.0] :d [0.5 1.0 1.0]}})
+        cp (online/snapshot m)
+        cp-edn (edn/read-string (pr-str cp))
+        m-restored (online/restore cp-edn)
+        cp-r (online/snapshot m-restored)]
+    (is (= cp cp-r) "snapshot restores exactly")
+    (is (= (:birth-rng-state cp) (:birth-rng-state cp-r)))
+    (is (= (:rep-rng-state cp) (:rep-rng-state cp-r)))
+    (let [tail [[:a] [:b] [:a :c] [:d] [:c]]
+          cont (reduce online/step m tail)
+          cont-restored (reduce online/step m-restored tail)
+          cont-cp (online/snapshot cont)
+          cont-r-cp (online/snapshot cont-restored)]
+      (is (= cont-cp cont-r-cp)
+          "continued run bit-identical after restore"))
+    (let [cont (online/snapshot (reduce online/step m [[:a] [:b]]))
+          cont-sleep (online/snapshot
+                      (online/consolidate
+                       (reduce online/step m-restored [[:a] [:b]])))]
+      (is (= cont-sleep (online/snapshot (online/consolidate
+                                          (reduce online/step m [[:a] [:b]]))))))
+    (testing "version and epoch mismatch errors deterministically"
+      (is (thrown? Exception
+                   (online/restore (assoc cp :version :holon.spatial.online/v999))))
+      (is (thrown? Exception
+                   (online/restore cp {:expected-epoch 12345})))
+      (is (thrown? Exception
+                   (online/restore (assoc cp :layout-version :bad)))))))
+
+(deftest determinism-repeated-runs-and-hint-order-independence
+  (let [hints1 {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                            {:a :b :b :c :weight 0.5 :kind :x}]
+                :groups {:g1 [:a :b] :g2 [:b :c]}}
+        hints2 {:groups {:g2 [:b :c] :g1 [:a :b]}
+                :relations [{:a :b :b :c :weight 0.5 :kind :x}
+                            {:a :a :b :b :weight 1.0 :kind :x}]}
+        stream [[:a] [:b] [:c] [:a :b] [:c] [:b] [:a :c] [:d] [:d] [:a]]
+        run (fn [hints]
+              (reduce online/step
+                      (online/make-map {:n-max 8 :hints hints})
+                      stream))
+        cp1 (online/snapshot (run hints1))
+        cp2 (online/snapshot (run hints1))
+        cp3 (online/snapshot (run hints2))]
+    (is (= cp1 cp2) "repeated runs bit-identical")
+    (is (= cp1 cp3) "hint map/relation order does not affect outcome")))
+
+(deftest churn-and-persistence-metrics
+  (let [cp (online/snapshot (online/make-map {:n-max 4}))
+        cp2 (assoc cp :stream-event-count 1000 :address-change-count 25)
+        m (online/restore cp2)]
+    (is (approx? 25.0 (online/churn-per-1000 m)))
+    (is (approx? 0.0 (online/churn-per-1000 (online/make-map {:n-max 4})))))
+  (testing "births excluded and hint/sleep changes counted"
+    (let [m (online/make-map {:n-max 4})
+          m1 (online/step m [:a])]
+      (is (= 0 (:address-change-count (online/snapshot m1))))
+      (is (= 1.0 (online/address-persistence m1))))))
+
+(deftest latency-singleton-stream-and-linear-memory
+  (testing "singleton E6-like stream step target <=0.1ms mean/median"
+    (let [ids (vec (map #(keyword (str "r" %)) (range 32)))
+          hints {:relations
+                 (vec (for [i (range 32)]
+                        {:a (nth ids i)
+                         :b (nth ids (mod (inc i) 32))
+                         :weight 1.0 :kind :ring}))}
+          walk (vec (map #(nth ids (mod % 32)) (range 32)))
+          tokens (vec (take 1200 (cycle walk)))
+          steps (subvec tokens 101 1101)
+          m (reduce online/step (online/make-map {:n-max 32 :hints hints})
+                    (map vector (take 100 tokens)))
+          times (double-array (count steps))]
+      (loop [s m i 0]
+        (if (< i (count steps))
+          (let [t0 (System/nanoTime)
+                s2 (online/step s [(nth steps i)])
+                dt (/ (double (- (System/nanoTime) t0)) 1e6)]
+            (aset times i dt)
+            (recur s2 (inc i)))
+          nil))
+      (let [sv (vec (sort (map #(aget times %) (range (count times)))))
+            n (count sv)
+            mean (/ (reduce + 0.0 sv) (double n))
+            median (if (odd? n)
+                     (nth sv (quot n 2))
+                     (* 0.5 (+ (nth sv (dec (quot n 2)))
+                               (nth sv (quot n 2)))))]
+        (println (format "online singleton stream step mean %.4f ms median %.4f ms"
+                         mean median))
+        (is (<= mean 0.1) (str "mean step ms " mean " exceeds 0.1 ms target"))
+        (is (<= median 0.1) (str "median step ms " median " exceeds 0.1 ms target")))))
+  (testing "state is O(n) with capped degree-8 accumulator and no M^2 tables"
+    (let [mk-feats (fn [n]
+                     (into {}
+                           (for [i (range n)]
+                             [(keyword (str "f" i))
+                              {:u (norm [(Math/cos (double i)) (Math/sin (double i))
+                                         (* 0.2 (double i))])
+                               :k 1}])))
+          m16 (online/make-map {:n-max 32 :initial-features (mk-feats 16)})
+          m32 (online/make-map {:n-max 32 :initial-features (mk-feats 32)})
+          cp16 (online/snapshot m16)
+          cp32 (online/snapshot m32)
+          size16 (count (pr-str cp16))
+          size32 (count (pr-str cp32))
+          sn (online/snapshot
+              (reduce online/step m16 [[:f0 :f1 :f2] [:f3 :f4] [:f0 :f5]]))]
+      (is (< size32 (* 3 size16)) "state size scales linearly with n")
+      (is (not-any? #(re-find #"(?i)hop.*table|table.*hop|distance.*matrix"
+                              (str %))
+                    (keys sn)))
+      (is (<= (reduce + 0 (map count (vals (:affinity sn))))
+              (* 8 (count (online/tracked-ids
+                           (online/restore sn)))))
+          "accumulator edges <= 8n"))))
+
+(deftest native-repulsion-equals-reference-and-caps-are-inside-cells
+  (testing "native repulsion matches Clojure reference bit-for-bit"
+    (let [ids (vec (map #(keyword (str "v" %)) (range 8)))
+          hints {:relations
+                 (vec (for [i (range 8)]
+                        {:a (nth ids i)
+                         :b (nth ids (mod (inc i) 8))
+                         :weight 1.0 :kind :r}))}
+          m (reduce online/step
+                    (online/make-map {:n-max 8 :hints hints})
+                    (map vector ids))
+          w1 (#'online/clone-state m)
+          w2 (#'online/clone-state m)
+          [s1 moved1] (#'online/repulsion-work-clj! w1)
+          [s2 moved2] (#'online/repulsion-work! w2)]
+      (is (= (online/snapshot s1) (online/snapshot s2)))
+      (is (= moved1 moved2))))
+  (testing "accepted caps always quantize to their cell"
+    (let [tbl (spatial/resolution-table 3)
+          sc (#'online/get-assign-scratch tbl)
+          starts ^ints (:cap-start sc)
+          counts ^ints (:cap-count sc)
+          cx ^doubles (:cap-x sc)
+          cy ^doubles (:cap-y sc)
+          cz ^doubles (:cap-z sc)
+          cells ^longs (:cells sc)]
+      (dotimes [ci 960]
+        (when (pos? (long (aget counts ci)))
+          (let [p (long (aget starts ci))
+                ux (aget cx p) uy (aget cy p) uz (aget cz p)
+                lon (* (/ 180.0 3.141592653589793) (Math/atan2 uy ux))
+                lat (* (/ 180.0 3.141592653589793) (Math/asin (max -1.0 (min 1.0 uz))))
+                cell (long (spatial/lon-lat->cell [lon lat] 3))]
+            (is (true? (#'online/cell-in-caps? sc ci ux uy uz)))
+            (is (= (aget cells ci) cell))))))))

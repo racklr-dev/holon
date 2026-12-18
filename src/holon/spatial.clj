@@ -1505,6 +1505,20 @@
      (let [bits (vec (where-bits layout active-ids opts))]
        (append-block-bits base-sdr base-width bits)))))
 
+(defn resolution-table
+  "Public read-only access to the cached fixed-resolution dodeca tables
+  (cells, cell-index, neighbors, M, L) for reuse by S1b. Does not expose a
+  mutable hop table to callers and does not change S1 layouts."
+  [L]
+  (get-resolution-tables (long L)))
+
+(defn spectral-unit-vectors
+  "S1 spectral eigenmap unit 3-vector targets aligned to affinity rows
+  (same deterministic seeded spectral placement used by layout-from-spectral;
+  exposed for S1b sleep/batch-end targets). Does not change S1 layouts."
+  [A]
+  (spectral-sphere-vectors A))
+
 (defn runtime-table-bytes
   "Approximate raw byte size of persisted runtime tables."
   [layout]
