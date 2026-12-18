@@ -14,8 +14,8 @@ fi
 
 MODE="${1:-}"
 case "$MODE" in
-  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|stage3-real|stage3-real-test|stage3-report|stage3-diag|stage3-parity|phase7-test|phase7-b1|phase7-b2|phase7-newsroom|phase7-stage3-report|report|report-mw|report-1b) ;;
-  *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|stage3-real|stage3-real-test|stage3-report|stage3-diag|stage3-parity|phase7-test|phase7-b1|phase7-b2|phase7-newsroom|phase7-stage3-report|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
+  stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|stage3-real|stage3-real-test|stage3-report|stage3-diag|stage3-parity|phase7-test|phase7-b1|phase7-b2|phase7-newsroom|phase7-stage3-report|phase7-b1b2-report|report|report-mw|report-1b) ;;
+  *) echo "usage: BNM_DIR=... $0 {stage0|stage1a|stage1a-mw|stage1b-filter|stage1b-prep|stage1b|stage2d-horizon|stage2d-live|stage2d-adapter|stage2d-eval|stage3-real|stage3-real-test|stage3-report|stage3-diag|stage3-parity|phase7-test|phase7-b1|phase7-b2|phase7-newsroom|phase7-stage3-report|phase7-b1b2-report|report|report-mw|report-1b} [result-file]" >&2; exit 2 ;;
 esac
 
 if [ "$MODE" = "stage1b-filter" ]; then
@@ -103,6 +103,9 @@ case "$MODE" in
     ;;
   phase7-stage3-report)
     (cd "$WORK" && env BNM_AB_CHALLENGE_DIR="${BNM_AB_CHALLENGE_DIR:-/tmp/stage3-challenge}" ${BNM_AB_PHASE7_STAGE3_REPORT_EDN:+BNM_AB_PHASE7_STAGE3_REPORT_EDN=$BNM_AB_PHASE7_STAGE3_REPORT_EDN} ${BNM_AB_PHASE7_STAGE3_REPORT_TXT:+BNM_AB_PHASE7_STAGE3_REPORT_TXT=$BNM_AB_PHASE7_STAGE3_REPORT_TXT} jolt -m bnm-ab.phase7-run --mode stage3-report)
+    ;;
+  phase7-b1b2-report)
+    (cd "$WORK" && env ${BNM_AB_B1_EDN:+BNM_AB_B1_EDN=$BNM_AB_B1_EDN} ${BNM_AB_B2_EDN:+BNM_AB_B2_EDN=$BNM_AB_B2_EDN} ${BNM_AB_B1_TXT:+BNM_AB_B1_TXT=$BNM_AB_B1_TXT} ${BNM_AB_B2_TXT:+BNM_AB_B2_TXT=$BNM_AB_B2_TXT} jolt -m bnm-ab.phase7-b1b2-report)
     ;;
   *)
     (cd "$WORK" && jolt -m "bnm-ab.$MODE")

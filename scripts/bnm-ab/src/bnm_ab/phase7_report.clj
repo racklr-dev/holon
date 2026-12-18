@@ -187,7 +187,9 @@
      (when summary
        {:tag (:tag summary)
         :contract (dissoc (:contract summary) :reference-config :holon-config)
-        :periods (vec (:periods summary))})}))
+        :period-count (count (:periods summary))
+        :period-splits (into {} (for [p (:periods summary)]
+                                  [(:period p) (:split p)]))})}))
 
 (defn- paired-bootstrap
   "Paired period bootstrap resampling period labels over pooled escalation
@@ -329,6 +331,34 @@
       :totals (:totals arm)
       :summary-metrics (:summary-metrics arm)}}))
 
+(defn- print-esc-split [label e]
+  (println "  escalation" label
+           "n" (:n e) "pos" (:positives e) "rate" (fmt4 (:rate e))
+           "| BSS raw" (fmtp (:bss-raw e))
+           "cal" (fmtp (:bss-cal e))
+           "hist" (fmtp (:bss-hist e))
+           "| Brier raw" (fmt (:brier-model e))
+           "cal" (fmt (:brier-cal e))
+           "hist" (fmt (:brier-hist e))
+           "clim" (fmt (:brier-clim e))
+           "| AUC" (fmt (:auc-model e)) "/" (fmt (:auc-hist e))
+           "AP" (fmt (:ap-model e)) "/" (fmt (:ap-hist e))
+           "P@10" (fmt (:p10-model e)) "/" (fmt (:p10-hist e))
+           "R@10" (fmt (:r10-model e)) "/" (fmt (:r10-hist e))
+           "mc-se" (fmt (:mc-se e)) "brier-mc" (fmt (:brier-mc e))))
+
+(defn- print-totals-split [label t]
+  (println "  totals" label
+           "periods" (:periods t) "rows" (:rows t)
+           "| crps" (fmt (:crps-model t)) "hist" (fmt (:crps-hist t))
+           "| err" (fmt (:err-model t))
+           "median" (fmt (:err-median t))
+           "persist" (fmt (:err-persist t))
+           "clim" (fmt (:err-clim t))
+           "| cov80" (fmt4 (:coverage80 t))
+           "PIT-ECE" (fmt (:pit-ece t))
+           "PIT" (pr-str (:pit t))))
+
 (defn- print-arm [arm-data cmp]
   (let [e (:escalation arm-data)
         t (:totals arm-data)
@@ -338,35 +368,20 @@
              "workers" (:workers arm-data))
     (println "  slice sha:" (:slice-sha256 arm-data)
              "checks-ok" (get-in arm-data [:checks :all-ok])
+             "meta-sha" (get-in arm-data [:checks :meta-slice-sha])
+             "summary-sha" (get-in arm-data [:checks :summary-slice-sha])
+             "contract-sha" (get-in arm-data [:checks :contract-slice-sha])
+             "log-sha" (get-in arm-data [:checks :log-has-expected-sha])
              "rows dev/confirm/all"
              (get-in arm-data [:checks :dev-rows])
              (get-in arm-data [:checks :confirm-rows])
              (get-in arm-data [:checks :all-rows]))
-    (println "  escalation pooled all: n" (get-in e [:all :n])
-             "pos" (get-in e [:all :positives])
-             "BSS raw" (fmtp (get-in e [:all :bss-raw]))
-             "cal" (fmtp (get-in e [:all :bss-cal]))
-             "hist" (fmtp (get-in e [:all :bss-hist]))
-             "AUC" (fmt (get-in e [:all :auc-model]))
-             "AP" (fmt (get-in e [:all :ap-model]))
-             "P@10" (fmt (get-in e [:all :p10-model]))
-             "R@10" (fmt (get-in e [:all :r10-model])))
-    (println "  dev/confirm BSS raw:"
-             (fmtp (get-in e [:dev :bss-raw])) "/"
-             (fmtp (get-in e [:confirm :bss-raw]))
-             "| all Brier" (fmt (get-in e [:all :brier-model]))
-             "cal" (fmt (get-in e [:all :brier-cal]))
-             "hist" (fmt (get-in e [:all :brier-hist]))
-             "clim" (fmt (get-in e [:all :brier-clim])))
-    (println "  totals all: crps" (fmt (get-in t [:all :crps-model]))
-             "err" (fmt (get-in t [:all :err-model]))
-             "cov80" (fmt4 (get-in t [:all :coverage80]))
-             "PIT-ECE" (fmt (get-in t [:all :pit-ece]))
-             "PIT" (pr-str (get-in t [:all :pit])))
-    (println "  totals confirm: crps" (fmt (get-in t [:confirm :crps-model]))
-             "err" (fmt (get-in t [:confirm :err-model]))
-             "cov80" (fmt4 (get-in t [:confirm :coverage80]))
-             "PIT-ECE" (fmt (get-in t [:confirm :pit-ece])))
+    (print-esc-split "dev" (:dev e))
+    (print-esc-split "confirm" (:confirm e))
+    (print-esc-split "all" (:all e))
+    (print-totals-split "dev" (:dev t))
+    (print-totals-split "confirm" (:confirm t))
+    (print-totals-split "all" (:all t))
     (println "  paired bootstrap BSS raw delta"
              (format "%+.3f [%+.3f,%+.3f] win %.3f"
                      (double (get-in boot [:bss-raw-delta :mean]))

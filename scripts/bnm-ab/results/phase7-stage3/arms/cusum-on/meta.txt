@@ -1,0 +1,5 @@
+arm cusum-on
+override {:cusum-enabled true}
+slice-sha256 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499
+workers 4
+summary /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/phase7-work/arms/cusum-on/summary.edn

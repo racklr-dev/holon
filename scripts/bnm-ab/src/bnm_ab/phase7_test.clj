@@ -2,6 +2,7 @@
   (:require [bnm-ab.b2 :as b2]
             [bnm-ab.lattice-adapter :as la]
             [bnm-ab.newsroom-stream :as ns]
+            [bnm-ab.phase7-report :as report]
             [bnm-ab.sequence-expert :as se]
             [clojure.test :refer [deftest is testing]]
             [holon.experts.blend :as blend]
@@ -164,6 +165,11 @@
       (is (>= (:coarse-scopes u) 1))
       (is (> (double (:runtime-ms u)) 0.0))
       (is (> (double (:runtime-ms h)) 0.0)))))
+
+(deftest pit-ece-definition
+  (is (approx? (report/pit-ece (vec (repeat 10 0.1))) 0.0 1e-12))
+  (is (approx? (report/pit-ece [0.2 0.0 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1])
+               0.02 1e-12)))
 
 (defn -main [& _]
   (let [r (clojure.test/run-tests 'bnm-ab.phase7-test)]

@@ -1,0 +1,61 @@
+=== Phase 7 B1: lattice + sequence-expert escalation blend ===
+blend params: {:initial-log-weights [0.0 0.0], :discount 0.99, :temper 1.0}
+sequence expert params: {:vocab 5, :column-count 64, :sym-width 8, :cells-per-column 4, :seed 61, :temp 4.0, :readout-lr 0.15, :delta-beta 0.8}
+escalation mapping: exact holon.lattice.eval/escalated? with adapter eval-options (a >= 1.5*b AND a-b >= 0.04*horizon); 5 buckets, pre-eval edges only
+adoption: no engine defaults changed (feasibility report)
+
+Slice :stage1a | rows 9408 positives 1180 groups 168
+  slice-sha256 -
+  edge-history {:kind :pre-eval-complete-periods, :periods 39, :rule "nearest-rank p50,p75,p90,p97 of complete pre-eval period totals per scored series; periods 0..38, first forecast at bin 507"} | recorded edge entries 672 | label-mismatches -
+  lattice: BSS raw  +25.32% cal  +27.62% | Brier raw 0.08165 cal 0.07913 clim 0.10934
+           AUC 0.87963 AP 0.56141 P@10 0.45238 R@10 0.64407 ECE 0.03534
+  blend  : BSS raw  +25.42% cal  +27.65% | Brier raw 0.08155 cal 0.07910 clim 0.10934
+           AUC 0.87905 AP 0.56045 P@10 0.45298 R@10 0.64492 ECE 0.03489
+  paired raw (blend-lattice): Brier delta -0.00010 [-0.00035,+0.00004] win 0.629 | BSS raw delta +0.090 [-0.036,+0.316] win 0.629
+  paired cal (blend-lattice): Brier-cal delta -0.00003 [-0.00032,+0.00017] win 0.539 | BSS cal delta +0.029 [-0.155,+0.296] win 0.539
+  distribution: CRPS 2.93594 coverage80 0.7936 n 9408 source lattice forecast samples
+
+Slice :stage1b-raw | rows 3500 positives 890 groups 7
+  slice-sha256 -
+  edge-history {:kind :pre-eval-complete-periods, :periods 16, :rule "nearest-rank p50,p75,p90,p97 of complete pre-eval period totals per scored series"} | recorded edge entries 500 | label-mismatches -
+  lattice: BSS raw  +13.52% cal  +14.81% | Brier raw 0.16222 cal 0.15980 clim 0.18758
+           AUC 0.75995 AP 0.54105 P@10 0.80000 R@10 0.06292 ECE 0.07477
+  blend  : BSS raw  +13.47% cal  +14.74% | Brier raw 0.16231 cal 0.15993 clim 0.18758
+           AUC 0.75970 AP 0.54046 P@10 0.80000 R@10 0.06292 ECE 0.07465
+  paired raw (blend-lattice): Brier delta +0.00009 [+0.00000,+0.00028] win 0.000 | BSS raw delta -0.049 [-0.154,+0.000] win 0.000
+  paired cal (blend-lattice): Brier-cal delta +0.00013 [-0.00009,+0.00039] win 0.139 | BSS cal delta -0.071 [-0.201,+0.048] win 0.139
+  distribution: CRPS 62.39043 coverage80 0.6340 n 3500 source lattice forecast samples
+
+Slice :stage1b-normalized | rows 3500 positives 731 groups 7
+  slice-sha256 -
+  edge-history {:kind :pre-eval-complete-periods, :periods 16, :rule "nearest-rank p50,p75,p90,p97 of complete pre-eval period totals per scored series"} | recorded edge entries 500 | label-mismatches -
+  lattice: BSS raw   +9.02% cal  +10.15% | Brier raw 0.14983 cal 0.14798 clim 0.16469
+           AUC 0.73225 AP 0.42967 P@10 0.65714 R@10 0.06293 ECE 0.07265
+  blend  : BSS raw   +8.99% cal  +10.09% | Brier raw 0.14988 cal 0.14807 clim 0.16469
+           AUC 0.73181 AP 0.42939 P@10 0.65714 R@10 0.06293 ECE 0.07210
+  paired raw (blend-lattice): Brier delta +0.00005 [+0.00000,+0.00014] win 0.000 | BSS raw delta -0.028 [-0.088,+0.000] win 0.000
+  paired cal (blend-lattice): Brier-cal delta +0.00009 [-0.00012,+0.00027] win 0.191 | BSS cal delta -0.057 [-0.157,+0.069] win 0.191
+  distribution: CRPS 4.66861 coverage80 0.6154 n 3500 source lattice forecast samples
+
+Slice :stage3-gdelt | rows 142948 positives 1827 groups 11
+  slice-sha256 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499
+  edge-history {:kind :first-eval-period-last, :period "20240125", :rule "nearest-rank p50,p75,p90,p97 pooled across series of the pre-eval :last value per channel"} | recorded edge entries 4 | label-mismatches 0
+  lattice: BSS raw   +2.41% cal   +7.24% | Brier raw 0.01262 cal 0.01199 clim 0.01293
+           AUC 0.91194 AP 0.14130 P@10 0.27273 R@10 0.01642 ECE 0.00818
+  blend  : BSS raw  -31.35% cal   -3.08% | Brier raw 0.01698 cal 0.01333 clim 0.01293
+           AUC 0.89375 AP 0.08237 P@10 0.09091 R@10 0.00547 ECE 0.01930
+  paired raw (blend-lattice): Brier delta +0.00437 [+0.00287,+0.00594] win 0.000 | BSS raw delta -34.358 [-52.076,-20.703] win 0.000
+  paired cal (blend-lattice): Brier-cal delta +0.00132 [+0.00052,+0.00239] win 0.000 | BSS cal delta -10.491 [-21.478,-3.924] win 0.000
+  distribution: CRPS 0.03470 coverage80 0.8019 n 491616 source Stage 3 baseline arm summary :all
+
+Slice :newsroom-like | rows 600 positives 38 groups 15
+  slice-sha256 -
+  edge-history {:kind :pre-eval-complete-periods, :periods 13, :rule "nearest-rank p50,p75,p90,p97 of complete pre-eval period totals per scored series"} | recorded edge entries 40 | label-mismatches -
+  lattice: BSS raw  +13.38% cal  +12.00% | Brier raw 0.05187 cal 0.05269 clim 0.05988
+           AUC 0.81059 AP 0.31319 P@10 0.16000 R@10 0.63158 ECE 0.03328
+  blend  : BSS raw  +12.97% cal  +11.50% | Brier raw 0.05212 cal 0.05300 clim 0.05988
+           AUC 0.80947 AP 0.30718 P@10 0.16000 R@10 0.63158 ECE 0.03369
+  paired raw (blend-lattice): Brier delta +0.00024 [+0.00000,+0.00073] win 0.000 | BSS raw delta -0.409 [-1.366,+0.000] win 0.000
+  paired cal (blend-lattice): Brier-cal delta +0.00029 [-0.00003,+0.00078] win 0.066 | BSS cal delta -0.505 [-1.429,+0.055] win 0.066
+  distribution: CRPS 5.74229 coverage80 0.6933 n 600 source lattice forecast samples
+

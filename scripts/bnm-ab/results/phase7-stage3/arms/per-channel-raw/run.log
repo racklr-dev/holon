@@ -1,0 +1,34 @@
+WARNING: parents already refers to: #'clojure.core/parents in namespace: bnm.geo, being replaced by: #'bnm.geo/parents
+forecast 20240125 7506 nodes 66590 ms
+forecast 20240425 7506 nodes 66173 ms
+period 20240125 done; rows 44460 scored 12948 nodes 7506 elapsed 251.3 s
+forecast 20240725 7506 nodes 67222 ms
+period 20240425 done; rows 45036 scored 13044 nodes 7506 elapsed 342.0 s
+forecast 20241024 7506 nodes 66681 ms
+period 20240725 done; rows 45036 scored 13044 nodes 7506 elapsed 432.2 s
+forecast 20250123 7508 nodes 66371 ms
+period 20241024 done; rows 45036 scored 13044 nodes 7508 elapsed 522.7 s
+forecast 20250424 7508 nodes 66488 ms
+period 20250123 done; rows 43086 scored 12752 nodes 7508 elapsed 615.3 s
+forecast 20250724 7508 nodes 67889 ms
+period 20250424 done; rows 45048 scored 13048 nodes 7508 elapsed 704.4 s
+forecast 20251023 7508 nodes 68007 ms
+period 20250724 done; rows 45048 scored 13048 nodes 7508 elapsed 795.8 s
+forecast 20260122 7508 nodes 66640 ms
+period 20251023 done; rows 45048 scored 13048 nodes 7508 elapsed 885.5 s
+forecast 20260423 7508 nodes 66814 ms
+period 20260122 done; rows 43734 scored 12880 nodes 7508 elapsed 976.4 s
+forecast 20260723 7508 nodes 70094 ms
+period 20260423 done; rows 45036 scored 13044 nodes 7508 elapsed 1068.1 s
+forecast 20261022 7508 nodes 68434 ms
+period 20260723 done; rows 45048 scored 13048 nodes 7508 elapsed 1159.8 s
+=== stage3 holon challenge-per-channel-raw ===
+slice sha256 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499
+contract bins 205 entries 1402498 periods 11 nodes 7508 -> see out /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/phase7-work/arms/per-channel-raw/summary.edn
+dev     (2000-2024) 4 periods
+holon dev     periods 4 | crps 0.06483 (hist 0.03148 ) | err 0.04875 (median 0.08483 persist 0.04225 clim 0.04077 ) | cov80 0.3892 PIT [1 1 2 3 4 4 5 7 12 61]
+confirm (2025-2026) 7 periods
+holon confirm periods 7 | crps 0.06941 (hist 0.03356 ) | err 0.05180 (median 0.09116 persist 0.04895 clim 0.04522 ) | cov80 0.3376 PIT [1 2 2 3 3 3 3 5 13 65]
+holon all     periods 11 | crps 0.06774 (hist 0.03280 ) | err 0.05069 (median 0.08885 persist 0.04650 clim 0.04360 ) | cov80 0.3565 PIT [1 2 2 3 3 3 4 5 13 64]
+diag q50=0 frac 0.8909 actual=0 frac 0.1127 mean-q50 1.08155 mean-actual 1.14973
+out /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/phase7-work/arms/per-channel-raw/summary.edn

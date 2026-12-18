@@ -1,0 +1,40 @@
+=== Phase 7 B2: unified loop over quantized event streams ===
+token scheme: {:period-bins 13, :lattice-max-active 1, :controller "holon.controller/make-controller defaults (max-experts 4, max-sweeps 3, surprise-threshold 0.75, growth-streak 3, growth-budget 1)", :channels [:violence :protest :coercion :verbal-conflict], :scope-opts {:n 64, :fine-threshold 0.7, :coarse-threshold 0.25, :alpha 0.1, :max-fine 2048, :max-coarse 256}, :vocab 5, :lattice-cfg {:channels 1, :max-branching 0.95, :forget 0.995, :cusum-enabled false, :share {:mu 0.8, :self-same 0.6, :self-cross 0.01, :parent-same 0.05, :parent-cross 0.002, :neighbor-same 0.08, :neighbor-cross 0.001}, :scale-split [0.6 0.4], :prior-weight 6.0, :level-discount 0.95, :decays [0.5 0.93]}, :hybrid-opts {:vocab 5, :column-count 64, :sym-width 8, :cells-per-column 4, :seed 61, :temp 4.0, :readout-lr 0.15, :delta-beta 0.8}, :calibrator "unified default fresh holon.lattice.calibrate/make-calibrator", :edges "nearest-rank p50,p75,p90,p97 of that series' complete pre-eval periods", :symbols "period-total count quantized into 5 buckets 0..4"}
+stage3 subset: {:size 256, :rule "complete series present in all 11 scored periods, sorted ascending by (str level \"/\" id \"/\" channel), first 256", :tokens-per-series "1 pre-eval :last symbol + 11 scored actual symbols", :eval-indices "1..11"}
+adoption: feasibility report; no engine defaults changed
+
+Slice :stage1a | sequences 672 tokens 35616 eval-tokens 9408 | recorded edge entries 672
+  extra {:worlds [1 2 3 4 5 6 7 8 9 10 11 12], :eval-periods [39 52], :periods 53, :channels [:violence :protest :coercion :verbal-conflict]}
+  note all 14 Stage 1a nodes x 4 escalation channels; edges from pre-eval periods 0..38
+  unified: n 9408 loss 1.50670 accuracy 0.3844 ECE 0.0076 mean-top1-conf 0.3858 runtime-ms 26021.9
+           growths 1 controller-growths 1 fine-scopes 6 coarse-scopes 5 lattice-nodes 11 forecast-covered 31782/33035 coverage 0.9621
+  hybrid : n 9408 loss 2.11709 accuracy 0.3844 ECE 0.4852 mean-top1-conf 0.8688 runtime-ms 13123.7
+
+Slice :stage1b-raw | sequences 500 tokens 11500 eval-tokens 3500 | recorded edge entries 500
+  extra {:units "raw", :bin-range [469 768], :structure-nodes 265, :eval-periods [16 22]}
+  note period k = 13 bins from abs bin 469+13k; eval abs bins 677..767
+  unified: n 3500 loss 1.51642 accuracy 0.3560 ECE 0.0449 mean-top1-conf 0.3759 runtime-ms 7196.8
+           growths 1 controller-growths 1 fine-scopes 6 coarse-scopes 5 lattice-nodes 11 forecast-covered 9117/9524 coverage 0.9573
+  hybrid : n 3500 loss 2.22102 accuracy 0.3563 ECE 0.5088 mean-top1-conf 0.8629 runtime-ms 3476.0
+
+Slice :stage1b-normalized | sequences 500 tokens 11500 eval-tokens 3500 | recorded edge entries 500
+  extra {:units "normalized", :bin-range [469 768], :structure-nodes 265, :eval-periods [16 22]}
+  note period k = 13 bins from abs bin 469+13k; eval abs bins 677..767
+  unified: n 3500 loss 1.41263 accuracy 0.4346 ECE 0.0405 mean-top1-conf 0.3945 runtime-ms 7010.3
+           growths 1 controller-growths 1 fine-scopes 6 coarse-scopes 5 lattice-nodes 11 forecast-covered 8561/9001 coverage 0.9511
+  hybrid : n 3500 loss 1.95449 accuracy 0.4343 ECE 0.4399 mean-top1-conf 0.8705 runtime-ms 3215.9
+
+Slice :newsroom-like | sequences 40 tokens 1120 eval-tokens 600 | recorded edge entries 40
+  extra {:generator-seed 20261218, :bins 364, :eval-period-start 13, :eval-periods [13 27], :channels ["verbal-coop" "material-coop" "verbal-conflict" "protest" "coercion" "violence"], :sources ["gdelt" "icews"]}
+  note synthetic newsroom-like generator; scored kinds countries+actors
+  unified: n 600 loss 1.57382 accuracy 0.3217 ECE 0.0709 mean-top1-conf 0.3925 runtime-ms 572.6
+           growths 1 controller-growths 1 fine-scopes 6 coarse-scopes 5 lattice-nodes 11 forecast-covered 907/967 coverage 0.9380
+  hybrid : n 600 loss 2.28671 accuracy 0.3217 ECE 0.5228 mean-top1-conf 0.8408 runtime-ms 211.4
+
+Slice :stage3-gdelt-bounded | sequences 256 tokens 3072 eval-tokens 2816 | recorded edge entries 4
+  extra {:subset-size 256, :slice-sha256 "26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499", :eval-periods 11, :tokens-per-series 12, :edge-history {:kind :first-eval-period-last, :period "20240125"}}
+  subset-recorded 256 first ([:actor "ABW:BUS" :coercion] [:actor "ABW:BUS" :protest] [:actor "ABW:BUS" :verbal-conflict]) last ([:actor "AUS:IDN" :protest] [:actor "AUS:IDN" :verbal-conflict] [:actor "AUS:IDN" :violence])
+  unified: n 2816 loss 0.87352 accuracy 0.7237 ECE 0.0441 mean-top1-conf 0.7399 runtime-ms 1373.5
+           growths 1 controller-growths 1 fine-scopes 6 coarse-scopes 5 lattice-nodes 11 forecast-covered 2041/2622 coverage 0.7784
+  hybrid : n 2816 loss 0.99165 accuracy 0.7237 ECE 0.1803 mean-top1-conf 0.9029 runtime-ms 480.6
+

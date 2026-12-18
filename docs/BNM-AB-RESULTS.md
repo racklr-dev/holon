@@ -921,3 +921,14 @@ period is explicitly flagged incomplete rather than scored. The full
 modes, prior/dispersion variants), hybrid forecasting, parallelism, and the
 newsroom facade are separate follow-up phases and are not assumed in the
 defaults.
+
+## Phase 7 post-parity challenge (2026-12-18)
+
+Post-parity Stage 3 bounded challenge (8 config-only arms on GDELT bins
+2765..2969, slice sha256 `26093e77...`), hybrid forecasting B1 (lattice +
+sequence-expert escalation blend), B2 (unified loop over quantized event
+streams) and the committed newsroom-like synthetic slice are reported in
+[`docs/PHASE7-RESULTS.md`](PHASE7-RESULTS.md). Pre-registration and pinned
+parameters are in `scripts/bnm-ab/challenge.md`; raw summaries/reports are
+under `scripts/bnm-ab/results/phase7-*`. No arm enters engine or adapter
+defaults without reviewer sign-off.

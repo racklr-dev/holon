@@ -1,0 +1,35 @@
+WARNING: parents already refers to: #'clojure.core/parents in namespace: bnm.geo, being replaced by: #'bnm.geo/parents
+forecast 20240125 7506 nodes 48382 ms
+forecast 20240425 7506 nodes 41364 ms
+period 20240125 done; rows 44460 scored 12948 nodes 7506 elapsed 215.3 s
+forecast 20240725 7506 nodes 39105 ms
+period 20240425 done; rows 45036 scored 13044 nodes 7506 elapsed 280.9 s
+forecast 20241024 7506 nodes 41117 ms
+period 20240725 done; rows 45036 scored 13044 nodes 7506 elapsed 347.7 s
+forecast 20250123 7508 nodes 42276 ms
+period 20241024 done; rows 45036 scored 13044 nodes 7508 elapsed 416.9 s
+forecast 20250424 7508 nodes 40960 ms
+period 20250123 done; rows 43086 scored 12752 nodes 7508 elapsed 487.5 s
+forecast 20250724 7508 nodes 39265 ms
+period 20250424 done; rows 45048 scored 13048 nodes 7508 elapsed 551.2 s
+forecast 20251023 7508 nodes 42323 ms
+period 20250724 done; rows 45048 scored 13048 nodes 7508 elapsed 619.3 s
+forecast 20260122 7508 nodes 43184 ms
+period 20251023 done; rows 45048 scored 13048 nodes 7508 elapsed 689.6 s
+forecast 20260423 7508 nodes 49948 ms
+period 20260122 done; rows 43734 scored 12880 nodes 7508 elapsed 768.5 s
+forecast 20260723 7508 nodes 49805 ms
+period 20260423 done; rows 45036 scored 13044 nodes 7508 elapsed 843.2 s
+forecast 20261022 7508 nodes 47549 ms
+period 20260723 done; rows 45048 scored 13048 nodes 7508 elapsed 915.3 s
+=== stage3 holon challenge-baseline ===
+slice sha256 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499
+contract bins 205 entries 1402498 periods 11 nodes 7508 -> see out /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/phase7-work/arms/baseline/summary.edn
+dev     (2000-2024) 4 periods
+holon dev     periods 4 | crps 0.03176 (hist 0.03148 ) | err 0.04284 (median 0.04232 persist 0.04225 clim 0.04077 ) | cov80 0.7622 PIT [9 9 10 10 10 10 9 9 8 12]
+confirm (2025-2026) 7 periods
+holon confirm periods 7 | crps 0.03639 (hist 0.03356 ) | err 0.04636 (median 0.04849 persist 0.04895 clim 0.04522 ) | cov80 0.8247 PIT [6 7 9 11 12 12 11 10 8 12]
+holon all     periods 11 | crps 0.03470 (hist 0.03280 ) | err 0.04507 (median 0.04624 persist 0.04650 clim 0.04360 ) | cov80 0.8019 PIT [7 8 9 10 11 11 11 9 8 12]
+diag q50=0 frac 0.0957 actual=0 frac 0.1127 mean-q50 0.98912 mean-actual 1.14973
+out /private/var/folders/4k/wgb_1w3d2_33wp4fq1j1my580000gn/T/opencode/phase7-work/arms/baseline/summary.edn
+/Users/yogthos/src/neural-net-ideas/holon/scripts/bnm-ab/run.sh: line 96: syntax error near unexpected token `)'

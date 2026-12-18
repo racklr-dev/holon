@@ -555,8 +555,10 @@
         bl-m (metric-block calibrated :p-blend :p-cal-blend group-mode)
         paired-raw (paired-bootstrap calibrated :p-lattice :p-blend
                                      group-mode BOOT_REPS BOOT_SEED)
-        paired-cal (paired-bootstrap calibrated :p-cal-lattice :p-cal-blend
-                                     group-mode BOOT_REPS BOOT_SEED)]
+        paired-cal0 (paired-bootstrap calibrated :p-cal-lattice :p-cal-blend
+                                      group-mode BOOT_REPS BOOT_SEED)
+        paired-cal {:brier-cal-delta (:brier-delta paired-cal0)
+                    :bss-cal-delta (:bss-raw-delta paired-cal0)}]
     (cond-> {:slice slice
              :slice-sha256 slice-sha256
              :rows (count calibrated)
