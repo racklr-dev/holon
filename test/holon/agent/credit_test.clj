@@ -1,5 +1,5 @@
 (ns holon.agent.credit-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.credit :as c]))
 
 (deftest compose-mixes-sources-and-scales
@@ -20,3 +20,27 @@
           (is (< max-scaled 5.0))
           (let [[_ s] (c/compose cr {:env-reward 100.0})]
             (is (< (Math/abs (- (Math/abs s) 1.0)) 0.05))))))))
+
+(deftest reward-centering-zeroes-constant-task-reward
+  (let [mk #(c/make-credit {:reward-centering {:clip 3.0}
+                            :scale-rate 0.05 :scale-floor 1.0})
+        run (fn [xs]
+              (let [[_ out] (reduce (fn [[cr out] x]
+                                      (let [[cr' r] (c/compose cr {:env-reward x})]
+                                        [cr' (conj out (double r))]))
+                                    [(mk) []] xs)]
+                out))
+        approx (fn [a b] (< (Math/abs (- (double a) (double b))) 1e-9))]
+    (testing "constant reward is driven to zero after warm start"
+      (let [out (run [4.0 4.0 4.0 4.0 4.0])]
+        (is (every? #(approx % 0.0) out)))
+      (let [out (run [-4.0 -4.0 -4.0 -4.0])]
+        (is (every? #(approx % 0.0) out))))
+    (testing "spike after constant reward: centered sequence values"
+      (let [out1 (run [4.0 4.0 4.0 4.0 -96.0 4.0 4.0])
+            out2 (run [-4.0 -4.0 -4.0 103.0 -4.0 -4.0])
+            close? (fn [a b] (< (Math/abs (- (double a) (double b))) 0.002))]
+        (is (close? (nth out1 4) -20.0) (str out1))
+        (is (close? (nth out1 5) 0.03) (str out1))
+        (is (close? (nth out2 3) 20.0) (str out2))
+        (is (close? (nth out2 4) -0.028) (str out2))))))

@@ -9,7 +9,13 @@
 
 (defn make-credit
   "Create credit state. Optional :reward-centering {:clip 3.0} enables R2
-  clipped warm-start EMA reward centering (default off)."
+  clipped warm-start EMA reward centering (default off).
+
+  R2 caveat: centering drives a constant task reward to zero after warm start
+  (e.g. a constant health-survival bonus or basic's constant negative living
+  cost). Because subtracting a constant c shifts the objective to
+  G' = G + c * sum_t gamma^t, R2 changes the task whenever actions affect
+  episode length. It is diagnostic-only and not a general fix."
   ([] (make-credit {}))
   ([{:keys [w-drive w-env w-feedback scale-rate scale-floor reward-centering]
      :or {w-drive 1.0 w-env 1.0 w-feedback 1.0
@@ -51,7 +57,10 @@
   warm-start EMA location (loc starts at the first raw sample; later raw is
   clamped to loc +/- clip*max(scale-floor, ema), loc moves toward the clipped
   raw at :scale-rate; dev = raw - loc', then the existing abs-EMA scaling on
-  |dev| is applied). Option off leaves state/output identical."
+  |dev| is applied). Constant raw reward becomes ~0 after warm start. This
+  shifts the objective by -c*sum_t gamma^t on constant task reward c, so R2
+  changes the task when actions affect episode length; it is diagnostic-only,
+  not a general fix. Option off leaves state/output identical."
   [credit signals]
   (let [raw (raw-reward credit signals)
         rate (double (:scale-rate credit))

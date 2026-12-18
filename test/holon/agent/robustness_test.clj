@@ -189,14 +189,11 @@
             on (toys/t6-train true 1200 3 rob)
             off-score (toys/t6-score off)
             on-score (toys/t6-score on)]
-        (if (= label "R1")
-          ;; Recorded gate-3 result: R1 makes attention-off reach 1.0 while
-          ;; attention-on stays 0.333, so T6's on > off threshold fails.
-          (is (<= on-score off-score)
-              (str "R1 T6 gate rejected as recorded: on " on-score
-                   " off " off-score))
-          (is (> on-score off-score)
-              (str "R2 on " on-score " off " off-score)))
+        ;; Corrected T6 (visible-context reward): both representations solve
+        ;; the task; criterion is absolute threshold + no-regression.
+        (is (>= on-score 0.9) (str label " on " on-score " off " off-score))
+        (is (>= on-score off-score)
+            (str label " no-regression on " on-score " off " off-score))
         (is (= (boolean (:advantage-baseline rob))
                (contains? (:policy on) :advantage-baseline)))
         (is (= (boolean (:reward-centering rob))

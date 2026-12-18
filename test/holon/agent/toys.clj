@@ -320,25 +320,30 @@
     {:items items}))
 
 (defn t6-env
-  "Each step picks one of three contexts with fixed best/worst actions; the
-  observation has the context item plus 16 low-salience distractor items."
+  "Each step draws one of three contexts with fixed best/worst actions; the
+  observation has the context item plus 16 low-salience distractor items.
+  Reward is scored against the context the agent acted on (the visible
+  observation), then the next context/observation is drawn (seed 23 stream
+  preserved)."
   []
   (let [r (rng/make-rng 23)
-        st (atom 0)
+        st (atom {:step 0 :ctx 0})
         reward-for (fn [ctx a]
                      (cond (= a (mod ctx 3)) 1.0
                            (= a (mod (inc ctx) 3)) -1.0
                            :else 0.0))]
     (reify env/Env
       (reset-env [_]
-        (reset! st 0)
+        (reset! st {:step 0 :ctx 0})
         (t6-obs 0 0))
       (step-env [_ action]
-        (let [i (swap! st inc)
-              ctx (rng/next-int! r 3)
-              a (first action)]
-          {:observation (t6-obs ctx i)
-           :reward (reward-for ctx a)
+        (let [{:keys [step ctx]} @st
+              i (inc (long step))
+              reward (reward-for ctx (first action))
+              next-ctx (rng/next-int! r 3)
+              _ (reset! st {:step i :ctx next-ctx})]
+          {:observation (t6-obs next-ctx i)
+           :reward reward
            :done? false})))))
 
 (defn t6-agent

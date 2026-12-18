@@ -1,8 +1,17 @@
 (ns holon.agent.toys-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [holon.agent.env :as env]
             [holon.agent.policy :as p]
             [holon.agent.toys :as toys]
             [holon.rng :as rng]))
+
+(defn- t6-visible-ctx [obs]
+  (let [k (->> (keys (:items obs))
+               (map name)
+               (filter #(str/starts-with? % "ctx"))
+               (first))]
+    (parse-long (subs k 3))))
 
 (deftest t1-contextual-seek-avoid-with-delayed-reward
   (let [pol (toys/t1-train {})
@@ -52,11 +61,27 @@
     (is (< (nth probs 1) 0.1) (str probs))
     (is (< (Math/abs (double last-reward)) 0.05))))
 
+(deftest t6-env-rewards-visible-context-oracle
+  (let [e (toys/t6-env)
+        rewards (loop [obs (env/reset-env e) i 0 acc []]
+                  (if (< i 24)
+                    (let [ctx (t6-visible-ctx obs)
+                          res (env/step-env e [(mod ctx 3)])]
+                      (recur (:observation res) (inc i)
+                             (conj acc (double (:reward res)))))
+                    acc))
+        hits (count (filter #(= 1.0 %) rewards))]
+    (is (>= hits 23)
+        (str "visible-context oracle +1 count " hits "/24, rewards "
+             (pr-str (mapv #(Math/round %) rewards))))))
+
 (deftest t6-attention-ablation
   (let [off (toys/t6-train false 1200 3)
         on (toys/t6-train true 1200 3)
         off-score (toys/t6-score off)
         on-score (toys/t6-score on)]
-    ;; attention should reach a higher greedy score here (measured 1/3 vs 0);
-    ;; if it were neutral it would stay optional per the plan
-    (is (> on-score off-score) (str "attention on " on-score " off " off-score))))
+    ;; Corrected T6: both representations solve the task; attention benefit
+    ;; is not established (T6b is the pre-registered attention-necessity task).
+    (is (>= on-score 0.9) (str "attention on " on-score " off " off-score))
+    (is (>= on-score off-score)
+        (str "attention no-regression on " on-score " off " off-score))))

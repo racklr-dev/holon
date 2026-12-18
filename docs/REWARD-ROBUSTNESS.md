@@ -179,7 +179,7 @@ mechanism ON. No official artifacts or defaults were changed.
 | control default raw+shaping | -234.38 | 13/60 | 59.1 | 20.4% | 484.73 / 32 | 2.22 / 40 | old thresholds pass | reference |
 | control shaped-only | -62.63 | 30/60 | 30.0 | 66.0% | - | - | - | gate 1 comparator |
 | control needs-only (ablation) | -36.12 | 40/60 | 24.6 | 58.2% | - | - | - | ablation only |
-| R1 advantage-baseline (`{:window 101}`) | -170.77 | 26/60 | 41.97 | 88.16% | 491.13 / 32 | 2.10 / 43 | T6 fails (on 0.3333 <= off 1.0000) | FAIL 1 (mean < -72.63 and reached < 27), PASS 2, FAIL 3 |
+| R1 advantage-baseline (`{:window 101}`) | -170.77 | 26/60 | 41.97 | 88.16% | 491.13 / 32 | 2.10 / 43 | all pass (corrected T6) | FAIL 1 (mean < -72.63 and reached < 27), PASS 2, PASS 3 |
 | R2 robust centering (`{:clip 3.0}`) | -127.48 | 27/60 | 40.60 | 29.29% | 391.27 / 15 | 2.73 / 49 | all pass | FAIL 1 (mean -127.48 < -72.63; reached 27 passes), FAIL 2 (health mean drop 93.46 > 15 and reached drop 17 > 3; defend passes), PASS 3 |
 
 Gate decision: **neither R1 nor R2 passes all gates; both remain opt-in and
@@ -187,10 +187,35 @@ the actor-critic limitation stays open.** No engine defaults changed, no
 official Doom artifacts rerun, and R3 (optional PopArt-lite) was not run in
 this bounded round. R1's advantage baseline helps basic relative to raw+shaping
 (-170.77 vs -234.38) and pushes fire-on to 88.2% but misses the shaped-only
-gate on both mean and reached and breaks the T6 attention threshold; R2 reaches
-27/60 on basic but misses the basic mean gate and severely regresses
-health_gathering (health remains near default under R1). Both mechanisms are
-available as opt-in options only (`:advantage-baseline`, `:reward-centering`).
+gate on both mean and reached; T6 was corrected after a harness bug (below), so
+the earlier "gate 3 fail" for R1 is invalid and gate 3 passes; the adoption
+verdict is unchanged (R1 still fails gate 1). R2 reaches 27/60 on basic but
+misses the basic mean gate and severely regresses health_gathering (health
+remains near default under R1). Both mechanisms are available as opt-in
+options only (`:advantage-baseline`, `:reward-centering`).
+
+### T6 harness correction and T6b pre-registration
+
+`t6-env` originally drew a new future context and scored the action against
+that future context; the visible-context oracle test got only 10/24 +1.
+The env is fixed to reward the acted (visible) context then advance the seed-23
+context stream (oracle test requires >= 23/24). Rerun T6: default/R1/R2 all
+score off 1.0000 / on 1.0000 (1200 steps, seed 3). Attention benefit on T6 is
+NOT established; both representations solve the corrected task. Attention
+acceptance is open pending the pre-registered T6b attention-necessity task in
+`docs/AGENT-RESULTS.md` (criterion: attention-on >= 0.9 absolute AND on >= off
+no-regression).
+
+### R2 objective caveat (diagnostic-only)
+
+R2 centers composed raw reward, so a constant task reward becomes ~0 after
+warm start. Verified sequences (scale-rate 0.05, floor 1, clip 3):
+`[4 4 4 4 -96 4 4] -> [0 0 0 0 -20 0.03 0.03]`;
+`[-4 -4 -4 103 -4 -4] -> [0 0 0 20 -0.028 -0.028]`. Subtracting a constant c
+shifts the objective to `G' = G + c*sum_t gamma^t`, which changes the task
+whenever actions affect episode length (e.g. health survival signal and basic
+speed pressure). R2 is diagnostic-only and not a general fix; the unit test
+`reward-centering-zeroes-constant-task-reward` makes this explicit.
 
 ### T1-T8 numbers old vs new (thresholds in tests first)
 
@@ -201,12 +226,13 @@ available as opt-in options only (`:advantage-baseline`, `:reward-centering`).
 | T3 | health P / ammo P | 0.9992 / 0.9996 | 0.9990 / 0.9996 | 0.9987 / 0.9996 | both > 0.9 |
 | T4 | before P / after P | 0.9967 / 0.9957 | 0.9962 / 0.9987 | 0.9967 / 0.9957 | both > 0.9 |
 | T5 | P(reduce) / P(other) | 0.9239 / 0.0761 | 0.9222 / 0.0778 | 0.9110 / 0.0890 | > 0.9 / < 0.1; unc 0, abs(last) < 0.05 |
-| T6 | on / off score | 0.3333 / 0.0000 | 0.3333 / 1.0000 | 0.3333 / 0.0000 | on > off (R1 fails) |
+| T6 | on / off score (corrected env) | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | on >= 0.9 and on >= off (all pass; benefit not established) |
 | T7 | P(best) / P(worst) | 0.9986 / 0.0014 | 0.9986 / 0.0014 | 0.9983 / 0.0017 | > 0.9 / < 0.1 |
 | T8 | accuracy | 1.0000 | 1.0000 | 1.0000 | > 0.85 |
 
 R2 has no credit path on policy-only toys T1/T2/T4/T8 (same numbers by
 construction); R1 applies to all policies, R2 applies to T3/T5/T6/T7 (loop/
 credit). Tests first were added and observed failing before implementation;
-final green gates: engine suite 284 tests / 19,221 assertions; demo unit 35
-tests / 264 assertions; demo + sidecar integration 42 tests / 292 assertions.
+final green gates after the T6/R2 doc-fix tests: engine suite 286 tests /
+19,231 assertions; demo unit 35 tests / 264 assertions; demo + sidecar
+integration 42 tests / 292 assertions.
