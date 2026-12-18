@@ -177,7 +177,9 @@
                            :min-drive (when (seq ep-drives') (reduce min ep-drives'))
                            :focus-count (count (distinct (mapcat identity ep-focus')))
                            :attention? attention?
-                           :feature-width (:n space)}
+                           :feature-width (+ (:n space) (long (or extra-width 0)))
+                           :base-feature-width (:n space)
+                           :where-width (long (or extra-width 0))}
                       episodes-out (conj episodes-out rec)]
                   (if (>= (inc ep) episodes)
                     {:episodes episodes-out
@@ -247,7 +249,8 @@
                            :episode ep :reward ep-reward' :steps step-in-ep'
                            :frames (* step-in-ep' fs)
                            :done? done? :reached? (threshold-hit? scenario ep-reward')
-                           :action-counts ep-actions :feature-width (:n space)}
+                           :action-counts ep-actions
+                           :feature-width (:n space)}
                       episodes-out (conj episodes-out rec)]
                   (if (>= (inc ep) episodes)
                     {:episodes episodes-out
@@ -413,7 +416,8 @@
               decisions-per-sec (/ 1000.0 (double (:mean e2e)))]
           {:scenario (:id scenario)
            :frame-skip fs
-           :feature-width (:n space)
+           :feature-width (+ (:n space) (long (or (:extra-width agent-opts) 0)))
+           :base-feature-width (:n space)
            :steps steps
            :decisions n-dec
            :resets (count @reset-v)
