@@ -574,3 +574,51 @@ diagnostics; they must not be reported as results.
   held-out edges); zero-shot count must be nonzero per graph family.
 - **E4 scope:** health_gathering is diagnostic-only in S1; basic and
   defend_the_center are gated. S2 owns forward translation.
+
+### End state: experience-driven spatial map (design addendum)
+
+This is a design direction only; no implementation begins until valid E1/E2
+are in and reviewed. S1's batch SOM is the bootstrap and the consolidation
+operator, not the destination. The end goal is a self-adjusting spatial map
+that evolves from experience the same way temporal memory does rather than a
+batch-trained frozen layout. Pre-registration values are to be frozen in a
+separate S1b amendment, not now.
+
+1. **Online layout learner over the same stream as TM.** Per tracked feature:
+   continuous position `u` (unit 3-vector on the sphere), quantized A5
+   address, visit count `k`, coarse indices. On every co-activation/transition
+   event `(a,b)` within the temporal window: attraction
+   `u_a <- normalize(u_a + eta_a*(u_b - u_a))` and symmetric, with
+   `eta_a = eta0/(1 + k_a/kappa)`; homeostatic repulsion between non-related
+   near neighbours (seeded sampling or a uniformising term) to prevent
+   collapse; hints act as clamped anchors (`:coordinates`) or as weighted
+   attraction events (`:relations`/`:groups`/`:hierarchy`); a new feature is
+   born at the centroid of the positions of the features active at its first
+   occurrence (+ seeded jitter), then refined by later events — the spatial
+   analogue of TM growing a segment on novelty. Budget: `O(k^2)` per step for
+   `k` active items (<= 240 pair updates at k=16, 3-vector ops),
+   re-quantisation (`lon-lat->cell` ~4 us) only on boundary crossings;
+   target <= 0.1 ms/step, memory `O(n)`.
+2. **Stability for consumers (the reason S1 froze inference).** Hysteresis:
+   re-address only when the position leaves the current cell plus a margin;
+   downstream consumers (TM/policy/critic) key on coarse where-bits, which
+   change far less often; versioned address epochs; report address churn per
+   1000 events and downstream accuracy across churn. No silent mutation of a
+   layout that learned weights depend on.
+3. **Consolidation (complementary-learning-systems framing).** The S1 batch
+   SOM runs periodically over accumulated affinity statistics as a "sleep"
+   step that re-optimises the global layout while staying anchored to the
+   current online positions (minimise movement), then online learning
+   continues from the consolidated addresses.
+4. **Evaluation E6 (S1b).** Association-quality learning curves vs experience
+   (events, not epochs) for online-learned vs batch-from-the-same-stream
+   layouts; adaptation when relations change mid-stream (new items, moved
+   coordinates, rewired graph) measured by events-to-recovery; churn and
+   downstream-predictor stability; no regression on E1/E2 metrics at end of
+   stream; controls: random-init, no-repulsion (collapse), no-hysteresis
+   (thrash), frozen-layout.
+5. **Staging.** S1 (current, unchanged) = batch layout + where-block + harness
+   + consolidation operator; S1b = online experience-driven layout + E6; S2 =
+   learned displacement/path integration (movement as experience) building on
+   the online map and the Doom tracker; S3 unchanged behind the
+   outcome-independent critic evaluation.
