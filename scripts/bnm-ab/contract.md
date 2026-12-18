@@ -458,14 +458,21 @@ cover stale TM/SP learning rejection and fresh-handle continuation.
 the full stream with the `bnm.train --every 13` protocol: first-year volumes
 structure, normalized bnm.series observations, yearly restructure at period
 boundaries, issued-before-outcome forecasts, online spread/calibration and
-climate/history updates, split by dev (<=2024) / confirm (>=2025). Writes
-period-scored files and an EDN summary. `run.sh stage3-report` compares the
-holon summary/scored rows against a bnm.train run directory over the same
-period labels with pooled escalation scores, paired period bootstrap for
-Brier skill/top-k and pooled totals from the bnm report vs holon totals-map.
-A bounded pre-registered subset (2023-2026 slice, 2024 dev / 2025-26
-confirm, 100 sims) is documented in docs/BNM-AB-RESULTS.md; full 2000-2024
-dev remains unrun because of the measured ~2h+/model ceiling.
+climate/history updates, split by dev (<=2024) / confirm (>=2025). Period
+history accumulates every period including pre-eval warmup like bnm.train
+(fixed after the first subset run dropped 20240125); writes period-scored
+files and an EDN summary. `run.sh stage3-report` compares the holon
+summary/scored rows against a bnm.train run directory over the same period
+labels with per-period row counts (all and scored rows, holon alongside bnm),
+pooled escalation scores, paired period bootstrap for Brier skill/top-k and
+pooled totals from the bnm report vs holon totals-map (bnm's tenths-scaled
+PIT values are normalized to proportions). A bounded pre-registered subset
+(2023-2026 slice hash 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499,
+2024 dev / 2025-26 confirm, 100 sims, 11 scored periods) is documented with
+the verdict (no-go on replacing bnm) in docs/BNM-AB-RESULTS.md; full 2000-2024
+dev remains unrun because of the measured ~2h+/model ceiling. Result
+artifacts: results/stage3-bounded-report.txt and
+results/stage3-bounded-bnm-report.txt.
 
 ## Repository layout
 
@@ -511,8 +518,10 @@ b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
 ae79c95feafdefa1316e9a4c6c0b03f29f3b1b6d2f92977452e9f939ed0e97b5  run.sh
-ba9de687868181902016102d2ad0542d749487dca690e3ff603fc31439c44323  src/bnm_ab/stage3_real.clj
-ab3ca2be97ed9434ac5a6d252c2fb164b074e006ea821366526f23b83d7acf8b  src/bnm_ab/stage3_report.clj
+592fcfa1db263f6b311570d8e1cbc0ea4847fb3231183f9ed0f9b667d9e0ca59  src/bnm_ab/stage3_real.clj
+6a2881a7ae42c555db676d969207d1dc13dc917dc8207c16bf89aa56aa5227c8  src/bnm_ab/stage3_report.clj
+5ecca6a3f581e69fec41214b58e8eaf0b4b8ee117245bb94ab95f748896b3ae5  results/stage3-bounded-bnm-report.txt
+b3c94bf8a5a3c04c572cc2ca92a18d6a3f90409d70a98a2463f11d2e2d19b8d6  results/stage3-bounded-report.txt
 d2a69d2e2d706592857bf44494b4c27de53928b953bd885b9b99f0119c5184bb  src/bnm_ab/adapter.clj
 eb27ff0c96d8a92fe83d99be9d46631b62ed4a2865a08b835d1a9c85027e89b7  src/bnm_ab/metrics.clj
 0f20becfd4038e968ff0eccdd21d9b4593269ab4106c1cc5df2b98c5cd9834ad  src/bnm_ab/report_1b.clj

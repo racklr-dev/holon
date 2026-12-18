@@ -1,0 +1,195 @@
+Backtest over 11 periods: 20240125 - 20260723
+
+Totals: mean |log error| of the forecast mean (model, persistence, mean of last 3),
+skill against persistence; the same of the forecast median; CRPS in log space (model,
+own history as a sample), 80% coverage; the non-randomized PIT histogram in tenths, times
+ten (all 1.0 when calibrated; high ends when the ranges are too narrow, a hump when too wide)
+  dyad      coercion         n= 2469  err 0.028 0.029 0.027  skill   +4.6%  median 0.025  +15.2%  crps 0.019 0.020  cover80 0.77
+                             pit 0.8 0.9 0.9 1.0 1.0 1.0 0.9 0.9 0.9 1.4
+  dyad      material-coop    n= 2469  err 0.036 0.037 0.035  skill   +1.7%  median 0.032  +12.7%  crps 0.025 0.026  cover80 0.84
+                             pit 0.5 0.8 1.0 1.2 1.3 1.2 1.2 1.0 0.8 1.0
+  dyad      protest          n= 2469  err 0.007 0.008 0.007  skill   +5.9%  median 0.006  +20.5%  crps 0.005 0.005  cover80 0.77
+                             pit 1.0 1.0 1.0 0.9 0.9 0.8 0.8 0.8 0.8 1.7
+  dyad      verbal-conflict  n= 2469  err 0.038 0.039 0.036  skill   +2.8%  median 0.034  +12.6%  crps 0.026 0.027  cover80 0.78
+                             pit 0.7 0.8 1.0 1.1 1.1 1.0 1.0 0.9 0.8 1.3
+  dyad      verbal-coop      n= 2469  err 0.123 0.124 0.119  skill   +1.2%  median 0.111  +10.8%  crps 0.083 0.086  cover80 0.85
+                             pit 0.5 0.8 1.1 1.3 1.3 1.2 1.1 0.9 0.8 0.9
+  dyad      violence         n= 2469  err 0.032 0.032 0.030  skill   -0.2%  median 0.029  +10.7%  crps 0.022 0.023  cover80 0.78
+                             pit 0.8 0.8 0.9 1.0 1.1 1.0 1.0 0.9 0.8 1.4
+  pair      coercion         n= 1485  err 0.015 0.016 0.014  skill   +6.4%  median 0.013  +13.0%  crps 0.010 0.011  cover80 0.71
+                             pit 0.9 0.9 0.9 0.9 0.9 0.9 0.8 0.9 0.9 1.4
+  pair      material-coop    n= 1485  err 0.015 0.016 0.014  skill   +5.8%  median 0.014  +11.9%  crps 0.010 0.011  cover80 0.66
+                             pit 1.0 0.9 0.8 0.9 0.8 0.7 0.8 0.9 0.9 1.4
+  pair      protest          n= 1485  err 0.006 0.007 0.006  skill  +10.2%  median 0.005  +18.5%  crps 0.004 0.004  cover80 0.80
+                             pit 1.1 1.0 0.9 0.9 0.9 0.9 0.8 0.8 0.8 1.7
+  pair      verbal-conflict  n= 1485  err 0.019 0.020 0.018  skill   +4.3%  median 0.017  +10.8%  crps 0.013 0.013  cover80 0.70
+                             pit 1.0 0.9 0.9 0.9 0.9 0.8 0.8 0.9 1.0 1.3
+  pair      verbal-coop      n= 1485  err 0.042 0.044 0.040  skill   +4.0%  median 0.039   +9.8%  crps 0.029 0.031  cover80 0.78
+                             pit 0.9 0.9 1.0 1.0 1.0 1.1 1.0 0.9 0.9 0.9
+  pair      violence         n= 1485  err 0.019 0.020 0.018  skill   +2.7%  median 0.017  +12.1%  crps 0.013 0.014  cover80 0.77
+                             pit 0.8 0.8 0.9 1.1 1.0 0.9 1.0 0.9 0.9 1.3
+  rest      coercion         n=  240  err 0.083 0.088 0.081  skill   +5.6%  median 0.108  -23.0%  crps 0.078 0.062  cover80 0.82
+                             pit 0.7 0.9 1.0 1.2 1.2 1.1 1.2 0.9 0.7 0.8
+  rest      material-coop    n=  240  err 0.089 0.092 0.086  skill   +3.0%  median 0.130  -42.4%  crps 0.093 0.067  cover80 0.82
+                             pit 0.9 0.9 1.0 1.2 1.1 1.3 1.2 0.9 0.7 0.7
+  rest      protest          n=  240  err 0.046 0.049 0.045  skill   +4.9%  median 0.041  +14.9%  crps 0.032 0.033  cover80 0.86
+                             pit 0.6 0.8 1.0 1.1 1.4 1.3 1.2 0.9 0.8 1.0
+  rest      verbal-conflict  n=  240  err 0.099 0.102 0.097  skill   +2.5%  median 0.136  -33.9%  crps 0.098 0.074  cover80 0.84
+                             pit 0.7 0.8 1.0 1.1 1.2 1.3 1.2 1.0 0.6 0.8
+  rest      verbal-coop      n=  240  err 0.158 0.159 0.150  skill   +0.6%  median 0.379 -138.1%  crps 0.258 0.114  cover80 0.86
+                             pit 0.5 0.7 0.8 1.0 1.1 1.3 1.5 1.4 0.8 0.7
+  rest      violence         n=  240  err 0.094 0.096 0.090  skill   +1.8%  median 0.129  -34.6%  crps 0.093 0.070  cover80 0.84
+                             pit 0.7 0.9 1.0 1.2 1.2 1.3 1.2 1.0 0.7 0.8
+  actor     coercion         n= 1497  err 0.040 0.043 0.039  skill   +6.9%  median 0.038  +10.7%  crps 0.029 0.030  cover80 0.85
+                             pit 0.5 0.6 0.8 1.1 1.3 1.3 1.3 1.1 0.9 1.0
+  actor     material-coop    n= 1497  err 0.042 0.043 0.040  skill   +4.4%  median 0.040   +8.6%  crps 0.031 0.031  cover80 0.88
+                             pit 0.4 0.5 0.8 1.1 1.5 1.5 1.4 1.1 0.8 0.8
+  actor     protest          n= 1497  err 0.017 0.019 0.018  skill  +10.8%  median 0.017  +13.5%  crps 0.013 0.013  cover80 0.82
+                             pit 0.6 0.6 0.7 0.8 1.1 1.2 1.2 1.1 1.0 1.7
+  actor     verbal-conflict  n= 1497  err 0.047 0.050 0.046  skill   +5.1%  median 0.045   +9.0%  crps 0.035 0.036  cover80 0.87
+                             pit 0.4 0.5 0.8 1.1 1.4 1.5 1.4 1.1 0.8 0.9
+  actor     verbal-coop      n= 1497  err 0.090 0.092 0.086  skill   +2.0%  median 0.085   +7.0%  crps 0.064 0.066  cover80 0.86
+                             pit 0.6 0.8 1.0 1.2 1.3 1.3 1.2 1.0 0.8 0.7
+  actor     violence         n= 1497  err 0.050 0.051 0.049  skill   +3.5%  median 0.048   +7.4%  crps 0.037 0.037  cover80 0.87
+                             pit 0.4 0.5 0.7 1.0 1.3 1.5 1.4 1.2 0.9 1.0
+  province  coercion         n= 1490  err 0.035 0.037 0.034  skill   +5.4%  median 0.033  +11.4%  crps 0.025 0.026  cover80 0.76
+                             pit 0.9 0.9 1.0 1.0 1.0 1.0 1.0 0.9 0.8 1.3
+  province  material-coop    n= 1490  err 0.039 0.041 0.038  skill   +4.1%  median 0.036  +11.1%  crps 0.028 0.029  cover80 0.79
+                             pit 0.8 0.9 1.0 1.1 1.1 1.1 1.1 0.9 0.8 1.1
+  province  protest          n= 1490  err 0.016 0.017 0.016  skill   +8.1%  median 0.015  +15.8%  crps 0.011 0.012  cover80 0.79
+                             pit 1.1 1.0 0.9 0.9 0.9 0.9 0.9 0.8 0.8 1.6
+  province  verbal-conflict  n= 1490  err 0.046 0.049 0.045  skill   +4.6%  median 0.043  +10.8%  crps 0.033 0.035  cover80 0.81
+                             pit 0.7 0.8 1.0 1.1 1.2 1.2 1.1 1.0 0.8 1.2
+  province  verbal-coop      n= 1490  err 0.097 0.100 0.095  skill   +2.3%  median 0.107   -7.1%  crps 0.081 0.071  cover80 0.85
+                             pit 0.5 0.8 1.0 1.1 1.3 1.3 1.3 1.0 0.8 0.8
+  province  violence         n= 1490  err 0.054 0.055 0.052  skill   +1.4%  median 0.050   +8.2%  crps 0.039 0.040  cover80 0.83
+                             pit 0.6 0.7 0.9 1.1 1.2 1.2 1.2 1.0 0.8 1.2
+  country   coercion         n=  240  err 0.113 0.120 0.109  skill   +5.5%  median 0.108   +9.8%  crps 0.081 0.083  cover80 0.83
+                             pit 0.7 1.1 1.0 1.2 1.3 1.3 1.0 0.9 0.7 0.8
+  country   material-coop    n=  240  err 0.120 0.122 0.114  skill   +1.7%  median 0.115   +5.6%  crps 0.087 0.089  cover80 0.83
+                             pit 0.9 0.9 1.0 1.3 1.4 1.2 1.1 0.9 0.6 0.6
+  country   protest          n=  240  err 0.066 0.070 0.066  skill   +5.0%  median 0.059  +15.2%  crps 0.046 0.048  cover80 0.86
+                             pit 0.5 0.7 0.9 1.1 1.4 1.4 1.2 1.0 0.7 1.0
+  country   verbal-conflict  n=  240  err 0.135 0.139 0.132  skill   +2.8%  median 0.129   +7.5%  crps 0.099 0.100  cover80 0.82
+                             pit 0.8 0.8 1.0 1.2 1.3 1.3 1.1 0.9 0.6 0.8
+  country   verbal-coop      n=  240  err 0.182 0.183 0.172  skill   +0.7%  median 0.186   -1.8%  crps 0.139 0.132  cover80 0.82
+                             pit 0.9 0.8 1.1 1.1 1.4 1.3 1.2 0.8 0.6 0.7
+  country   violence         n=  240  err 0.131 0.132 0.125  skill   +1.3%  median 0.131   +1.2%  crps 0.098 0.098  cover80 0.85
+                             pit 0.7 0.9 1.1 1.1 1.4 1.2 1.2 0.9 0.7 0.8
+  subregion coercion         n=   22  err 0.110 0.125 0.102  skill  +12.0%  median 0.193  -53.9%  crps 0.149 0.084  cover80 0.93
+                             pit 0.4 0.3 0.7 0.9 1.5 2.6 2.1 0.8 0.3 0.3
+  subregion material-coop    n=   22  err 0.121 0.130 0.107  skill   +6.9%  median 0.183  -40.6%  crps 0.147 0.093  cover80 0.93
+                             pit 0.2 0.6 0.4 0.9 1.7 2.3 2.3 0.7 0.4 0.2
+  subregion protest          n=   22  err 0.167 0.186 0.161  skill  +10.2%  median 0.160  +14.1%  crps 0.116 0.118  cover80 0.71
+                             pit 1.7 1.3 0.9 0.9 1.1 0.7 0.7 0.6 0.8 1.0
+  subregion verbal-conflict  n=   22  err 0.139 0.155 0.126  skill   +9.9%  median 0.211  -36.8%  crps 0.162 0.102  cover80 0.93
+                             pit 0.3 0.3 0.7 1.0 1.4 2.0 2.3 1.2 0.5 0.3
+  subregion verbal-coop      n=   22  err 0.147 0.140 0.127  skill   -4.9%  median 1.773 -1167.1%  crps 1.106 0.099  cover80 0.83
+                             pit 0.1 0.0 0.2 0.1 0.4 0.6 1.7 2.5 3.0 1.4
+  subregion violence         n=   22  err 0.155 0.164 0.139  skill   +5.4%  median 0.181  -10.3%  crps 0.137 0.115  cover80 0.85
+                             pit 0.6 0.6 1.2 1.2 1.5 1.3 1.4 0.9 0.4 0.6
+  region    coercion         n=    5  err 0.097 0.096 0.073  skill   -1.5%  median 0.419 -336.7%  crps 0.275 0.061  cover80 1.00
+                             pit 0.0 0.0 0.2 0.5 0.7 2.5 2.4 3.3 0.4 0.0
+  region    material-coop    n=    5  err 0.115 0.109 0.072  skill   -5.4%  median 0.506 -363.3%  crps 0.320 0.070  cover80 1.00
+                             pit 0.0 0.0 0.0 0.4 0.7 1.3 4.0 2.7 0.9 0.0
+  region    protest          n=    5  err 0.174 0.209 0.179  skill  +16.8%  median 0.181  +13.4%  crps 0.133 0.123  cover80 0.62
+                             pit 2.2 0.5 1.3 0.5 0.2 1.6 0.9 1.1 0.0 0.7
+  region    verbal-conflict  n=    5  err 0.132 0.113 0.081  skill  -16.7%  median 0.411 -262.5%  crps 0.266 0.073  cover80 1.00
+                             pit 0.0 0.0 0.4 0.0 0.9 1.8 3.1 3.3 0.5 0.0
+  region    verbal-coop      n=    5  err 0.180 0.094 0.075  skill  -91.6%  median 4.524 -4717.8%  crps 3.184 0.066  cover80 0.44
+                             pit 0.0 0.0 0.0 0.0 0.0 0.0 0.4 0.9 3.5 5.3
+  region    violence         n=    5  err 0.162 0.130 0.113  skill  -24.3%  median 0.470 -260.3%  crps 0.313 0.097  cover80 1.00
+                             pit 0.0 0.0 0.4 0.4 0.9 1.8 2.5 3.3 0.7 0.0
+  world     coercion         n=    1  err 0.113 0.083 0.055  skill  -36.1%  median 0.556 -567.8%  crps 0.349 0.050  cover80 1.00
+                             pit 0.0 0.0 0.0 0.0 0.0 0.0 4.5 2.7 2.7 0.0
+  world     material-coop    n=    1  err 0.193 0.094 0.056  skill -104.8%  median 0.745 -688.9%  crps 0.448 0.056  cover80 1.00
+                             pit 0.0 0.0 0.0 0.0 0.0 0.9 0.9 4.5 3.6 0.0
+  world     protest          n=    1  err 0.160 0.201 0.139  skill  +20.7%  median 0.213   -5.6%  crps 0.147 0.097  cover80 1.00
+                             pit 0.0 1.8 0.9 0.0 1.8 0.9 1.8 2.7 0.0 0.0
+  world     verbal-conflict  n=    1  err 0.127 0.108 0.067  skill  -17.9%  median 0.717 -564.9%  crps 0.405 0.054  cover80 1.00
+                             pit 0.0 0.0 0.0 0.0 0.0 0.0 0.0 8.2 1.8 0.0
+  world     verbal-coop      n=    1  err 0.319 0.086 0.062  skill -271.2%  median 4.781 -5464.0%  crps 3.367 0.053  cover80 0.09
+                             pit 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 1.8 8.2
+  world     violence         n=    1  err 0.186 0.107 0.081  skill  -73.2%  median 0.654 -508.7%  crps 0.380 0.066  cover80 1.00
+                             pit 0.0 0.0 0.0 0.0 0.0 0.0 0.9 7.3 1.8 0.0
+
+Escalation (>= 1.5x the last period), by the stratum of the node's history.
+Brier skill against climatology (raw model, calibrated, own history); ROC AUC and average
+precision (model / history); precision and recall in the top 10 per period (model / history);
+and the Monte Carlo standard error of the model's probabilities (mc), with what that noise adds to its Brier score
+  country   violence         all    n=  2635 pos=  135 rate 0.051  BSS   -4.9%   -0.4%  -11.5%  auc 0.801/0.657  ap 0.161/0.079  P@10 0.20/0.08  R@10 0.16/0.07  mc 0.019 (+0.001)
+  country   violence         quiet  n=  1467 pos=   33 rate 0.022  BSS   +3.4%   +4.6%   -0.3%  auc 0.816/0.497  ap 0.108/0.033  P@10 0.08/0.04  R@10 0.27/0.12  mc 0.008 (+0.000)
+  country   violence         low    n=   868 pos=   90 rate 0.104  BSS   +2.6%   +2.9%  -12.4%  auc 0.735/0.496  ap 0.225/0.099  P@10 0.21/0.10  R@10 0.26/0.12  mc 0.033 (+0.001)
+  country   violence         active n=   300 pos=   12 rate 0.040  BSS  -79.7%  -36.8%  -36.8%  auc 0.731/0.559  ap 0.113/0.048  P@10 0.07/0.06  R@10 0.67/0.58  mc 0.034 (+0.001)
+  country   protest          all    n=  2635 pos=   67 rate 0.025  BSS   +2.3%   +5.7%   -6.3%  auc 0.888/0.782  ap 0.180/0.100  P@10 0.14/0.09  R@10 0.22/0.15  mc 0.008 (+0.000)
+  country   protest          quiet  n=  2251 pos=   23 rate 0.010  BSS   +3.3%   +7.1%   +5.5%  auc 0.850/0.619  ap 0.062/0.105  P@10 0.10/0.05  R@10 0.48/0.26  mc 0.004 (+0.000)
+  country   protest          low    n=   337 pos=   37 rate 0.110  BSS   -3.8%   -0.3%  -14.1%  auc 0.650/0.456  ap 0.169/0.110  P@10 0.11/0.07  R@10 0.32/0.22  mc 0.033 (+0.001)
+  country   protest          active n=    47 pos=    7 rate 0.149  BSS  +31.0%  +31.7%   -9.2%  auc 0.879/0.464  ap 0.594/0.194  P@10 0.15/0.15  R@10 1.00/1.00  mc 0.028 (+0.001)
+  country   coercion         all    n=  2635 pos=  133 rate 0.050  BSS   -1.5%   -1.5%  -11.9%  auc 0.810/0.631  ap 0.163/0.074  P@10 0.21/0.10  R@10 0.17/0.08  mc 0.018 (+0.001)
+  country   coercion         quiet  n=  1400 pos=   31 rate 0.022  BSS   +9.8%   +6.2%   -4.0%  auc 0.847/0.511  ap 0.167/0.022  P@10 0.12/0.03  R@10 0.42/0.10  mc 0.006 (+0.000)
+  country   coercion         low    n=  1007 pos=   97 rate 0.096  BSS   +0.1%   -1.1%  -11.9%  auc 0.717/0.443  ap 0.194/0.093  P@10 0.20/0.11  R@10 0.23/0.12  mc 0.032 (+0.001)
+  country   coercion         active n=   228 pos=    5 rate 0.022  BSS  -97.1%  -56.6%  -60.1%  auc 0.932/0.465  ap 0.157/0.025  P@10 0.05/0.02  R@10 1.00/0.40  mc 0.030 (+0.001)
+  country   verbal-conflict  all    n=  2635 pos=  146 rate 0.055  BSS   +0.5%   +3.9%  -10.8%  auc 0.817/0.636  ap 0.212/0.086  P@10 0.25/0.13  R@10 0.18/0.10  mc 0.020 (+0.001)
+  country   verbal-conflict  quiet  n=  1260 pos=   30 rate 0.024  BSS  +10.3%   +9.3%   -1.0%  auc 0.840/0.542  ap 0.186/0.027  P@10 0.11/0.03  R@10 0.40/0.10  mc 0.008 (+0.000)
+  country   verbal-conflict  low    n=  1016 pos=   97 rate 0.095  BSS   +0.7%   +5.3%  -10.9%  auc 0.769/0.500  ap 0.244/0.108  P@10 0.26/0.14  R@10 0.30/0.15  mc 0.035 (+0.001)
+  country   verbal-conflict  active n=   359 pos=   19 rate 0.053  BSS  -16.6%  -12.0%  -26.7%  auc 0.733/0.425  ap 0.171/0.055  P@10 0.11/0.05  R@10 0.63/0.26  mc 0.022 (+0.001)
+  actor     violence         all    n= 16466 pos=  222 rate 0.013  BSS   -0.7%   +7.8%   -6.9%  auc 0.887/0.693  ap 0.133/0.040  P@10 0.21/0.10  R@10 0.10/0.05  mc 0.006 (+0.000)
+  actor     violence         quiet  n= 14881 pos=  103 rate 0.007  BSS   +5.9%  +11.0%   +4.4%  auc 0.852/0.479  ap 0.061/0.009  P@10 0.11/0.02  R@10 0.12/0.02  mc 0.003 (+0.000)
+  actor     violence         low    n=  1419 pos=  112 rate 0.079  BSS   -7.1%   +4.7%  -15.3%  auc 0.719/0.487  ap 0.193/0.076  P@10 0.22/0.12  R@10 0.21/0.12  mc 0.032 (+0.001)
+  actor     violence         active n=   166 pos=    7 rate 0.042  BSS  -12.9%   +0.9%  -64.6%  auc 0.823/0.389  ap 0.229/0.042  P@10 0.05/0.05  R@10 0.86/0.71  mc 0.029 (+0.001)
+  actor     protest          all    n= 16466 pos=   82 rate 0.005  BSS  +28.5%  +29.6%  +10.4%  auc 0.968/0.766  ap 0.406/0.088  P@10 0.33/0.12  R@10 0.44/0.16  mc 0.001 (+0.000)
+  actor     protest          quiet  n= 16169 pos=   35 rate 0.002  BSS  +28.7%  +32.7%  +23.1%  auc 0.945/0.472  ap 0.155/0.009  P@10 0.08/0.02  R@10 0.26/0.06  mc 0.001 (+0.000)
+  actor     protest          low    n=   280 pos=   44 rate 0.157  BSS  +28.9%  +26.1%   -6.3%  auc 0.818/0.477  ap 0.627/0.147  P@10 0.32/0.15  R@10 0.80/0.39  mc 0.028 (+0.001)
+  actor     protest          active n=    17 pos=    3 rate 0.176  BSS  +22.2%  +25.2%  +13.0%  auc 0.714/0.226  ap 0.319/0.147  P@10 0.18/0.18  R@10 1.00/1.00  mc 0.032 (+0.001)
+  actor     coercion         all    n= 16466 pos=  131 rate 0.008  BSS   +7.3%  +13.7%   -4.8%  auc 0.877/0.660  ap 0.169/0.029  P@10 0.21/0.08  R@10 0.18/0.07  mc 0.004 (+0.000)
+  actor     coercion         quiet  n= 15178 pos=   67 rate 0.004  BSS  +13.2%  +17.3%   +7.2%  auc 0.830/0.440  ap 0.064/0.005  P@10 0.10/0.01  R@10 0.16/0.01  mc 0.002 (+0.000)
+  actor     coercion         low    n=  1198 pos=   64 rate 0.053  BSS   +0.7%   +9.6%  -18.5%  auc 0.745/0.487  ap 0.279/0.066  P@10 0.21/0.08  R@10 0.36/0.14  mc 0.025 (+0.001)
+  actor     coercion         active n=    90 pos=    0 rate 0.000  BSS -707.3% -369.2% -1242.8%  auc   -  /  -    ap   -  /  -    P@10 0.00/0.00  R@10  - / -   mc 0.018 (+0.000)
+  actor     verbal-conflict  all    n= 16466 pos=  214 rate 0.013  BSS   +3.6%   +7.2%   -5.8%  auc 0.894/0.704  ap 0.131/0.039  P@10 0.23/0.08  R@10 0.12/0.04  mc 0.005 (+0.000)
+  actor     verbal-conflict  quiet  n= 14652 pos=  100 rate 0.007  BSS  +11.2%  +12.9%   +6.2%  auc 0.879/0.528  ap 0.078/0.016  P@10 0.13/0.07  R@10 0.14/0.08  mc 0.003 (+0.000)
+  actor     verbal-conflict  low    n=  1578 pos=  107 rate 0.068  BSS   -3.5%   +2.5%  -15.4%  auc 0.712/0.479  ap 0.192/0.073  P@10 0.19/0.11  R@10 0.20/0.11  mc 0.030 (+0.001)
+  actor     verbal-conflict  active n=   236 pos=    7 rate 0.030  BSS  -15.3%  -15.1%  -60.2%  auc 0.761/0.437  ap 0.187/0.044  P@10 0.05/0.02  R@10 0.71/0.29  mc 0.015 (+0.000)
+  province  violence         all    n= 16394 pos=  259 rate 0.016  BSS   -4.6%   +3.0%   -5.4%  auc 0.890/0.735  ap 0.113/0.048  P@10 0.15/0.09  R@10 0.07/0.04  mc 0.006 (+0.000)
+  province  violence         quiet  n= 14639 pos=  112 rate 0.008  BSS   +8.1%  +10.8%   +6.3%  auc 0.872/0.564  ap 0.063/0.016  P@10 0.11/0.05  R@10 0.11/0.04  mc 0.003 (+0.000)
+  province  violence         low    n=  1597 pos=  137 rate 0.086  BSS  -14.6%   -3.5%  -16.2%  auc 0.654/0.462  ap 0.145/0.080  P@10 0.17/0.09  R@10 0.14/0.07  mc 0.035 (+0.001)
+  province  violence         active n=   158 pos=   10 rate 0.063  BSS  -36.8%  -11.4%  -13.4%  auc 0.706/0.582  ap 0.144/0.098  P@10 0.08/0.07  R@10 0.90/0.80  mc 0.039 (+0.002)
+  province  protest          all    n= 16394 pos=   63 rate 0.004  BSS  +22.0%  +22.6%  +11.8%  auc 0.956/0.709  ap 0.184/0.044  P@10 0.21/0.10  R@10 0.37/0.17  mc 0.001 (+0.000)
+  province  protest          quiet  n= 16147 pos=   35 rate 0.002  BSS  +30.9%  +32.1%  +23.6%  auc 0.936/0.514  ap 0.117/0.037  P@10 0.10/0.05  R@10 0.31/0.14  mc 0.001 (+0.000)
+  province  protest          low    n=   247 pos=   28 rate 0.113  BSS   +5.1%   +4.6%  -10.8%  auc 0.716/0.420  ap 0.253/0.105  P@10 0.17/0.11  R@10 0.68/0.43  mc 0.032 (+0.001)
+  province  coercion         all    n= 16394 pos=  107 rate 0.007  BSS   +4.3%   +9.2%   -2.7%  auc 0.929/0.706  ap 0.105/0.024  P@10 0.13/0.06  R@10 0.13/0.07  mc 0.003 (+0.000)
+  province  coercion         quiet  n= 15044 pos=   42 rate 0.003  BSS  +20.7%  +23.2%  +14.6%  auc 0.913/0.427  ap 0.048/0.005  P@10 0.07/0.00  R@10 0.19/0.00  mc 0.001 (+0.000)
+  province  coercion         low    n=  1264 pos=   63 rate 0.050  BSS   -8.2%   -2.4%  -16.9%  auc 0.710/0.459  ap 0.150/0.049  P@10 0.13/0.07  R@10 0.22/0.13  mc 0.025 (+0.001)
+  province  coercion         active n=    86 pos=    2 rate 0.023  BSS  -62.1%  -17.9%  -43.1%  auc 0.708/0.509  ap 0.070/0.054  P@10 0.02/0.02  R@10 1.00/1.00  mc 0.029 (+0.001)
+  province  verbal-conflict  all    n= 16394 pos=  211 rate 0.013  BSS   +1.0%   +5.5%   -5.4%  auc 0.891/0.717  ap 0.111/0.042  P@10 0.15/0.08  R@10 0.08/0.04  mc 0.005 (+0.000)
+  province  verbal-conflict  quiet  n= 14652 pos=   89 rate 0.006  BSS  +11.5%  +14.5%   +6.0%  auc 0.857/0.506  ap 0.080/0.011  P@10 0.13/0.02  R@10 0.16/0.02  mc 0.002 (+0.000)
+  province  verbal-conflict  low    n=  1529 pos=  115 rate 0.075  BSS   -5.2%   -1.3%  -13.9%  auc 0.706/0.471  ap 0.145/0.074  P@10 0.11/0.09  R@10 0.10/0.09  mc 0.027 (+0.001)
+  province  verbal-conflict  active n=   213 pos=    7 rate 0.033  BSS  -55.8%  -20.2%  -39.7%  auc 0.730/0.348  ap 0.110/0.028  P@10 0.05/0.05  R@10 0.71/0.71  mc 0.034 (+0.001)
+  subregion violence         all    n=   242 pos=   15 rate 0.062  BSS   +1.0%   +5.6%   -7.9%  auc 0.632/0.613  ap 0.192/0.092  P@10 0.07/0.08  R@10 0.53/0.60  mc 0.026 (+0.001)
+  subregion violence         quiet  n=    23 pos=    0 rate 0.000  BSS  +74.5%  +81.4%  +89.4%  auc   -  /  -    ap   -  /  -    P@10 0.00/0.00  R@10  - / -   mc 0.005 (+0.000)
+  subregion violence         low    n=    32 pos=    6 rate 0.188  BSS  +30.1%  +21.0%   +5.9%  auc 0.801/0.340  ap 0.620/0.163  P@10 0.19/0.19  R@10 1.00/1.00  mc 0.023 (+0.001)
+  subregion violence         active n=   187 pos=    9 rate 0.048  BSS  -19.8%   -5.5%  -18.0%  auc 0.525/0.453  ap 0.057/0.048  P@10 0.04/0.03  R@10 0.44/0.33  mc 0.029 (+0.001)
+  subregion protest          all    n=   242 pos=   25 rate 0.103  BSS  +11.1%  +10.5%   -8.7%  auc 0.778/0.474  ap 0.248/0.111  P@10 0.16/0.13  R@10 0.72/0.56  mc 0.021 (+0.001)
+  subregion protest          quiet  n=    55 pos=    1 rate 0.018  BSS   +6.0%   +6.3%   -4.6%  auc 0.833/0.037  ap 0.100/0.018  P@10 0.02/0.02  R@10 1.00/1.00  mc 0.002 (+0.000)
+  subregion protest          low    n=   137 pos=   18 rate 0.131  BSS   +9.2%   +8.3%   -4.8%  auc 0.686/0.396  ap 0.244/0.127  P@10 0.15/0.13  R@10 0.89/0.78  mc 0.028 (+0.001)
+  subregion protest          active n=    50 pos=    6 rate 0.120  BSS  +17.7%  +18.0%  -21.2%  auc 0.852/0.227  ap 0.363/0.098  P@10 0.12/0.12  R@10 1.00/1.00  mc 0.022 (+0.001)
+  subregion coercion         all    n=   242 pos=    4 rate 0.017  BSS -104.4%  -20.3%  -33.8%  auc 0.557/0.334  ap 0.022/0.022  P@10 0.01/0.02  R@10 0.25/0.50  mc 0.030 (+0.001)
+  subregion coercion         quiet  n=    22 pos=    0 rate 0.000  BSS -312.6% -300.9%  +89.4%  auc   -  /  -    ap   -  /  -    P@10 0.00/0.00  R@10  - / -   mc 0.007 (+0.000)
+  subregion coercion         low    n=    35 pos=    1 rate 0.029  BSS   -7.0%  -11.7%  -39.6%  auc 0.882/0.029  ap 0.200/0.029  P@10 0.03/0.03  R@10 1.00/1.00  mc 0.014 (+0.000)
+  subregion coercion         active n=   185 pos=    3 rate 0.016  BSS -136.3%  -21.0%  -32.8%  auc 0.474/0.372  ap 0.021/0.028  P@10 0.02/0.03  R@10 0.67/1.00  mc 0.035 (+0.001)
+  subregion verbal-conflict  all    n=   242 pos=   13 rate 0.054  BSS  -15.5%   -0.1%  -12.7%  auc 0.626/0.512  ap 0.126/0.059  P@10 0.06/0.08  R@10 0.54/0.69  mc 0.031 (+0.001)
+  subregion verbal-conflict  quiet  n=    16 pos=    0 rate 0.000  BSS  -32.0%  +70.0% -168.8%  auc   -  /  -    ap   -  /  -    P@10 0.00/0.00  R@10  - / -   mc 0.011 (+0.000)
+  subregion verbal-conflict  low    n=    39 pos=    4 rate 0.103  BSS   +7.9%   +1.1%   -8.7%  auc 0.750/0.289  ap 0.292/0.093  P@10 0.10/0.10  R@10 1.00/1.00  mc 0.020 (+0.001)
+  subregion verbal-conflict  active n=   187 pos=    9 rate 0.048  BSS  -25.8%   -0.8%  -14.1%  auc 0.649/0.493  ap 0.135/0.053  P@10 0.05/0.06  R@10 0.67/0.78  mc 0.035 (+0.001)
+
+Per period:
+  20240125 country violence: err 0.118 (persist 0.111) crps 0.084 (hist 0.097) cover80 0.77 | AP 0.112 (hist 0.059) | onsets 2, AP 0.122 (hist 0.044)
+  20240425 country violence: err 0.125 (persist 0.116) crps 0.091 (hist 0.086) cover80 0.77 | AP 0.124 (hist 0.027) | onsets 3, AP 0.076 (hist 0.038)
+  20240725 country violence: err 0.110 (persist 0.110) crps 0.082 (hist 0.081) cover80 0.85 | AP 0.235 (hist 0.152) | onsets 0, AP   -   (hist   -  )
+  20241024 country violence: err 0.119 (persist 0.104) crps 0.087 (hist 0.083) cover80 0.83 | AP 0.179 (hist 0.076) | onsets 3, AP 0.548 (hist 0.024)
+  20250123 country violence: err 0.126 (persist 0.123) crps 0.097 (hist 0.093) cover80 0.84 | AP 0.218 (hist 0.113) | onsets 1, AP 0.013 (hist 0.008)
+  20250424 country violence: err 0.141 (persist 0.133) crps 0.095 (hist 0.098) cover80 0.81 | AP 0.232 (hist 0.089) | onsets 0, AP   -   (hist   -  )
+  20250724 country violence: err 0.115 (persist 0.155) crps 0.101 (hist 0.096) cover80 0.85 | AP 0.316 (hist 0.269) | onsets 7, AP 0.414 (hist 0.050)
+  20251023 country violence: err 0.139 (persist 0.142) crps 0.104 (hist 0.104) cover80 0.85 | AP 0.137 (hist 0.117) | onsets 3, AP 0.191 (hist 0.021)
+  20260122 country violence: err 0.175 (persist 0.184) crps 0.133 (hist 0.126) cover80 0.90 | AP 0.198 (hist 0.103) | onsets 4, AP 0.072 (hist 0.028)
+  20260423 country violence: err 0.127 (persist 0.131) crps 0.095 (hist 0.103) cover80 0.93 | AP 0.066 (hist 0.034) | onsets 4, AP 0.327 (hist 0.029)
+  20260723 country violence: err 0.143 (persist 0.148) crps 0.110 (hist 0.108) cover80 0.93 | AP 0.305 (hist 0.129) | onsets 6, AP 0.104 (hist 0.103)

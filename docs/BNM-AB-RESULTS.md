@@ -591,11 +591,11 @@ Addressed in Stage 2 C:
   Brier/CRPS ahead, ECE within 0.004).
 
 Remaining gaps before drop-in claims:
-1. **Stage 2 D / full workflow parity** (D2 ingestion/structure lifecycle/
-   pooling/restructure done; D3 evaluation workflow parity and period
-   calibration done; D4 serialization/driver cleanup done; Perf Round 2 and
-   then Stage 3 full `bnm.train --every 13` real-data backtest remain). No
-   drop-in replacement claim is made.
+1. **Stage 3 bounded backtest verdict: no-go on replacing bnm** (D2/D3/D4
+   parity done; Perf Round 2 accepted for unblocking with the sparse-observe
+   small-active-set item tracked separately; bounded pre-registered Stage 3
+   slice complete, full 2000-2024 run remains unrun). See the Stage 3
+   results and verdict below. No drop-in replacement claim is made.
 2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
    lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
    ECE/coverage. Both Stage 1b contracts are single early-window,
@@ -603,8 +603,10 @@ Remaining gaps before drop-in claims:
    normalized uses production bnm exposure state with fractional normalized
    counts handled by holon's zero-inflated Gamma branch.
 
-Recommendation: **no-go on claiming drop-in replacement** until Stage 2 D
-full workflow parity is implemented and reviewed. bnm is untouched.
+Recommendation: **no-go on claiming drop-in replacement**, confirmed by the
+bounded Stage 3 real-data backtest (raw BSS, Brier, top-k, CRPS and coverage
+all worse than bnm; mean log error tied, calibrated BSS comparable). bnm
+remains the reference and is untouched.
 
 ## Pinned hashes
 
@@ -650,17 +652,23 @@ host's practical budget for a single interactive round: the real-data smoke
 (~1.7 s/bin) and ~4.5 s/forecast, projecting ~2 h+ per model for the full
 dev+confirm stream at sims=100. The bounded subset is therefore:
 
-- Data: GDELT weekly bins 2765..2969 (2023-01-02 through 2026-11) extracted
-  verbatim from `bayesian-news-model/data/bins/gdelt.tsv`; source bin slice
-  hash pinned below.
+- Data: GDELT weekly bins 2765..2969 (the 2023-2026 slice, 189 bins consumed
+  by the evaluated stream) extracted verbatim from
+  `bayesian-news-model/data/bins/gdelt.tsv` with
+  `awk -F'\t' '$1>=2765 && $1<=2969'`; slice sha256
+  `26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499`
+  (712,393,079 bytes).
 - Initial structure: built from first-year (2023) volumes, exactly
   `bnm.train` two-pass protocol; stream starts at bin 2765 (2023), yearly
   restructure at the same period/year boundaries as `bnm.train`.
 - Eval window: `--eval-from 2024 --eval-to 2026 --every 13 --sims 100`,
-  forecast seed = period quotient `p` (same as `bnm.train`). This gives
-  2024-Q1..2024-Q4 (4 dev origins) and 2025-Q1..2026-Q2 (6 confirm
-  origins), 10 scored periods with identical labels/bins/nodes/channels for
-  bnm and holon.
+  forecast seed = period quotient `p` (same as `bnm.train`, no offset).
+  The pre-registration estimate below was 6 confirm origins / 10 scored
+  periods; the actual slice yields 11 scored periods with identical
+  labels/bins/nodes/channels for both models:
+  dev `20240125 20240425 20240725 20241024` (4 periods) and confirm
+  `20250123 20250424 20250724 20251023 20260122 20260423 20260723`
+  (7 periods).
 - Config: `bnm.train` baseline uses the v4-q `args.edn` config (decays
   [0.6 0.97], forget 0.99, level-discount 0.95, prior-weight 8.0, bnm share,
   scale-split [0.4 0.6], blend-forget 0.95, disp-rate 0.02, max-growth 20,
@@ -678,9 +686,99 @@ dev+confirm stream at sims=100. The bounded subset is therefore:
   pooled over scored kinds/channels; totals per kind/channel from bnm
   `report.txt` vs holon summary `:totals-map`; paired period bootstrap
   (1000 resamples, seed 20261217) for Brier skill/top-k differences.
-- Commands (reproducible):
-  `BNM_AB_STAGE3_FROM=2023 BNM_AB_STAGE3_EVAL_FROM=2024 BNM_AB_STAGE3_EVAL_TO=2026 BNM_AB_STAGE3_SIMS=100 BNM_AB_DATA_DIR=<slice>/bins BNM_AB_STAGE3_TAG=q-subset BNM_AB_STAGE3_OUT=/tmp/stage3-holon-subset.edn scripts/bnm-ab/run.sh stage3-real`
-  and `BNM_AB_STAGE3_SUMMARY=/tmp/stage3-holon-subset.edn BNM_AB_STAGE3_BNM_RUN=<bnm-subset-run-dir> scripts/bnm-ab/run.sh stage3-report`.
-  bnm baseline: `jolt -e '(load-file "run_bnm.clj")'` in a temp dir with
-  `bnm.train/run` and the same slice/config/name.
+- Commands (reproducible; slice unpacked at `/tmp/stage3-subset/bins/gdelt.tsv`):
+  `BNM_AB_STAGE3_FROM=2023 BNM_AB_STAGE3_EVAL_FROM=2024 BNM_AB_STAGE3_EVAL_TO=2026 BNM_AB_STAGE3_SIMS=100 BNM_AB_STAGE3_HOLD_SCORED=0 BNM_AB_DATA_DIR=/tmp/stage3-subset/bins BNM_AB_STAGE3_TAG=q-subset BNM_AB_STAGE3_OUT=/tmp/stage3-holon-subset.edn scripts/bnm-ab/run.sh stage3-real`
+  and `BNM_AB_STAGE3_SUMMARY=/tmp/stage3-holon-subset.edn BNM_AB_STAGE3_BNM_RUN=/tmp/stage3-bnm-run/data/runs/q-subset scripts/bnm-ab/run.sh stage3-report`.
+  bnm baseline: in a temp dir with `deps.edn` on bnm's src/resources/tools
+  and a `data/bins` symlink to the slice,
+  `jolt -e '(load-file "run_bnm.clj")'` calling `bnm.train/run` with
+  `{:sources "gdelt" :from "2023" :to "2026" :eval-from "2024" :eval-to "2026"
+  :every "13" :sims "100" :config <v4-q config> :name "q-subset"}`.
+
+### Stage 3 results (corrected history accumulation)
+
+First run found a driver bug: `stage3_real.clj` only appended a period's
+history when a pending forecast existed, whereas `bnm.train` appends history
+every period including pre-eval periods. That silently dropped the first 2024
+period (0 rows at `20240125`). Fixed to append history unconditionally like
+`bnm.train`; the bounded run was rerun at 100 sims on the same slice (11
+periods, ~817 s wall for holon, ~24 min earlier under load for bnm). Report
+artifacts are committed as
+`scripts/bnm-ab/results/stage3-bounded-report.txt` and
+`scripts/bnm-ab/results/stage3-bounded-bnm-report.txt`.
+
+Per-period row alignment (all rows holon/bnm; escalation scored rows
+holon/bnm; labels match exactly):
+
+| period | split | all rows | scored rows |
+|---|---|---:|---:|
+| 20240125 | dev | 44310 / 44460 | 12924 / 12948 |
+| 20240425 | dev | 45036 / 45036 | 13044 / 13044 |
+| 20240725 | dev | 45036 / 45036 | 13044 / 13044 |
+| 20241024 | dev | 45036 / 45036 | 13044 / 13044 |
+| 20250123 | confirm | 43032 / 43086 | 12740 / 12752 |
+| 20250424 | confirm | 45048 / 45048 | 13048 / 13048 |
+| 20250724 | confirm | 45048 / 45048 | 13048 / 13048 |
+| 20251023 | confirm | 45048 / 45048 | 13048 / 13048 |
+| 20260122 | confirm | 43734 / 43734 | 12888 / 12880 |
+| 20260423 | confirm | 45036 / 45036 | 13044 / 13044 |
+| 20260723 | confirm | 45048 / 45048 | 13048 / 13048 |
+
+Totals: holon 142,920 / bnm 142,948 rows (-28, 0.02%), concentrated at
+restructure-boundary periods (`20240125` has 25 nodes lacking history in
+holon, `20250123` 9 nodes); labels/bins/nodes/channels agree.
+
+Escalation metrics (pooled scored kinds/channels; BSS against climatology;
+AUC/AP/P@10/R@10 model/history; paired period bootstrap 1000 reps seed
+20261217, holon - bnm):
+
+| split | model | n (pos) | BSS raw / cal / hist | AUC | AP | P@10 | R@10 | Brier raw |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| dev | holon | 52056 (529) | +1.4% / +11.7% / -0.4% | .9140 | .1081 | .200 | .015 | .01175 |
+| dev | bnm | 52080 (550) | +12.0% / +15.8% / -1.7% | .9127 | .1365 | .400 | .029 | .01080 |
+| confirm | holon | 90864 (1262) | -8.2% / +3.3% / -7.2% | .9023 | .1394 | .243 | .013 | .01419 |
+| confirm | bnm | 90868 (1277) | -2.7% / +2.9% / -7.3% | .9109 | .1448 | .200 | .011 | .01366 |
+| all | holon | 142920 (1791) | -4.9% / +6.1% / -4.8% | .9051 | .1254 | .227 | .014 | .01330 |
+| all | bnm | 142948 (1827) | +2.4% / +7.4% / -5.4% | .9119 | .1413 | .273 | .016 | .01262 |
+
+Paired bootstrap differences (mean [95% CI], win fraction):
+- dev: BSS raw -11.14 [-15.88, -7.00] (win 0.000), BSS cal -3.85
+  [-6.22, +0.55] (0.064), Brier raw +0.00095 [+0.00093, +0.00097]
+  (1.000), P@10 -0.198 [-0.325, -0.100], R@10 -0.0138 [-0.0206, -0.0071].
+- confirm: BSS raw -5.77 [-10.11, -3.09] (0.000), BSS cal +0.40
+  [-0.78, +1.49] (0.769), Brier raw +0.00054 [+0.00006, +0.00096]
+  (0.988), P@10 +0.045 [-0.143, +0.243], R@10 +0.0025 [-0.0074, +0.0122].
+- all: BSS raw -7.37 [-10.75, -4.69] (0.000), BSS cal -1.12
+  [-3.28, +0.77] (0.144), BSS hist +0.53 [-0.10, +1.25] (0.946),
+  Brier raw +0.00068 [+0.00032, +0.00096] (1.000), P@10 -0.043
+  [-0.182, +0.109], R@10 -0.0025 [-0.0108, +0.0061].
+
+Pooled totals (all 11 periods, bnm report.txt vs holon totals-map; n is
+period-averaged rows per report convention):
+
+| metric | holon | bnm |
+|---|---:|---:|
+| n | 44673.8 | 44694 |
+| err model (mean) | 0.04506 | 0.04519 |
+| err persistence | 0.04579 | 0.04670 |
+| err climatology | 0.04246 | 0.04359 |
+| err median | 0.07423 | 0.04629 |
+| CRPS (own-history) | 0.04953 (0.03181) | 0.03477 (0.03293) |
+| coverage80 | 0.6451 | 0.8022 |
+| PIT tenths x10 (normalized to %) | 3 3 3 3 3 4 9 17 24 32 | 7 8 9 10 11 11 11 9 8 12 |
+
+Verdict: **no-go on replacing bnm** on this bounded real-data backtest.
+Holon's mean log error is essentially tied/slightly ahead (0.04506 vs
+0.04519) and calibrated escalation BSS is statistically comparable (all
+-1.12 points, CI crosses zero), but raw BSS is significantly worse
+(-7.37 points, CI entirely negative), Brier raw is worse, top-k P/R is
+worse especially on dev, CRPS is 0.0495 vs 0.0348, coverage is 0.645 vs
+0.802 with PIT piled at the high end (ranges too narrow/undercovered), and
+median error is much worse (0.074 vs 0.046). The pre-registered model gaps
+(holon shock 0.0 vs bnm 0.4, no posterior parameter uncertainty, no
+bottom-up subset, holon cusum/defaults) plus the 0.02% row-set drift at
+restructure boundaries are recorded as Stage 3 gaps for Phase 4 if pursued.
+The full 2000-2024 106-period run remains unrun (~2h+/model ceiling); this
+verdict applies to the bounded pre-registered slice. bnm stays the
+reference implementation and is untouched.
 

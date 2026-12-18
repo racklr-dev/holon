@@ -149,7 +149,10 @@
             (if-let [[_ lvl ch n em ep ec sk emed skm crps chist cov] (re-find total-re line)]
               (let [pit-line (when (< (inc i) (count lines)) (nth lines (inc i)))
                     pit (when-let [[_ vals] (and pit-line (re-find pit-re pit-line))]
-                          (mapv parse-double (str/split (str/trim vals) #"\s+")))]
+                          ;; bnm report prints PIT in tenths scaled by ten
+                          ;; (values sum to 10); normalize to proportions
+                          (mapv #(/ (parse-double %) 10.0)
+                                (str/split (str/trim vals) #"\s+")))]
                 (recur (inc i)
                        (assoc acc [(keyword lvl) (keyword ch)]
                               {:n (parse-long n) :err-model (parse-double em)
@@ -199,6 +202,12 @@
     :as opts}]
   (let [summary (edn/read-string (slurp summary-path))
         labels (vec (:period-labels (:contract summary)))
+        bnm-row-files (when bnm-run-dir
+                        (let [d (io/file bnm-run-dir "rows")]
+                          (when (.isDirectory d)
+                            (sort (map #(str/replace (.getName ^java.io.File %)
+                                                     #"\.tsv$" "")
+                                       (.listFiles d))))))
         bnm-scored-path (when bnm-run-dir (str bnm-run-dir "/scored.edn"))
         bnm-rows (if bnm-scored-path
                    (read-bnm-scored bnm-scored-path labels)
@@ -213,14 +222,45 @@
         rows-h (group-by #(get split-of-label (:period %)) holon-rows-all)
         rows-b (group-by :period bnm-rows)
         b-label-set (set (map :period bnm-rows))
-        period-match (= (set labels) b-label-set)]
+        period-match (if (seq bnm-row-files)
+                       (= (set labels) (set bnm-row-files))
+                       (>= (count (set labels)) (count b-label-set)))]
     (println "=== stage3 report" (:tag summary)
              "periods" (count labels) "bnm rows" (count bnm-rows)
              "holon rows" (count holon-rows-all)
              "period-labels-match" period-match)
+    (when (seq bnm-row-files)
+      (println "bnm rows labels" (count bnm-row-files) "holon labels" (count labels)
+               "exact" (= (set labels) (set bnm-row-files))))
     (when-not period-match
-      (println "missing bnm periods" (cset/difference (set labels) b-label-set)
-               "extra" (cset/difference b-label-set labels)))
+      (println "missing bnm periods"
+               (cset/difference (set labels) (if (seq bnm-row-files) (set bnm-row-files) b-label-set))
+               "extra"
+               (cset/difference (if (seq bnm-row-files) (set bnm-row-files) b-label-set) (set labels))))
+    ;; per-period row alignment, including the first scored period
+    (let [bnm-row-dir (when bnm-run-dir (io/file bnm-run-dir "rows"))
+          split-labels (into {} (for [r (:periods summary)]
+                                  [(str (:period r)) (name (:split r))]))
+          h-all (into {} (for [r (:periods summary)]
+                           [(str (:period r))
+                            (long (reduce + (keep :n (vals (:totals r))))) ]))
+          h-sc (frequencies (map #(str (:period %)) holon-rows-all))
+          b-sc (frequencies (map #(str (:period %)) bnm-rows))
+          b-all (when (and bnm-row-dir (.isDirectory bnm-row-dir))
+                  (into {}
+                        (for [lbl labels
+                              :let [f (io/file bnm-row-dir (str lbl ".tsv"))]
+                              :when (.exists f)]
+                          [(str lbl)
+                           (with-open [r (io/reader f)] (long (count (line-seq r))))])))]
+      (println "-- per-period rows: all rows (holon / bnm) | scored escalation rows (holon / bnm)")
+      (doseq [lbl labels :let [k (str lbl)]]
+        (println (format "  %-10s %-7s all %6d / %-6s scored %5d / %-5s"
+                         k (get split-labels k "?")
+                         (long (get h-all k 0))
+                         (if (contains? b-all k) (str (get b-all k)) "-")
+                         (long (get h-sc k 0))
+                         (if (contains? b-sc k) (str (get b-sc k)) "-")))))
     (let [results
           (into {}
                 (for [split [:dev :confirm :all]]

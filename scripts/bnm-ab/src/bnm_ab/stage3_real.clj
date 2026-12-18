@@ -222,7 +222,9 @@
                             (heval/write-scored! (if (= split :dev) dev-w conf-w) scored))
                         state (if r (la/learn-period state (:rows r) (:outcomes r)) state)
                         clim (if r (heval/learn-climate clim scored) clim)
-                        hist (if r (heval/add-history hist actual C) hist)
+                        ;; history accumulates every period, including the
+                        ;; pre-eval warmup periods, exactly like bnm.train
+                        hist (heval/add-history hist actual C)
                         results (if r (conj results (assoc (heval/slim r) :split split)) results)
                         kept-dev (if (and hold-scored? r (= split :dev))
                                    (into kept-dev scored) kept-dev)
