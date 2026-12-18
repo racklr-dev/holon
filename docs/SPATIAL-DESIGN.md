@@ -1,9 +1,9 @@
-# Spatial-structure layer: frozen pre-registration (S1)
+# Spatial-structure layer: frozen pre-registration (S1, amendments A1–A12)
 
-Status: **frozen pre-registration after review amendments A1–A8; S1 tests first
-next; no spatial implementation/code exists yet**. Written after Phase 8
-completed (567f563). This file is the frozen S1 pre-registration; S2/S3
-require separate pre-registration amendments and are not implemented in S1.
+Status: **frozen pre-registration after review amendments A1–A12; S1 tests
+first next; no spatial implementation/code exists yet**. Phase 8 completed at
+567f563. This file is the frozen S1 pre-registration; S2/S3 require separate
+pre-registration amendments and are not implemented in S1.
 
 ## Goal and primary purpose
 
@@ -46,13 +46,16 @@ random/scrambled controls.
 
 ## Staged approvals (do not jump stages)
 
-- **S1 (this pre-registration)**: layout on dodeca, where-block, versioned
-  persistence, data-channel parsing/validation, and the evaluation harness
+- **S1 (this pre-registration)**: layout on dodeca (learned SOM + direct
+  coordinate path), where-block, versioned persistence, data-channel
+  parsing/validation, Doom spatial tracker adapter, and evaluation harness
   (E1–E5). Tests first after this frozen commit, then implementation.
-- **S2 (separate pre-registration amendment)**: per-relation-kind
-  displacement predictor and path integration pooled with TM via
-  `holon.experts.blend`; per-step `:displacement` channel. Not implemented
-  in S1.
+- **S2 (separate pre-registration amendment, A12 hook)**: per-relation-kind
+  displacement/path-integration predictor pooled with TM via
+  `holon.experts.blend`; per-step `:displacement` channel. First testbed is
+  the Doom spatial tracker: displacement channel = `(turn, move)` actions,
+  target = observed object bearing/distance change; learned turn rate is
+  compared against the calibrated constant from A10. Not implemented in S1.
 - **S3 (separate pre-registration amendment)**: TM neighborhood segments and
   distance-based credit kernel. Only after an **outcome-independent** critic
   evaluation exists (freeze policy/critic/reward normalization during
@@ -71,17 +74,17 @@ random/scrambled controls.
   with unsigned compare, never `<`); `dodeca.core` provides
   `lon-lat->cell`, `cell->parent`, `grid-disk`, `cell->children`,
   `resolution`, `valid-cell?`, `res0-cells`, `cell->lon-lat`.
-- **Resolution rule (occupancy based, A2)**: `n` = number of tracked feature
-  ids; `L` = smallest of `{3, 4, 5}` with `M(L) = num-cells(L) >= 2n`
-  (≤ 50% occupancy). `num-cells` = 960 / 3840 / 15360 for L=3/4/5. Report
-  `:n`, `:L`, `:occupancy = n/M`, and `:collision-displaced` count/fraction
-  per dataset. Doom width 627 -> L=4 (3840 cells). Repo functions will be
-  L=4 or L=5 as determined by the rule. If `n` is in (7680, 15360] (no
-  resolution meets 2n at the cap) S1 uses L=5 with occupancy >50% flagged in
-  the record; `n > 15360` is unsupported in S1 (clear error).
-- Parent/coarse resolution `P=1` (60 cells; 16 children per parent at L=3,
-  64 at L=4, 256 at L=5) is the default where-block. `P=2` (240 cells) is a
-  secondary where-block arm in E2 only.
+- **Resolution rule for learned layouts (occupancy based, A2)**: `n` =
+  number of tracked feature ids; `L` = smallest of `{3, 4, 5}` with
+  `M(L) = num-cells(L) >= 2n` (≤ 50% occupancy). `num-cells` = 960 / 3840 /
+  15360 for L=3/4/5. Report `:n`, `:L`, `:occupancy = n/M`, and
+  `:collision-displaced` count/fraction per dataset. Doom width 627 -> L=4.
+  Repo functions will be L=4 or L=5 as determined by the rule. If `n` is in
+  (7680, 15360] (no resolution meets 2n at the cap) S1 uses L=5 with
+  occupancy >50% flagged in the record; `n > 15360` is unsupported in S1
+  (clear error).
+- Parent/coarse resolution `P=1` (60 cells) is the default where-block.
+  `P=2` (240 cells) is a secondary where-block arm in E2 only.
 - Layout addresses are longs; runtime mapping is `id -> {:address long
   :coarse-index}` stored in versioned layout map/arrays. **Dodeca trig only
   happens offline** during embedding / coordinate projection and table
@@ -133,13 +136,13 @@ option is enabled (off by default).
   sources are omitted (not zero-filled duplicates); report active sources
   and **per-source share of the combined affinity** (per source: sum of
   weighted affinity mass divided by total weighted affinity mass, on the
-  layout input; diagonal/self mass reported separately or excluded
-  consistently) alongside hints-only and temporal-only arms. No tuning after
-  evaluation starts.
+  layout input; self mass excluded consistently) alongside hints-only and
+  temporal-only arms. No tuning after evaluation starts.
 
-## S1 layout: diffusion embedding + Kohonen SOM on dodeca (amended A1)
+## S1 layout: diffusion embedding + Kohonen SOM on dodeca (A1)
 
-Two-step pre-registered method (no O(n*M*n) dissimilarity-profile SOM):
+Two-step pre-registered learned layout method (no O(n*M*n)
+dissimilarity-profile SOM):
 
 1. **Deterministic diffusion embedding (random-feature heat/successor
    approximation)**: build row-normalized sparse combined affinity
@@ -177,21 +180,116 @@ Two-step pre-registered method (no O(n*M*n) dissimilarity-profile SOM):
      allowed in sorted id order. Report collision-displaced count/fraction.
    - Cost `O(nnz(Ahat)*d*T + E*n*M*d)`. `jolt.native` float kernels are
      allowed for diffusion and SOM inner loops (not only integer table ops),
-     provided interpreted-reference equality tests match within pre-registered
-     1e-9 tolerance (or bit-exact where simple arithmetic ordering allows).
-     Native kernels are offline training only.
+     provided interpreted-reference equality tests match within 1e-9
+     tolerance. Native kernels are offline training only.
 - Hinted coordinates are honored only through the combined affinity
-  `A_coord` (no separate coordinate leakage).
-- Versioned persistence (`holon.agent.state`-style EDN-safe encode/decode):
-  `{:version :holon.spatial/layout/v1 :n n :L L :P P :M M
-  :occupancy (/ n M) :collision-displaced count
-  :collision-displaced-fraction (/ displaced n) :seed :source-weights
-  :source-hashes :source-shares :feature-ids [...] :addresses long-array
-  :coarse-index int-array :coarse-ids [60 or 240 longs] :layout-hash ...}`;
-  round-trip bit-exact; wrong version/missing tables rejected. Off/nil
-  option adds no state and is bit-identical to baseline.
+  `A_coord` in this SOM path (no separate coordinate leakage).
 
-## Where-block and concrete integration (A3)
+## Coordinate-driven addressing path, no SOM (A9)
+
+A second layout path sits alongside the learned SOM layout: when positions
+exist (Doom tracker), addresses come directly from projection with the same
+output record and where-block API; the learned SOM layout handles abstract
+feature relationships without coordinates.
+
+- API: `make-layout ids channels {:addressing :som | :coordinate | :random}`;
+  `:coordinate` requires `:coordinates` hints and a resolution/frame; no
+  diffusion/SOM run. Output layout record has the same schema/version
+  (`:version :holon.spatial/layout/v1`, `:addressing :coordinate`,
+  `:addresses` long-array, coarse/parent tables, `:n`, `:L` = map
+  resolution, `:occupancy = n/num-cells(L)`, `:collision-displaced`,
+  `:source-shares`, layout hash); same where-block API/serialization.
+  Both paths use the same unique-address rule and versioned persistence.
+- Frames fixed:
+  - `:frame :geo`: coordinates are `[lon-deg lat-deg]` (or `[lon-deg
+    lat-deg z-ignored]`); address = `lon-lat->cell [lon lat] R` directly.
+  - `:frame :abstract`: 3D coordinates `[x y z]` are deterministically
+    projected to the sphere: subtract centroid, scale max radius to 1
+    (zero radius -> lon=0, lat=0), `lon = atan2(y,x)*180/pi`, `lat =
+    asin(z/r)*180/pi`, then `lon-lat->cell [lon lat] R`.
+- Doom tracker map frame/scale (A10): `:frame :geo`, origin `(lon 0, lat 0)`,
+  `1 degree = 200,000 m` (`5e-6 deg/m`), base map resolution `R = 23`
+  (cell edge ~1.03 m; res22 ~2.05 m, so res-22/23 cells are ~1-2 m);
+  hierarchy parents give multi-scale (e.g. res23 -> res19 ~16.4 m coarse
+  cells, res15, ...). `lon = x_m * 5e-6`, `lat = y_m * 5e-6` where x is
+  east/right and y is north/forward in the allocentric tracker frame.
+- Generic coordinate layout coarse where-block uses the same P=1 (60) /
+  P=2 (240) tables (parent cells via dodeca hierarchy); Doom adapter
+  where-block is specified in A10/A11 below.
+
+## Doom spatial tracker adapter (A10)
+
+New adapter file `demos/doom/src/doom/spatial_tracker.clj` (adapter code
+only; engine unchanged except the generic coordinate path). It is opt-in
+and off by default.
+
+1. **Heading integrator**: stateful yaw in degrees, initial yaw 0. On each
+   decision of `tics` elapsed sidecar tics: `yaw += turn_rate_deg_per_tic *
+   tics * dir` for `TURN_LEFT` (`dir = -1`), `TURN_RIGHT` (`dir = +1`),
+   `still`/no turn (`dir = 0`). **Turn rate calibration protocol
+   (pre-registered, do not assume prior)**: calibration episode uses
+   `health_gathering` scenario with labels/objects on, seed 1, frame-skip 4,
+   synchronous PLAYER, no move/fire, issuing `N = 12` turn decisions
+   alternating left/right (6 each); bearing of a visible static reference
+   label (same label name/bbox size across pre/post frames, e.g. Medikit) is
+   normalized from label center vs screen center (`(cx - width/2)/(width/2)`
+   in [-1,1]) and converted with fixed horizontal half-FOV 45 degrees
+   (`bearing_deg = bearing_norm * 45.0`); for each valid decision with the
+   same static label visible before and after, compute
+   `|Δbearing_deg| / tics`; `turn_rate_deg_per_tic` = median over valid
+   decisions; report n, left/right medians and IQR. Prior expectation
+   ~1.25 deg/tic (~5 deg per 4-tic decision) is noted but not assumed; if
+   fewer than 4 valid calibration decisions, report failure and do not run
+   tracker arms rather than substituting the prior. Calibration is run once
+   on a quiet host before tracker evaluation and the measured value is
+   frozen in results.
+2. **Egocentric detections -> allocentric A5 positions**: D2 label/object
+   detections (class, bearing_norm in [-1,1], distance bucket
+   near/mid/far via scenario `distance-thresholds`) are converted:
+   `bearing_deg = bearing_norm * 45.0`, `world_bearing = yaw + bearing_deg`,
+   fixed bucket distances `near = 2.0 m, mid = 5.0 m, far = 9.0 m`,
+   `x_east = r * sin(world_bearing)`, `y_north = r * cos(world_bearing)`
+   relative to a fixed tracker origin at the initial agent position (S1
+   integrates heading only; forward `move` translation is not integrated
+   until S2 displacement/path integration). Positions map to A5 addresses
+   with the Doom frame/scale above (`lon = x*5e-6`, `lat = y*5e-6`,
+   resolution 23 base; parent levels via dodeca hierarchy).
+3. **Track memory per class**: per feature class list bounded to
+   `max-tracks-per-class = 8`; each track `{:id :class :position [x y]
+   :address long :last-seen-tic :confidence}`. Association: for each
+   detection, match the nearest existing unmatched track of the same class
+   within `association-radius-m = 3.0 m` (Euclidean in allocentric map;
+   tie lowest track id); unmatched detection creates a new track with fresh
+   id, position, confidence 1.0, last-seen-tic. Matched track updates
+   position to the detection position, `last-seen-tic = tic`, confidence =
+   `min(1.0, confidence + 0.2)`. Each decision, tracks not seen decay
+   confidence `confidence *= 0.85`; drop tracks with `confidence < 0.1` or
+   `tic - last-seen-tic > 24 * frame-skip`; if list exceeds 8, drop lowest
+   confidence then oldest last-seen (tie lowest id). Identity persistence is
+   measured by survival through occlusion and re-association on
+   reappearance (association is position/class only, no id reuse).
+4. **Where-block for the D2 agent**: fixed width `W_doom = 200` bits:
+   heading sector one-hot 8 bits at offsets 0..7 (8 sectors of 45 degrees,
+   sector index `floor(mod(yaw_deg + 22.5, 360)/45)`); followed by 64
+   coarse-cell bins per class for classes `[:enemy :health :ammo]`
+   (`3 * 64 = 192` bits at offsets 8..199). For each class, top-k = 2
+   nearest tracked objects (by distance from tracker origin; tie lowest
+   track id); each emits a bit at offset `8 + 64*class-index + (fnv1a32
+   unsigned coarse-cell-id mod 64)` at coarse resolution `R_coarse = 19`
+   (~16.4 m cells under the fixed scale). Bits are sparse binary; binary
+   set iff present. Appended at fixed offsets beyond the existing D2
+   token/item block: D2 base predictor input width 627 -> where bits occupy
+   `[627, 827)` in the extended 827-bit SDR; token/item block positions and
+   all existing 627 bits are unchanged, and the extended SDR is visible to
+   both the TM proximal input and the readout. Off path (tracker/where
+   disabled) is bit-identical to the 627-bit baseline (width, state,
+   updates, RNG). Controls: egocentric-only arm uses `yaw = 0` fixed (no
+   heading integration) with the same tracker/where-block; shuffled
+   tracker positions control keeps the same heading sector, track counts/
+   classes/top-k, but replaces each object's coarse cell with a seeded
+   random coarse cell at R_coarse (seed 20261219) before hashing to bins.
+
+## Where-block (generic) and concrete integration (A3)
 
 - Width fixed by parent resolution: P=1 -> **W = 60** coarse parent cells
   (default); P=2 -> W = 240 (secondary arm in E2 only). Each active tracked
@@ -211,7 +309,8 @@ Two-step pre-registered method (no O(n*M*n) dissimilarity-profile SOM):
   is visible to both the TM proximal input and the readout (policy/critic/
   attention). Off/nil path leaves the original width, bit positions, state
   and updates bit-identical (feature width increases only when enabled).
-  P=1 -> 60 bits; P=2 -> 240 bits (E2 only). The where-block never replaces
+  P=1 -> 60 bits; P=2 -> 240 bits (E2 only); Doom D2 tracker uses W_doom =
+  200 at offsets [627,827) as in A10. The where-block never replaces
   primary/token features.
 - Budget: where-block ≤ 0.1 ms at 16 active items; total module overhead
   ≤ 0.3 ms/decision at Doom width 627 on a quiet host; precomputed runtime
@@ -219,7 +318,7 @@ Two-step pre-registered method (no O(n*M*n) dissimilarity-profile SOM):
   `jolt.native` is allowed for runtime integer table ops too (exact outputs
   and interpreted equality tested); measure and report both.
 
-## Evaluation pre-registration (S1, A4–A7)
+## Evaluation pre-registration (S1, A4–A7, A11)
 
 Common protocol: deterministic seeds; paired-seed bootstrap 10,000 resamples
 seed 20261217, 5 paired seed clusters unless stated, percentile 95% CI;
@@ -260,19 +359,27 @@ arms.
   layout proximity, layout quality (namespace purity, topographic error vs
   graph distance); arms temporal-only / hints-only / combined / random /
   scrambled, each with and without where-block.
-- **E4 Doom egocentric mapping (A6, probe defined now).** D2 structured
-  basic (labels/objects on, shaped-only official) agent + where-block;
-  hints = egocentric coordinates (sector -> x in {-1,0,1}, distance -> y
-  {far 0.3, mid 0.6, near 1.0}, z=0.0) plus `:groups` by item class; ids are
-  D2 item feature ids (class x sector x distance) with fixed coordinate/
-  group mapping recorded in the evaluation protocol. Probe = held-out
-  after-turn transition proximity AUC: transitions where the turn changes
-  sector; rank the actual next item against class-matched distractors by
-  layout proximity. Gates: paired no-regression vs the D2 baseline (mean
-  lower bound > -15, reached >= baseline - 3) and probe AUC improvement vs
-  random layout with CI excluding 0; random layout and scrambled-hints
-  controls included; paired seeds vs baseline reported like previous Doom
-  rounds.
+- **E4 Doom orientation/tracking evaluation (A11, rewritten).**
+  (a) Tracker/orientation accuracy: predicted-vs-observed bearing/distance
+  of a visible object after turn decisions (path-integration error in
+  degrees), heading calibration error (calibrated rate vs held-out turn
+  observations), identity persistence (track survives occlusion and
+  re-associates on reappearance; synthetic occlusion/reappearance stress
+  fixture plus observed label tracking). (b) Agent A/B: paired seeds 1-5 x
+  12 episodes on `defend_the_center` (primary; enemies approach from
+  multiple sides, off-screen tracking should help), `health_gathering`
+  (medikit memory) and `basic`; arms = D2 baseline, +where (allocentric
+  tracker), +where (egocentric-only, no heading integration), +where
+  (shuffled tracker positions control); same agent hyperparameters; report
+  raw mean/reached/steps/fire-on and paired-seed bootstrap. Gates: no
+  regression on any scenario (pooled raw mean paired bootstrap lower bound
+  > -15 for basic/health_gathering and > -0.3 for defend_the_center;
+  reached >= baseline - 3 on every scenario) and improvement with CI
+  excluding 0 (paired bootstrap lower bound > 0 on pooled raw mean) on at
+  least one scenario; latency within the existing 2 ms median / 5 ms p99
+  budget with the tracker on (`defend_the_center`, frame-skip 4, 1200
+  steps, agent, full width with where-block). Random-layout/scrambled
+  tracker positions and egocentric-only controls included; report all arms.
 - **E5 realtime / memory / determinism.** Dodeca integration/determinism
   tests (stable cell ids, parent/neighbor symmetry, no runtime trig);
   diffusion/SOM determinism on same inputs/seed; native-vs-interpreted
@@ -280,10 +387,10 @@ arms.
   where-block width/sparsity tests; off-path bit-identical agent
   state/trajectory; versioned persistence round-trip (EDN + ModelStore);
   latency budgets (where-block ≤ 0.1 ms at 16 items, total overhead
-  ≤ 0.3 ms/decision at Doom width) and runtime table byte sizes ≤ 5 MB on a
-  quiet host; offline runtime bound (layout training on E1/E3 graphs within
-  the pre-registered offline budget, reported wall time); `holon.experts.
-  blend` untouched in S1.
+  ≤ 0.3 ms/decision at Doom width; Doom tracker-on defend latency ≤ 2/≤5
+  ms) and runtime table byte sizes ≤ 5 MB on a quiet host; offline runtime
+  bound (layout training on E1/E3 graphs within the pre-registered offline
+  budget, reported wall time); `holon.experts.blend` untouched in S1.
 
 ## S1 implementation boundary (after this frozen commit)
 
@@ -293,11 +400,19 @@ arms.
   determinism and analytic properties, SOM determinism/topology
   preservation on known graphs (ring, two clusters, tree, hinted
   coordinates), resolution/occupancy/collision-displaced reporting,
-  where-block widths/sparsity/off-path bit-identity, versioned persistence,
-  native-vs-interpreted equality for diffusion/SOM kernels, runtime latency
-  and table memory budgets, and offline runtime bound.
+  coordinate->address projection (geo and abstract frames, Doom scale
+  res22/23), where-block widths/sparsity/off-path bit-identity, versioned
+  persistence, native-vs-interpreted equality for diffusion/SOM kernels,
+  runtime latency and table memory budgets, offline runtime bound.
+- Add `demos/doom/test/doom/spatial_tracker_test.clj` (tests first) covering
+  heading integration with calibrated turn rate, turn-rate calibration from
+  recorded/synthetic bearing sequences, egocentric->allocentric position
+  conversion, track association/occlusion/decay/bounded list, Doom
+  where-block offsets [627,827), shuffled-tracker control, off-path
+  bit-identity (627 width), and latency with tracker on.
 - New engine module `src/holon/spatial.clj` (+ subnamespaces if needed),
   add pinned `dodeca` dependency and `THIRD_PARTY_NOTICES.md` attribution;
-  generic optional ids/channels/hints API; adapter supplies Doom/repo hints
-  without engine Doom dependencies. Existing engine defaults and all prior
-  artifacts stay untouched. No S2/S3 code or critic/credit claims in S1.
+  generic optional ids/channels/hints API; coordinate path no SOM;
+  `demos/doom/src/doom/spatial_tracker.clj` adapter. Existing engine
+  defaults and all prior artifacts stay untouched. No S2/S3 code or
+  critic/credit claims in S1.
