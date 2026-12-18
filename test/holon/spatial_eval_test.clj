@@ -62,9 +62,13 @@
   (testing "mixed ties hand-computed 0.875 (0-based mid-ranks)"
     (is (approx? 0.875 (ev/roc-auc [3.0 2.0 2.0 1.0] [true false true false]))))
   (testing "precision@10 orientation unchanged (higher score better)"
-    (is (approx? 1.0 (:precision-at-10
-                      (ev/ranking-metrics [9.0 8.0 4.0 3.0]
-                                          [true true false false]))))))
+    (let [scores (vec (concat (range 100.0 110.0)
+                              (range 0.0 10.0)))
+          labels (vec (concat (repeat 10 true)
+                              (repeat 10 false)))]
+      (is (approx? 1.0 (:precision-at-10 (ev/ranking-metrics scores labels))))
+      (is (approx? 0.0 (:precision-at-10
+                       (ev/ranking-metrics scores (vec (reverse labels)))))))))
 
 (deftest e2-binary-tree-has-both-children
   (let [{:keys [n ids edges]} (ev/e2-graph-family :tree)
