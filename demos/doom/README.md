@@ -65,7 +65,9 @@ DOOM_PYTHON=... jolt -M:test # unit + sidecar integration (latency/async)
 Unit tests do not require ViZDoom: they use recorded fixtures and the in-Jolt
 toy environment. Sidecar integration tests include seeded pairing, a
 scripted basic episode, alias-free async smoke and the end-to-end latency
-budget.
+budget. Run latency measurements and the sidecar latency test on a quiet host:
+under heavy external load the median still meets the 2 ms budget but the
+p99 5 ms budget can be exceeded.
 
 ## Running experiments
 

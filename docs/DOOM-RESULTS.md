@@ -84,8 +84,10 @@ aim/supply drives are adapter heuristics over classified geometry.
 
 Pre-registered per-episode thresholds: basic >= 0.0, health_gathering >=
 450.0, defend_the_center >= 2.0. `reached` counts episodes meeting the
-threshold. `mean` is pooled over 60 episodes; `sd` is the per-episode
-standard deviation.
+threshold. `mean` is pooled over 60 episodes; `sd` is the per-episode sample
+standard deviation (n-1). `doom.run/summarize-episodes` emits population SD
+(n), so its `summary.edn` values are slightly smaller (e.g. basic agent 158.78
+vs 160.12 here; D4 agent 209.50 vs 211.27).
 
 | Scenario | Policy | Mean reward | SD | Mean steps | Reached |
 |---|---|---:|---:|---:|---:|
@@ -215,12 +217,14 @@ Attention relevance evaluated from the same traces
 (`demos/doom/results/attention.txt`, budget 6): 155/323/386 applicable rows
 for basic/defend/health; focus-hit rate 1.000 for all three, equal to
 top-K saliency-only (1.000) and exact random-subset chance (1.000), with 0
-selective rows where present items exceed the budget. With the current
-item granularity (class x sector x distance, collapsing duplicates) there are
-at most 6 distinct items on screen, so the focus includes all of them and
-top-down goal bias has no room to improve overlap; attention stays opt-in and
-neutral on Doom. This is a negative signal-learning result for the attention
-layer in this adapter, not evidence of goal modulation.
+selective scored rows where present items exceed the budget. (One trace row,
+health seed 1 episode 7 decision 140, has 7 present items with health drive
+0.0 and is excluded because attention-eval only scores rows with a positive
+target drive.) Among all scored/applicable rows the present item set fits the
+budget 6, so the focus includes all of them and top-down goal bias has no
+room to improve overlap; attention stays opt-in and neutral on Doom. This is
+a negative signal-learning result for the attention layer in this adapter,
+not evidence of goal modulation.
 
 ## Ablations (same 5 seeds x 12 episodes)
 
@@ -256,9 +260,9 @@ Reading the ablations:
 
 - **attention on/off is neutral**: identical to default on basic and defend
   (0.00 delta), -4.2 reward on health_gathering; this matches the attention
-  overlap evaluation where the present item count never exceeds the budget,
-  so focused and unfocused encodings coincide. Attention remains opt-in and
-  is not adopted on Doom evidence.
+  overlap evaluation where no scored/applicable row has more present items
+  than the budget, so focused and unfocused encodings nearly coincide.
+  Attention remains opt-in and is not adopted on Doom evidence.
 - **TM context is mixed/neutral in Doom**: tm-off is +10.3 reward on basic,
   -4.3 on health_gathering, -0.1 on defend_the_center. The TM context block
   is kept optional in the adapter; the engine toy T8 (1.0 accuracy) shows the
@@ -294,7 +298,10 @@ Breakdown at frame-skip 4 (median / p99): sidecar round-trip + JSON decode
 attention + act + credit + critic + update) 0.746 / 1.826 ms; episode reset
 (`new_episode`, excluded from decision percentiles) 3.376 / 4.896 ms.
 Feature width 627; 1188 steady-state decisions after 12 resets. The full
-breakdown for k=2,4,8 is in `demos/doom/results/latency.txt`.
+breakdown for k=2,4,8 is in `demos/doom/results/latency.txt`. These figures
+were measured on a quiet host; latency runs and the sidecar integration
+latency test need a quiet host for the p99 budget (under heavy external load
+the median still passes but p99 can exceed 5 ms).
 
 Async realtime smoke (`demos/doom/results/async-smoke.txt`, basic, 40
 decisions in ASYNC_PLAYER): 160 tics requested, 40 play-log decisions, 0
