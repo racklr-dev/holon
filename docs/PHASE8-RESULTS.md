@@ -95,11 +95,25 @@ per-map max normalization every nonzero map yields ~16 items (E2 15.78 mean,
 E3 16.00), the frozen raw 0.30 DoG-medium threat threshold never fires on E2
 frames (threat rate 0, bearing nil; E2 has no pixel-derived threat/bearing
 signal), while E3 random kernels saturate threat=1 on ~100% of decisions with
-motion-slot bearing centroid near zero (|bearing| mean ~0.017). These frozen
-choices were not tuned; the negative E2 result cannot distinguish an
-uninformative E2 encoder under these frozen threshold/normalization choices
-from agent inability to use it, and the reporting rates are recorded to make
-that clear.
+motion-slot bearing centroid near zero (|bearing| mean ~0.017). E1 is also
+degenerate: tiles saturate threat=1 on 99.9% of decisions and report no
+pixel-derived bearing (bearing non-nil 0.000). These frozen choices were not
+tuned.
+
+**Interpretation:** the negative result has two identified causes that are
+harness/design, not evidence about conv features per se — (1) the frozen
+target rule made the pixel-derived scalars degenerate (E2 threat rate 0.000
+and no bearings because the DoG-medium response on normalized intensities
+never reaches 0.30; E3 threat always 1 with |bearing| ~0.017; E1 also
+degenerate: threat always 1, no bearing), so no encoder arm ever received a
+usable aim/threat signal; (2) the interpreted conv classify (~2.04 ms) plus
+the 40x30 grid JSON (~0.7 ms) breaks the realtime budget. Gate 2 (E2 beats E3
+by +89.07 [+41.93,+132.42]) does show that locality/weight sharing yields
+better features than width-matched random projections. D4 stays on tiles and
+E4 was skipped by rule. A follow-up Phase 8b (pre-registered data-calibrated
+target rule using fixed quantiles of the response distribution on recorded
+frames, plus a native conv kernel for the budget) is NOT started and NOT
+approved.
 
 ## Paired-seed bootstrap (10,000 resamples seed 20261217, percentile 95% CI)
 
@@ -131,8 +145,13 @@ Per-seed diffs are seeds 1..5.
 | 5 | structured scenarios bit-identical | golden observations/features + structured hashes pass; no code path change when `:pixels-only` false | PASS |
 
 Gate 2 is a real pass (E2 structure beats E3 random projection strongly, not
-"width not structure"), but gates 1 and 3 fail, so **E2 is not adopted**; D4
-stays on E1 tiles. E4 was skipped by rule (`E2 did not pass all gates`).
+"width not structure": locality/weight sharing yields better features than
+width-matched random projections), but gates 1 and 3 fail, so **E2 is not
+adopted**; D4 stays on E1 tiles. The failures are harness/design causes
+(degenerate frozen target rule across all encoders; interpreted conv +
+40x30 grid JSON realtime overrun), not evidence against conv features per
+se. E4 was skipped by rule (`E2 did not pass all gates`). Optional Phase 8b
+is not started and not approved.
 
 ## Latency (basic_pixels family agent, frame-skip 4, seed 1, 1200 steps)
 

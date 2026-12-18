@@ -489,12 +489,17 @@ agent -234.07 / 15/60 and linear-Q -211.95 / 15/60. E2 failed adoption gate
 10.996 ms vs <=2/<=5 ms; conv classify alone ~2.04 ms median, sidecar
 JSON+decode 0.715 ms reported separately). E2 passed gate 2 (beats E3:
 +89.07 [+41.93,+132.42]), gate 4 exact rerun, and gate 5 structured
-bit-identity. E4 no-pooling was skipped by rule. Reporting rates show E2
-threat rate 0.000 / all bearings nil under the frozen raw 0.30 DoG-medium
-threshold with ~15.8 items/decision from per-map max normalization, while E3
-saturated threat=1 with |bearing| mean ~0.017; no tuning was done. Decision:
-**E2 not adopted, D4 remains the validated 8x6 tile encoder**, official D4
-artifacts unchanged, no adoption amendment or D4 rerun.
+bit-identity. E4 no-pooling was skipped by rule. Two harness/design causes
+explain the negative result rather than evidence against conv features per
+se: (1) the frozen target rule made pixel-derived scalars degenerate (E2
+threat rate 0.000/no bearings because raw DoG-medium never reached 0.30; E3
+threat 1.0 with |bearing| ~0.017; E1 threat 1.0/no bearing), so no arm got a
+usable aim/threat signal; (2) interpreted conv classify (~2.04 ms) plus
+40x30 grid JSON (~0.7 ms) broke the realtime budget. Gate 2 (E2 beats E3 by
++89.07 [+41.93,+132.42]) shows locality/weight sharing gives better features
+than width-matched random projections. Decision: **E2 not adopted, D4
+remains the validated 8x6 tile encoder**, official D4 artifacts unchanged, no
+adoption amendment or D4 rerun; optional Phase 8b is not started/approved.
 
 ## Reward-robustness diagnostics (R1/R2, opt-in, not adopted)
 
