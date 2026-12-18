@@ -444,3 +444,111 @@ V-vs-G / group-norm / post-spike tables as in Round 1 (including critic trace
 norm, per-feature alpha stats and advantage-scale state); results appended to
 this file; if adopted, PREREG amendment #3 + full official rerun (all Doom
 scenarios/policies/ablations/traces/latency) and T1-T8 table update.
+
+### Round 2 amendment (before any arm run): corrected root cause, A5/A6 and D1
+
+This amendment supersedes the earlier motivation wording in this Round 2
+section (in particular, do NOT state that alpha is too small: `learn!` adds
+`alpha*delta` to EVERY active feature, so a same-state update moves V by
+`alpha*delta*|phi|`; verified 10 active -> dV 0.20 and 100 active -> 2.00 at
+delta 10, and at the default kill delta ~16.5 that is ~1.25 without TM and
+~4.29 with TM).
+
+Corrected root cause: **critic backup starvation under TD(0)**. Sparse
+terminal evidence (default traced kills 6 kill decisions / 15 aligned
+kill-now states vs shaped-only 18 / 52), indirect propagation through
+`gamma*V(s')`, shared high-turnover feature interference (TM ~92 of ~130
+active bits), and a drifting reward target (default kill scale 7.67 -> 14.47
+while scaled kill reward 14.20 -> 7.39 across episode checkpoints 0/1/5/11).
+The bias by time-to-kill (kill-now -14.08, 1-3 steps -12.19, 4-8 steps
+-10.24, no-kill +3.26) is a propagation/interference pattern.
+
+Minimal reproduction (failing-first test): two-state chain early features
+`[0 2]` -> kill state `[1 2]` -> terminal reward 10, alpha 0.002, gamma 0.95,
+50 identical episodes. TD(0) gives early V ~0.987 / kill V ~1.853 (targets
+9.5 / 10); C1 lambda=0.8 must bring early V materially closer (pre-registered
+threshold: early V >= 5.0 after 50 episodes), while lambda=0 stays
+bit-identical to TD(0). Terminal no-bootstrap is retained, and critic traces
+clear at episode boundaries and on adapter manual reset; state persistence
+round-trips critic traces/visits/advantage-scale state.
+
+Mechanism wording corrections: C1 critic TD(lambda) is the primary
+mechanism (replacing traces limit the influence of frequently active shared
+features; clear at episode boundaries; terminal no-bootstrap; state
+persistence). C2 is per-feature adaptive critic rates normalized by
+feature visit/update FREQUENCY (`alpha_f = alpha0*(1+kappa/(1+k_f))`,
+kappa 50); do NOT normalize by the number of active features (that would
+weaken rare backups further). R3 remains the actor-update variance bound only.
+
+#### A5: reward-target stabilization alone (independent channel normalization)
+
+- Scope: credit/compose only; no critic or actor changes; evaluated
+  separately from TD(lambda) so effects are not confounded. Preserves signs,
+  does NOT center task reward.
+- Option: `:channel-normalize true` in `holon.agent.credit/make-credit`
+  (default off/nil, bit-identical and no channel state added). Uses existing
+  `:scale-rate` and `:scale-floor` only (no new learning rate).
+- State when enabled: `:channel-ema {:drive 0.0 :env 0.0 :feedback 0.0}` plus
+  existing `:ema/:scale`; state persists.
+- On each compose with unweighted channel values `s_c` for c in
+  `[:drive :env :feedback]`:
+  1. `ema_c' = (1-rate)*ema_c + rate*|s_c|`;
+     `scale_c = max(floor, ema_c')`; `n_c = s_c / scale_c`.
+  2. Weighted normalized raw: `raw_norm = w_drive*n_drive + w_env*n_env +
+     w_feedback*n_feedback` (normalization before weighting, signs preserved).
+  3. Apply the existing outer abs-EMA scaling to `raw_norm`:
+     `ema' = (1-rate)*ema + rate*|raw_norm|`, `scale = max(floor, ema')`,
+     returned reward `= raw_norm / scale`.
+  `:last-raw` records `raw_norm`; state keeps the updated channel EMAs.
+- A5 arm: basic raw+shaping with `:channel-normalize true` only (no C1/C2/R3/
+  R1). Note channel normalization changes effective channel weights over time
+  unless applied consistently; this round evaluates its target-stabilization
+  effect.
+
+#### A6: conditional combine (A4 + channel normalization)
+
+Run A6 = A4 (best critic arm + R3) + `:channel-normalize true` ONLY if A5
+reduces kill-target drift AND does not fail the policy gates; otherwise skip
+and report why. Pre-registered criterion:
+- Kills per checkpoint episodes `{0,1,5,11}`: for each arm and checkpoint,
+  pool all kill decisions in that episode across seeds 1-5 (episodes 0/1/5/11
+  are fully traced); report n, mean `scale`, mean `scaled-reward`, mean
+  `env-raw`, mean `composed-raw`. `scaled-kill range` = max checkpoint mean
+  scaled kill reward minus min checkpoint mean scaled kill reward over
+  checkpoints with n>0. Default raw+shaping: checkpoint means 14.20 (ep0),
+  11.71 (ep1), 9.32 (ep5), 7.39 (ep11); range 6.81 (endpoints 14.20 -> 7.39).
+- A5 reduces drift iff A5 scaled-kill range <= 3.0. A5 policy gates pass iff
+  basic/health/defend gates (1-2) and toys/T6b gate (3) pass. If both hold,
+  run A6; otherwise skip A6 and report.
+
+#### D1: no-TM critic diagnostic
+
+Default raw+shaping with `:tm? false` (attention true), seeds 1-5, episodes
+0-11, no robustness mechanisms. Produce per-decision traces for episodes
+0,1,5,11 and all-12-episode summary: V-G by time-to-kill, V-G correlation,
+active-feature counts and TM-active share (`|phi|`, TM-block active bits and
+TM-active/active-feature ratio per decision), plus kill-target drift table.
+This tests whether high-turnover TM features worsen value generalization.
+Kill-target drift table is reported for every arm (A0, shaped-only, A1-A6 if
+run, D1).
+
+#### Tests-first additions for Round 2 amendment
+
+- (a) two-state chain failing-first: TD(0) early V ~0.99 after 50 episodes;
+  C1 lambda=0.8 early V >= 5.0 after 50 episodes; lambda=0 bit-identical to
+  TD(0).
+- (b) critic traces clear at episode boundary and adapter manual reset;
+  terminal no-bootstrap; state persistence round-trip with critic traces
+  (and visits/advantage-scale state).
+- (c) C2 first-visit step `alpha0*(1+kappa)`, decay with visits, off
+  bit-identical (already specified above).
+- (d) R3 bound `|scaled advantage| <= clip`, spike-robust scale, off
+  bit-identical to R1 (already specified above).
+- Diagnostics info exposes critic trace norm, per-feature alpha stats and
+  advantage-scale state; trace runner records them plus active feature/TM
+  share and kill-target drift.
+
+All existing Round 2 arms A0-A4, primary metric, gates 1-5, paired-seed
+bootstrap, traces, latency and reporting requirements stand. A5/A6/D1 are
+added arms/diagnostics evaluated under the same gates; no defaults change
+unless all gates pass.
