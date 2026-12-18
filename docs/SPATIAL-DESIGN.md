@@ -1123,10 +1123,14 @@ fixture). This limitation is reported with E3 results.
    to unordered pairs for affinity/exclusion. Hints `:relations` = non-held
    calls weight 1.0; `:groups` = namespace membership; `:hierarchy` =
    namespace -> vars. Held-out edges are selected deterministically from
-   sorted canonical calls whose endpoints have an alternate path of length
-   <=3 in the full call graph when the edge is removed (inferable); take
-   every 4th qualifying edge. Held edges (369 canonical, 393 directed call
-   edges) are removed from `:relations` hints AND never traversed by the DFS
+   sorted canonical calls by greedy witness selection with target
+   `floor(|calls|/5)` = 339: an edge is held only if a length-2-3 alternate
+   witness path exists using edges not already held or reserved as witness
+   edges, and those witness edges are permanently excluded from held
+   selection (so every held edge keeps a non-held alternate path in the final
+   training graph). Actual frozen selection: 313 canonical held edges, 326
+   directed held call edges, training distances {2: 245, 3: 68}. Held edges
+   are removed from `:relations` hints AND never traversed by the DFS
    stream; held pairs are also zeroed from all training affinities via
    `eval-training-data` (groups/hierarchy included); same exclusion for
    random/scrambled controls. Temporal stream = static DFS from sorted entry
