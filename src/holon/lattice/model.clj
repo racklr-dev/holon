@@ -23,8 +23,12 @@
   candidate does not shrink an existing source's prior. A baseline
   level-discount keeps the baseline a local level. `predict-rates` caps
   excitation at :max-branching times the typical rate (excess moved to the
-  baseline), and `forecast` draws parameters from approximate Gamma posteriors
-  and counts from Poisson. :alpha-l1 (default 1.0) is a Laplace sparsity
+  baseline). `forecast` uses the posterior-mean parameters (:mu, :alpha and
+  the bottom-up :kappa blend) and simulates counts per bin: negative binomial
+  or stochastic-rounded Poisson for integer channels, zero-inflated Gamma for
+  fractional channels, with optional persistent log-normal :shock and
+  :level-noise. It does not draw parameters from their posteriors (there is
+  no posterior parameter-uncertainty mode). :alpha-l1 (default 1.0) is a Laplace sparsity
   penalty on excitation: it shrinks uninformative candidates, and also
   shrinks weak/moderate true links (lower it if graph magnitudes matter more
   than pruning noise links). Sparse observation (:active) updates the
