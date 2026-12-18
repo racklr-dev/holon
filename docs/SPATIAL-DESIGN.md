@@ -1181,3 +1181,72 @@ fixture). This limitation is reported with E3 results.
 5. **E5 handoff.** E3 reports offline wall time, peak memory and per-dataset
    table bytes against `<=10 min / <=2 GB` and no M^2 tables; determinism is
    checked by exact rerun of executed E3 arms.
+
+### S1 E4 final pre-registration (Doom orientation/tracking, before E4 run)
+
+Official scenario files are used unchanged (no reward-mode or hyperparameter
+overrides): `defend_the_center` (PRIMARY, gated), `basic` (gated),
+`health_gathering` (DIAGNOSTIC-ONLY in S1 because S1 integrates heading
+only, no forward translation). Seeds 1-5 x 12 episodes for agent A/B; same
+D2 agent hyperparameters (attention on, TM on, scenario policy/critic/credit
+unchanged); engine defaults untouched.
+
+1. **Turn-rate calibration protocol (A10).** `health_gathering`, seed 1,
+   frame-skip 4, labels/objects on, synchronous PLAYER; 12 turn decisions
+   alternating `:left`/`:right` (6 each), move still, no fire. A valid
+   observation requires a reference label with the same `:name` and bbox
+   `:w/:h` visible before and after the action; bearing degrees =
+   `normalize(center_x - width/2) * 45` (normalize by width/2, clamp
+   [-1,1]), delta bearing = post - pre, tics = raw tic delta (or frame-skip
+   4). Per-observation rate = `|delta_bearing_deg| / tics`. Fit set = valid
+   observations among decisions 0-5 (first 6); validation set = valid
+   observations among decisions 6-11 (held-out). Calibrated rate = median of
+   fit rates (report n, left/right medians, IQR); validation error (degrees)
+   = `| |observed delta bearing| - rate*tics |` over validation decisions
+   (report n, MAE, median). If fit n < 4, calibration fails and tracker arms
+   are NOT run with a substituted prior. Prior 1.25 deg/tic noted only, never
+   assumed.
+2. **Path-integration error.** Separate `health_gathering` seed 1 episode,
+   same static-label turn protocol (12 alternating turns, move still), using
+   the calibrated rate frozen above. For each valid before/after label pair:
+   predicted post bearing = pre bearing + rate*tics for left, pre -
+   rate*tics for right; path-integration error = `|predicted - observed|`
+   degrees; report n, mean, median. Distance bucket observed label tracking is
+   reported with the same valid pairs (predicted fixed-bucket distance vs
+   observed bucket from scenario thresholds; report exact-match fraction).
+3. **Identity persistence.** Synthetic occlusion/reappearance stress fixture:
+   8 deterministic trials (enemy/health/ammo classes, distinct positions,
+   visible pre-gap, 4-decision occlusion, reappearance at same position);
+   rate = fraction where the track ID after reappearance equals the initial
+   ID (n=8). Observed-label tracking from the calibration/path-integration
+   raw frames: for each label signature `(:name :w :h)` with a gap >=1
+   decision and reappearance in the same sidecar episode, record persistence
+   of tracker track ID (n and rate reported; n may be small/zero in this
+   scenario, reported honestly).
+4. **Agent A/B arms and gates.** Arms: `baseline` (D2 627-bit input, no
+   tracker), `where-allocentric` (tracker heading integration on, calibrated
+   turn rate, where-block width 200 appended -> 827 bits), `where-egocentric`
+   (same tracker with heading integration off, fixed yaw 0, 827 bits),
+   `where-shuffled` (heading on, scrambled coarse-cell positions seeded
+   20261219, 827 bits). All arms run `run-agent` with same hyperparameters,
+   seeds 1-5 x 12 episodes; report raw mean reward, reached, mean steps,
+   fire-on fraction, per-seed means and paired-seed bootstrap (10,000
+   resamples seed 20261217, 5 paired seed clusters, percentile 95% CI) vs
+   baseline for every arm/scenario. Primary gate is for `where-allocentric`
+   vs `baseline`: no regression on every gated scenario (pooled raw mean CI
+   lower > -0.3 on `defend_the_center`, > -15 on `basic`; reached >= baseline
+   - 3 on both gated scenarios) AND improvement with CI lower > 0 on pooled
+   raw mean on at least one gated scenario. `health_gathering` is reported but
+   not gated. All arms/controls reported including failures; no best-of-three.
+5. **Latency and off-path.** Latency with tracker on: `defend_the_center`,
+   frame-skip 4, 1200 requested decisions, agent, full 827-bit width with
+   where-block; report end-to-end median/p99 (budget median <=2 ms, p99 <=5
+   ms on quiet host) and tracker overhead separately (time spent in tracker
+   update per decision, median/p99). Report where-block feature-width shift
+   (627 -> 827) and off-path bit-identity (tracker nil leaves 627-bit
+   features/state/trajectory unchanged; existing tests plus explicit check).
+6. **Tests first.** New unit tests for label-bearing conversion, calibration
+   split/held-out validation and failure threshold, path-integration error,
+   identity-persistence stress fixture, and off-path bit identity before E4
+   runs. E4 artifacts use official scenarios unchanged; no defaults changed;
+   no critic/credit claims.
