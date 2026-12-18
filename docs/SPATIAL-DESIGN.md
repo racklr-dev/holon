@@ -1,9 +1,12 @@
 # Spatial-structure layer: frozen pre-registration (S1, amendments A1–A12)
 
-Status: **frozen pre-registration after review amendments A1–A12; S1 tests
-first next; no spatial implementation/code exists yet**. Phase 8 completed at
-567f563. This file is the frozen S1 pre-registration; S2/S3 require separate
-pre-registration amendments and are not implemented in S1.
+Status: **frozen pre-registration after review amendments A1–A12 (plus
+pre-evaluation prototype-init correction below)**. Phase 8 completed at
+567f563. S1 tests-first implementation landed in commits 6f8a6b9 (failing
+tests; Phase 8 doc clarification at 43f553a), ce12deb (module + Doom tracker
+adapter), and following status commit; S1 unit/tracker tests green; E1–E5
+evaluation runs not yet started. S2/S3 require separate pre-registration
+amendments and are not implemented in S1.
 
 ## Goal and primary purpose
 
