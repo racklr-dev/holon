@@ -235,3 +235,17 @@
       (is (thrown? Exception (sp/decode-sp (assoc meta :rng []) data)))
       (is (thrown? Exception (sp/decode-sp (assoc-in meta [:params :proximal :max-segments] 2)
                                       data))))))
+
+(deftest stale-sp-handle-fails-fast
+  (let [opts {:column-dimensions [64] :input-dimensions [256] :random-seed 7
+              :proximal {:grow? true :max-synapse-count 300 :new-synapse-count 12}}
+        gen (fn [seed] (long-array (vec (rng/sample-indices (rng/make-rng seed) 256 20))))
+        p0 (sp/make-sp opts)
+        [p1 _] (sp/step! p0 (gen 1) true)]
+    (is (thrown-with-msg? Exception #"stale connection handle"
+                          (sp/step! p0 (gen 2) true))
+        "learning through a stale SP handle throws instead of hanging")
+    (is (some? (first (sp/step! p1 (gen 2) true)))
+        "the returned handle keeps learning")
+    (is (some? (sp/active-columns p0 (gen 3)))
+        "inference reads through the old handle remain allowed")))

@@ -442,8 +442,15 @@ and a non-empty trained model. TM handles now carry a shared generation cell
 (marked stale on compute/compute-pair/kill-cells!, fresh on checkpoint load)
 so reusing a stale TM after a mutating call throws ex-info immediately instead
 of walking cyclic connection links; reset keeps the shared cell for inference
-copies and a learning reset invalidates both handles. Tests cover stale
-learning rejection and that the fresh handle still learns.
+copies and a learning reset invalidates both handles. Connection maps carry
+the same guard in `holon.columns.connections`: every mutating entry point
+checks the cell, paths returning a new map (capacity growth, segment/synapse
+creation and destruction) invalidate the old cell and hand back a fresh one,
+in-place updates keep it, readers do not check, and checkpoint decode gives
+fresh cells to both TM connections and the spatial pooler. The spatial pooler
+stale-handle repro now throws instead of hanging, the returned handle keeps
+learning, and inference reads through the old handle remain allowed. Tests
+cover stale TM/SP learning rejection and fresh-handle continuation.
 
 ## Stage 3 real-data driver
 

@@ -21,12 +21,11 @@
   `basal/predicted-segment-decrement`. Dead cells (fault injection via
   `kill-cells!`) lose their segments and take no part in activation or
   learning. TM and connection values are handles to mutable arrays (single
-  owner, not snapshots): after compute/compute-pair/kill-cells! only the
-  returned TM is valid; older TM/connection values must not be reused. A
-  shared generation cell marks a handle stale and a mutating operation on
-  one throws ex-info instead of walking corrupted connection arrays; reset
-  keeps the cell shared, while compute/compute-pair/kill-cells! hand the
-  returned TM a fresh cell."
+  owner, not snapshots): a learning compute/compute-pair or kill-cells!
+  invalidates older TM handles; reset and inference-only compute may share
+  the generation cell. Using a stale handle throws ex-info instead of walking
+  corrupted connection arrays; a learning call hands the returned TM a fresh
+  cell."
   (:require [holon.columns.connections :as conn]
             [holon.rng :as rng]
             [jolt.native :refer [native]]))
@@ -115,7 +114,7 @@
   [tm]
   (when-let [^longs c (:gen-cell tm)]
     (when (zero? (aget c 0))
-      (throw (ex-info "stale TM handle: a previous compute/kill-cells! mutated this model; use the returned TM"
+      (throw (ex-info "stale TM handle: a previous learning compute or kill-cells! mutated this model; use the returned TM"
                       {:stale true}))))
   tm)
 

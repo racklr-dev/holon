@@ -832,9 +832,10 @@
         _ (when-not (and (whole-number? (:inh-radius meta))
                          (>= (long (:inh-radius meta)) 0))
             (throw (ex-info "spatial pooler checkpoint invalid inh-radius" {:inh-radius (:inh-radius meta)})))
-        conn (merge scalars
-                    (into {} (for [k conn-long-keys] [k (get arrays (ckey k))]))
-                    (into {} (for [k conn-double-keys] [k (get arrays (ckey k))])))
+        conn (assoc (merge scalars
+                           (into {} (for [k conn-long-keys] [k (get arrays (ckey k))]))
+                           (into {} (for [k conn-double-keys] [k (get arrays (ckey k))])))
+                    :gen-cell (long-array [1]))
         rng (let [v (:rng meta) a (long-array (count v))]
               (dotimes [i (count v)] (aset a i (long (nth v i))))
               a)]

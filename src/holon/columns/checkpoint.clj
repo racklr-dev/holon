@@ -248,7 +248,7 @@
                                                         (when-let [d (get arrays (conn-array-key side k))]
                                                           [k d]))
                                                       conn-double-keys))]
-                         with-doubles)]))
+                         (assoc with-doubles :gen-cell (long-array [1])))]))
         rng (let [st (long-array (count (:rng meta)))]
               (dotimes [i (count (:rng meta))] (aset st i (long (nth (:rng meta) i))))
               st)]

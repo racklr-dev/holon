@@ -80,7 +80,34 @@
      :pre-head (let [a (long-array (max 1 input-size))]
                  (java.util.Arrays/fill a -1)
                  a)
-     :cell-seg-count (long-array num-cells)}))
+     :cell-seg-count (long-array num-cells)
+     :gen-cell (long-array [1])}))
+
+(defn- check-conn!
+  "One array read: reject a connection handle invalidated by an earlier
+  call that returned a new connection map (capacity growth, synapse or
+  segment creation/deletion). Readers do not call this."
+  [conn]
+  (when-let [^longs c (:gen-cell conn)]
+    (when (zero? (aget c 0))
+      (throw (ex-info "stale connection handle: an earlier mutation returned a new connection map; use the returned map"
+                      {:stale true}))))
+  conn)
+
+(defn- fresh-conn [conn]
+  (assoc conn :gen-cell (long-array [1])))
+
+(defn- finish-conn
+  "When a mutation returned a new map, invalidate the input handle's cell
+  and give the result a fresh cell; in-place mutations (same object) keep
+  their cell."
+  [orig res]
+  (if (identical? orig res)
+    res
+    (do
+      (when-let [^longs c (:gen-cell orig)]
+        (aset c 0 0))
+      (fresh-conn res))))
 
 ;; --- capacity growth ------------------------------------------------------------------------
 
@@ -155,7 +182,9 @@
   "Create an empty segment on each cell. Mutates arrays in `conn`; returns
   [conn' new-segment-ids], and only the returned map is valid afterwards."
   [conn cells]
-  (let [cells (vec cells)
+  (check-conn! conn)
+  (let [orig conn
+        cells (vec cells)
         k (count cells)
         start (long (:seg-count conn))
         conn (ensure-seg-capacity conn (+ start k))
@@ -172,7 +201,7 @@
         (aset sh id -1)
         (aset ssc id 0)
         (aset csc cell (+ (aget csc cell) 1))))
-    [(assoc conn :seg-count (+ start k)) ids]))
+    [(finish-conn orig (assoc conn :seg-count (+ start k))) ids]))
 
 (defn- remove-synapse!
   "Destroy synapse `e`: unlink it from its presynaptic posting list, mark it
@@ -194,9 +223,7 @@
     (aset sn e prev-free)
     (aset fh 0 e)))
 
-(defn destroy-segment
-  "Destroy segment `id`. Mutates arrays in `conn`; only the returned value is
-  valid afterwards."
+(defn- destroy-segment-inplace!
   [conn id]
   (let [id (long id)
         ^longs sc (:seg-cell conn)
@@ -222,24 +249,43 @@
       (aset sh id -1)
       (when (< c (alength csc))
         (aset csc c (dec (aget csc c)))))
-    conn))
+    (when (>= c 0) true)
+    ))
+
+(defn destroy-segment
+  "Destroy segment `id`. Mutates arrays in `conn`; only the returned value is
+  valid afterwards (the old handle is invalidated)."
+  [conn id]
+  (check-conn! conn)
+  (let [changed? (destroy-segment-inplace! conn id)]
+    (if changed?
+      (do (when-let [^longs c (:gen-cell conn)] (aset c 0 0))
+          (fresh-conn conn))
+      conn)))
 
 (defn destroy-segments-for-cells
   "Destroy every segment belonging to a cell in `dead` (bulk scan). Mutates
-  arrays in `conn`; only the returned value is valid afterwards."
+  arrays in `conn`; only the returned value is valid afterwards (the old
+  handle is invalidated when anything was destroyed)."
   [conn dead]
+  (check-conn! conn)
   (if (empty? dead)
     conn
-    (let [dead (set (map long dead))
+    (let [orig conn
+          dead (set (map long dead))
           n (long (:seg-count conn))
-          ^longs sc (:seg-cell conn)]
-      (loop [i 0]
-        (when (< i n)
-          (let [c (aget sc i)]
-            (when (and (>= c 0) (contains? dead c))
-              (destroy-segment conn i)))
-          (recur (inc i))))
-      conn)))
+          ^longs sc (:seg-cell conn)
+          changed? (loop [i 0 changed? false]
+                     (if (< i n)
+                       (let [c (aget sc i)
+                             ch (if (and (>= c 0) (contains? dead c))
+                                  (do (destroy-segment-inplace! conn i) true)
+                                  changed?)]
+                         (recur (inc i) ch))
+                       changed?))]
+      (if changed?
+        (finish-conn orig (assoc conn :gen-cell (long-array [1])))
+        conn))))
 
 ;; --- overlap computation (native region) ----------------------------------------------------
 
@@ -684,6 +730,7 @@
   can be reused). Mutates `conn` in place; only the returned value is valid
   afterwards."
   [conn ^longs seg-ids ^longs active-input ^double inc-amt ^double dec-amt]
+  (check-conn! conn)
   (let [stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
         ^longs sh (:seg-head conn)
@@ -721,6 +768,7 @@
   0.0 are destroyed, as in adjust-synapses. Mutates `conn` in place; only the
   returned value is valid afterwards."
   [conn ^longs seg-ids ^longs active-input ^double delta]
+  (check-conn! conn)
   (let [stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
         ^longs sh (:seg-head conn)
@@ -758,7 +806,9 @@
   already present on the segment. Mutates arrays in `conn`; returns the
   updated connections (only the returned value is valid afterwards)."
   [conn id pre-ids perms]
-  (let [id (long id)
+  (check-conn! conn)
+  (let [orig conn
+        id (long id)
         n (count pre-ids)
         ^longs sc (:seg-cell conn)]
     (if (or (zero? n) (< (aget sc id) 0))
@@ -813,7 +863,7 @@
                       (aset ssc id (inc (aget ssc id)))
                       (recur (inc i) next-new e))
                     [next-new head]))]
-            (assoc conn :syn-count next-new)))))))
+            (finish-conn orig (assoc conn :syn-count next-new))))))))
 
 (defn- grow-one
   "Add up to max-new synapses on segment id to distinct growth candidates not
@@ -879,29 +929,35 @@
   Mutates arrays in `conn`; returns the updated connections, and only the
   returned value is valid afterwards."
   [conn rng ^longs seg-ids growth-candidates max-news ^double initial-perm]
-  (let [n (alength seg-ids)]
-    (loop [k 0 c conn]
-      (if (< k n)
-        (let [id (aget seg-ids k)
-              mx (cond
-                   (number? max-news) (long max-news)
-                   (map? max-news) (long (get max-news id 0))
-                   (fn? max-news) (long (max-news id))
-                   :else (long 0))
-              [c' _] (grow-one c rng id growth-candidates mx initial-perm)]
-          (recur (inc k) c'))
-        c))))
+  (check-conn! conn)
+  (let [orig conn
+        n (alength seg-ids)
+        res (loop [k 0 c conn]
+              (if (< k n)
+                (let [id (aget seg-ids k)
+                      mx (cond
+                           (number? max-news) (long max-news)
+                           (map? max-news) (long (get max-news id 0))
+                           (fn? max-news) (long (max-news id))
+                           :else (long 0))
+                      [c' _] (grow-one c rng id growth-candidates mx initial-perm)]
+                  (recur (inc k) c'))
+                c))]
+    (finish-conn orig res)))
 
 (defn create-and-grow-segments
   "Create one segment per cell in `cells` and grow up to `max-new` synapses
   on each from `growth-candidates`. Mutates arrays in `conn`; returns
   [conn' new-ids], and only the returned map is valid afterwards."
   [conn rng cells growth-candidates ^long max-new ^double initial-perm]
-  (let [[conn ids] (create-segments conn cells)
+  (check-conn! conn)
+  (let [orig conn
+        [conn ids] (create-segments conn cells)
         ^longs ids ids
-        n (alength ids)]
-    (loop [k 0 c conn]
-      (if (< k n)
-        (let [[c' _] (grow-one c rng (aget ids k) growth-candidates max-new initial-perm)]
-          (recur (inc k) c'))
-        [c ids]))))
+        n (alength ids)
+        res (loop [k 0 c conn]
+              (if (< k n)
+                (let [[c' _] (grow-one c rng (aget ids k) growth-candidates max-new initial-perm)]
+                  (recur (inc k) c'))
+                c))]
+    [(finish-conn orig res) ids]))

@@ -371,9 +371,10 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
     mismatches, drms_no_inv_r 2, carry_no_rgate/no_carry 65).
   - probe16: exit 0; planted-link / noise-neighbour / self-excitation
     outputs match the recorded numbers.
-  - probe17: exit 1 in the review script itself at section K
-    (`No such var: conn/segments-for-cell`, stale probe API); probe17b
-    (the split K/L check) exits 0.
+  - probe17: exit 1 in the review script at section K
+    (`No such var: conn/segments-for-cell`; that connection accessor was
+    removed before Perf Round 2); probe17_trimmed (sections A-J) and
+    probe17b (split K/L) exit 0.
   - probes 18, 19, 20, 21, 22: exit 0.
   - probe23: exits 124 on the old review script in section 2 because it
     reuses a stale hybrid/TM handle after in-place TM mutation; the TM now
