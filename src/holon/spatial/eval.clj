@@ -1175,123 +1175,500 @@
          :name nm
          :text (str/join "\n" chunk)}))))
 
-(defn- dfs-walk-from [root adj-order]
+(defn- e3-alt-distance
+  "Shortest alternate path length <=3 between a and b in full canonical call
+  graph with edge a-b removed; nil if none <=3."
+  [adj a b]
+  (loop [frontier [a] visited #{a} d 0]
+    (if (>= d 3)
+      nil
+      (let [nxt (vec (distinct
+                      (for [x frontier
+                            y (get adj x #{})
+                            :when (and (not= x b)
+                                       (not (and (= x a) (= y b)))
+                                       (not (and (= x b) (= y a)))
+                                       (not (contains? visited y)))]
+                        y)))]
+        (if (some #(= % b) nxt)
+          (inc d)
+          (if (seq nxt)
+            (recur nxt (into visited nxt) (inc d))
+            nil))))))
+
+(defn- e3-alt-path
+  "Find an alternate witness path of length 2-3 between a and b using only
+  edges not in unavailable (and not the direct a-b edge); returns path edges."
+  [adj unavailable a b]
+  (loop [paths [[a]] visited #{a} depth 0]
+    (if (>= depth 3)
+      nil
+      (let [nexts (vec
+                   (for [p paths
+                         :let [x (peek p)]
+                         y (get adj x #{})
+                         :when (and (not= y a)
+                                    (not (and (= x a) (= y b)))
+                                    (not (and (= x b) (= y a)))
+                                    (not (contains? visited y))
+                                    (not (contains? unavailable (edge-key x y))))]
+                     (conj p y)))
+            hit (first (filter #(= (peek %) b) nexts))]
+        (if hit
+          (vec (for [i (range (dec (count hit)))]
+                 (edge-key (nth hit i) (nth hit (inc i)))))
+          (if (seq nexts)
+            (recur nexts (into visited (map peek nexts)) (inc depth))
+            nil))))))
+
+(defn- e3-dfs-walk
+  [root seen0 out0 adj-order]
   (loop [stack [[root 0]]
-         seen #{root}
-         walk [root]]
+         seen (conj seen0 root)
+         walk (conj out0 root)]
     (if (empty? stack)
       [seen walk]
       (let [[node idx] (peek stack)
             nbrs (get adj-order node [])]
         (if (< idx (count nbrs))
-          (let [child (nth nbrs idx)
+          (let [ch (nth nbrs idx)
                 stack' (conj (pop stack) [node (inc idx)])]
-            (if (contains? seen child)
+            (if (contains? seen ch)
               (recur stack' seen walk)
-              (recur (conj stack' [child 0])
-                     (conj seen child)
-                     (conj walk child))))
+              (recur (conj stack' [ch 0])
+                     (conj seen ch)
+                     (conj walk ch))))
           (let [stack' (pop stack)]
             (if (seq stack')
               (recur stack' seen (conj walk (first (peek stack'))))
               [seen walk])))))))
 
 (defn e3-dataset
-  "Build the frozen holon@567f563 single-repository dataset from a
-  {relative-path source-text} snapshot map. Ids are namespace-qualified
-  defn/defn- symbols; calls are in-snapshot var references; held-out call
-  edges are absent from relations hints and from the DFS temporal stream."
-  [sources]
-  (let [paths (vec (sort (keys sources)))
-        defs0 (vec (mapcat (fn [p] (parse-defns p (get sources p))) paths))
-        defs (loop [ds defs0 seen #{} out []]
-               (if (seq ds)
-                 (let [d (first ds)]
-                   (if (contains? seen (:id d))
-                     (recur (rest ds) seen out)
-                     (recur (rest ds) (conj seen (:id d)) (conj out d))))
-                 out))
-        ids (vec (sort-by pr-str (distinct (map :id defs))))
-        id-set (set ids)
-        by-name (reduce (fn [m {:keys [id name]}]
-                          (update m name (fnil conj []) id))
-                        {} defs)
-        directed-calls
-        (vec (distinct
-              (for [{:keys [id text]} defs
-                    token (re-seq #"[A-Za-z0-9_!?*+\-<>=./]+" text)
-                    :let [parts (str/split token #"/")
-                          bare (last parts)]
-                    :when (and (seq bare) (seq parts))
-                    callee (get by-name bare [])
-                    :when (and (contains? id-set callee)
-                               (not= callee id))]
-                [id callee])))
-        calls (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
-                            (distinct (map (fn [[a b]] (edge-key a b))
-                                           directed-calls))))
-        held (vec (keep-indexed (fn [i e] (when (zero? (mod i 5)) e)) calls))
-        held-set (set held)
-        non-held (vec (remove held-set calls))
-        non-held-directed (vec (remove (fn [[a b]]
-                                         (contains? held-set (edge-key a b)))
-                                       directed-calls))
-        callers (reduce (fn [m [a b]] (update m b (fnil inc 0)))
-                        {} non-held-directed)
-        entries (vec (sort-by pr-str
-                              (filter #(zero? (get callers % 0)) ids)))
-        adj (reduce (fn [m [a b]]
-                      (-> m (update a (fnil conj []) b)
-                            (update b (fnil conj []) a)))
-                    {} non-held)
-        r (rng/make-rng eval-seed)
-        adj-order
-        (reduce (fn [m node]
-                  (let [nbrs (vec (sort-by pr-str (distinct (get adj node []))))
-                        p (rng/permutation r (count nbrs))
-                        sh (mapv #(nth nbrs (aget p %)) (range (count nbrs)))]
-                    (assoc m node sh)))
-                {} ids)
-        roots (vec (distinct (concat entries (sort-by pr-str ids))))
-        walk
-        (loop [rs roots seen #{} out []]
-          (let [cands (vec (remove seen rs))]
-            (if (empty? cands)
-              out
-              (let [last-node (peek out)
-                    root (or (first (filter
-                                     (fn [c]
-                                       (or (nil? last-node)
-                                           (not (contains? held-set
-                                                           (edge-key last-node c)))))
-                                     cands))
-                             (first cands))
-                    [seen2 walk2] (dfs-walk-from root adj-order)]
-                (recur (vec (remove seen2 rs)) (into seen seen2) walk2)))))
-        groups
-        (reduce (fn [m {:keys [ns id]}]
-                  (update m (keyword (str "ns." ns)) (fnil conj []) id))
-                {} defs)
-        hierarchy
+  "Build the frozen holon@567f563 single-repository case-study dataset.
+  Held-out call edges are inferable (alternate path 2-3), absent from
+  relations hints and from the seeded static DFS temporal walk; groups =
+  namespaces; hierarchy = namespaces -> vars."
+  ([sources] (e3-dataset sources 1))
+  ([sources seed]
+   (let [paths (vec (sort (keys sources)))
+         defs0 (vec (mapcat (fn [p] (parse-defns p (get sources p))) paths))
+         defs (loop [ds defs0 seen #{} out []]
+                (if (seq ds)
+                  (let [d (first ds)]
+                    (if (contains? seen (:id d))
+                      (recur (rest ds) seen out)
+                      (recur (rest ds) (conj seen (:id d)) (conj out d))))
+                  out))
+         ids (vec (sort-by pr-str (distinct (map :id defs))))
+         sym->ns (into {} (for [d defs] [(:id d) (:ns d)]))
+         id-set (set ids)
+         by-name (reduce (fn [m {:keys [id name]}]
+                           (update m name (fnil conj []) id))
+                         {} defs)
+         directed-calls
+         (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
+                       (distinct
+                        (for [{:keys [id text]} defs
+                              token (re-seq #"[A-Za-z0-9_!?*+\-<>=./]+" text)
+                              :let [parts (str/split token #"/")
+                                    bare (last parts)]
+                              :when (and (seq bare) (seq parts))
+                              callee (get by-name bare [])
+                              :when (and (contains? id-set callee)
+                                         (not= callee id))]
+                          [id callee]))))
+         calls (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
+                             (distinct (map (fn [[a b]] (edge-key a b))
+                                            directed-calls))))
+         adj-full (reduce (fn [m [a b]]
+                            (-> m (update a (fnil conj #{}) b)
+                                  (update b (fnil conj #{}) a)))
+                          {} calls)
+         target-held (quot (count calls) 5)
+         selected
+         (loop [es calls held #{} unavailable #{}]
+           (if (or (empty? es) (>= (count held) target-held))
+             held
+             (let [e (first es)]
+               (if (contains? unavailable e)
+                 (recur (rest es) held unavailable)
+                 (if-let [path (e3-alt-path adj-full unavailable
+                                               (first e) (second e))]
+                   (recur (rest es)
+                          (conj held e)
+                          (reduce conj (conj unavailable e) path))
+                   (recur (rest es) held unavailable))))))
+         held (vec (filter selected calls))
+         qualifying held
+         held-set (set held)
+         non-held (vec (remove held-set calls))
+         held-directed (vec (filter (fn [[a b]]
+                                      (contains? held-set (edge-key a b)))
+                                    directed-calls))
+         non-held-directed (vec (remove (fn [[a b]]
+                                          (contains? held-set (edge-key a b)))
+                                        directed-calls))
+         callers (reduce (fn [m [a b]] (update m b (fnil inc 0)))
+                         {} non-held-directed)
+         entries (vec (sort-by pr-str
+                               (filter #(zero? (get callers % 0)) ids)))
+         adj (reduce (fn [m [a b]]
+                       (-> m (update a (fnil conj []) b)
+                             (update b (fnil conj []) a)))
+                     {} non-held)
+         r (rng/make-rng (+ 20261219 (long seed)))
+         adj-order
+         (reduce (fn [m node]
+                   (let [nbrs (vec (sort-by pr-str (distinct (get adj node []))))
+                         p (rng/permutation r (count nbrs))
+                         sh (mapv #(nth nbrs (aget p %)) (range (count nbrs)))]
+                     (assoc m node sh)))
+                 {} ids)
+         roots (vec (distinct (concat entries (sort-by pr-str ids))))
+         walk
+         (loop [rs roots seen #{} out []]
+           (let [cands (vec (remove seen rs))]
+             (if (empty? cands)
+               out
+               (let [last-node (peek out)
+                     root (or (first (filter
+                                      (fn [c]
+                                        (or (nil? last-node)
+                                            (not (contains? held-set
+                                                            (edge-key last-node c)))))
+                                      cands))
+                              (first cands))
+                     [seen2 walk2] (e3-dfs-walk root seen out adj-order)]
+                 (recur rs seen2 walk2)))))
+         non-held-set (set non-held)
+         train-counts
+         (reduce (fn [m i]
+                   (if (< i (dec (count walk)))
+                     (let [u (nth walk i) v (nth walk (inc i))]
+                       (if (contains? non-held-set (edge-key u v))
+                         (update m [u v] (fnil inc 0))
+                         m))
+                     m))
+                 {} (range (count walk)))
+         seen-directed (vec (filter (fn [[u v]]
+                                      (pos? (get train-counts [u v] 0)))
+                                    directed-calls))
+         groups
+         (reduce (fn [m {:keys [ns id]}]
+                   (update m (keyword (str "ns." ns)) (fnil conj []) id))
+                 {} defs)
+         hierarchy
+         (into {} (for [[k members] groups]
+                    [(keyword (str "hier." (name k))) members]))
+         hints {:relations (mapv (fn [[a b]]
+                                   {:a a :b b :weight 1.0 :kind :call})
+                                 non-held)
+                :groups groups
+                :hierarchy hierarchy}
+         full-hints {:relations (mapv (fn [[a b]]
+                                        {:a a :b b :weight 1.0 :kind :call})
+                                      calls)
+                     :groups groups
+                     :hierarchy hierarchy}
+         train-distances (graph-distances ids non-held)
+         pr (rng/make-rng 20261219)
+         topo-pairs (vec (for [_ (range 2000)]
+                           (let [a (nth ids (rng/next-int! pr (count ids)))
+                                 b (nth ids (rng/next-int! pr (count ids)))]
+                             [a b])))]
+     {:experiment "E3"
+      :qualification
+      "single-repository case study holon@567f563 src/holon/**/*.clj only; no generalization claim"
+      :seed seed
+      :ids ids
+      :sym->ns sym->ns
+      :directed-calls directed-calls
+      :calls calls
+      :qualifying-calls qualifying
+      :held held
+      :held-directed held-directed
+      :non-held non-held
+      :hints hints
+      :full-hints full-hints
+      :groups groups
+      :hierarchy hierarchy
+      :entries entries
+      :walk walk
+      :steps (mapv vector walk)
+      :train-counts train-counts
+      :seen-directed seen-directed
+      :train-distances train-distances
+      :topo-pairs topo-pairs})))
+
+(defn- e3-top-k-nearest
+  "Top-k nearest layout neighbours excluding u, sorted by [hop pr-str id]."
+  [hm ids u k]
+  (loop [ws ids best []]
+    (if (seq ws)
+      (let [w (first ws)]
+        (if (= w u)
+          (recur (rest ws) best)
+          (let [entry [(long (get (get hm u) w 0)) (pr-str w) w]
+                best' (if (or (< (count best) (long k))
+                              (neg? (compare entry (peek best))))
+                        (vec (take (long k) (sort (conj best entry))))
+                        best)]
+            (recur (rest ws) best'))))
+      (mapv #(nth % 2) best))))
+
+(defn e3-retrieval-at-10
+  "Held-out retrieval@10 by layout proximity: for each directed held call edge
+  (u,v), check v in top10 nearest(u) and u in top10 nearest(v); average both."
+  [ds layout]
+  (let [ids (:ids ds)
+        held-directed (:held-directed ds)
+        hm (layout-hop-map layout ids)
+        needed (set (mapcat identity held-directed))
+        top10 (into {} (for [u needed]
+                         [u (set (e3-top-k-nearest hm ids u 10))]))]
+    (if (seq held-directed)
+      (/ (reduce + 0.0
+                 (for [[u v] held-directed]
+                   (/ (+ (if (contains? (get top10 u #{}) v) 1.0 0.0)
+                         (if (contains? (get top10 v #{}) u) 1.0 0.0))
+                      2.0)))
+         (double (count held-directed)))
+      0.0)))
+
+(defn e3-next-function-metrics
+  "Next-function spatial-prior metrics: seen directed call transitions ranked
+  among all functions != u; zero-shot held call edges ranked among unseen
+  candidates C(u) = {w != u : c(u,w)=0}, with training-graph-distance-matched
+  subset and analytic uniform chance. Predictor score =
+  2*Jaccard(S(u),S(w)) - hop (where off: Jaccard=0)."
+  [ds layout where-support]
+  (let [ids (:ids ds)
+        counts (:train-counts ds)
+        tdist (:train-distances ds)
+        hm (layout-hop-map layout ids)
+        seen-directed (:seen-directed ds)
+        held-directed (:held-directed ds)
+        needed (set (concat (map first seen-directed)
+                            (map first held-directed)))
+        ranked
         (into {}
-              (for [[k members] groups]
-                [(keyword (str "hier." (name k))) members]))
-        hints {:relations (mapv (fn [[a b]]
-                                  {:a a :b b :weight 1.0 :kind :call})
-                                non-held)
-               :groups groups
-               :hierarchy hierarchy}]
-    {:experiment "E3"
-     :qualification
-     "single-repository case study holon@567f563 src/holon/**/*.clj only; no generalization claim"
-     :ids ids
-     :directed-calls directed-calls
-     :calls calls
-     :held held
-     :non-held non-held
-     :hints hints
-     :groups groups
-     :hierarchy hierarchy
-     :entries entries
-     :walk walk
-     :steps (mapv vector walk)}))
+              (for [u needed]
+                [u (vec (sort-by
+                         (fn [w]
+                           (let [hop (long (get (get hm u) w 0))
+                                 j (if where-support
+                                     (jaccard (get where-support u #{})
+                                              (get where-support w #{}))
+                                     0.0)]
+                             [(- (e2-joint-score hop j)) (pr-str w)]))
+                         (remove #{u} ids)))]))
+        seen-entries
+        (for [[u v] seen-directed]
+          (let [r (get ranked u)
+                idx (first (keep-indexed (fn [i w] (when (= w v) i)) r))]
+            {:rank (if idx (inc (long idx)) (max 1 (count r)))
+             :n (max 1 (count r))}))
+        zs
+        (for [[u v] held-directed]
+          (let [ru (get ranked u)
+                unseen (vec (filter #(zero? (get counts [u %] 0)) ru))
+                idx (first (keep-indexed (fn [i w] (when (= w v) i)) unseen))
+                dtrue (get (get tdist u) v)
+                dm (get tdist u)
+                matched (if (some? dtrue)
+                          (vec (filter #(= (long dtrue)
+                                           (long (get dm % 0)))
+                                       unseen))
+                          [])
+                midx (first (keep-indexed (fn [i w] (when (= w v) i)) matched))]
+            {:all {:rank (if idx (inc (long idx)) (max 1 (count unseen)))
+                   :n (max 1 (count unseen))}
+             :matched (when (seq matched)
+                        {:rank (if midx (inc (long midx)) (max 1 (count matched)))
+                         :n (count matched)})}))]
+    {:seen (summarize-ranks seen-entries)
+     :zero-shot (summarize-ranks (map :all zs))
+     :matched (summarize-ranks (map :matched zs))}))
+
+(defn- e3-spearman [xs ys]
+  (let [n (count xs)
+        rank (fn [vs]
+               (let [idx (sort-by #(nth vs %) (range n))
+                     ranks (double-array n)]
+                 (doseq [r (range n)]
+                   (aset ranks (long (nth idx r)) (double r)))
+                 (vec ranks)))
+        rx (rank xs) ry (rank ys)
+        mx (/ (reduce + 0.0 rx) (double n))
+        my (/ (reduce + 0.0 ry) (double n))
+        num (reduce + 0.0 (map (fn [a b] (* (- a mx) (- b my))) rx ry))
+        dx (Math/sqrt (reduce + 0.0 (map #(* (- % mx) (- % mx)) rx)))
+        dy (Math/sqrt (reduce + 0.0 (map #(* (- % my) (- % my)) ry)))]
+    (if (and (pos? dx) (pos? dy)) (/ num (* dx dy)) 0.0)))
+
+(defn e3-layout-quality
+  "Layout quality: namespace purity@5 (mean fraction of 5 nearest neighbours
+  sharing namespace) and topographic error = 1 - Spearman rho between layout
+  hop and training call-graph distance on ds :topo-pairs."
+  [ds layout]
+  (let [ids (:ids ds)
+        ns-map (:sym->ns ds)
+        hm (layout-hop-map layout ids)
+        purity
+        (/ (reduce + 0.0
+                   (for [u ids
+                         :let [nsu (get ns-map u)
+                               near (e3-top-k-nearest hm ids u 5)]]
+                     (/ (double (count (filter #(= nsu (get ns-map %)) near)))
+                        (double (max 1 (count near))))))
+           (double (max 1 (count ids))))
+        pairs (:topo-pairs ds)
+        layout-hops (mapv (fn [[a b]] (long (get (get hm a) b 0))) pairs)
+        graph-dists (mapv (fn [[a b]] (long (get (get (:train-distances ds) a) b 0))) pairs)
+        rho (e3-spearman layout-hops graph-dists)]
+    {:namespace-purity-at-5 (double purity)
+     :topographic-rho (double rho)
+     :topographic-error (double (- 1.0 rho))}))
+
+(def e3-sources [:temporal-only :hints-only :combined :random :scrambled])
+
+(defn- e3-layout-for [ds source seed]
+  (let [ids (:ids ds)
+        channels {:hints (:hints ds) :temporal-steps (:steps ds)}
+        held (:held ds)]
+    (case source
+      :random (spatial/random-layout ids {:seed (+ 5000 seed)})
+      :scrambled (eval-layout ids channels held :scrambled {:seed (+ 3000 seed)})
+      (eval-layout ids channels held source {:seed seed}))))
+
+(defn run-e3
+  "Run the single-repository E3 case study across seeds 1-5 for all source x
+  where arms plus no-info and oracle full-hints controls."
+  ([sources] (run-e3 sources {}))
+  ([sources _]
+   (let [seeds [1 2 3 4 5]
+         rows
+         (vec
+          (for [seed seeds
+                :let [ds (e3-dataset sources seed)]
+                source e3-sources
+                where [:off :p1-k0]
+                :let [t0 (System/nanoTime)
+                      layout (e3-layout-for ds source seed)
+                      ws (when (= where :p1-k0)
+                           (where-support layout (:ids ds) [1 0]))
+                      ret (e3-retrieval-at-10 ds layout)
+                      nm (e3-next-function-metrics ds layout ws)
+                      q (e3-layout-quality ds layout)
+                      table-bytes (spatial/runtime-table-bytes layout)
+                      wall-ms (/ (double (- (System/nanoTime) t0)) 1e6)]]
+            {:experiment "E3" :seed seed
+             :source (name source) :where (name where)
+             :arm (str (name source) "-" (name where))
+             :retrieval-at-10 (double ret)
+             :seen-mrr (double (get-in nm [:seen :mrr] 0.0))
+             :seen-hit3 (double (get-in nm [:seen :hit3] 0.0))
+             :seen-top1 (double (get-in nm [:seen :top1] 0.0))
+             :zero-shot-mrr (double (get-in nm [:zero-shot :mrr] 0.0))
+             :zero-shot-hit3 (double (get-in nm [:zero-shot :hit3] 0.0))
+             :zero-shot-top1 (double (get-in nm [:zero-shot :top1] 0.0))
+             :zero-shot-chance-mrr (double (get-in nm [:zero-shot :chance-mrr] 0.0))
+             :zero-shot-chance-hit3 (double (get-in nm [:zero-shot :chance-hit3] 0.0))
+             :matched-mrr (double (get-in nm [:matched :mrr] 0.0))
+             :matched-hit3 (double (get-in nm [:matched :hit3] 0.0))
+             :matched-top1 (double (get-in nm [:matched :top1] 0.0))
+             :matched-chance-mrr (double (get-in nm [:matched :chance-mrr] 0.0))
+             :namespace-purity-at-5 (double (:namespace-purity-at-5 q))
+             :topographic-error (double (:topographic-error q))
+             :n (:n layout) :L (:L layout)
+             :occupancy (double (:occupancy layout))
+             :collision-displaced (:collision-displaced layout)
+             :source-shares (:source-shares layout)
+             :runtime-table-bytes table-bytes
+             :wall-ms wall-ms
+             :heap-used-bytes (heap-used-bytes)}))
+         noinfo-rows
+         (vec
+          (for [seed seeds
+                :let [ds (e3-dataset sources seed)
+                      t0 (System/nanoTime)
+                      layout (spatial/make-layout (:ids ds) {} {})
+                      ret (e3-retrieval-at-10 ds layout)
+                      nm (e3-next-function-metrics ds layout nil)
+                      q (e3-layout-quality ds layout)]]
+            {:experiment "E3" :seed seed :source "no-info" :where "off"
+             :arm "no-info"
+             :retrieval-at-10 (double ret)
+             :seen-mrr (double (get-in nm [:seen :mrr] 0.0))
+             :seen-hit3 (double (get-in nm [:seen :hit3] 0.0))
+             :seen-top1 (double (get-in nm [:seen :top1] 0.0))
+             :zero-shot-mrr (double (get-in nm [:zero-shot :mrr] 0.0))
+             :zero-shot-hit3 (double (get-in nm [:zero-shot :hit3] 0.0))
+             :zero-shot-top1 (double (get-in nm [:zero-shot :top1] 0.0))
+             :zero-shot-chance-mrr (double (get-in nm [:zero-shot :chance-mrr] 0.0))
+             :zero-shot-chance-hit3 (double (get-in nm [:zero-shot :chance-hit3] 0.0))
+             :matched-mrr (double (get-in nm [:matched :mrr] 0.0))
+             :matched-hit3 (double (get-in nm [:matched :hit3] 0.0))
+             :namespace-purity-at-5 (double (:namespace-purity-at-5 q))
+             :topographic-error (double (:topographic-error q))
+             :n (:n layout) :L (:L layout)
+             :occupancy (double (:occupancy layout))
+             :collision-displaced (:collision-displaced layout)
+             :runtime-table-bytes (spatial/runtime-table-bytes layout)}))
+         ds1 (e3-dataset sources 1)
+         oracle-layout (spatial/make-layout (:ids ds1)
+                                            {:hints (:full-hints ds1)
+                                             :temporal-steps (:steps ds1)}
+                                            {})
+         oracle-ret (e3-retrieval-at-10 ds1 oracle-layout)
+         oracle-nm (e3-next-function-metrics ds1 oracle-layout nil)
+         oracle-quality (e3-layout-quality ds1 oracle-layout)
+         oracle-row
+         {:experiment "E3" :seed 1 :source "oracle-full-hints" :where "off"
+          :arm "oracle-full-hints"
+          :retrieval-at-10 (double oracle-ret)
+          :seen-mrr (double (get-in oracle-nm [:seen :mrr] 0.0))
+          :zero-shot-mrr (double (get-in oracle-nm [:zero-shot :mrr] 0.0))
+          :zero-shot-hit3 (double (get-in oracle-nm [:zero-shot :hit3] 0.0))
+          :matched-mrr (double (get-in oracle-nm [:matched :mrr] 0.0))
+          :zero-shot-chance-mrr (double (get-in oracle-nm [:zero-shot :chance-mrr] 0.0))
+          :namespace-purity-at-5 (double (:namespace-purity-at-5 oracle-quality))
+          :topographic-error (double (:topographic-error oracle-quality))}
+         all-rows (vec (concat rows noinfo-rows [oracle-row]))
+         seed-mean (fn [arm key]
+                     (mapv (fn [s]
+                             (let [rs (filter #(and (= arm (:arm %)) (= s (:seed %))) all-rows)]
+                               (mean (map key rs))))
+                           seeds))
+         contrast-pairs
+         (for [a ["combined-p1-k0" "hints-only-p1-k0"]
+               b ["random-p1-k0" "scrambled-p1-k0" "no-info"]
+               metric ["retrieval-at-10" "zero-shot-mrr" "matched-mrr"]
+               :let [k (keyword metric)]]
+           (let [ci (paired-ci (seed-mean a k) (seed-mean b k))]
+             [(keyword (str a "-minus-" b "-" metric)) ci]))
+         contrasts (into {} contrast-pairs)
+         noinfo-row (first (filter #(= "no-info" (:arm %)) all-rows))
+         ceiling-ok (and (>= (double oracle-ret) 0.10)
+                         (>= (double (get-in oracle-nm [:zero-shot :mrr])) 0.05))
+         chance-ret (/ 10.0 (double (max 1 (dec (count (:ids ds1))))))
+         noinfo-ok (and (<= (double (:retrieval-at-10 noinfo-row))
+                            (+ chance-ret 0.05))
+                        (<= (double (:zero-shot-mrr noinfo-row))
+                            (+ (double (get-in oracle-nm [:zero-shot :chance-mrr])) 0.05)))]
+     {:experiment "E3"
+      :qualification "single-repository case study holon@567f563 src/holon/**/*.clj only; no generalization claim"
+      :rows all-rows
+      :oracle {:retrieval-at-10 (double oracle-ret)
+               :zero-shot-mrr (double (get-in oracle-nm [:zero-shot :mrr]))
+               :matched-mrr (double (get-in oracle-nm [:matched :mrr]))
+               :thresholds {:retrieval-at-10 0.10 :zero-shot-mrr 0.05}
+               :ceiling-ok ceiling-ok}
+      :no-info {:retrieval-at-10 (double (:retrieval-at-10 noinfo-row))
+                :zero-shot-mrr (double (:zero-shot-mrr noinfo-row))
+                :chance-retrieval-at-10 (double chance-ret)
+                :chance-zero-shot-mrr (double (get-in oracle-nm [:zero-shot :chance-mrr]))
+                :near-chance-ok noinfo-ok}
+      :contrasts contrasts
+      :ceiling-ok ceiling-ok
+      :no-info-ok noinfo-ok})))

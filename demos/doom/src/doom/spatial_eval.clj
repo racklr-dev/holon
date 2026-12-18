@@ -56,8 +56,34 @@
   (println "E2 gate contrasts" (:contrasts e2))
   (println "E2 gates" (:gates e2) "seen regression" (:seen-edge-regression e2)))
 
+(defn- fixture-file [name]
+  (let [f (first (filter #(.exists (io/file %))
+                         [(io/file "../../test/fixtures" name)
+                          (io/file "test/fixtures" name)
+                          (io/file "demos/doom/../../test/fixtures" name)]))]
+    (when-not f (throw (ex-info "fixture not found" {:name name})))
+    f))
+
 (defn -main [& args]
   (io/make-parents (str out-dir "/summary.edn"))
+  (if (= "e3-only" (first args))
+    (let [sources (edn/read-string
+                   (slurp (fixture-file "holon_567f563_src_holon.edn")))
+          t0 (System/nanoTime)
+          res (se/run-e3 sources {})
+          wall (/ (double (- (System/nanoTime) t0)) 1e6)
+          summary (assoc res :e3-wall-ms wall)]
+      (write-edn! (str out-dir "/e3.edn") res)
+      (wjsonl! (str out-dir "/e3-trials.jsonl") (:rows res))
+      (write-edn! (str out-dir "/e3-summary.edn") summary)
+      (println "E3 rows" (count (:rows res))
+               "oracle" (:oracle res)
+               "no-info" (:no-info res)
+               "ceiling-ok" (:ceiling-ok res)
+               "no-info-ok" (:no-info-ok res))
+      (println "E3 wall ms" wall)
+      (flush)
+      (System/exit 0))
   (if (= "e2-only" (first args))
     (let [prev (edn/read-string (slurp (str out-dir "/e12-summary.edn")))
           t0 (System/nanoTime)
@@ -116,4 +142,4 @@
       (print-e2 e2)
       (println "Decision:" (:decision summary))
       (flush)
-      (System/exit 0))))
+      (System/exit 0)))))
