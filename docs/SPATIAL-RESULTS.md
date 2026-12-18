@@ -1,14 +1,15 @@
 # Spatial-structure S1 results (E1 passing; E2 layout validation passing)
 
-Status: **E1 passes both gates; E2 where-block spatial-prior gate retired as
-structurally uninformative; E2 layout-validation primary gate PASSES all nine
-hints-only vs control contrasts plus the like-for-like seen-edge gate.**
-Both valid S1 evaluations now pass, so per the amended design the next stage
-is E3 (single-repository case study), E4 (Doom orientation/tracking) and E5
-(budgets) under their existing pre-registrations. No engine/adoption default
-changed; no critic/credit claim is made. Frozen pre-registration:
-`docs/SPATIAL-DESIGN.md` including the evaluation erratum, spectral-learner
-amendment, E2 redesign/readout/reframing amendments, and the S1b/S1c/deferred
+Status: **S1 E1-E5 evaluation complete.** E1 passes both gates; E2
+layout-validation passes all nine hints-only-vs-control contrasts (the
+where-block spatial-prior gate is retired as structurally uninformative); E3
+single-repository case study completed with controls/ceiling passing; E4
+tracker calibration/path-integration/identity and latency pass but the primary
+where-allocentric Doom agent gate FAILS (valid negative); E5 budgets and exact
+rerun determinism pass. No engine/adoption default changed; no critic/credit
+claim is made; S1 sign-off awaits review. Frozen pre-registration:
+`docs/SPATIAL-DESIGN.md` including evaluation errata, spectral-learner/E2
+reframing amendments, E3/E4 final pre-registrations, and S1b/S1c/deferred
 backlog design-only sections.
 
 ## Audit trail
@@ -132,3 +133,140 @@ the 15 E2 seed x family datasets: wall 55.9-139.6 ms; peak observed heap
 geometry/table bytes unchanged (35,792). Full per-dataset rows are in
 `e12-budget.edn` (`:datasets`) and `e12-summary.edn`. No `M^2` all-cells hop
 table is built.
+
+
+## E3 single-repository case study (`holon@567f563`)
+
+**Qualification:** strictly `holon@567f563 src/holon/**/*.clj` case study; no
+generalization claim. Snapshot fixture sha256
+`9b2ca554839fc70320cd1eee408cd9cd4d8090307d17d6d2a2aa31ee1c7bba82`.
+`tree-sitter-jolt` was unavailable (empty local checkout, not fetchable); no
+third-party dependency/licence added; harness used a deterministic static
+parser over the committed fixture (limitation recorded). 681 namespace-
+qualified defn/defn- ids, 1777 directed in-snapshot var references, 1695
+canonical call edges; hints relations (non-held calls), groups (42
+namespaces), hierarchy (42 namespace->vars). Held-out selection: 313 canonical
+held pairs / 326 directed held call edges, all inferable at training-graph
+distance 2 (245) or 3 (68); held edges absent from relations hints and DFS
+stream, zeroed from all training sources incl groups/hierarchy and
+scrambled/random controls. DFS walk covers all 681 ids (1313 tokens across
+seeds/backtracking). Layout geometry `n=681 L=4 collision-displaced` varies by
+arm; table bytes 126,816; offline wall **138.0 s** (rerun 136.9 s) and process
+peak RSS **338,149,376 B** (~323 MiB; rerun 327,270,400 B), all under
+`<=10 min / <=2 GB`; no M^2 table.
+
+Arm means (5 seeds; no-info/oracle seed1 controls; pure deterministic spectral
+layouts have zero-width seed CIs where appropriate):
+
+| arm | retrieval@10 | zero-shot MRR | hit@3 | matched MRR | seen MRR | purity@5 | topo err |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| combined-off | 0.1991 | 0.0917 | 0.0859 | 0.1988 | 0.1832 | 0.4668 | 0.7778 |
+| combined-p1-k0 (primary) | 0.1991 | 0.0883 | 0.0859 | 0.1965 | 0.1792 | 0.4668 | 0.7778 |
+| hints-only-off | 0.1718 | 0.0778 | 0.0663 | 0.1928 | 0.1059 | 0.5075 | 0.7179 |
+| hints-only-p1-k0 | 0.1718 | 0.0790 | 0.0706 | 0.1894 | 0.1033 | 0.5075 | 0.7179 |
+| temporal-only-off | 0.1528 | 0.0756 | 0.0761 | 0.1723 | 0.2902 | 0.3587 | 0.9335 |
+| temporal-only-p1-k0 | 0.1528 | 0.0748 | 0.0755 | 0.1689 | 0.2796 | 0.3587 | 0.9335 |
+| random-off / p1-k0 | 0.0147 | 0.0114/0.0116 | 0.0049 | 0.1095 | 0.0098 | 0.0469 | 0.9908 |
+| scrambled-off / p1-k0 | 0.0178 | 0.0126/0.0118 | 0.0043 | 0.1091 | 0.0235 | 0.0563 | 0.9870 |
+| no-info | 0.0230 | 0.0139 | 0.0092 | 0.1121 | 0.0095 | 0.0473 | 0.9513 |
+| oracle-full-hints | 0.2439 | 0.1189 | 0.1135 | 0.2437 | 0.1426 | 0.4579 | 0.7812 |
+
+Chance: zero-shot MRR 0.01048, matched chance MRR 0.10696, retrieval@10
+chance 10/680 = 0.01471. Oracle ceiling PASSES (retrieval .2439 >= .10,
+zero-shot MRR .1189 >= .05); no-info near-chance PASSES (retrieval .0230 <=
+chance+.05, MRR .0139 <= chance+.05). Primary `combined-p1-k0` paired-seed
+contrasts all CI lower > 0: vs random retrieval +.18436 [+.17209,+.19663],
+zero-shot MRR +.07672 [+.06729,+.08721], matched MRR +.08723
+[+.07324,+.10004]; vs scrambled +.18129 [+.16902,+.19509], +.07647
+[+.06713,+.08924], +.08807 [+.07843,+.09884]; vs no-info +.17607
+[+.16319,+.18804], +.07443 [+.06438,+.08604], +.08440 [+.07374,+.09510].
+`hints-only-p1-k0` contrasts are also all positive and exclude 0 (retrieval
++.149..+.157; MRR +.065..+.067; matched MRR +.077..+.081). E3 is reported as
+a descriptive single-repo case study (no adoption gate); no-info/random/
+scrambled controls and oracle ceiling validate the harness.
+
+## E4 Doom orientation/tracking
+
+Tracker metrics (official scenarios unchanged; calibration matching pre-run
+clarification uses one-to-one same-name smallest-bbox-size change because
+actual sidecar label bbox sizes change with view perspective; direction sign
+must match turn):
+- Calibration: **2.953125 deg/tic** (fit n=6, left median = right median =
+  2.953125, IQR 0.28125); held-out validation n=6, MAE **3.375 deg**, median
+  **5.0625 deg**. Prior 1.25 was not assumed.
+- Path-integration error (separate health_gathering seed1 12-turn probe):
+  n=12, mean **2.0859 deg**, median **0.5625 deg**, p90 5.0625 deg;
+  distance-bucket match 0.5833.
+- Identity persistence: synthetic occlusion/reappearance stress fixture
+  **8/8 = 1.0**; observed-label reappearance events n=47, persisted 44
+  (**0.9362**).
+- Off-path bit identity true; feature width baseline 627 -> where arms 827
+  (where-block 200 bits at [627,827)).
+
+Agent A/B (seeds 1-5 x 12 episodes; official scenarios unchanged; D2
+hyperparameters same; primary `where-allocentric`; `where-egocentric` and
+`where-shuffled` controls; `health_gathering` diagnostic-only S1):
+
+| scenario | arm | raw mean | reached | mean steps | fire-on frac |
+|---|---|---:|---:|---:|---:|
+| defend_the_center | baseline | 2.217 | 40/60 | 108.10 | 0.7956 |
+| defend_the_center | where-allocentric | 2.717 | 46/60 | 111.02 | 0.8260 |
+| defend_the_center | where-egocentric | 2.867 | 52/60 | 112.50 | 0.8547 |
+| defend_the_center | where-shuffled | 2.833 | 49/60 | 112.35 | 0.8404 |
+| basic | baseline | -62.633 | 30/60 | 30.03 | 0.6376 |
+| basic | where-allocentric | -40.333 | 36/60 | 25.52 | 0.7028 |
+| basic | where-egocentric | -41.500 | 38/60 | 25.62 | 0.7189 |
+| basic | where-shuffled | -34.583 | 39/60 | 24.52 | 0.6859 |
+| health_gathering | baseline | 484.733 | 32/60 | 134.93 | 0 |
+| health_gathering | where-allocentric | 459.400 | 27/60 | 130.27 | 0 |
+| health_gathering | where-egocentric | 478.400 | 30/60 | 132.93 | 0 |
+| health_gathering | where-shuffled | 379.733 | 14/60 | 114.93 | 0 |
+
+Primary paired-seed contrasts (10,000 resamples seed 20261217):
+`where-allocentric` - baseline: defend **+0.500** CI `[-0.050,+1.117]`
+reached +6; basic **+22.300** CI `[-25.050,+86.517]` reached +6;
+health (diagnostic) -25.333 CI `[-109.467,+44.200]` reached -5. Controls vs
+baseline: egocentric defend +0.650 CI `[+0.050,+1.333]` reached +12; basic
++21.133 `[-26.583,+84.800]` reached +8; shuffled defend +0.617
+`[~0,+1.250]` reached +9; basic +28.050 `[-19.217,+91.450]` reached +9;
+health controls reported in `e4-summary.edn`.
+
+**E4 primary gates FAIL as a valid negative:** no-regression defend PASS
+(lo -0.05 > -0.3), no-regression basic FAIL (lo -25.05 < -15); reached gates
+PASS (+6/+6 >= -3); improvement-at-least-one FAIL (no CI lower > 0 on gated
+scenarios for primary allocentric; defend lo -0.05, basic lo -25.05). No
+defaults changed. Egocentric/shuffled are controls, not gated.
+
+Latency with tracker on (defend_the_center, frame-skip 4, 1200 requested,
+full 827-bit width, quiet host): 1191 steady decisions, median **1.231 ms**,
+p99 **1.724 ms** -> PASS (<=2/<=5 ms); tracker overhead separately median
+**0.061 ms**, p99 **0.166 ms**. E4 process wall 104.0 s, peak RSS
+**278,626,304 B** (~266 MiB), footprint 243,435,328 B; rerun 109.9 s /
+308,838,400 B; within memory budget; no M^2 table.
+
+## E5 realtime/memory/determinism
+
+`e5-summary.edn` records budgets, table bytes, determinism and test counts:
+- Offline wall/peak budgets: E1/E2 max dataset wall 139.6 ms / max table
+  35,792 B; E3 wall 138.0 s, peak RSS 338.1 MB, table bytes 126,816 B (all
+  <=10 min / <=2 GB); E4 wall 104.0 s, peak RSS 278.6 MB, latency PASS;
+  no `M^2` all-cells hop tables (bounded k<=6 neighborhoods only; layout
+  table bytes well under 5 MB and table count bounded).
+- Exact rerun reproducibility: E1 `true`, E2 `true`, E3 `true` (all rows/
+  oracle/controls exact excluding wall/heap timing), E4 `e4-trials-exact`,
+  `e4-metrics-exact`, `e4-ab-summary-exact` all `true` (timing fields
+  excluded).
+- Suites: full engine **326 tests / 21,792 assertions green**; demo unit
+  **51/460**; demo+sidecar **60/498**.
+- Engine defaults untouched; no critic/credit claims.
+
+**Reporting footnotes.** Deterministic-layout contrasts (hints-only vs
+random, and other deterministic spectral layouts) can have degenerate
+zero-width paired-seed bootstrap CIs; these are descriptive, not precision
+claims. Combined-arm source-weight dilution remains an S1b online
+source-weighting item. The retired where-block spatial-prior contrast remains
+a diagnostic and is not gated. E3 is a single-repository case study only
+(no generalization claim), and no tree-sitter-jolt dependency was added (see
+E3 limitation). E4 health_gathering is diagnostic-only in S1; no S2
+translation was implemented. No defaults change; S1b/S1c/deferred backlog/
+S2/S3 remain separate design/approval paths.
