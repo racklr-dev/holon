@@ -70,21 +70,72 @@
       (is (approx? 0.0 (:precision-at-10
                        (ev/ranking-metrics scores (vec (reverse labels)))))))))
 
-(deftest e2-binary-tree-has-both-children
-  (let [{:keys [n ids edges]} (ev/e2-graph-family :tree)
-        adj (undirected-adj edges)]
-    (is (= 15 n))
-    (is (= 15 (count ids)))
-    (is (= 14 (count edges)))
-    (is (= n (count (undirected-adj edges))) "all 15 nodes appear")
-    (doseq [i (range 7)]
-      (let [children [(nth ids (+ (* 2 i) 1))
-                      (nth ids (+ (* 2 i) 2))]]
-        (is (= 2 (count (filter #(contains? (get adj (nth ids i)) %) children)))
-            (str "internal node " i " must have both children"))))))
+(deftest e2-redesign-families-inferable-distances-and-structure
+  (is (= [:ring :torus :clusters] ev/e2-families))
+  (is (thrown? Exception (ev/e2-dataset 1 :tree))
+      "tree zero-shot family is dropped (uninferable bridges)")
+  (let [ek (fn [a b]
+             (if (neg? (compare (pr-str a) (pr-str b))) [a b] [b a]))]
+    (doseq [fam ev/e2-families]
+      (testing (str "E2 redesigned family " fam)
+        (let [ds (ev/e2-dataset 1 fam)
+              ids (:ids ds)
+              held (:held ds)
+              hints-rels (get-in ds [:hints :relations])
+              noinfo-rels (get-in ds [:no-info-hints :relations])
+              full-rels (get-in ds [:full-hints :relations])
+              rel-key (fn [r] (ek (:a r) (:b r)))
+              train-set (set (map rel-key hints-rels))
+              noinfo-set (set (map rel-key noinfo-rels))
+              full-set (set (map rel-key full-rels))
+              held-set (set (map (fn [[a b]] (ek a b)) held))
+              adj (reduce (fn [m [a b]]
+                            (-> m (update a (fnil conj []) b)
+                                  (update b (fnil conj []) a)))
+                          {} train-set)
+              dist (fn [a b]
+                     (if (= a b)
+                       0
+                       (loop [frontier [a] seen #{a} d 0]
+                         (let [d (inc d)
+                               nxt (vec (distinct
+                                         (for [x frontier
+                                               y (get adj x [])
+                                               :when (not (contains? seen y))]
+                                           y)))]
+                           (cond
+                             (some #(= % b) nxt) d
+                             (seq nxt) (recur nxt (into seen nxt) d)
+                             :else nil)))))
+              id (fn [i] (keyword (str "t" i)))
+              redundant-probe
+              (case fam
+                :ring (ek (id 0) (id 2))
+                :torus (ek (id 0) (id 5))
+                :clusters (ek (id 0) (id 2)))]
+          (is (seq held))
+          (is (nil? (:groups (:hints ds)))
+              "arbitrary mod-4 groups hint removed")
+          (is (nil? (:groups (:full-hints ds))))
+          (is (nil? (:groups (:no-info-hints ds))))
+          (is (every? (fn [[a b]] (not (contains? train-set (ek a b)))) held)
+              "held edges absent from training hint relations")
+          (is (every? (fn [[a b]] (not (contains? noinfo-set (ek a b)))) held)
+              "held edges absent from no-info hint relations")
+          (is (every? (fn [[a b]]
+                        (and (some? (dist a b)) (= 2 (dist a b))))
+                      held)
+              "every held edge inferable at training-graph distance 2")
+          (is (contains? train-set redundant-probe)
+              "redundant relation present in training hints")
+          (is (contains? full-set redundant-probe)
+              "redundant relation present in full hints")
+          (is (not (contains? noinfo-set redundant-probe))
+              "redundant relation absent from no-info hints")
+          (is (every? #(contains? full-set %) held-set)))))))
 
 (deftest e2-dataset-coverage-and-nonzero-zero-shot
-  (doseq [fam [:ring :torus :tree :clusters]
+  (doseq [fam (ev/e2-families)
           seed [1 2 3 4 5]]
     (let [{:keys [ids held walk steps visits transitions zero-edges
                   seen-edges]} (ev/e2-dataset seed fam)
@@ -117,7 +168,7 @@
       (is (= :b (first (ev/e2-predict ids counts nil :a)))))))
 
 (deftest actual-e2-datasets-exclude-held-out-edges
-  (doseq [fam [:ring :torus :tree :clusters]
+  (doseq [fam (ev/e2-families)
           :let [ds (ev/e2-dataset 1 fam)
                 ids (:ids ds)
                 held (:held ds)
@@ -383,16 +434,71 @@
               (str "oracle full-hints E1 AUC " (:auc metrics)
                    " must reach >= 0.95")))))))
 
-(deftest e2-spatial-prior-oracle-top1
-  (let [fams [:ring :torus :tree :clusters]
-        metrics
-        (for [fam fams
+(defn- weighted-metric [metrics k]
+  (let [n (reduce + 0 (map :n metrics))]
+    (/ (reduce + 0.0 (map #(* (double (:n %)) (double (get % k 0.0))) metrics))
+       (double (max 1 n)))))
+
+(defn- weighted-submetric [metrics sub k]
+  (let [n (reduce + 0 (map #(get-in % [sub :n] 0) metrics))]
+    (/ (reduce + 0.0 (map #(* (double (get-in % [sub :n] 0))
+                               (double (get-in % [sub k] 0.0))) metrics))
+       (double (max 1 n)))))
+
+(deftest e2-spatial-prior-oracle-ceiling-mrr-hit3
+  (let [metrics
+        (for [fam ev/e2-families
               :let [ds (ev/e2-dataset 1 fam)
                     layout (ev/e2-oracle-layout ds)]]
           (ev/e2-spatial-prior-metrics ds layout nil))
-        total-n (reduce + 0 (map :n metrics))
-        total-hits (reduce + 0 (map :top1-count metrics))]
-    (is (pos? total-n))
-    (is (>= (/ (double total-hits) (double total-n)) 0.9)
-        (str "oracle spatial-prior zero-shot top-1 " total-hits "/" total-n
-             " must reach >= 0.9"))))
+        mrr (weighted-metric metrics :mrr)
+        hit3 (weighted-metric metrics :hit3)
+        mmrr (weighted-submetric metrics :matched :mrr)]
+    (is (pos? (reduce + 0 (map :n metrics))))
+    (is (>= mrr 0.9) (str "oracle all-candidate MRR " mrr " must reach >= 0.9"))
+    (is (>= hit3 0.9) (str "oracle hit@3 " hit3 " must reach >= 0.9"))
+    (is (>= mmrr 0.9) (str "oracle matched MRR " mmrr " must reach >= 0.9"))))
+
+(deftest e2-no-information-control-near-chance
+  (let [metrics
+        (vec
+         (for [seed [1 2 3 4 5]
+               fam ev/e2-families
+               :let [ds (ev/e2-dataset seed fam)
+                     layout (spatial/make-layout
+                             (:ids ds)
+                             {:hints (:no-info-hints ds)
+                              :temporal-steps (:steps ds)}
+                             {})
+                     ws (ev/where-support layout (:ids ds) [1 0])]]
+           (ev/e2-spatial-prior-metrics ds layout ws)))
+        mrr (weighted-metric metrics :mrr)
+        hit3 (weighted-metric metrics :hit3)
+        chance-mrr (weighted-metric metrics :chance-mrr)
+        chance-hit3 (weighted-metric metrics :chance-hit3)
+        m-mrr (weighted-submetric metrics :matched :mrr)
+        m-chance (weighted-submetric metrics :matched :chance-mrr)]
+    (is (<= mrr (+ chance-mrr 0.10))
+        (str "no-info MRR " mrr " should be near chance " chance-mrr))
+    (is (<= hit3 (+ chance-hit3 0.10))
+        (str "no-info hit@3 " hit3 " should be near chance " chance-hit3))
+    (is (<= m-mrr (+ m-chance 0.10))
+        (str "no-info matched MRR " m-mrr " should be near chance " m-chance))))
+
+(deftest e2-seen-edge-gate-like-for-like
+  (let [r (ev/run-e2 {})
+        rows (:rows r)
+        pairs (distinct (map (juxt :seed :family) rows))]
+    (is (some #(= "no-info-p1-k0" (:arm %)) rows)
+        "no-information control arm present")
+    (is (not-any? #(= "tree" (:family %)) rows)
+        "tree family dropped from E2 rows")
+    (doseq [[s f] pairs]
+      (let [accs (set (map :seen-edge-acc
+                           (filter #(and (= s (:seed %)) (= f (:family %)))
+                                   rows)))]
+        (is (= 1 (count accs))
+            (str "seen-edge accuracy must be count-only and arm-independent "
+                 s "/" f " got " accs))))
+    (is (contains? (:gates r) :primary-zero-shot-mrr-beats-hybrid))
+    (is (contains? (:gates r) :seen-edge-regression-le-1pp))))
