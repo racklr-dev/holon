@@ -25,7 +25,7 @@
     (not e2ok)
     "E1 passed, E2 failed: investigate where-block/readout integration; do not run E3-E5"
     :else
-    "E1 and E2 passed gates; review before running E3-E5"))
+    "E1 passed and E2 layout validation passed gates; proceed to E3/E4/E5 under amended pre-registrations"))
 
 (defn- e2-summary [e2]
   {:e2-arm-spatial-mrr-mean (:arm-spatial-mrr-mean e2)

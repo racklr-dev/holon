@@ -1059,25 +1059,31 @@
                    (let [rs (filter #(and (= arm (:arm %)) (= s (:seed %))) rows)]
                      (mean (map key rs))))
                  seeds))
-         base-mrr (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-mrr)
-         prim-mrr (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-mrr)
-         ci-mrr (paired-ci prim-mrr base-mrr)
-         base-hit3 (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-hit3)
-         prim-hit3 (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-hit3)
-         ci-hit3 (paired-ci prim-hit3 base-hit3)
-         base-hit5 (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-hit5)
-         prim-hit5 (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-hit5)
-         ci-hit5 (paired-ci prim-hit5 base-hit5)
-         base-mm (seed-arm-mean "hybrid-only" :spatial-prior-matched-mrr)
-         prim-mm (seed-arm-mean "p1-k0" :spatial-prior-matched-mrr)
-         ci-mm (paired-ci prim-mm base-mm)
+         layout-specs
+         (vec
+          (for [ctrl ["random-p1-k0" "scrambled-p1-k0" "no-info-p1-k0"]
+                [suffix metric-key]
+                [["mrr" :spatial-prior-zero-shot-mrr]
+                 ["hit3" :spatial-prior-zero-shot-hit3]
+                 ["matched-mrr" :spatial-prior-matched-mrr]]
+                :let [hints (seed-arm-mean "hints-only-p1-k0" metric-key)
+                      ctrl-v (seed-arm-mean ctrl metric-key)
+                      ci (paired-ci hints ctrl-v)]]
+            {:contrast-key (keyword (str "hints-only-minus-" ctrl "-" suffix))
+             :gate-key (keyword (str "hints-only-" suffix "-beats-" ctrl))
+             :ci ci}))
+         layout-contrasts (into {} (map (juxt :contrast-key :ci) layout-specs))
+         layout-gates
+         (into {}
+               (for [{:keys [gate-key ci]} layout-specs]
+                 [gate-key (pos? (double (:lo ci)))]))
          seen-base (seed-arm-mean "hybrid-only" :seen-edge-acc)
          seen-prim (seed-arm-mean "p1-k0" :seen-edge-acc)
          seen-reg (/ (- (reduce + 0.0 seen-base)
                          (reduce + 0.0 seen-prim))
                      (double (count seeds)))
-         gates {:primary-zero-shot-mrr-beats-hybrid (pos? (double (:lo ci-mrr)))
-                :seen-edge-regression-le-1pp (<= seen-reg 0.01)}]
+         gates (assoc layout-gates
+                      :seen-edge-regression-le-1pp (<= seen-reg 0.01))]
      {:experiment "E2"
       :rows rows
       :datasets (vec (for [d datasets]
@@ -1087,10 +1093,7 @@
                         :max-runtime-table-bytes (:max-runtime-table-bytes d)
                         :peak-heap-used-bytes (:peak-heap-used-bytes d)
                         :exclusion-ok (:exclusion-ok d)}))
-      :contrasts {:p1-k0-minus-hybrid-only-mrr ci-mrr
-                  :p1-k0-minus-hybrid-only-hit3 ci-hit3
-                  :p1-k0-minus-hybrid-only-hit5 ci-hit5
-                  :p1-k0-minus-hybrid-only-matched-mrr ci-mm}
+      :contrasts layout-contrasts
       :arm-spatial-mrr-mean
       (into {}
             (for [arm-def e2-arms]
