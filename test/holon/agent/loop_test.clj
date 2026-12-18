@@ -2,7 +2,90 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]
-            [holon.agent.policy :as policy]))
+            [holon.agent.policy :as policy]
+            [holon.agent.state :as state]))
+
+(defn- seq-reward-env [rewards]
+  (let [i (atom 0)]
+    (reify env/Env
+      (reset-env [_]
+        (reset! i 0)
+        {:features (long-array [0]) :need-values {}})
+      (step-env [_ _]
+        (let [k (long @i)
+              r (double (nth rewards k 0.0))]
+          (swap! i inc)
+          {:observation {:features (long-array [0]) :need-values {}}
+           :reward r :done? false})))))
+
+(defn- diag-opts []
+  {:groups [{:id :act :actions 2}]
+   :n-inputs 1 :seed 1 :needs []
+   :policy {:eta 0.1 :lambda 0.8 :gamma 0.95 :tau 1.0}
+   :critic {:alpha 0.1 :gamma 0.5}
+   :credit {:scale-rate 0.05 :scale-floor 1.0}})
+
+(defn- approx? [a b]
+  (< (Math/abs (- (double a) (double b))) 1e-9))
+
+(deftest per-decision-diagnostics-values-and-bit-identity
+  (let [a0 (loop/make-agent (seq-reward-env [2.0 -1.0]) (diag-opts))
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)]
+    (testing "critic values/TD/advantage and credit state are consistent"
+      (is (approx? (:v-s i1) 0.0))
+      (is (approx? (:v-s2 i1) 0.0))
+      (is (approx? (:delta i1) 2.0))
+      (is (approx? (:advantage i1) 2.0))
+      (is (approx? (:v-s i2) 0.2))
+      (is (approx? (:v-s2 i2) 0.2))
+      (is (approx? (:delta i2) -1.1))
+      (is (approx? (:advantage i2) -1.1))
+      (is (approx? (get-in i2 [:credit-state :raw]) -1.0))
+      (is (approx? (get-in i2 [:credit-state :ema]) 0.145))
+      (is (approx? (get-in i2 [:credit-state :scale]) 1.0))
+      (is (not (contains? (:credit-state i2) :loc)))
+      (is (not (contains? (:credit-state i2) :dev)))
+      (is (approx? (get-in a2 [:critic :weights 0]) 0.09)
+          "critic updated from the TD error")
+      (let [gs (get-in i2 [:group-stats :act])]
+        (is (pos? (double (:trace-norm gs))))
+        (is (approx? (:update-norm gs)
+                     (* 0.1 (Math/abs -1.1) (double (:trace-norm gs)))))))
+    (testing "info-only: state/learning bit-identical with and without keys"
+      (let [run (fn [diag?]
+                  (loop [a (loop/make-agent (seq-reward-env [2.0 -1.0 0.5 -0.5])
+                                            (diag-opts))
+                         i 0 infos []]
+                    (if (< i 4)
+                      (let [[a' info] (loop/step! a diag?)]
+                        (recur a' (inc i) (conj infos info)))
+                      [a infos])))
+            [a-on infos-on] (run true)
+            [a-off infos-off] (run false)]
+        (is (every? #(contains? % :delta) infos-on))
+        (is (every? #(not (contains? % :delta)) infos-off))
+        (is (every? #(not (contains? % :credit-state)) infos-off))
+        (is (= (mapv :actions infos-on) (mapv :actions infos-off)))
+        (is (= (mapv :reward infos-on) (mapv :reward infos-off)))
+        (is (= (state/encode (dissoc a-on :env))
+               (state/encode (dissoc a-off :env))))))
+    (testing "R2 credit-state exposes loc/dev; R1 advantage equals delta - baseline"
+      (let [a-r2 (loop/make-agent (seq-reward-env [2.0 -1.0])
+                                  (assoc-in (diag-opts) [:credit :reward-centering]
+                                            {:clip 3.0}))
+            [_ _] (loop/step! a-r2)
+            [a2r i2r] (loop/step! (first (loop/step! a-r2)))]
+        (is (number? (get-in i2r [:credit-state :loc])))
+        (is (number? (get-in i2r [:credit-state :dev]))))
+      (let [a-r1 (loop/make-agent (seq-reward-env [2.0 -1.0])
+                                  (assoc (diag-opts) :advantage-baseline
+                                         {:window 101}))
+            [ar1 ir1] (loop/step! a-r1)
+            [ar2 ir2] (loop/step! ar1)
+            baseline (get-in ar2 [:policy :advantage-baseline :baseline])]
+        (is (approx? (:advantage ir1) 0.0) "warm-start advantage 0")
+        (is (approx? (:advantage ir2) (- (double (:delta ir2)) (double baseline))))))))
 
 (defn- item-env []
   (reify env/Env

@@ -237,3 +237,11 @@
         (is (= (boolean (:advantage-baseline rob))
                (contains? (first model) :advantage-baseline)))
         (is (> acc 0.85) (str "accuracy " acc))))))
+
+(deftest t6b-attention-necessity-preregistered
+  (doseq [[label rob] [["default" nil] ["R1" r1-opts] ["R2" r2-opts]]]
+    (testing (str "T6b " label)
+      (let [off (toys/t6b-score (toys/t6b-train false 1200 3 rob))
+            on (toys/t6b-score (toys/t6b-train true 1200 3 rob))]
+        (is (>= on 0.9) (str label " T6b attention-on " on " off " off))
+        (is (>= on off) (str label " T6b no-regression on " on " off " off))))))

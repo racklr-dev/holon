@@ -108,8 +108,16 @@
 
 (defn step!
   "Advance the agent one environment step. Returns [agent' info] where info
-  has :actions :reward :env-reward :goal-reward :done? :focus :phi."
-  [agent]
+  has :actions :reward :env-reward :goal-reward :feedback :done? :focus :phi
+  and, with diagnostics enabled (1-arity/default), per-decision diagnostics:
+  :delta (critic TD error before update), :v-s (V(s) before update), :v-s2
+  (bootstrap V(s') before update; 0 when terminal), :advantage (policy
+  update signal; = delta unless R1), :credit-state {:raw :ema :scale
+  [:loc :dev]} and :group-stats per policy group {:trace-norm :update-norm}.
+  The diagnostics are info-only: the 2-arity with `diagnostics?` false omits
+  them and leaves agent state/learning bit-identical."
+  ([agent] (step! agent true))
+  ([agent diagnostics?]
   (let [obs (:obs agent)
         needs (:needs agent)
         values-before (merge (:values agent) (:need-values obs {}))
@@ -170,9 +178,19 @@
         ;; next-state value uses the same encoding policy without cycling
         ;; attention again this step
         phi2 (encode-phi attn-agent obs2 focus)
+        v-s (when diagnostics? (value/estimate (:critic agent) phi))
+        v-s2 (when diagnostics?
+               (if done? 0.0 (value/estimate (:critic agent) phi2)))
         delta (value/learn! (:critic agent) phi reward phi2 done?)
-        pol'' (-> (policy/update! pol' delta)
-                  (cond-> done? policy/clear-traces))
+        [pol-updated update-stats] (policy/update-with-stats! pol' delta)
+        pol'' (cond-> pol-updated done? policy/clear-traces)
+        advantage (double (:advantage update-stats))
+        credit-state (cond-> {:raw (double (:last-raw credit' 0.0))
+                              :ema (double (:ema credit' 0.0))
+                              :scale (double (:scale credit' 0.0))}
+                       (:reward-centering credit')
+                       (assoc :loc (double (get-in credit' [:reward-centering :loc]))
+                              :dev (double (get-in credit' [:reward-centering :last-dev]))))
         drive-sum (reduce + 0.0 (map double (vals drives)))
         max-drive (reduce max 0.0 (map double (vals drives)))
         active-motives (count (filter #(pos? (double %)) (vals drives)))
@@ -211,7 +229,15 @@
                 :feedback 0.0
                 :episode-reward episode-reward
                 :total-reward (+ (double (:total-reward agent)) reward)))
-     {:actions actions :reward reward :env-reward env-reward
-      :goal-reward goal-reward :done? done? :focus focus :phi phi
-      :probs (:probs out) :env-info (:info res)
-      :mods mods' :tau eff-tau :eta eff-eta :attention-budget eff-budget}]))
+     (let [base {:actions actions :reward reward :env-reward env-reward
+                 :goal-reward goal-reward :feedback feedback-total
+                 :done? done? :focus focus :phi phi
+                 :probs (:probs out) :env-info (:info res)
+                 :mods mods' :tau eff-tau :eta eff-eta
+                 :attention-budget eff-budget}]
+       (if diagnostics?
+         (assoc base
+                :delta delta :v-s v-s :v-s2 v-s2 :advantage advantage
+                :credit-state credit-state
+                :group-stats (:groups update-stats))
+         base))])))

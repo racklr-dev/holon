@@ -17,7 +17,7 @@ thresholds from `agent_layers_impl_plan.md`:
 | T3 goal switch | behavior follows need spec | health spec P(health)=0.9992; ammo spec P(ammo)=0.9996 | pass |
 | T4 contingency flip | relearn within window | before 0.9967 for old best; after 0.9957 for new best | pass |
 | T5 intrinsic uncertainty only | explores then stops | final uncertainty 0.0, P(reduce)=0.9239, last reward 0.0 | pass |
-| T6 attention ablation | corrected env: on >= 0.9 and on >= off (no-regression) | on 1.0000 vs off 1.0000 (corrected harness; 1200 steps, seed 3) | pass; no benefit established, acceptance open |
+| T6 attention ablation | corrected env: on >= 0.9 and on >= off (no-regression) | on 1.0000 vs off 1.0000 (corrected harness; 1200 steps, seed 3) | pass; no benefit established (T6b below establishes necessity; attention stays opt-in) |
 | T7 teacher feedback only | learns seek/avoid | P(best)=0.9986, P(worst)=0.0014 | pass |
 | T8 cue-dependent context | accuracy above chance via TM memory | accuracy 1.0 over 30 probes | pass |
 
@@ -25,11 +25,10 @@ Attention benefit on T6 is NOT established: the original `t6-env` rewarded
 actions against a newly drawn future context (misaligned harness; visible-
 context oracle got only 10/24 +1). The corrected env rewards the acted
 (visible) context then advances the seed-23 context stream; default/R1/R2 all
-score off 1.0000 / on 1.0000 (1200 steps, seed 3). Attention remains opt-in
-(off by default) and attention acceptance is open pending the pre-registered
-T6b attention-necessity task below. Modulators are wired into the loop through
-`:modulators` options and state updates; the default unmodulated path is
-unchanged.
+score off 1.0000 / on 1.0000 (1200 steps, seed 3). T6b below establishes
+attention necessity (on 1.0000 vs off 0.3333); attention remains opt-in (off
+by default). Modulators are wired into the loop through `:modulators` options
+and state updates; the default unmodulated path is unchanged.
 
 ## T6b pre-registration: attention necessity (before running)
 
@@ -129,3 +128,12 @@ or defend_the_center. Engine tests: 287 tests / 19,243 assertions green
 including pathology, sparse-event, previous-history median, option-off
 bit-identity, T6 oracle/correction, R2 constant-reward erasure and state
 round-trip tests; demo unit 35/264 and demo+sidecar 42/292 green.
+
+### T6b results (after pre-registration)
+
+Default/R1/R2 all score attention-off 0.3333 and attention-on 1.0000 on T6b
+(1200 steps, seed 3), satisfying the pre-registered criterion (on >= 0.9 AND
+on >= off). Attention benefit is established on T6b (attention necessity) but
+not on corrected T6; attention remains opt-in (off by default). Engine suite
+is now 289 tests / 19,275 assertions green including T6b, loop per-decision
+diagnostics and R1 previous-history tests.

@@ -386,3 +386,82 @@
   ([attention? steps seed robustness]
    (let [a (t6-agent attention? seed robustness)]
      (reduce (fn [a _] (first (loop/step! a))) a (range steps)))))
+
+;; --- T6b attention necessity (pre-registered in docs/AGENT-RESULTS.md) -----------------
+
+(defn- t6b-obs [ctx step]
+  (let [base (into {} (for [c (range 3)]
+                        [(keyword (str "d" c))
+                         {:code (long-array [c])
+                          :salience 0.1 :novelty 1.0}]))]
+    {:items (assoc base
+                   (keyword (str "ctx" ctx))
+                   {:code (long-array [ctx])
+                    :salience 1.0 :novelty 1.0})}))
+
+(defn t6b-env
+  "T6b: 3 contexts/actions, reward against visible/acted context, then draw
+  next context (seed 23 stream). Distractors d0/d1/d2 have codes overlapping
+  the context codes [0]/[1]/[2] at lower salience 0.1, so without attention
+  the feature union is always [0 1 2] and context is unidentifiable."
+  []
+  (let [r (rng/make-rng 23)
+        st (atom {:step 0 :ctx 0})
+        reward-for (fn [ctx a]
+                     (cond (= a (mod ctx 3)) 1.0
+                           (= a (mod (inc ctx) 3)) -1.0
+                           :else 0.0))]
+    (reify env/Env
+      (reset-env [_]
+        (reset! st {:step 0 :ctx 0})
+        (t6b-obs 0 0))
+      (step-env [_ action]
+        (let [{:keys [step ctx]} @st
+              i (inc (long step))
+              reward (reward-for ctx (first action))
+              next-ctx (rng/next-int! r 3)
+              _ (reset! st {:step i :ctx next-ctx})]
+          {:observation (t6b-obs next-ctx i)
+           :reward reward
+           :done? false})))))
+
+(defn t6b-agent
+  ([attention? seed] (t6b-agent attention? seed nil))
+  ([attention? seed robustness]
+   (let [credit (with-robustness-credit
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+     (loop/make-agent
+      (t6b-env)
+      (cond-> {:groups [{:id :act :actions 3}]
+               :n-inputs 64
+               :attention (when attention?
+                            {:budget 1 :fund 100.0
+                             :bottom-up-rate 0.5
+                             :wage-rate 0.2
+                             :rent-rate 0.01
+                             :lti-floor 0.0})
+               :critic {:gamma 0.0 :alpha 0.02}
+               :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
+               :credit credit
+               :seed seed}
+        (:advantage-baseline robustness)
+        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
+
+(defn t6b-score
+  "Fraction of contexts whose greedy action is best (same scoring rule as T6)."
+  [agent]
+  (let [pol (:policy agent)]
+    (/ (reduce + (for [ctx (range 3)
+                       :let [probs ^doubles (first (p/probabilities pol (long-array [ctx])))
+                             a (if (> (aget probs 1) (aget probs 0))
+                                 (if (> (aget probs 2) (aget probs 1)) 2 1)
+                                 (if (> (aget probs 2) (aget probs 0)) 2 0))]
+                       :when (= a ctx)]
+                       1.0))
+       (double 3))))
+
+(defn t6b-train
+  ([attention? steps seed] (t6b-train attention? steps seed nil))
+  ([attention? steps seed robustness]
+   (let [a (t6b-agent attention? seed robustness)]
+     (reduce (fn [a _] (first (loop/step! a))) a (range steps)))))

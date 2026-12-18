@@ -219,10 +219,11 @@ that future context; the visible-context oracle test got only 10/24 +1.
 The env is fixed to reward the acted (visible) context then advance the seed-23
 context stream (oracle test requires >= 23/24). Rerun T6: default/R1/R2 all
 score off 1.0000 / on 1.0000 (1200 steps, seed 3). Attention benefit on T6 is
-NOT established; both representations solve the corrected task. Attention
-acceptance is open pending the pre-registered T6b attention-necessity task in
-`docs/AGENT-RESULTS.md` (criterion: attention-on >= 0.9 absolute AND on >= off
-no-regression).
+NOT established; both representations solve the corrected task. T6b was
+pre-registered in `docs/AGENT-RESULTS.md` before running (criterion:
+attention-on >= 0.9 absolute AND on >= off no-regression) and has now landed:
+default/R1/R2 all score off 0.3333 / on 1.0000, so attention necessity is
+established on T6b while attention remains opt-in.
 
 ### R2 objective caveat (diagnostic-only)
 
@@ -251,6 +252,72 @@ speed pressure). R2 is diagnostic-only and not a general fix; the unit test
 R2 has no credit path on policy-only toys T1/T2/T4/T8 (same numbers by
 construction); R1 applies to all policies, R2 applies to T3/T5/T6/T7 (loop/
 credit). Tests first were added and observed failing before implementation;
-final green gates after the T6/R2 doc-fix and R1 previous-history tests:
-engine suite 287 tests / 19,243 assertions; demo unit 35 tests / 264
+final green gates after the T6/R2 doc-fix, R1 previous-history and T6b tests:
+engine suite 289 tests / 19,275 assertions; demo unit 35 tests / 264
 assertions; demo + sidecar integration 42 tests / 292 assertions.
+
+### Per-decision diagnostics and paired-seed reporting (C)
+
+Generic loop diagnostics are now exposed in `holon.agent.loop/step!` info
+(1-arity default): `:delta` (critic TD error before update), `:v-s`,
+`:v-s2` (bootstrap V(s') before update; 0 when terminal), `:advantage`
+(policy signal; = delta unless R1), `:credit-state
+{:raw :ema :scale [:loc :dev]}` and `:group-stats` per group
+`{:trace-norm :update-norm}`. The 2-arity `(step! agent false)` omits these
+keys and is bit-identical in agent state/learning (test
+`per-decision-diagnostics-values-and-bit-identity`). Traces
+(`demos/doom/results/diagnostic-reward-robustness/traces/`: per-arm JSONL for
+every decision of episodes 0,1,5,11; aggregate `summary.edn`; `report.txt`)
+cover basic raw+shaping, shaped-only, needs-only, corrected R1 and R2, seeds
+1-5, episodes 0-11. Controls reproduce exactly (-234.38/13, -62.63/30,
+-36.12/40; corrected R1 -199.08/22; R2 -127.48/27).
+
+Paired-seed bootstrap (5 seed clusters, 10,000 resamples seed 20261217,
+percentile 95% CI, per-seed diffs in report): R1(prev) - raw control
++35.30 [-68.97,+139.57]; R2 - raw control +106.90 [+28.78,+185.02]
+(improves every seed); R1(prev) - shaped-only -136.45
+[-177.48,-100.03]; R2 - shaped-only -64.85 [-164.77,+0.22] (shortfall
+uncertain, dominated by seed 5 -259.33); needs-only - raw control +198.27
+[+108.88,+272.97]. The superseded current-history R1 arm gave the earlier
+verified +63.62 [-44.83,+172.07] and -108.13 [-140.87,-74.02].
+
+Trace findings (details and tables in `traces/report.txt`):
+- Critic underestimation of quick-kill states is established by comparing V
+  with realized discounted returns (aligned |bearing|<=0.12 and ttk<=3):
+  default V -4.67 vs G +8.18 (bias -12.84, n46); R1 V -6.89 vs G +8.71
+  (-15.60, n62); R2 V +3.03 vs G +11.66 (-8.62, n86); shaped-on V +4.06 vs
+  G +6.44 (-2.38); needs-only V +2.94 vs G +2.76 (+0.18).
+- Kill-time TD jump correction: the critic receives credit-scaled reward and
+  the first large spike is bounded by ~1/scale-rate = 20 (default kill mean
+  scaled 9.49, max 14.20, V(s) -4.59, delta 14.08; R1 scaled 9.84, V -7.08,
+  delta 16.39; R2 scaled 12.11, max 18.00, delta 9.14). The jump is NOT ~+180.
+  V ~ -80 is the correct discounted value for endless -4 at gamma 0.95 and is
+  not by itself evidence of underestimation; underestimation is the V-vs-G
+  comparison above. No unbiasedness claims are made for clipped-advantage
+  variants (clipping is intentional bias), and per-channel normalization
+  changes the effective objective unless applied consistently.
+- Turn-credit dilution by the shared delta is not supported as a general
+  account: aligned turn/fire update norms are 0.01383/0.01057 (default),
+  0.01541/0.00988 (shaped), 0.01205/0.01501 (R1), 0.01655/0.00856 (R2);
+  post-kill windows fire>turn in default/R1 but shaped has turn>fire. Large
+  same-state jumps after kills are visible (default kill turn probs
+  [0.188,0.488,0.324] -> [0.015,0.941,0.043] for delta 18.35), justifying
+  actor-update variance bounding (not unbiasedness) for a future R3 arm;
+  per-group/action credit is the more direct lever than uniform reweighting.
+- Post-spike normalization suppresses subsequent aim credit: default post-kill
+  window turn/fire update norms 0.00170/0.00364 (aligned fraction 0.268),
+  with next-step composed raw -4 scaled to -0.534 and delta -0.177 after the
+  scale/EMA jumped to 7.49; R2 post-kill window 0.00541/0.00591 (aligned
+  0.176) with centered dev ~0.009 and updates ~0.0007/0.00002 in a sample.
+  shaped-only and needs-only keep scale ~1 and reward 0 on wandering steps
+  (post-kill norms ~0.0079/0.0030 and 0.0076/0.0061). R2 also erases constant
+  task reward (objective shift above).
+
+T6b attention-necessity result (after pre-registration): default/R1/R2 all
+score attention-off 0.3333 vs attention-on 1.0000, satisfying the
+pre-registered criterion (on >= 0.9 and on >= off); attention benefit is thus
+established on T6b, not on corrected T6. Attention remains opt-in.
+
+Final green gates: engine suite 289 tests / 19,275 assertions; demo unit 35
+tests / 264 assertions; demo + sidecar integration 42 tests / 292 assertions
+(rerun at end). No R3 mechanism implemented.

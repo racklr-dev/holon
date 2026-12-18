@@ -1,0 +1,136 @@
+=== Reward-robustness per-decision diagnostics ===
+
+Generic diagnostics: holon.agent.loop/step! now returns (1-arity/default)
+:delta (critic TD error before update), :v-s (V(s) before update),
+:v-s2 (bootstrap V(s') before update; 0 when terminal), :advantage (policy
+update signal; = delta unless R1), :credit-state {:raw :ema :scale [:loc :dev]}
+and :group-stats per group {:trace-norm :update-norm}; 2-arity
+(step! agent false) omits them with bit-identical agent state/learning
+(loop_test/per-decision-diagnostics-values-and-bit-identity).
+
+Trace runner: doom.reward-traces; basic, seeds 1-5, episodes 0-11; no
+defaults/scenario files changed. Full per-decision records for EVERY decision
+of episodes 0, 1, 5 and 11 are in <arm>-episodes-0-1-5-11.jsonl; aggregate
+critic/credit/group-update statistics cover all 12 episodes in summary.edn.
+Fields include raw channels (env raw, shaping, goal, feedback), combined raw
+and scaled reward, EMA/scale, V(s)/V(s') before critic update, TD error,
+previous-history baseline, advantage, clipped advantage (none implemented),
+pre-update probabilities, post-update probabilities re-evaluated on the same
+phi, per-group trace/update L2 norms, actions, events, enemy bearing/alignment,
+ammo/health, terminal, time-to-kill, time-to-termination and realized
+discounted return (gamma 0.95 on the critic's scaled learning reward).
+
+Arm validation (60 episodes each; exact controls reproduced):
+default raw+shaping mean -234.38 reached 13/60 steps 59.08 fire-on 0.2062
+  (1164 checkpoint trace rows / 3545 decisions)
+shaped-only mean -62.63 reached 30/60 steps 30.03 fire-on 0.6637
+  (398 / 1802)
+needs-only (raw scenario, w-env=0) mean -36.12 reached 40/60 steps 24.57
+  fire-on 0.5868 (485 / 1474)
+R1 (previous-history median) mean -199.08 reached 22/60 steps 48.98
+  fire-on 0.5420 (978 / 2939)
+R2 (clipped warm-start centering) mean -127.48 reached 27/60 steps 40.60
+  fire-on 0.2984 (887 / 2436)
+
+Paired-seed bootstrap (5 seed clusters, 10,000 resamples seed 20261217,
+percentile 95% CI; per-seed diffs seeds 1..5):
+contrast                    mean      95% CI             per-seed diffs
+R1(prev) - raw control    +35.30 [-68.97,+139.57] [46.00,152.00,-134.17,-61.25,173.92]
+R2 - raw control         +106.90 [+28.78,+185.02] [220.75,216.83,23.08,49.92,23.92]
+R1(prev) - shaped-only   -136.45 [-177.48,-100.03] [-176.83,-108.58,-200.67,-86.83,-109.33]
+R2 - shaped-only          -64.85 [-164.77,+0.22] [-2.08,-43.75,-43.42,24.33,-259.33]
+needs-only - raw control +198.27 [+108.88,+272.97] [256.08,231.83,34.58,158.42,310.42]
+R2 improves raw control on every seed (all diffs positive; CI excludes 0).
+R2 vs shaped-only shortfall is uncertain and dominated by seed 5 (-259.33).
+The previously verified current-history R1 arm (superseded pre-fix) gave
++63.62 [-44.83,+172.07] vs raw and -108.13 [-140.87,-74.02] vs shaped-only.
+
+Critic vs realized returns (all 12 episodes; G = discounted scaled learning
+reward through episode end):
+arm              n     V       G      V-G    corr   quick-kill aligned (n / V / G / V-G)
+default raw+sh   3545 -11.29 -14.09  +2.80  ~0.00  46 / -4.67 / +8.18 / -12.84
+shaped-only      1802  +2.48  +5.04  -2.55  +0.02  150 / +4.06 / +6.44 / -2.38
+needs-only       1474  +1.79  +3.23  -1.45  -0.11  126 / +2.94 / +2.76 / +0.18
+R1 previous-hist 2939  -9.75 -13.11  +3.36  -0.01  62 / -6.89 / +8.71 / -15.59
+R2 centering     2436  +0.71  +1.36  -0.65  -0.02  86 / +3.03 / +11.66 / -8.62
+(quick-kill aligned = enemy visible with |bearing| <= 0.12 and subsequent
+time-to-kill <= 3 decisions; by episode groups, default bias falls from
++7.49 in ep0-1 to +0.99 in ep9-11, R1 +7.28 to +1.59, while quick-kill states
+stay far below realized returns.)
+
+Key by-time-to-kill rows (V / G / V-G):
+default raw+sh: kill-now n15 -4.59/+9.49/-14.08; ttk1-3 n39 -4.65/+7.54/-12.19;
+  ttk4-8 n42 -5.80/+4.44/-10.24; no-kill n3375 -11.56/-14.81/+3.26.
+R1 previous-hist: kill-now n24 -7.08/+9.83/-16.91; ttk1-3 n58 -7.52/+8.07/-15.59.
+R2 centering: kill-now n33 +3.18/+12.13/-8.94; ttk1-3 n84 +2.63/+11.95/-9.32.
+shaped-only: kill-now n52 +3.99/+6.54/-2.55; ttk1-3 n142 +3.77/+7.63/-3.86.
+needs-only: kill-now n50 +3.02/+3.10/-0.08; ttk1-3 n137 +2.81/+4.61/-1.81.
+
+Narrative corrections:
+- Kill-time TD jump is NOT ~+180. The critic receives the credit-scaled
+  reward, and the first large spike is bounded by ~1/scale-rate = 20 (raw
+  107 -> scaled 11.7-20 depending prior EMA). Observed kill spikes: default
+  raw+shaping mean scaled reward 9.49 (max 14.20), mean V(s) -4.59, mean delta
+  14.08; R1 mean scaled 9.84 (max 14.13), V(s) -7.08, delta 16.39; R2 mean
+  scaled 12.11 (max 18.00), V(s) +3.18, delta 9.14; shaped-only scaled 6.54,
+  delta 2.71. V(s) ~ -80 is the CORRECT discounted value for endless -4 at
+  gamma 0.95 and is not by itself evidence of critic underestimation;
+  underestimation is established only by comparing V with realized discounted
+  returns (below).
+- No unbiasedness claims for any clipped-advantage variant (clipping is
+  intentional bias); per-channel normalization changes the effective reward
+  objective unless applied consistently.
+
+Hypothesis (i): critic underestimation of quick-kill states.
+Supported for default raw+shaping, corrected R1 and R2 by the realized-return
+comparison: quick-kill aligned states have V -4.67 vs G +8.18 (default),
+-6.89 vs +8.71 (R1), +3.03 vs +11.66 (R2); shaped-only is mildly low
+(+4.06 vs +6.44) and needs-only is calibrated (+2.94 vs +2.76). The bias is
+concentrated in short time-to-kill states, while aggregate bias shrinks over
+episodes; an inaccurate critic/features/learning for aimed quick-kill states
+is a blocker independent of any actor-side R3 normalization.
+
+Hypothesis (ii): turn-credit dilution by the shared scalar delta.
+Not supported as a general account. Group update norms ||dW_g|| =
+eta*|advantage|*||trace_g|| (turn / fire): default overall 0.00686/0.00458,
+aligned 0.01383/0.01057, misaligned 0.00587/0.00348; shaped-only overall
+0.01179/0.00688, aligned 0.01541/0.00988; needs-only 0.01156/0.00776;
+R2 overall 0.01323/0.00608. Turn receives equal or larger update norm than
+fire in default/shaped/R2 on aligned states; under R1 aligned fire exceeds
+turn (0.01501 vs 0.01205) and in the post-kill window default/R1 fire norms
+exceed turn (0.00364 vs 0.00170; 0.00765 vs 0.00370). The shared delta does
+cause large same-state probability jumps at kills: default kill example
+turn probs [0.188,0.488,0.324] -> [0.015,0.941,0.043] and fire
+[0.874,0.126] -> [0.643,0.357] for delta 18.35 (update norms 0.320/0.143);
+R1 kill example turn [0.082,0.878,0.040] -> [0.642,0.307,0.051] with
+turn/fire norms 0.294/0.098. This supports bounding actor-update variance
+(R1 + advantage scale/clip) rather than unbiasedness; if per-channel/action
+credit is pursued, per-group/action credit is the more direct lever than a
+uniform per-channel reward reweighting.
+
+Hypothesis (iii): post-spike normalization suppressing aim learning.
+Supported for default raw+shaping after kills (and amplified by R2):
+- default post-kill window (first 3 decisions of next episode): n 41, mean
+  advantage -0.113, turn/fire update norms 0.00170/0.00364, aligned fraction
+  0.268. Example seed 3 ep0 kill: raw 99 + shaping 6 + goal 4 = composed 109,
+  scaled 14.20, ema/scale 7.67, delta 18.35; next ep decision 1 composed -4
+  scaled -0.534 (ema/scale 7.49), delta -0.177, update norms 0.00007/0.00009.
+- R2 post-kill window: n 85, mean advantage -0.205, turn/fire update norms
+  0.00541/0.00591, aligned fraction 0.176. Example seed 1 ep1 after a kill:
+  centered dev ~0.009-0.012, scaled reward ~0.0087, delta ~0.07, turn/fire
+  update norms 0.0007/0.00002 (after kill action norms ~0.346/0.466); R2 also
+  zeroes constant task reward (objective shift documented in
+  REWARD-ROBUSTNESS/AGENT-RESULTS), erasing basic speed pressure and health
+  survival signal.
+- shaped-only and needs-only keep scale ~1 and reward 0 on wandering steps
+  (post-kill window n 134/130, turn/fire norms 0.00789/0.00304 and
+  0.00759/0.00610), so the suppression is specific to raw living-cost spikes
+  (default) and centering/robust scaling rather than a structural lack of aim
+  eligibility. Normalization/advantage scaling should be designed to bound
+  spike variance without erasing constant task reward or zeroing post-spike
+  aim credit.
+
+Status: diagnostics only; no R3 arm implemented. This report is the review
+input for the R3 decision/factorial (R1 control, R1 + scale/clip, R1 +
+independent channel normalization, R1 + both; corrected absolute/no-regression
+toy gates; T6b reserved for attention necessity).

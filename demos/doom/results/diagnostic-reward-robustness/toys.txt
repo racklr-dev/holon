@@ -5,6 +5,7 @@ ARM default
  T4 before-P0 0.9967 after-P1 0.9957
  T5 final-unc 0.0000 P-reduce 0.9239 P-other 0.0761 abs-last-reward 0.0000
  T6 off-score 1.0000 on-score 1.0000
+ T6b off-score 0.3333 on-score 1.0000
  T7 P-best 0.9986 P-worst 0.0014
  T8 accuracy 1.0000
 ARM R1
@@ -14,6 +15,7 @@ ARM R1
  T4 before-P0 0.9943 after-P1 0.9993
  T5 final-unc 0.0000 P-reduce 0.9196 P-other 0.0804 abs-last-reward 0.0000
  T6 off-score 1.0000 on-score 1.0000
+ T6b off-score 0.3333 on-score 1.0000
  T7 P-best 0.9988 P-worst 0.0012
  T8 accuracy 1.0000
 ARM R2
@@ -23,5 +25,6 @@ ARM R2
  T4 before-P0 0.9967 after-P1 0.9957
  T5 final-unc 0.0000 P-reduce 0.9110 P-other 0.0890 abs-last-reward 0.0004
  T6 off-score 1.0000 on-score 1.0000
+ T6b off-score 0.3333 on-score 1.0000
  T7 P-best 0.9983 P-worst 0.0017
  T8 accuracy 1.0000
