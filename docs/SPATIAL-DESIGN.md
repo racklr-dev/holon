@@ -742,13 +742,19 @@ per-modality front-end.
    layout and revised online as experience accumulates; there is no hand
    assignment. Region discovery may not use channel names, modality identity,
    or pre-placed Doom regions as construction rules.
-3. **Each region runs a local model.** TM/hybrid/lattice node over only its
-   features, so compute and learning scale with region size.
-4. **Regions publish outputs and provenance.** Predictive cells, burst/
-   surprise and readout are packaged as a sparse region-output signal that is
-   itself a feature on the map placed at the region's centroid; provenance
-   records which raw inputs/lower outputs fed each region. Hierarchy follows
-   the explicit rule below, not a heuristic "mostly outputs" label.
+3. **Each column runs a local model; a region is a group of columns whose
+   outputs are aggregated into one region-output signal.** The elementary unit
+   is the cortical column: one SP+TM circuit (or one local-model instance)
+   over a slice of input/provenance bits, with stable column IDs on the map.
+   A region is a connectivity cluster of columns (co-located on the map /
+   affinity community), NOT one big column. Compute and learning scale with
+   column/region size.
+4. **Columns publish outputs, regions aggregate them, and provenance is
+   recorded.** Predictive cells, burst/surprise and readout are packaged as
+   sparse region-output signals placed on the map at the region centroid;
+   provenance records which raw inputs/lower-region outputs fed each column.
+   Hierarchy follows the explicit rule below, not a heuristic "mostly outputs"
+   label.
 5. **The learning rule is modality-agnostic.** Specialization is a property
    of the input, not the region; any region can learn whichever input signal
    it is connected to.
@@ -765,20 +771,23 @@ growth. Recurrent communication is kept distinct from the hierarchy metric
 (e.g. hierarchy depth/level is computed on the acyclic provenance edges only;
 cycle membership and recurrent message counts are reported separately).
 
-**Region identity and output contract (mandatory prerequisite).** The S1c
+**Column/region identity and output contract (mandatory prerequisite).** The S1c
 amendment is blocked until this contract exists in a reviewed amendment and
 tests cover every rule below; downstream stability is the main prerequisite,
 not a detail. The contract must define:
-- **Stable region IDs across address changes.** Region IDs are stable,
-  never-reused identifiers allocated at birth (monotonic counter). A region
-  keeps its ID when its centroid/address moves, its member features re-address
-  under layout churn, or its local model trains. ID -> region-record mapping is
-  versioned and checkpointed.
-- **Split/merge/birth/death semantics.** Explicit deterministic rules and
-  hysteresis thresholds for: birth (new contiguous cluster/persistent novelty),
-  death (region with no active features/inputs for a frozen age), split
-  (which child inherits the parent ID and which gets a new ID), and merge
-  (which ID survives and what happens to the retired ID). Temporary
+- **Stable column IDs and region IDs across address changes.** Both column
+  IDs and region IDs are stable, never-reused identifiers allocated at birth
+  (monotonic counters). Columns and regions keep their IDs when centroids or
+  addresses move, member features re-address under layout churn, or local
+  models train; cells are addressed relative to their column so cell-level
+  movement does not churn downstream weights. Column/region ID -> record
+  mappings are versioned and checkpointed.
+- **Split/merge/birth/death semantics (column and region).** Explicit
+  deterministic rules and hysteresis thresholds for: birth (new contiguous
+  column cluster / persistent novelty), death (no active features/inputs for a
+  frozen age), split (which child column(s)/region inherits the parent ID and
+  which get new IDs), and merge (which IDs survive and what happens to retired
+  IDs). Temporary
   threshold-crossing events may not churn IDs without hysteresis.
 - **Output weights across split/merge.** State whether published-region output
   weights/readout heads survive split/merge and exactly how they transfer: no
@@ -821,7 +830,7 @@ region models entity appearance/motion, a homeostatic region models
 health/ammo, and a task region consumes their outputs to drive the policy.
 
 **Evaluation (to pre-register in the S1c amendment).**
-(a) **Region formation and selectivity**: report a region x modality
+(a) **Region/column formation and selectivity**: report a column/region x modality
 selectivity matrix across several channel->region assignments showing
 simultaneous specialization (not merely that one region can learn one
 modality); controls: shuffled anchors, random anchors, frozen regions, random
@@ -843,8 +852,8 @@ count, wiring/message count, peak memory, and median/p99 latency (a task
 region consuming every output can still centralize compute — measure it).
 (d) **Adaptation**: distinguish useful rewiring from instability — false
 splits/merges under stationary input, events-to-recovery after a defined
-change, region identity persistence, downstream prediction accuracy across
-re-partitioning.
+change, column identity and region identity persistence, downstream
+prediction accuracy across re-partitioning.
 (e) **Direct affinity-community reference implementation**: cluster the
 input/provenance affinity graph directly, run the same generic local model in
 every region, and publish the same region-output schema; compare direct
@@ -853,8 +862,9 @@ emergent regions from any extra value of the spatial embedding and gives a
 simpler oracle for debugging identity, routing and downstream stability.
 (f) **Latency/memory budgets unchanged** (`<= 2 ms / 5 ms` with regions on).
 
-**Tests first (S1c).** Region formation determinism and stability under layout
-churn; every rule of the region-identity/output contract (ID persistence,
+**Tests first (S1c).** Region/column formation determinism and stability under layout
+churn; every rule of the column/region identity/output contract (column and
+region ID persistence,
 split/merge/birth/death, weight transfer, code-space ownership/collisions,
 consumer update epochs, version/checkpoint restoration, centroid/dispersed/
 occupied placement); channel anchoring and mixed-input discovery; shuffled/
@@ -1046,3 +1056,52 @@ weights is an S1b online source-weighting item, not a gate change.
 4. **Sequence.** Amendment text -> failing harness tests -> score fix ->
    E2-only rerun (E1 artifacts unchanged) -> report. E3-E5 remain gated on
    valid E1/E2 review.
+
+
+### S1 E2 verdict and layout-validation reframing amendment (before E3-E5)
+
+**Verdict on `aed1518`: accepted as a valid negative for the where-block
+spatial-prior gate, which is structurally uninformative and is retired.** The
+where-block Jaccard and hop distance are derived from the SAME layout (coarse-
+cell membership is a coarse-graining of proximity). On the seed 1 families
+the held successor never shares a coarse cell with its source
+(v-shares-cell 0 for ring/torus/clusters), and wherever a where-sharing
+candidate exists it is already nearer than the remote held successor, so the
++2 Jaccard boost never crosses the held successor's rank (combined hop MRR ==
+combined joint MRR exactly; hints-only too). Any score on (hop, Jaccard-of-
+same-layout) cannot let the where-block beat the same layout without it. The
+E2 where-block spatial-prior gate is retired; do not iterate it again.
+
+Keep the positive results: harness tests added and green (equal-hop
+where-sharing, one-hop vacuity, real-dataset non-degeneracy, oracle >=0.9,
+no-info near chance); controls pass (no-info MRR .1489 / hit@3 .0333 below
+chance .2463 / .2333; scrambled .1422/.025; random .2637/.1905; oracle
+.9667/1.0; seen-edge gate like-for-like PASS). The layout itself carries
+zero-shot structure: hints-only-p1-k0 MRR .3140 / hit@3 .5417 / matched
+.6393 vs chance .2463/.2333/.4819, and combined p1-k0 .2814/.4000 beats
+chance. Combined is diluted by fixed equal source weights (hints-only >
+combined): an S1b online source-weighting item, not a gate change.
+
+1. **E2 primary claim = layout/association validation.** Primary metric is
+   the hints-only layout arm (`hints-only-p1-k0`) zero-shot MRR, hit@3 and
+   matched-distance MRR versus controls (`random-p1-k0`, `scrambled-p1-k0`,
+   `no-info-p1-k0`), with paired-seed bootstrap over the 5 seeds x 3 families
+   (per-seed mean across families; 10,000 resamples seed 20261217, 5 paired
+   seed clusters, percentile 95% CI). Gate: all nine contrasts (three metrics
+   x three controls) must have CI lower > 0; keep seen-edge like-for-like
+   count-only regression <= 1pp gate. Combined arm is reported as a
+   source-weight diagnostic; P1/k0/hybrid-only where-block contrast is retired
+   diagnostic and does NOT gate. Harness tests first for contrast computations
+   (CI lo > 0 for hints-only vs each control on MRR/hit@3/matched).
+2. **Where-block-as-input-feature test moves to E4.** D2 agent A/B (baseline
+   vs +where-block, plus egocentric-only and shuffled tracker controls): there
+   the where-block enters a learner (TM/readout/policy/critic) that has no
+   direct hop access, so the contrast is meaningful. Optional E2b later with
+   the actual hybrid/TM readout consuming where bits (A3 option) - not now.
+3. **Proceed condition.** If E2 layout validation passes (all nine CIs exclude
+   0 and seen-edge gate passes), proceed to E3 (single-repository case study)
+   and E4 (Doom orientation/tracking) + E5 budgets; E3/E4 pre-registrations as
+   already amended. No defaults change; no critic/credit claims.
+4. **Sequence.** This erratum/reframing amendment + S1c clarification text ->
+   failing tests (contrast computations) -> runner/report updates -> E2-only
+   rerun (E1 artifacts unchanged) -> report.
