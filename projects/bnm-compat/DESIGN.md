@@ -254,5 +254,6 @@ Implemented under `projects/bnm-compat`:
   continuation, transparent load/first-save rewrite, explicit `import!`, drivers
   subset-read checks, and SQLite save-what-changed transition counts.
 - `run-forecast` passes `:workers` through from opts or config when supplied; Phase 4
-  C1 will make Holon use its core-count default and bounded pool without changing
-  facade semantics.
+  C1 now provides Holon's core-count/JOLT_WORKERS default, chunk/sim cap, inline
+  small-job threshold, shared bounded pool and nested-worker guard without changing
+  facade semantics or outputs.

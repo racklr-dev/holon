@@ -20,6 +20,7 @@
             [holon.lattice.eval-test]
             [holon.lattice.kernels-test]
             [holon.lattice.model-test]
+            [holon.lattice.parallel-test]
             [holon.lattice.store-test]
             [holon.lattice.routing-test]
             [holon.scope.discover-test]
@@ -61,6 +62,7 @@
     holon.lattice.eval-test
     holon.lattice.kernels-test
     holon.lattice.model-test
+    holon.lattice.parallel-test
     holon.lattice.store-test
     holon.lattice.routing-test
     holon.scope.discover-test

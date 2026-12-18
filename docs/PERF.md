@@ -396,3 +396,33 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
   - probes 27, 28, 29: exit 0.
 - Bench scripts committed: `bench/src/holon/bench/perf.clj`,
   `bench/src/holon/bench/lattice.clj`.
+
+## Phase 4 C1: forecast simulation parallelism
+
+The posterior negative-binomial forecast simulates independent paths over a fixed
+eight deterministic chunks (each chunk owns its RNG stream from `seed` and chunk id,
+its own scratch arrays, and writes disjoint simulation columns of `:totals`/`:paths`).
+`holon.lattice.parallel` adds a lazy bounded shared pool (`max-pool-size` 8 daemon
+threads reused across calls; idle threads kept 60s):
+
+- Worker policy: option `:workers N` > model config `:workers` > `JOLT_WORKERS` env
+  (positive integer) > available processors; capped by non-empty chunks and the pool
+  bound. `:workers 1` runs chunks inline serial. Work below 100,000 node-bin-sims runs
+  inline even when more workers are requested. Calls already executing inside a pool
+  worker (or bound as a worker) run inline to avoid nested oversubscription.
+- Chunks are grouped into at most `workers` tasks per call; per-chunk scratch arrays
+  (histories, path state, factors, shocks) are allocated once per chunk and reused
+  across its simulations instead of once per simulation; values copied/reset are
+  identical, so outputs stay bit-identical for any worker count.
+- Tests (`holon.lattice.parallel-test`): worker resolution/env/caps, bit-identical
+  forecasts for workers 1/default/2/3/8/20 and 10,000-sim multi-kind models (with
+  samples and paths), config override/precedence and invalid values, small-job inline
+  with zero pool threads, bounded pool reuse/thread counts, and nested-worker guard.
+- Bench (`jolt -M:bench -m holon.bench.lattice`, 7,533 nodes, horizon 13, sims 16,
+  Apple Silicon 10 logical cores, 2026-12-18):
+  - existing default forecast row: min 1997 ms (pool warm-up on first call);
+  - `workers 1`: min 7656 ms, median 7687 ms;
+  - `workers 8`: min 1765 ms, median 1789 ms -> **4.30x** vs workers 1;
+  - default workers: min 1746 ms, median 1771 ms -> **4.34x** vs workers 1.
+- Full engine suite: 270 tests / 19,092 assertions green; bnm-compat 11 tests / 175
+  assertions green (forecast outputs unchanged); bench test suite green.

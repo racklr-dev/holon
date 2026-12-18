@@ -31,7 +31,9 @@
     (is (= :coverage (get-in (adapter/merge-config {}) [:spread-mode])))
     (is (= #{:country} (get-in (adapter/merge-config {}) [:bottom-up])))
     (is (true? (get-in (adapter/merge-config {}) [:param-uncertainty])))
-    (is (ifn? (:kind-fn hc)))))
+    (is (ifn? (:kind-fn hc)))
+    (is (= 2 (:workers (adapter/holon-config
+                        (adapter/merge-config {:workers 2})))))))
 
 (deftest kinds-annotated-and-labels
   (let [st {:tracked {} :nodes [{:id "USA" :level 2}

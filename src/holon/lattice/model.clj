@@ -90,7 +90,8 @@
   (:require [augur.math :as m]
             [augur.calibrate :as ac]
             [holon.lattice.calibrate :as hcal]
-            [holon.lattice.kernels :as k]))
+            [holon.lattice.kernels :as k]
+            [holon.lattice.parallel :as parallel]))
 
 (set! *unchecked-math* true)
 
@@ -2336,6 +2337,27 @@
                  paths? (assoc :paths (vec (map #(aget pp %) (range C)))))])))))
 
 (def ^:private forecast-sim-chunks 8)
+
+(def ^:private forecast-parallel-min-work
+  "Node-bin-simulation work below which a forecast runs inline: tiny
+  forecasts should not pay pool or thread overhead."
+  100000)
+
+(defn- validate-forecast-workers!
+  [raw]
+  (when (some? raw)
+    (when-not (and (integral? raw) (pos? (long raw)))
+      (throw (ex-info "forecast :workers must be a positive integer"
+                      {:workers raw}))))
+  raw)
+
+(defn- active-forecast-chunks
+  "Number of non-empty deterministic sim chunks for `sims`."
+  ^long [^long sims]
+  (count (filter (fn [chunk]
+                   (< (quot (* (long chunk) sims) forecast-sim-chunks)
+                      (quot (* (long (inc chunk)) sims) forecast-sim-chunks)))
+                 (range forecast-sim-chunks))))
 (defn- pnb-dot-off
   ^double [^doubles a ^long off ^doubles b ^long n]
   (loop [q 0 acc 0.0]
@@ -2519,7 +2541,7 @@
   volume-faded shocks, level walk, fixed chunk RNG streams, and coherent
   bottom-up totals for kinds in :bottom-up. Returns the same per-id summary
   map as the holon forecast path."
-  [model {:keys [sims seed samples? horizon paths? shock level-noise]
+  [model {:keys [sims seed samples? horizon paths? shock level-noise workers]
           requested-nodes :nodes
           :or {sims 200 seed 1 horizon 1}}]
   (let [cfg (:config model)
@@ -2545,6 +2567,13 @@
         stable (pnb-stable-params model)
         nodes (:nodes stable)
         n (count nodes)
+        requested-workers (validate-forecast-workers! (or workers (:workers cfg)))
+        active-chunks (active-forecast-chunks sims)
+        work (* (long sims) (long horizon) (long n))
+        forecast-workers (if (< work (long forecast-parallel-min-work))
+                           1
+                           (parallel/resolve-workers requested-workers
+                                                     (long active-chunks)))
         order (long-array (or (:order stable) (range n)))
         index (:index stable)
         forecast-nodes (forecast-select-nodes model requested-nodes)
@@ -2588,76 +2617,87 @@
     (let [run-chunk
           (fn [chunk]
             (let [from (quot (* chunk sims) forecast-sim-chunks)
-            to (quot (* (inc chunk) sims) forecast-sim-chunks)
-            g (m/rng (+ (* 7919 seed) chunk))
-            gs (m/rng (+ (* 7919 seed) chunk 104729))
-            own (double-array C)
-            chsum (double-array C)
-            factors (when uncertain?
-                      (mapv #(double-array (alength ^doubles %)) shapes))]
-        (doseq [s (range from to)]
-          (when uncertain?
-            (dotimes [i n]
-              (pnb-draw-factors! g (nth factors i) (nth shapes i))
-              (let [node (nth nodes i)]
-                (pnb-cap-factors! (nth factors i) (nth bshares i)
-                                  (:mu node) (:ybar node) (long (:k node)) cap C))))
-          (let [hs (object-array (mapv #(aclone ^doubles (:h %)) nodes))
-                ys (object-array (vec (repeatedly n #(double-array C))))
-                levels (object-array (vec (repeatedly n #(double-array C))))
-                shocks (when shock-sds
-                         (object-array
-                          (mapv (fn [sds]
-                                  (let [out (double-array C)]
-                                    (pnb-draw-shocks! gs out sds C)
-                                    out))
-                                shock-sds)))]
-            (dotimes [t horizon]
-              (let [half-var (* 0.5 step step (inc t))]
-                (dotimes [oi n]
-                  (let [i (aget order oi)
-                        node (nth nodes i)
-                        ^longs ch (:child-idx node)
-                        leaf? (zero? (alength ch))]
-                    (if uncertain?
-                      (pnb-own-rate-drawn! node hs own sc C (nth factors i))
-                      (pnb-own-rate! node hs own sc C))
+                  to (quot (* (inc chunk) sims) forecast-sim-chunks)]
+              (when (< from to)
+                (let [g (m/rng (+ (* 7919 seed) chunk))
+                      gs (m/rng (+ (* 7919 seed) chunk 104729))
+                      own (double-array C)
+                      chsum (double-array C)
+                      factors (when uncertain?
+                                (mapv #(double-array (alength ^doubles %)) shapes))
+                      hs (object-array
+                          (mapv (fn [node]
+                                  (double-array (alength ^doubles (:h node))))
+                                nodes))
+                      ys (object-array (vec (repeatedly n #(double-array C))))
+                      levels (object-array (vec (repeatedly n #(double-array C))))
+                      shocks (when shock-sds
+                               (object-array
+                                (mapv (fn [_] (double-array C)) shock-sds)))]
+                  (doseq [s (range from to)]
+                    (when uncertain?
+                      (dotimes [i n]
+                        (pnb-draw-factors! g (nth factors i) (nth shapes i))
+                        (let [node (nth nodes i)]
+                          (pnb-cap-factors! (nth factors i) (nth bshares i)
+                                            (:mu node) (:ybar node)
+                                            (long (:k node)) cap C))))
+                    (dotimes [i n]
+                      (let [^doubles src (:h (nth nodes i))
+                            ^doubles dst (aget hs i)]
+                        (System/arraycopy src 0 dst 0 (alength src)))
+                      (java.util.Arrays/fill ^doubles (aget levels i) 0.0))
                     (when shocks
-                      (let [^doubles sk (aget ^objects shocks i)]
-                        (dotimes [c C] (aset own c (* (aget own c) (aget sk c))))))
-                    (when-not leaf?
-                      (java.util.Arrays/fill chsum 0.0)
-                      (dotimes [j (alength ch)]
-                        (let [^doubles cy (aget ^objects ys (aget ch j))]
-                          (dotimes [c C]
-                            (aset chsum c (+ (aget chsum c) (aget cy c)))))))
-                    (when (pos? step)
-                      (let [^doubles lv (aget ^objects levels i)]
-                        (dotimes [c C]
-                          (aset lv c (+ (aget lv c) (* step (m/normal! g)))))))
-                    (pnb-draw-node! g (aget ^objects ys i) own (aget ^objects levels i)
-                                    half-var (:disp node) chsum (:kappa node)
-                                    (:loss-own node) (:loss-ch node) (:ybar node)
-                                    max-growth u leaf? C)))
-              (dotimes [i n]
-                (let [^doubles yi (aget ^objects ys i)
-                      ^doubles tot (aget ^objects totals i)]
-                  (dotimes [c C]
-                    (let [off (+ (* s C) c)]
-                      (aset tot off (+ (aget tot off) (aget yi c)))))
-                  (when paths?
-                    (let [^doubles pp (aget ^objects paths-arr i)
-                          base (+ (* s stride) (* t C))]
-                      (dotimes [c C] (aset pp (+ base c) (aget yi c)))))
-                  (let [^doubles h (aget ^objects hs i)]
-                    (dotimes [si S]
-                      (let [d (double (nth decays si))
-                            off (* si C)]
-                        (dotimes [c C]
-                          (aset h (+ off c)
-                                (+ (* d (aget h (+ off c)))
-                                   (* (- 1.0 d) (aget yi c))))))))))))))))]
-        (run! deref (mapv #(future (run-chunk %)) (range forecast-sim-chunks))))
+                      (dotimes [i n]
+                        (pnb-draw-shocks! gs (aget shocks i)
+                                          (nth shock-sds i) C)))
+                    (dotimes [t horizon]
+                      (let [half-var (* 0.5 step step (inc t))]
+                        (dotimes [oi n]
+                          (let [i (aget order oi)
+                                node (nth nodes i)
+                                ^longs ch (:child-idx node)
+                                leaf? (zero? (alength ch))]
+                            (if uncertain?
+                              (pnb-own-rate-drawn! node hs own sc C (nth factors i))
+                              (pnb-own-rate! node hs own sc C))
+                            (when shocks
+                              (let [^doubles sk (aget ^objects shocks i)]
+                                (dotimes [c C] (aset own c (* (aget own c) (aget sk c))))))
+                            (when-not leaf?
+                              (java.util.Arrays/fill chsum 0.0)
+                              (dotimes [j (alength ch)]
+                                (let [^doubles cy (aget ^objects ys (aget ch j))]
+                                  (dotimes [c C]
+                                    (aset chsum c (+ (aget chsum c) (aget cy c)))))))
+                            (when (pos? step)
+                              (let [^doubles lv (aget ^objects levels i)]
+                                (dotimes [c C]
+                                  (aset lv c (+ (aget lv c) (* step (m/normal! g)))))))
+                            (pnb-draw-node! g (aget ^objects ys i) own
+                                            (aget ^objects levels i)
+                                            half-var (:disp node) chsum (:kappa node)
+                                            (:loss-own node) (:loss-ch node) (:ybar node)
+                                            max-growth u leaf? C)))
+                        (dotimes [i n]
+                          (let [^doubles yi (aget ^objects ys i)
+                                ^doubles tot (aget ^objects totals i)]
+                            (dotimes [c C]
+                              (let [off (+ (* s C) c)]
+                                (aset tot off (+ (aget tot off) (aget yi c)))))
+                            (when paths?
+                              (let [^doubles pp (aget ^objects paths-arr i)
+                                    base (+ (* s stride) (* t C))]
+                                (dotimes [c C] (aset pp (+ base c) (aget yi c)))))
+                            (let [^doubles h (aget ^objects hs i)]
+                              (dotimes [si S]
+                                (let [d (double (nth decays si))
+                                      off (* si C)]
+                                  (dotimes [c C]
+                                    (aset h (+ off c)
+                                          (+ (* d (aget h (+ off c)))
+                                             (* (- 1.0 d) (aget yi c)))))))))))))))))]
+      (parallel/run-chunks forecast-sim-chunks (long forecast-workers) run-chunk))
     ;; coherent bottom-up: a node whose kind is in :bottom-up forecasts the
     ;; sum of its children's simulated totals
     (let [kinds (set (:bottom-up cfg))]

@@ -97,7 +97,8 @@
          (select-keys cfg [:decays :forget :level-discount :prior-weight
                            :share :scale-split :max-growth :max-branching
                            :blend-forget :disp-rate :pooling :level-noise
-                           :param-uncertainty :shock :bottom-up :period-bins])))
+                           :param-uncertainty :shock :bottom-up :period-bins
+                           :workers])))
 
 (defn channel-index [ch] (ont/channel-index ch))
 

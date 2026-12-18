@@ -244,6 +244,20 @@
     (let [m (lat/create st {:channels 6})
           h1 (stats-ms #(lat/forecast m {:horizon 13 :sims 16 :seed 3}) 0 1)]
       (row (str "lat/forecast " (count nodes) " nodes horizon13 sims16 (all)") h1))
+    ;; forecast worker parallel rows: serial vs explicit/default workers
+    (let [m (lat/create st {:channels 6})
+          opts {:horizon 13 :sims 16 :seed 3}
+          _ (lat/forecast m opts)
+          r1 (stats-ms #(lat/forecast m (assoc opts :workers 1)) 0 2)
+          r8 (stats-ms #(lat/forecast m (assoc opts :workers 8)) 0 2)
+          rdef (stats-ms #(lat/forecast m opts) 0 2)
+          speed8 (/ (double (:median r1)) (double (:median r8)))
+          speeddef (/ (double (:median r1)) (double (:median rdef)))]
+      (row (str "lat/forecast " (count nodes) " nodes horizon13 sims16 workers1") r1)
+      (row (str "lat/forecast " (count nodes) " nodes horizon13 sims16 workers8") r8)
+      (row (str "lat/forecast " (count nodes) " nodes horizon13 sims16 workers default") rdef)
+      (println (format "forecast parallel speedup: workers8 %.2fx, default %.2fx vs workers1 (median)"
+                       speed8 speeddef)))
     ;; 265-node Stage1b structure one-step vs horizon13, sims 64
     (let [s1b (stage1b-structure)
           m (lat/create s1b {:channels 6})
