@@ -993,3 +993,57 @@ amendment/tests/rerun for valid S1 evaluation.
    Prerequisites: validated S1b online rule (pre-registration values frozen
    first). Stage: S1b implementation. Evaluation: latency/memory budget with
    native vs interpreted; exact numeric equality.
+
+### S1 E2 readout integration amendment (before E2-only rerun)
+
+The E2 redesign rerun at `8013035` is accepted as a valid negative for the
+readout as written, but its primary gate was vacuous: ranking by
+`(hop-distance, -Jaccard, id)` made hop distance primary and where-block
+Jaccard only a tiebreaker among candidates at identical integer hop distance.
+Because hybrid-only and P1/k0 shared the same layout, their rankings and all
+metrics were identical (`.2814/.4000/.6821/.5178`), so the P1/k0 vs
+hybrid-only contrast was identically zero by construction. The previous E2
+failure is therefore **not evidence about the where-block**. The signal
+itself is real (hints-only-P1/k0 MRR `.314` / hit@3 `.542` / matched `.639`
+vs chance `.246/.233/.482`), and source-weight dilution by equal fixed
+weights is an S1b online source-weighting item, not a gate change.
+
+1. **Joint spatial-prior score.** For candidate `w != u` in the unseen
+   candidate set `C(u) = {w : c(u,w)=0}`, use:
+   `score(u,w) = 2.0 * Jaccard(S(u), S(w)) - hop(u,w)` (higher is better;
+   tie lexicographic token id). For hybrid-only there is no where-block
+   support so `Jaccard = 0` and it ranks by `-hop`; P1/k0 gains `+2.0` for a
+   same-coarse-cell candidate (Jaccard of binary where supports), allowing
+   where-block structure to affect ranking even when hop distances differ.
+   Rank all unseen candidates by this score; compute the matched-distance
+   subset ranks under the same score. Report the old hop-first ranking
+   (diagnostic: lower hop distance first, lexicographic id tie-break, no where
+   term) alongside the new joint score; note that the prior `[hop, -Jaccard,
+   id]` tiebreak changed no real ranking, so hop-first diagnostic values match
+   the previous run.
+2. **Failing harness tests first.**
+   (a) Equal-hop constructed case: a where-sharing candidate must outrank a
+       non-sharing one under the new joint score and must NOT outrank it under
+       the old hop-first diagnostic key (equal hop, lexicographic id), and a
+       one-hop-farther where-sharing candidate must beat a closer non-sharing
+       candidate under the joint score while losing under hop-first (documents
+       the vacuity).
+   (b) Non-degeneracy on a real E2 dataset: P1/k0 ranking differs from
+       hybrid-only and the P1/k0 - hybrid-only MRR contrast is not identically
+       zero (or at minimum metrics differ), proving the where-block can affect
+       the gate.
+   (c) Oracle ceiling still `>= 0.9` all-candidate MRR and hit@3 under the
+       new joint score.
+   (d) No-information control (`no-info-p1-k0`) still within `+0.10` of
+       analytic uniform chance under the new joint score (MRR/hit@3; matched
+       subset too).
+3. **Unchanged protocol.** Keep families (ring16/torus4x4/clusters15),
+   redundant hints, held-out exclusion, MRR + hit@3/hit@5 primary metric,
+   matched-distance subset, all controls, count-only seen-edge gate unchanged
+   by where support, paired bootstrap (10,000 resamples seed 20261219? keep
+   seed 20261217), and P1/k0 as the only gated primary arm. Report
+   hints-only-p1-k0 as the source ablation diagnostic; do not promote it to
+   primary. Add a diagnostic for old hop-first ranking in metrics/rows.
+4. **Sequence.** Amendment text -> failing harness tests -> score fix ->
+   E2-only rerun (E1 artifacts unchanged) -> report. E3-E5 remain gated on
+   valid E1/E2 review.
