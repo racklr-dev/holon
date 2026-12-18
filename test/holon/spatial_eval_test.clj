@@ -213,8 +213,24 @@
         walk (:walk ds)]
     (testing "frozen holon@567f563 snapshot dataset"
       (is (> (count ids) 100))
-      (is (seq held))
+      (is (>= (count held) 300))
       (is (seq (:steps ds)))
+      (is (seq (:groups ds)))
+      (is (seq (:hierarchy ds)))
+      (is (= (set ids) (set walk))
+          "DFS temporal walk covers every function")
+      (is (every? (fn [[a b]]
+                    (let [d (get (get (:train-distances ds) a) b)]
+                      (and (number? d) (<= 2 (long d) 3))))
+                  held)
+          "every held call edge inferable at training distance 2-3")
+      (is (every? (fn [[a b]]
+                    (some (fn [r]
+                            (= (canonical-pair (:a r) (:b r))
+                               (canonical-pair a b)))
+                          (get-in ds [:full-hints :relations])))
+                  held)
+          "full-hints oracle includes held call edges")
       (is (every? (fn [[u v]]
                     (not (contains? held-set (canonical-pair u v))))
                   (map vector walk (rest walk)))
@@ -597,3 +613,37 @@
     (is (<= mrr (+ chance-mrr 0.10)) (str "joint no-info MRR " mrr " vs chance " chance-mrr))
     (is (<= hit3 (+ chance-hit3 0.10)) (str "joint no-info hit3 " hit3 " vs chance " chance-hit3))
     (is (<= mmrr (+ mchance 0.10)) (str "joint no-info matched MRR " mmrr " vs chance " mchance))))
+
+(deftest e3-metrics-oracle-ceiling-and-no-info-control
+  (let [sources (edn/read-string
+                 (slurp "test/fixtures/holon_567f563_src_holon.edn"))
+        ds (ev/e3-dataset sources)
+        ids (:ids ds)
+        oracle-layout
+        (spatial/make-layout ids
+                             {:hints (:full-hints ds)
+                              :temporal-steps (:steps ds)}
+                             {})
+        oracle-retrieval (ev/e3-retrieval-at-10 ds oracle-layout)
+        oracle-metrics (ev/e3-next-function-metrics ds oracle-layout nil)
+        quality (ev/e3-layout-quality ds oracle-layout)
+        noinfo-layout (spatial/make-layout ids {} {})
+        noinfo-retrieval (ev/e3-retrieval-at-10 ds noinfo-layout)
+        noinfo-metrics (ev/e3-next-function-metrics ds noinfo-layout nil)
+        chance-retrieval (/ 10.0 (double (dec (count ids))))
+        chance-mrr (get-in oracle-metrics [:zero-shot :chance-mrr])]
+    (is (number? oracle-retrieval))
+    (is (>= (double oracle-retrieval) 0.10)
+        (str "oracle full-hints retrieval@10 " oracle-retrieval))
+    (is (>= (double (get-in oracle-metrics [:zero-shot :mrr])) 0.05)
+        (str "oracle zero-shot MRR " (get-in oracle-metrics [:zero-shot :mrr])))
+    (is (number? (get-in oracle-metrics [:matched :mrr])))
+    (is (number? (get-in oracle-metrics [:seen :mrr])))
+    (is (number? (:namespace-purity-at-5 quality)))
+    (is (number? (:topographic-error quality)))
+    (is (<= (double noinfo-retrieval) (+ chance-retrieval 0.05))
+        (str "no-info retrieval@10 " noinfo-retrieval " vs chance " chance-retrieval))
+    (is (<= (double (get-in noinfo-metrics [:zero-shot :mrr]))
+            (+ (double chance-mrr) 0.05))
+        (str "no-info zero-shot MRR " (get-in noinfo-metrics [:zero-shot :mrr])
+             " vs chance " chance-mrr))))
