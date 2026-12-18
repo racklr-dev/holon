@@ -6,6 +6,7 @@
             [doom.actions-test]
             [doom.agent-test]
             [doom.spatial-tracker-test]
+            [doom.spatial-e4-test]
             [doom.attention-eval-test]
             [doom.baselines-test]
             [doom.classify-test]
@@ -22,7 +23,8 @@
     doom.baselines-test
     doom.attention-eval-test
     doom.agent-test
-    doom.spatial-tracker-test])
+    doom.spatial-tracker-test
+    doom.spatial-e4-test])
 
 (defn sidecar-configured? []
   (or (seq (System/getenv "DOOM_PYTHON"))
