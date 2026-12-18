@@ -662,12 +662,57 @@
                 :contrast (str arm " - " bname)
                 :base bname))))))
 
+(defn- read-jsonl [path]
+  (when (.exists (io/file path))
+    (with-open [r (io/reader path)]
+      (doall
+       (for [line (line-seq r)
+             :when (seq (str/trim line))]
+         (json/read-str line :key-fn keyword))))))
+
+(defn- outcome-bias [rows]
+  (let [n (count rows)]
+    {:n n
+     :mean-v (mean (map :v-s rows))
+     :mean-g (mean (map :realized-return rows))
+     :mean-bias (mean (map #(- (double (:v-s %))
+                               (double (:realized-return %)))
+                          rows))}))
+
+(defn checkpoint-outcome-reanalysis
+  "Reanalyse committed checkpoint traces (episodes 0,1,5,11) by current/
+  observed alignment and outcome. Quick-kill aligned V-G conditions on a
+  future outcome and is NOT an accuracy measure."
+  [out-dir arm]
+  (let [path (str out-dir "/traces/" arm "-episodes-0-1-5-11.jsonl")
+        rows (or (read-jsonl path) [])
+        aligned (filter :aligned? rows)
+        quick? (fn [r]
+                 (let [ttk (:time-to-kill r)]
+                   (and (some? ttk) (<= (long ttk) 3))))
+        qk (filter quick? aligned)
+        other (remove quick? aligned)]
+    {:metric-label "outcome-conditioned quick-kill V-G (not an accuracy measure)"
+     :scope "checkpoint episodes 0,1,5,11 pooled seeds 1-5"
+     :all-aligned (outcome-bias aligned)
+     :quick-kill-aligned (outcome-bias qk)
+     :other-aligned (outcome-bias other)
+     :all-states (outcome-bias rows)}))
+
+(defn all-checkpoint-reanalyses [out-dir results]
+  (into {}
+        (for [r results
+              :let [arm (:arm r)]]
+          [arm (checkpoint-outcome-reanalysis out-dir arm)])))
+
 (defn format-report [out-dir]
   (let [results (collect-arm-results out-dir)
-        pairs (paired-contrasts out-dir)]
+        pairs (paired-contrasts out-dir)
+        reanalysis (all-checkpoint-reanalyses out-dir results)]
     (with-out-str
       (println "=== Round 2 combined critic + R3 diagnostics ===")
       (println "Seeds 1-5 x 12 episodes; basic raw+shaping learning reward; health/defend official scenarios with mechanisms on.")
+      (println "NOTE: 'outcome-conditioned quick-kill V-G (not an accuracy measure)' conditions on a future outcome (quick kill happened, ttk<=3) and cannot determine critic accuracy; the pre-registered gate 4 was ill-posed (see erratum in docs/REWARD-ROBUSTNESS.md).")
       (println)
       (println "Arm table:")
       (doseq [{:keys [arm basic envs latency]} results
@@ -689,14 +734,29 @@
                                        (double (:mean-reward d))
                                        (long (:reached d)))
                              "n/a")))
-        (println (format "  quick-kill bias all-12 %+7.3f (n=%d) | final-third %+7.3f (n=%d) | kill-drift range %.3f | latency median %s p99 %s ms"
+        (println (format "  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 %+7.3f (n=%d) | final-third %+7.3f (n=%d) | kill-drift range %.3f | latency median %s p99 %s ms"
                          (double (:mean-bias kk)) (long (:n kk))
                          (double (:mean-bias kf)) (long (:n kf))
                          (double dr)
                          (if la (format "%.3f" (double (:median-ms la))) "-")
                          (if la (format "%.3f" (double (:p99-ms la))) "-"))))
       (println)
-      (println "Critic V/G overall and by time-to-kill (V / G / V-G):")
+      (println "Outcome-conditioned checkpoint trace V-G reanalysis (NOT an accuracy measure; episodes 0,1,5,11):")
+      (println "  columns: all aligned V-G (n) | quick-kill aligned V-G (n) | other aligned V-G (n) | all states V-G (n)")
+      (doseq [{:keys [arm]} results
+              :let [r (get reanalysis arm)]]
+        (println (format "%-24s %+7.3f (n=%d) | %+7.3f (n=%d) | %+7.3f (n=%d) | %+7.3f (n=%d)"
+                         arm
+                         (double (get-in r [:all-aligned :mean-bias]))
+                         (long (get-in r [:all-aligned :n]))
+                         (double (get-in r [:quick-kill-aligned :mean-bias]))
+                         (long (get-in r [:quick-kill-aligned :n]))
+                         (double (get-in r [:other-aligned :mean-bias]))
+                         (long (get-in r [:other-aligned :n]))
+                         (double (get-in r [:all-states :mean-bias]))
+                         (long (get-in r [:all-states :n])))))
+      (println)
+      (println "Critic V/G overall and by time-to-kill (V / G / V-G; ttk rows are outcome-conditioned descriptors, not accuracy):")
       (doseq [{:keys [arm basic]} results
               :let [c (:critic basic)]]
         (println (format "%-24s overall n=%d V=%+.2f G=%+.2f V-G=%+.2f corr=%+.2f"
@@ -793,7 +853,7 @@
         drift-ok (<= (double drift) 3.0)
         policy-gates (and basic-gate health-gate defend-gate)
         a5-all (and drift-ok policy-gates toys-gate)]
-    [(format "A4 selection (pre-registered: smaller |quick-kill aligned V-G bias| over all 12 episodes): A2 C1 %+.6f (n=%d) vs A3 C2 %+.6f (n=%d); |bias| diff %.6f -> chosen %s; tie rule not needed. A4 = %s + R3 (same R1/R3 values as A1)."
+    [(format "A4 historical selection (pre-registered on outcome-conditioned quick-kill V-G, not an accuracy measure; gate 4 later retracted as ill-posed): smaller |outcome-conditioned quick-kill V-G| over all 12 episodes: A2 C1 %+.6f (n=%d) vs A3 C2 %+.6f (n=%d); |bias| diff %.6f -> chosen %s; tie rule not needed. A4 = %s + R3 (same R1/R3 values as A1)."
              (double a2) (long a2n) (double a3) (long a3n)
              (Math/abs (- (Math/abs (double a2)) (Math/abs (double a3))))
              chosen chosen)
@@ -822,7 +882,17 @@
    (ensure-dirs! out-dir)
    (let [results (collect-arm-results out-dir)
          pairs (paired-contrasts out-dir)
+         reanalysis (all-checkpoint-reanalyses out-dir results)
+         metric-def "outcome-conditioned quick-kill V-G (not an accuracy measure)"
+         erratum-note (str "Erratum: '" metric-def "' conditions on a future outcome "
+                           "(quick kill happened, ttk<=3) and cannot determine critic "
+                           "accuracy; the pre-registered gate 4 was ill-posed and its "
+                           "failures are not evidence about C1/C2/propagation. "
+                           "See docs/REWARD-ROBUSTNESS.md evaluation erratum.")
          text (str (format-report out-dir)
+                   "\nMetric labels:\n"
+                   (str "  outcome-conditioned quick-kill V-G (not an accuracy measure)\n")
+                   (str "  " erratum-note "\n")
                    "\nPre-registered selection / conditional notes:\n"
                    (str/join "\n" (gate-notes out-dir results)) "\n"
                    (if (seq extra-notes)
@@ -835,7 +905,12 @@
                            :final-third-start final-third-start
                            :bootstrap {:reps boot-reps :seed boot-seed
                                        :clusters "5 seeds; paired seed-mean differences; percentile 95% CI"}
-                           :critic-analysis-over "all 12 episodes per seed/arm"}
+                           :critic-analysis-over "all 12 episodes per seed/arm"
+                           :metric-label metric-def
+                           :metric-note "Outcome-conditioned quick-kill V-G conditions on future quick kill and is NOT a critic-accuracy measure; gate 4 ill-posed (see evaluation erratum in docs/REWARD-ROBUSTNESS.md)."}
+                  :metric-definitions {:outcome-conditioned-quick-kill-vg metric-def
+                                       :erratum erratum-note}
+                  :checkpoint-outcome-reanalysis reanalysis
                   :arms results
                   :paired pairs
                   :selection-notes (gate-notes out-dir results)

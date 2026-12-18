@@ -1,25 +1,37 @@
 === Round 2 combined critic + R3 diagnostics ===
 Seeds 1-5 x 12 episodes; basic raw+shaping learning reward; health/defend official scenarios with mechanisms on.
+NOTE: 'outcome-conditioned quick-kill V-G (not an accuracy measure)' conditions on a future outcome (quick kill happened, ttk<=3) and cannot determine critic accuracy; the pre-registered gate 4 was ill-posed (see erratum in docs/REWARD-ROBUSTNESS.md).
 
 Arm table:
 a0-control               basic mean -234.383 reached 13/60 steps  59.08 fire-on 0.2062 | health  484.733 reached 32/60 | defend  2.217 reached 40/60
-  quick-kill bias all-12 -12.842 (n=46) | final-third -12.126 (n=10) | kill-drift range 6.810 | latency median 0.969 p99 1.773 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -12.842 (n=46) | final-third -12.126 (n=10) | kill-drift range 6.810 | latency median 0.969 p99 1.773 ms
 shaped-only              basic mean  -62.633 reached 30/60 steps  30.03 fire-on 0.6637 | health n/a | defend n/a
-  quick-kill bias all-12  -2.375 (n=150) | final-third  -1.132 (n=56) | kill-drift range 3.688 | latency median 1.016 p99 1.537 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12  -2.375 (n=150) | final-third  -1.132 (n=56) | kill-drift range 3.688 | latency median 1.016 p99 1.537 ms
 a1-r3                    basic mean -196.917 reached 17/60 steps  53.65 fire-on 0.2383 | health  380.600 reached 14/60 | defend  2.867 reached 49/60
-  quick-kill bias all-12 -15.836 (n=86) | final-third -13.146 (n=36) | kill-drift range 9.339 | latency median 0.983 p99 1.867 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -15.836 (n=86) | final-third -13.146 (n=36) | kill-drift range 9.339 | latency median 0.983 p99 1.867 ms
 a2-c1                    basic mean -220.200 reached 13/60 steps  57.18 fire-on 0.2180 | health  427.000 reached 21/60 | defend  3.000 reached 51/60
-  quick-kill bias all-12 -14.139 (n=53) | final-third -18.475 (n=6) | kill-drift range 6.413 | latency median 1.079 p99 1.529 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -14.139 (n=53) | final-third -18.475 (n=6) | kill-drift range 6.413 | latency median 1.079 p99 1.529 ms
 a3-c2                    basic mean -237.183 reached 18/60 steps  54.35 fire-on 0.5808 | health  461.067 reached 29/60 | defend  2.917 reached 54/60
-  quick-kill bias all-12 -15.690 (n=52) | final-third -12.000 (n=21) | kill-drift range 7.086 | latency median 0.972 p99 1.356 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -15.690 (n=52) | final-third -12.000 (n=21) | kill-drift range 7.086 | latency median 0.972 p99 1.356 ms
 a4-best-critic+r3        basic mean -219.683 reached 12/60 steps  58.67 fire-on 0.1886 | health  401.467 reached 17/60 | defend  2.517 reached 47/60
-  quick-kill bias all-12 -17.096 (n=69) | final-third -16.142 (n=31) | kill-drift range 5.805 | latency median 1.177 p99 1.782 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -17.096 (n=69) | final-third -16.142 (n=31) | kill-drift range 5.805 | latency median 1.177 p99 1.782 ms
 a5-channel-norm          basic mean -110.317 reached 27/60 steps  39.37 fire-on 0.1825 | health  392.400 reached 16/60 | defend  2.633 reached 48/60
-  quick-kill bias all-12  -7.253 (n=114) | final-third  -7.276 (n=41) | kill-drift range 2.979 | latency median 1.017 p99 2.181 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12  -7.253 (n=114) | final-third  -7.276 (n=41) | kill-drift range 2.979 | latency median 1.017 p99 2.181 ms
 d1-no-tm                 basic mean -246.717 reached 13/60 steps  59.02 fire-on 0.3519 | health n/a | defend n/a
-  quick-kill bias all-12 -15.482 (n=51) | final-third -20.589 (n=7) | kill-drift range 2.456 | latency median 0.691 p99 2.080 ms
+  outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 -15.482 (n=51) | final-third -20.589 (n=7) | kill-drift range 2.456 | latency median 0.691 p99 2.080 ms
 
-Critic V/G overall and by time-to-kill (V / G / V-G):
+Outcome-conditioned checkpoint trace V-G reanalysis (NOT an accuracy measure; episodes 0,1,5,11):
+  columns: all aligned V-G (n) | quick-kill aligned V-G (n) | other aligned V-G (n) | all states V-G (n)
+a0-control                +3.206 (n=230) | -14.985 (n=19) |  +4.844 (n=211) |  +4.427 (n=1164)
+shaped-only               -0.968 (n=68) |  -3.259 (n=48) |  +4.529 (n=20) |  -3.082 (n=398)
+a1-r3                     +4.722 (n=145) | -15.011 (n=15) |  +6.998 (n=130) |  +4.790 (n=1229)
+a2-c1                     +2.969 (n=150) | -15.164 (n=18) |  +5.441 (n=132) |  +4.707 (n=1175)
+a3-c2                     -3.694 (n=140) | -17.074 (n=24) |  -0.926 (n=116) |  +0.319 (n=1028)
+a4-best-critic+r3         +2.094 (n=271) | -18.580 (n=22) |  +3.921 (n=249) |  +4.249 (n=1192)
+a5-channel-norm           +0.941 (n=256) |  -7.909 (n=39) |  +2.532 (n=217) |  +2.941 (n=849)
+d1-no-tm                  +5.124 (n=102) | -15.437 (n=24) | +11.451 (n=78) |  +5.317 (n=1187)
+
+Critic V/G overall and by time-to-kill (V / G / V-G; ttk rows are outcome-conditioned descriptors, not accuracy):
 a0-control               overall n=3545 V=-11.29 G=-14.09 V-G=+2.80 corr=+0.00
   kill-now   n=  15 V=  -4.59 G=  +9.49 V-G= -14.08
   ttk-1-3    n=  39 V=  -4.65 G=  +7.54 V-G= -12.19
@@ -137,6 +149,10 @@ a5-channel-norm - shaped-only               -47.683 [-171.700, +52.483] [+33.75,
 d1-no-tm - raw-control                      -12.333 [ -68.350, +34.900] [-17.50,+31.25,-116.42,+64.75,-23.75]
 d1-no-tm - shaped-only                     -184.083 [-268.850, -68.233] [-240.33,-229.33,-182.92,+39.17,-307.00]
 
+Metric labels:
+  outcome-conditioned quick-kill V-G (not an accuracy measure)
+  Erratum: 'outcome-conditioned quick-kill V-G (not an accuracy measure)' conditions on a future outcome (quick kill happened, ttk<=3) and cannot determine critic accuracy; the pre-registered gate 4 was ill-posed and its failures are not evidence about C1/C2/propagation. See docs/REWARD-ROBUSTNESS.md evaluation erratum.
+
 Pre-registered selection / conditional notes:
-A4 selection (pre-registered: smaller |quick-kill aligned V-G bias| over all 12 episodes): A2 C1 -14.139248 (n=53) vs A3 C2 -15.689947 (n=52); |bias| diff 1.550700 -> chosen C1 (A2); tie rule not needed. A4 = C1 (A2) + R3 (same R1/R3 values as A1).
+A4 historical selection (pre-registered on outcome-conditioned quick-kill V-G, not an accuracy measure; gate 4 later retracted as ill-posed): smaller |outcome-conditioned quick-kill V-G| over all 12 episodes: A2 C1 -14.139248 (n=53) vs A3 C2 -15.689947 (n=52); |bias| diff 1.550700 -> chosen C1 (A2); tie rule not needed. A4 = C1 (A2) + R3 (same R1/R3 values as A1).
 A6 conditional: A5 scaled-kill range 2.9794 <= 3.0: PASS. A5 policy gates: basic FAIL (mean -110.317, reached 27/60), health FAIL (mean 392.400, reached 16/60), defend PASS (mean 2.633, reached 48/60), toys/T6b gate PASS. All gates required: FAIL -> A6 SKIPPED (A5 basic gate 1 failed; A5 health gate 2 failed).

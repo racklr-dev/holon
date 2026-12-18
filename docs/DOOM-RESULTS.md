@@ -500,6 +500,83 @@ is diagnostic-only/not a general fix (see `docs/REWARD-ROBUSTNESS.md`).
 Diagnostic artifacts (per-arm episodes/summary/report/toys numbers) are under
 `demos/doom/results/diagnostic-reward-robustness/`.
 
+### Round 2 diagnostics and evaluation erratum (opt-in, not adopted; track closed)
+
+Round 2 (`docs/REWARD-ROBUSTNESS.md`, commit `eedd236`) tested C1 critic
+TD(lambda), C2 visit-scaled critic step, R3 advantage scale/clip, A5
+independent channel normalization and D1 no-TM diagnostic; A6 was skipped
+because A5 failed the basic/health gates despite meeting the drift criterion.
+No mechanism was adopted; all remain opt-in, official artifacts/scenarios are
+unchanged, and shaped-only remains the validated official Doom configuration.
+Brief arm summary (basic raw+shaping mean/reached; health mean/reached;
+outcome-conditioned quick-kill V-G final-third with n):
+
+| Arm | basic mean/reached | health mean/reached | outcome-conditioned quick-kill V-G final-third (n) | Decision |
+|---|---:|---:|---:|---|
+| A0 control | -234.383 / 13 | 484.733 / 32 | -12.126 (10) | reference |
+| shaped-only | -62.633 / 30 | n/a | -1.132 (56) | validated official |
+| A1 R3 | -196.917 / 17 | 380.600 / 14 | -13.146 (36) | opt-in only |
+| A2 C1 | -220.200 / 13 | 427.000 / 21 | -18.475 (6) | opt-in only |
+| A3 C2 | -237.183 / 18 | 461.067 / 29 | -12.000 (21) | opt-in only; toy gate 3 fails T3 |
+| A4 C1+R3 | -219.683 / 12 | 401.467 / 17 | -16.142 (31) | opt-in only |
+| A5 channel-norm | -110.317 / 27 | 392.400 / 16 | -7.276 (41) | opt-in only; health fails |
+| A6 | skipped | skipped | skipped | A5 gates 1-2 failed |
+| D1 no-TM | -246.717 / 13 | n/a | -20.589 (7) | diagnostic only |
+
+**Erratum (2026-12-18).** The claim that "critic underestimation is
+established" from quick-kill aligned V-G is retracted. The metric conditions
+on a future outcome (aligned state AND a quick kill actually happens,
+ttk <= 3); for a perfect critic E[V-G | s, quick kill happened] is negative
+whenever quick kills are uncertain because V averages over outcomes while G
+conditions on success. It is not a critic-accuracy measure. Round 2 gate 4
+(quick-kill |V-G bias| <= 3.0 final third) was therefore ill-posed, and its
+failures are NOT evidence about C1/C2, propagation or mechanism quality.
+The future-outcome filter flips the sign across every mechanism.
+
+Verified reanalysis from committed Round 2 checkpoint traces (episodes
+0,1,5,11 pooled seeds 1-5; V-G with n):
+
+| Arm | all aligned | quick-kill aligned | other aligned | all states |
+|---|---:|---:|---:|---:|
+| A0 control (default raw+shaping) | +3.21 (230) | -14.98 (19) | +4.84 (211) | +4.43 (1164) |
+| shaped-only | -0.97 (68) | -3.26 (48) | +4.53 (20) | -3.08 (398) |
+| A1 R3 | +4.72 (145) | -15.01 (15) | +7.00 (130) | +4.79 (1229) |
+| A2 C1 | +2.97 (150) | -15.16 (18) | +5.44 (132) | +4.71 (1175) |
+| A3 C2 | -3.69 (140) | -17.07 (24) | -0.93 (116) | +0.32 (1028) |
+| A4 C1+R3 | +2.09 (271) | -18.58 (22) | +3.92 (249) | +4.25 (1192) |
+| A5 channel-norm | +0.94 (256) | -7.91 (39) | +2.53 (217) | +2.94 (849) |
+| D1 no-TM | +5.12 (102) | -15.44 (24) | +11.45 (78) | +5.32 (1187) |
+
+Mixture plausibility: default all-12 -4.67 = p*(+8.18) + (1-p)*(-14.81)
+gives p ~ 0.44 (checkpoint traces give ~0.39); a state with ~40%
+quick-success probability would show exactly the observed conditional value
+without any critic error.
+
+Revised interpretation: the learning limitation on basic raw+shaping is
+real, but its location is unresolved. Supported: no mechanism earned
+adoption under basic/health/defend/toy/latency gates; A5 reduced kill-target
+drift (6.810 -> 2.979) and improved basic descriptively (-234.383 ->
+-110.317, reached 27/60 vs 13/60), but its paired improvement over raw
+control is uncertain (+124.067 [-5.783, +253.917]) and health regressed
+(484.733/32 -> 392.400/16); A6 was correctly skipped; shaped-only remains
+the validated official Doom path; R1/R2/R3/C1/C2/A5 stay opt-in. Retracted:
+"critic underestimation is established"; "C1/C2 failed because backup
+starvation persists"; "no-TM proves backup starvation remains"; "root cause
+supported"; gate 4 failures as evidence about C1/C2/propagation; and any
+claim that the quick-kill bias requires experience replay or a nonlinear
+critic. Reward-mechanism track CLOSED; no replay/nonlinear-critic phase
+started; A5 + shaped-only skipped. Round 2 report/summary were regenerated
+with the metric relabeled "outcome-conditioned quick-kill V-G (not an
+accuracy measure)" and the all-aligned/other-aligned columns. Evaluation-first
+follow-up (not executed; pre-registration required): freeze policy, critic
+and reward normalization during evaluation; compare V with Monte Carlo
+returns over ALL aligned states and all outcomes; for state-specific
+evaluation use repeated rollouts from saved states or state groups defined
+only from current/past observations; report quick-kill probability
+calibration separately from value calibration; keep existing performance and
+health gates.
+
+
 ## Memory
 
 A Doom agent state after 20 toy steps (627-bit space, both action groups,

@@ -282,18 +282,23 @@ uncertain, dominated by seed 5 -259.33); needs-only - raw control +198.27
 verified +63.62 [-44.83,+172.07] and -108.13 [-140.87,-74.02].
 
 Trace findings (details and tables in `traces/report.txt`):
-- Critic underestimation of quick-kill states is established by comparing V
-  with realized discounted returns (aligned |bearing|<=0.12 and ttk<=3):
-  default V -4.67 vs G +8.18 (bias -12.84, n46); R1 V -6.89 vs G +8.71
-  (-15.60, n62); R2 V +3.03 vs G +11.66 (-8.62, n86); shaped-on V +4.06 vs
-  G +6.44 (-2.38); needs-only V +2.94 vs G +2.76 (+0.18).
+- **RETRACTED by the evaluation erratum below**: the earlier claim that
+  "critic underestimation of quick-kill states is established" is withdrawn.
+  The quick-kill aligned V-G metric conditions on a future outcome (a quick
+  kill actually happened, ttk<=3) and cannot establish critic accuracy. The
+  earlier descriptors (default V -4.67 vs G +8.18, bias -12.84, n46; R1 V
+  -6.89 vs G +8.71, -15.60, n62; R2 V +3.03 vs G +11.66, -8.62, n86;
+  shaped-on V +4.06 vs G +6.44, -2.38; needs-only V +2.94 vs G +2.76, +0.18)
+  are retained only as outcome-conditioned descriptors, not as accuracy
+  evidence.
 - Kill-time TD jump correction: the critic receives credit-scaled reward and
   the first large spike is bounded by ~1/scale-rate = 20 (default kill mean
   scaled 9.49, max 14.20, V(s) -4.59, delta 14.08; R1 scaled 9.84, V -7.08,
   delta 16.39; R2 scaled 12.11, max 18.00, delta 9.14). The jump is NOT ~+180.
   V ~ -80 is the correct discounted value for endless -4 at gamma 0.95 and is
-  not by itself evidence of underestimation; underestimation is the V-vs-G
-  comparison above. No unbiasedness claims are made for clipped-advantage
+  not by itself evidence of underestimation; the V-vs-G comparison above is
+  outcome-conditioned and does not establish underestimation either (see
+  evaluation erratum). No unbiasedness claims are made for clipped-advantage
   variants (clipping is intentional bias), and per-channel normalization
   changes the effective objective unless applied consistently.
 - Turn-credit dilution by the shared delta is not supported as a general
@@ -416,6 +421,8 @@ defaults are unchanged.
 
 ### Metrics, gates and reporting
 
+[Retrospective note: this primary metric and gate 4 are retracted as
+outcome-conditioned, not a critic-accuracy measure; see evaluation erratum.]
 Primary metric: quick-kill aligned V-G bias (`enemy visible`, `|bearing| <=
 0.12`, `time-to-kill <= 3 decisions`) over all 12 episodes with n reported;
 target `|bias| <= 3.0` in the final third of training (episodes 8-11).
@@ -454,7 +461,10 @@ section (in particular, do NOT state that alpha is too small: `learn!` adds
 delta 10, and at the default kill delta ~16.5 that is ~1.25 without TM and
 ~4.29 with TM).
 
-Corrected root cause: **critic backup starvation under TD(0)**. Sparse
+[Retrospective note: the pre-registered causal interpretation below is
+retracted by the evaluation erratum at the end of this file; the original
+pre-registration text is preserved.] Corrected root cause: **critic backup
+starvation under TD(0)**. Sparse
 terminal evidence (default traced kills 6 kill decisions / 15 aligned
 kill-now states vs shaped-only 18 / 52), indirect propagation through
 `gamma*V(s')`, shared high-turnover feature interference (TM ~92 of ~130
@@ -592,6 +602,11 @@ channel normalization) remains opt-in/off by default; official scenario
 files, defaults and artifacts are untouched; no PREREG amendment #3 and no
 official rerun (no arm passed all five adoption gates). A6 was skipped by the
 pre-registered condition (see below). D1 ran only as the no-TM diagnostic.
+**Evaluation erratum (below):** quick-kill aligned V-G is
+outcome-conditioned and is not a critic-accuracy measure; Round 2 gate 4 and
+the "critic backup starvation" root-cause interpretation are retracted. The
+learning limitation on basic raw+shaping is real, but its location is
+unresolved.
 
 Implementation/tests first:
 - C1 TD(lambda) in `holon.agent.value` (`:lambda` default 0, TD(0)
@@ -623,7 +638,7 @@ Implementation/tests first:
 
 #### Arm table (basic raw+shaping seeds 1-5 x 12; health/defend with mechanism on)
 
-| Arm | basic mean | reached | steps | fire-on | health mean / reached | defend mean / reached | quick-kill bias all-12 (n) | final-third bias (n) | kill-drift range | toys/T6b | latency e2e median / p99 ms |
+| Arm | basic mean | reached | steps | fire-on | health mean / reached | defend mean / reached | outcome-conditioned quick-kill V-G (not an accuracy measure) all-12 (n) | outcome-conditioned quick-kill V-G (not an accuracy measure) final-third (n) | kill-drift range | toys/T6b | latency e2e median / p99 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
 | A0 control raw+shaping | -234.383 | 13/60 | 59.08 | 0.2062 | 484.733 / 32 | 2.217 / 40 | -12.842 (46) | -12.126 (10) | 6.810 | pass (ref) | 0.969 / 1.773 |
 | shaped-only (ref) | -62.633 | 30/60 | 30.03 | 0.6637 | n/a | n/a | -2.375 (150) | -1.132 (56) | 3.688 | n/a | 1.016 / 1.537 |
@@ -642,8 +657,10 @@ median/p99: A0 0.638/1.116, shaped-only 0.671/1.066, A1 0.662/1.011, A2
 
 #### Adoption gates and A4/A6 decisions
 
-- **A4 selection arithmetic** (pre-registered: smaller |quick-kill aligned
-  V-G bias| over all 12 episodes; tie -> higher basic mean): A2 C1
+- **A4 historical selection arithmetic** (pre-registered on the
+  outcome-conditioned quick-kill V-G metric, later retracted as an accuracy/
+  gate measure; arithmetic kept as historical record): smaller
+  |outcome-conditioned quick-kill V-G| over all 12 episodes; A2 C1
   -14.139248 (n=53) vs A3 C2 -15.689947 (n=52); |bias| difference 1.550700
   -> A2 C1 chosen. A4 = C1 + R3 with the same fixed R1/R3 values as A1.
 - **A6 conditional**: A5 scaled-kill range 2.9794 <= 3.0 PASS; A5 toys/T6b
@@ -661,15 +678,23 @@ median/p99: A0 0.638/1.116, shaped-only 0.671/1.066, A1 0.662/1.011, A2
   - Gate 3 toys T1-T8/T6b: A1/A2/A4/A5 pass; **A3 fails T3 ammo** (also T6
     off-score drops to 0.6667, but T6 criterion on>=0.9 & on>=off still
     passes).
-  - Gate 4 quick-kill aligned |V-G bias| <= 3.0 final third: all FAIL (A5
-    -7.276 closest; A3 -12.000; A1 -13.146; A4 -16.142; A2 -18.475).
+  - Gate 4 was **ill-posed** (retracted): quick-kill aligned V-G is
+    outcome-conditioned on a future quick kill and cannot determine critic
+    accuracy. Numerically all arms missed the pre-registered <= 3.0
+    final-third target (A5 -7.276 closest; A3 -12.000; A1 -13.146; A4
+    -16.142; A2 -18.475), but these failures are NOT evidence about C1/C2,
+    propagation or mechanism quality. See the evaluation erratum below.
   - Gate 5 latency: all PASS.
-- **Root cause supported**: critic backup starvation under TD(0) persists in
-  all arms; neither C1/C2 critic changes nor R3/actor scaling moved quick-kill
-  V-G bias near the <= 3.0 final-third target. A5 reduced the drift range
-  (6.810 -> 2.979) and improved basic mean (-234.383 -> -110.317, reached
-  27/60) and quick-kill all-12 bias (-12.842 -> -7.253, n114), but still
-  missed basic mean, health, and quick-kill final-third gates.
+- **Corrected interpretation (replaces 'root cause supported')**: the
+  learning limitation on basic raw+shaping is real, but its location is
+  unresolved. No mechanism earned adoption under the basic/health/defend/toy/
+  latency gates. A5 reduced kill-target drift (6.810 -> 2.979) and improved
+  basic descriptively (-234.383 -> -110.317, reached 27/60), but its paired
+  improvement over raw control is uncertain (+124.067 [-5.783, +253.917])
+  and health regressed (484.733/32 -> 392.400/16); A6 was correctly skipped.
+  The outcome-conditioned quick-kill V-G failures do not establish critic
+  backup starvation, do not show C1/C2 failed for that reason, and do not
+  make experience replay or a nonlinear critic required.
 
 #### Paired-seed bootstrap vs raw control and shaped-only
 
@@ -691,7 +716,11 @@ per-seed diffs seeds 1..5 (basic raw+shaping mean reward):
 | D1 no-TM - raw control | -12.333 | [-68.350, +34.900] | -17.50, +31.25, -116.42, +64.75, -23.75 |
 | D1 no-TM - shaped-only | -184.083 | [-268.850, -68.233] | -240.33, -229.33, -182.92, +39.17, -307.00 |
 
-#### V-vs-G and time-to-kill tables (all 12 episodes; V / G / V-G)
+#### V-vs-G and outcome-conditioned time-to-kill descriptors (all 12 episodes; V / G / V-G)
+
+The time-to-kill rows below condition on a future outcome (whether/when a
+kill later happens) and are descriptive only, not critic-accuracy measures;
+see the evaluation erratum below.
 
 | Arm | overall n / V / G / V-G / corr | kill-now n / V / G / V-G | ttk 1-3 | ttk 4-8 | no-kill |
 |---|---:|---:|---:|---:|---:|
@@ -704,10 +733,12 @@ per-seed diffs seeds 1..5 (basic raw+shaping mean reward):
 | A5 channel-norm | 2362 / -7.04 / -8.40 / +1.36 / +0.36 | 37 / -1.67 / +6.03 / -7.70 | 107 / -1.90 / +5.44 / -7.34 | 139 / -3.01 / +4.71 / -7.72 | 1728 / -8.26 / -11.80 / +3.54 |
 | D1 no-TM | 3541 / -10.26 / -13.53 / +3.28 / -0.05 | 18 / -7.00 / +9.95 / -16.96 | 50 / -6.87 / +7.90 / -14.77 | 71 / -7.26 / +4.29 / -11.54 | 3154 / -10.63 / -14.62 / +3.99 |
 
-Quick-kill aligned (enemy visible, |bearing| <= 0.12, ttk <= 3): all-12 and
-final-third (eps 8-11) bias+n are in the arm table. All-12 bias/n by arm:
-A0 -12.842/46, shaped -2.375/150, A1 -15.836/86, A2 -14.139/53, A3
--15.690/52, A4 -17.096/69, A5 -7.253/114, D1 -15.482/51.
+Outcome-conditioned quick-kill V-G (not an accuracy measure; enemy visible,
+|bearing| <= 0.12, future ttk <= 3): all-12 and final-third (eps 8-11) bias+n
+are in the arm table. All-12 bias/n by arm: A0 -12.842/46, shaped -2.375/150,
+A1 -15.836/86, A2 -14.139/53, A3 -15.690/52, A4 -17.096/69, A5 -7.253/114,
+D1 -15.482/51. These values are outcome-conditioned descriptors and cannot
+determine critic accuracy (erratum below).
 
 #### Kill-target drift table (pooled kill decisions per checkpoint episode)
 
@@ -757,14 +788,14 @@ checkpoint decision (episodes 0,1,5,11) in the per-arm JSONL trace files.
 
 Removing TM (`:tm? false`, attention on) cuts mean active features from 72.5
 to 37.2 (TM share 0.468 -> 0.000) and lowers kill-target drift range from
-6.810 to 2.456, but does **not** fix quick-kill underestimation: quick-kill
-aligned all-12 bias -15.482 (n=51) and final-third -20.589 (n=7) vs default
-A0 -12.842 (n=46) / -12.126 (n=10); kill-now V-G -16.96 (n=18) vs -14.08,
-ttk 1-3 -14.77 vs -12.19, no-kill +3.99 vs +3.26; basic mean -246.717/13 vs
--234.383/13. So high-turnover TM features are not the sole cause of the
-quick-kill value gap; critic backup starvation under TD(0) remains without
-TM (consistent with sparse terminal evidence, shared-feature interference and
-alpha-bound propagation).
+6.810 to 2.456. Outcome-conditioned quick-kill V-G is -15.482 (n=51 all-12)
+and -20.589 (n=7 final-third) vs default A0 -12.842 (n=46) / -12.126 (n=10);
+the kill-now/ttk descriptors are -16.96 (n=18) vs -14.08 and ttk 1-3 -14.77
+vs -12.19; all states checkpoint V-G is +5.32 vs +4.43 (erratum table
+below); basic mean -246.717/13 vs -234.383/13. Because quick-kill V-G
+conditions on future outcomes, D1 does **not** establish that TM worsens
+value generalization and does **not** prove that critic backup starvation
+remains without TM. The location of the learning limitation is unresolved.
 
 #### Toys T1-T8/T6b with Round 2 mechanisms on
 
@@ -810,3 +841,77 @@ baseline, bound <=5.0, spike-robust scale, off identity), A5 (formula,
 off/no-channel-state identity, signs/no centering, state persistence), loop
 diagnostics info-only bit-identity, and toys T1-T8/T6b with Round 2
 mechanism wrappers. No mechanism adopted; all remain opt-in.
+
+### Evaluation erratum (2026-12-18): quick-kill V-G is outcome-conditioned
+
+**Retraction.** The claim that "critic underestimation is established" from
+the quick-kill aligned V-G comparison is retracted (this applies to the
+Round 1 trace findings and to the Round 2 pre-registered primary metric,
+gate 4, A4 selection rationale and D1 interpretation above). The quick-kill
+aligned metric conditions on a FUTURE outcome: state must be aligned
+(enemy visible, |bearing| <= 0.12) AND a quick kill must subsequently happen
+(ttk <= 3). For a perfect critic, E[V-G | s, quick kill happened] is negative
+whenever quick kills are uncertain, because V estimates the expected return
+over both outcomes while G conditions on the successful outcome. It is
+therefore an outcome-conditioned selection metric, not a critic-accuracy
+measure. The future-outcome filter flips the sign of the apparent bias across
+every mechanism: all-aligned V-G is positive for every arm while quick-kill
+aligned V-G is negative.
+
+**Verified reanalysis** (committed Round 2 checkpoint traces, episodes
+0,1,5,11 pooled across seeds 1-5; V-G = mean(V(s) - realized discounted
+return); n in parentheses):
+
+| Arm | all aligned V-G (n) | quick-kill aligned V-G (n) | other aligned V-G (n) | all states V-G (n) |
+|---|---:|---:|---:|---:|
+| A0 control (default raw+shaping) | +3.21 (230) | -14.98 (19) | +4.84 (211) | +4.43 (1164) |
+| shaped-only | -0.97 (68) | -3.26 (48) | +4.53 (20) | -3.08 (398) |
+| A1 R3 | +4.72 (145) | -15.01 (15) | +7.00 (130) | +4.79 (1229) |
+| A2 C1 | +2.97 (150) | -15.16 (18) | +5.44 (132) | +4.71 (1175) |
+| A3 C2 | -3.69 (140) | -17.07 (24) | -0.93 (116) | +0.32 (1028) |
+| A4 C1+R3 | +2.09 (271) | -18.58 (22) | +3.92 (249) | +4.25 (1192) |
+| A5 channel-norm | +0.94 (256) | -7.91 (39) | +2.53 (217) | +2.94 (849) |
+| D1 no-TM | +5.12 (102) | -15.44 (24) | +11.45 (78) | +5.32 (1187) |
+
+**Mixture plausibility.** With default all-12 numbers, a perfect critic at an
+aligned state whose future quick-kill success probability is p has expected
+return p*(+8.18) + (1-p)*(-14.81); setting this equal to the observed
+conditional V (-4.67) gives p ~ 0.44 (checkpoint traces give ~0.39). Thus a
+state with ~40% quick-success probability would show exactly the observed
+value without any critic error, and the observed quick-kill V-G gap is
+expected from outcome conditioning alone.
+
+**What remains supported and what is retracted.**
+- Supported: the learning limitation on Doom basic with raw+shaping reward is
+  real; no mechanism earned adoption under the basic/health/defend/toy/
+  latency gates; A5 reduced kill-target drift (6.810 -> 2.979) and improved
+  basic descriptively (-234.383 -> -110.317, reached 27/60), but its
+  paired-seed improvement over raw control is uncertain (+124.067
+  [-5.783, +253.917]) and health regressed (484.733/32 -> 392.400/16); A6
+  was correctly skipped; shaped-only remains the validated official Doom
+  configuration; R1/R2/R3/C1/C2/A5 stay opt-in; all latency gates passed.
+- Retracted: "critic underestimation is established"; the Round 2 gate 4
+  target (quick-kill |V-G bias| <= 3.0) and its failures as evidence about
+  C1/C2/propagation/mechanism quality; "C1/C2 failed because backup
+  starvation persists"; "no-TM proves backup starvation remains"; "root cause
+  supported"; and any implication that the quick-kill bias requires
+  experience replay or a nonlinear critic.
+- Unresolved: the location/cause of the basic raw+shaping learning
+  limitation. The Round 2 report (`round2/report.txt`, `round2/summary.edn`)
+  was regenerated in report mode with the metric relabeled
+  "outcome-conditioned quick-kill V-G (not an accuracy measure)" and the
+  all-aligned/other-aligned checkpoint columns above.
+
+**Evaluation-first follow-up (not executed; pre-registration required).**
+Freeze policy, critic and reward normalization during evaluation; compare V
+with Monte Carlo returns over ALL aligned states and all outcomes; for
+state-specific evaluation use repeated rollouts from saved states or state
+groups defined only from current/past observations; report quick-kill
+probability calibration separately from value calibration; keep the existing
+performance and health adoption gates.
+
+**Track decision.** The reward-mechanism track is CLOSED for now. No
+experience-replay or nonlinear-critic phase is started, and A5 + shaped-only
+is skipped. Shaped-only remains the validated official Doom path. (Next
+roadmap item is a separate Phase 8 design awaiting pre-registration review;
+nothing in Phase 8 is started here.)

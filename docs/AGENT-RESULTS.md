@@ -137,3 +137,57 @@ on >= off). Attention benefit is established on T6b (attention necessity) but
 not on corrected T6; attention remains opt-in (off by default). Engine suite
 is now 289 tests / 19,275 assertions green including T6b, loop per-decision
 diagnostics and R1 previous-history tests.
+
+### Evaluation erratum (2026-12-18): quick-kill V-G is outcome-conditioned
+
+The earlier interpretation in `docs/REWARD-ROBUSTNESS.md` that "critic
+underestimation of quick-kill states is established" from quick-kill aligned
+V-G is **retracted**. That metric conditions on a future outcome: aligned
+state AND a quick kill actually happens (ttk <= 3). For a perfect critic,
+E[V-G | s, quick kill happened] is negative whenever quick kills are
+uncertain, because V estimates the expected return over all outcomes while G
+conditions on the successful outcome. It is an outcome-conditioned selection
+metric, not a critic-accuracy measure; the future-outcome filter flips the
+sign of V-G across every mechanism (all-aligned V-G positive, quick-kill
+aligned negative).
+
+Verified reanalysis from committed Round 2 checkpoint traces (episodes
+0,1,5,11 pooled seeds 1-5; V-G with n):
+
+| Arm | all aligned | quick-kill aligned | other aligned | all states |
+|---|---:|---:|---:|---:|
+| A0 control (default raw+shaping) | +3.21 (230) | -14.98 (19) | +4.84 (211) | +4.43 (1164) |
+| shaped-only | -0.97 (68) | -3.26 (48) | +4.53 (20) | -3.08 (398) |
+| A1 R3 | +4.72 (145) | -15.01 (15) | +7.00 (130) | +4.79 (1229) |
+| A2 C1 | +2.97 (150) | -15.16 (18) | +5.44 (132) | +4.71 (1175) |
+| A3 C2 | -3.69 (140) | -17.07 (24) | -0.93 (116) | +0.32 (1028) |
+| A4 C1+R3 | +2.09 (271) | -18.58 (22) | +3.92 (249) | +4.25 (1192) |
+| A5 channel-norm | +0.94 (256) | -7.91 (39) | +2.53 (217) | +2.94 (849) |
+| D1 no-TM | +5.12 (102) | -15.44 (24) | +11.45 (78) | +5.32 (1187) |
+
+Mixture check (default all-12): -4.67 = p*(+8.18) + (1-p)*(-14.81) gives
+p ~ 0.44 (checkpoint traces give ~0.39); a state with ~40% quick-success
+probability would show exactly the observed conditional V without any critic
+error.
+
+Supported: the learning limitation on Doom basic with raw+shaping reward is
+real, but its location is unresolved; no Round 2 mechanism earned adoption
+under the basic/health/defend/toy/latency gates; A5 reduced kill-target drift
+and improved basic descriptively, but its paired improvement over raw control
+is uncertain (+124.067 [-5.783, +253.917]) and health regressed; A6 was
+correctly skipped; shaped-only remains the validated official Doom
+configuration; R1/R2/R3/C1/C2/A5 stay opt-in. Retracted: "critic
+underestimation is established", Round 2 gate 4 and its failures as evidence
+about C1/C2/propagation, "C1/C2 failed because backup starvation persists",
+"no-TM proves backup starvation remains", "root cause supported", and any
+claim that the quick-kill bias requires experience replay or a nonlinear
+critic. The reward-mechanism track is closed; no replay/nonlinear-critic
+phase is started; A5 + shaped-only is skipped.
+
+Evaluation-first follow-up (not executed; pre-registration required): freeze
+policy, critic and reward normalization during evaluation; compare V with
+Monte Carlo returns over ALL aligned states and all outcomes; for
+state-specific evaluation use repeated rollouts from saved states or state
+groups defined only from current/past observations; report quick-kill
+probability calibration separately from value calibration; keep existing
+performance and health adoption gates.
