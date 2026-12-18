@@ -782,3 +782,81 @@ learned displacement/path integration -> S3 unchanged.
 **Open questions to settle in the S1c amendment.** Region count/size control,
 region-output code-space allocation, routing policy between regions, stability
 of downstream consumers under re-partitioning.
+
+### S1 E2 redesign amendment (before second E2 rerun; E1 unchanged)
+
+The spectral-learner run at `aa5134c`/`3891688` is accepted: E1 passes both
+gates; E2 still fails because the benchmark's held-out edges are
+uninferable from the training graph (ring/tree endpoints disconnected;
+torus/clusters dominated by closer unseen candidates) and its mod-4 `:groups`
+hint pulls arbitrary nodes together. This amendment changes only the E2
+benchmark/harness and readout comparison; E1 stays as-is (its datasets are not
+touched), and E3-E5 remain gated.
+
+1. **Inferable E2 families and redundant relations (tree dropped).** Drop the
+   binary-tree zero-shot family: an unobserved tree edge is genuinely
+   uninferable from remaining tree edges. E2 zero-shot families are:
+   - **ring n=16**: base first-neighbour cycle edges weight 1.0; redundant
+     second-neighbour relations `i<->i+2` weight 0.5; hold out every 4th
+     canonical base edge (4 held pairs; 8 directed zero-shot edges).
+   - **torus 4x4**: base horizontal/vertical torus edges weight 1.0; redundant
+     diagonal relations `(r,c)<->(r+1,c+1)` and
+     `(r,c)<->(r+1,c-1)` mod 4 weight 0.5; hold out every 5th canonical base
+     edge (7 held pairs; 14 directed zero-shot edges).
+   - **clusters n=15**: base three 5-cycle clusters (0-4, 5-9, 10-14) plus
+     connector triangle `0-5, 5-10, 0-10` weight 1.0; redundant 2-step links
+     within each cluster `i<->i+2` around the 5-cycle weight 0.5 (so each
+     cluster's hint relations form a 5-clique); hold out every 5th canonical
+     base edge (4 held pairs; 8 directed zero-shot edges).
+   Training walks remain seeded random walks over the **base graph minus held
+   edges** (component restarts + coverage paths, all nodes visited, held edges
+   never traversed); redundant relations and held edges are hint-only/absent
+   from training. Training hints = non-held base relations weight 1.0 +
+   redundant relations weight 0.5; full hints (oracle) = all base + redundant.
+   No-info hints = non-held base relations weight 1.0 only. Test must assert
+   every held edge has finite training-graph distance exactly 2 in the
+   augmented training hint graph (non-held base + redundant; held absent).
+2. **Remove arbitrary mod-4 `:groups` hint.** The old mod-4 grouping pulled
+   every 4th node together regardless of graph adjacency and is removed
+   entirely from E2 hints/full-hints/no-info-hints. E2 layout hints use
+   structural graph relations only (plus temporal walk stream); document this
+   removal.
+3. **Zero-shot metric (MRR + hit@3/hit@5).** For each directed held edge
+   `(u,v)` with both endpoints visited, unseen candidates are
+   `C(u) = {w != u : c(u,w)=0}` (training transition count `c`), ranked by
+   `(hop-distance(u,w), -Jaccard(S(u),S(w)), pr-str(w))` as before; report
+   **MRR** (`mean 1/rank`), **hit@3**, **hit@5**, and keep top-1 reported.
+   Primary gated metric is all-candidate **MRR**. Also report a
+   **graph-distance-matched** subset: define training-graph distance on the
+   unweighted augmented training hint graph (non-held base + redundant, held
+   absent); for each held edge `(u,v)` let `d = dist_train(u,v)` (=2 by
+   construction) and `C_matched(u,v) = {w in C(u) : dist_train(u,w) = d}`;
+   rank `v` within `C_matched` by the same prior and report MRR/hit@3/hit@5.
+   This prevents a closer diagonal candidate from penalising a held edge of
+   the same structural-inference distance.
+4. **Oracle ceiling and NO-INFORMATION control.** Oracle layout (topology
+   preserving constructed with held edges included) must achieve spatial-prior
+   all-candidate MRR `>= 0.9` and hit@3 `>= 0.9` over the three families (seed
+   1 aggregate); matched-subset ceiling is reported too. No-information
+   control arm `no-info-p1-k0` trains the layout with `:no-info-hints` (no
+   redundant relations) and same temporal steps; over all 5 seeds x 3 families
+   its all-candidate MRR must be near analytic uniform chance
+   `mean(H_{|C(u)|}/|C(u)|)` within `+0.10`, and hit@3 within `+0.10` of
+   analytic chance `mean(min(3,|C(u)|)/|C(u)|)` (same tolerance on matched
+   subset), proving the metric measures inference from structure.
+5. **Like-for-like seen-edge gate.** Seen-edge accuracy for all arms is
+   computed with the count-only next-token predictor
+   `argmax_{w : c(u,w)>0} c(u,w)` (ties lexicographic token id), unchanged by
+   where support or layout; the 1pp seen-edge regression gate compares
+   hybrid-only vs P1/k0 like-for-like (same training counts). Spatial-prior
+   seen-edge top-1/MRR may be reported as diagnostic only, not gated.
+6. **Arms and gates.** Keep hybrid-only, primary P1/k0 only, P1/k1, P2/k0,
+   random P1/k0, scrambled P1/k0, temporal-only P1/k0, hints-only P1/k0, plus
+   `no-info-p1-k0`; keep all controls, no best-of-three, paired-seed bootstrap
+   (10,000 resamples seed 20261217, 5 seed clusters, percentile 95% CI).
+   Primary gate: P1/k0 beats hybrid-only on all-candidate spatial-prior MRR
+   with CI lower >0 and count-predictor seen-edge regression <=1pp.
+7. **Sequence.** Amendment text -> failing harness tests (inferable training
+   distances exactly 2, dropped tree/no groups, no-information control near
+   chance, oracle ceiling on MRR/hit@3, like-for-like seen predictor) ->
+   harness fixes -> rerun E2 only (E1 artifacts unchanged) -> report.
