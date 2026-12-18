@@ -7,7 +7,7 @@
             [dodeca.utils.unsigned :as u]
             [holon.rng :as rng]
             [holon.spatial :as spatial]
-            [holon.spatial.eval :as ev]
+            [holon.bench.spatial-eval :as ev]
             [holon.spatial.online :as online]))
 
 (set! *unchecked-math* true)

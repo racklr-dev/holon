@@ -1,8 +1,8 @@
-(ns holon.spatial-eval-test
+(ns holon.bench.spatial-eval-test
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.spatial :as spatial]
-            [holon.spatial.eval :as ev]))
+            [holon.bench.spatial-eval :as ev]))
 
 (defn- canonical-pair [a b]
   (if (neg? (compare (pr-str a) (pr-str b)))
@@ -197,7 +197,7 @@
 
 (deftest actual-e3-dataset-excludes-held-out-call-edges
   (let [sources (edn/read-string
-                 (slurp "test/fixtures/holon_567f563_src_holon.edn"))
+                 (slurp "bench/fixtures/holon_567f563_src_holon.edn"))
         ds (ev/e3-dataset sources)
         ids (:ids ds)
         held (:held ds)
@@ -616,7 +616,7 @@
 
 (deftest e3-metrics-oracle-ceiling-and-no-info-control
   (let [sources (edn/read-string
-                 (slurp "test/fixtures/holon_567f563_src_holon.edn"))
+                 (slurp "bench/fixtures/holon_567f563_src_holon.edn"))
         ds (ev/e3-dataset sources)
         ids (:ids ds)
         oracle-layout

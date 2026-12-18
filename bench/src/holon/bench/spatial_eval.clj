@@ -1,4 +1,4 @@
-(ns holon.spatial.eval
+(ns holon.bench.spatial-eval
   "S1 evaluation harness: held-out-edge exclusion, corrected E1 association
   quality and E2 spatial-prior generalization, E3 snapshot dataset builder,
   and shared bootstrap/budget helpers. E4 evaluation lives in the demo

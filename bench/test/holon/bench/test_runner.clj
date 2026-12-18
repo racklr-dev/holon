@@ -1,10 +1,12 @@
 (ns holon.bench.test-runner
   (:require [clojure.test :as t]
             [holon.bench.lm-test]
+            [holon.bench.spatial-eval-test]
             [holon.bench.spatial-e6-test]))
 
 (def test-namespaces
   '[holon.bench.lm-test
+    holon.bench.spatial-eval-test
     holon.bench.spatial-e6-test])
 
 (defn -main [& _]

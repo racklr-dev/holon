@@ -3,7 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.spatial :as spatial]
             [holon.bench.spatial-e6 :as e6]
-            [holon.spatial.eval :as ev]
+            [holon.bench.spatial-eval :as ev]
             [holon.spatial.online :as online]))
 
 (defn- approx?

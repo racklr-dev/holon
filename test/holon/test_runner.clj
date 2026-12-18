@@ -44,7 +44,6 @@
             [holon.agent.robustness-round2-test]
             [holon.agent.loop-test]
             [holon.spatial-test]
-            [holon.spatial-eval-test]
             [holon.spatial-online-test]
 ))
 
@@ -93,7 +92,6 @@
     holon.agent.robustness-round2-test
     holon.agent.loop-test
     holon.spatial-test
-    holon.spatial-eval-test
     holon.spatial-online-test])
 
 (defn -main [& _]

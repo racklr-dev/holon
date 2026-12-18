@@ -1114,7 +1114,7 @@ combined): an S1b online source-weighting item, not a gate change.
 
 E3 is strictly a single-repository case study (`holon@567f563`,
 `src/holon/**/*.clj`); no generalization claim to other codebases. Snapshot
-fixture: `test/fixtures/holon_567f563_src_holon.edn` (43 files, sha256
+fixture: `bench/fixtures/holon_567f563_src_holon.edn` (43 files, sha256
 `9b2ca554839fc70320cd1eee408cd9cd4d8090307d17d6d2a2aa31ee1c7bba82`).
 `tree-sitter-jolt` is not available in the local checkout or fetchable; no
 third-party dependency/licence is added, and the harness uses a deterministic

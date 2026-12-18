@@ -6,7 +6,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [holon.spatial.eval :as se]))
+            [holon.bench.spatial-eval :as se]))
 
 (def out-dir "results/spatial-s1")
 
@@ -58,9 +58,11 @@
 
 (defn- fixture-file [name]
   (let [f (first (filter #(.exists (io/file %))
-                         [(io/file "../../test/fixtures" name)
-                          (io/file "test/fixtures" name)
-                          (io/file "demos/doom/../../test/fixtures" name)]))]
+                         [(io/file "../../bench/fixtures" name)
+                          (io/file "bench/fixtures" name)
+                          (io/file "demos/doom/../../bench/fixtures" name)
+                          (io/file "../../test/fixtures" name)
+                          (io/file "test/fixtures" name)]))]
     (when-not f (throw (ex-info "fixture not found" {:name name})))
     f))
 
