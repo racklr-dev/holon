@@ -358,3 +358,20 @@ reported as negative. Runner: `doom.phase8`; artifacts under
 `demos/doom/results/phase8-pixel-encoder/` (trials jsonl per encoder/policy,
 `summary.edn`, `latency.txt`, fixtures) and results narrative in
 `docs/PHASE8-RESULTS.md`.
+
+### Phase 8 reporting amendment (before any arm run)
+
+Reporting-only addition; no mechanism, gate, threshold or value changes.
+Per arm and policy (agent/linear-q, plus random consistency), report:
+(a) threat rate = fraction of decisions with final threat=1;
+(b) aim-error / |enemy-bearing| distribution: fraction of decisions with a
+    non-nil bearing, mean, median, p10, p90, min and max of |bearing|;
+(c) active item count and active code bits per decision (mean/min/max;
+    active item count = number of items in the observation, active code bits
+    = sum of bit cardinalities of those item codes, before attention focus).
+Risk note (frozen choices, not changes): per-map max normalization guarantees
+items on every non-uniform frame, and the raw 0.30 DoG-medium / rp-1 threat
+threshold may saturate threat=1 on textured frames, while the motion-based
+bearing centroid is biased toward 0 when the view scrolls; these reported
+rates are needed to interpret a negative E2 result (encoder uninformative vs
+agent unable to use it) and do not alter any gate.
