@@ -62,3 +62,16 @@ winner-take-all attended tile set. The pyramid/center-surround normalization
 and attended-tile selection are adapted from the saliency design of
 `akisatok/pySaliencyMap` (MIT); the tile implementation is written from
 scratch for Jolt and is not a line-by-line port.
+
+## dodeca / A5 / DGGAL (Apache-2.0; BSD-3 authalic conversion)
+
+`holon.spatial` uses `io.github.jlt-commons/dodeca` v0.1.4 (sha
+`ef23763cd1f59437cbe26c2a628ebcba89842b14`) as the A5 dodecahedral discrete
+global grid address space. dodeca is Copyright (c) A5 contributors, licensed
+under the Apache License, Version 2.0, and ports A5
+(https://github.com/felixpalmer/a5, commit
+8af4c27e701efdf46abcb2f9c1595769f85ec637, Apache-2.0). Its authalic latitude
+conversion (`dodeca.projections.authalic`) adapts `applyCoefficients` from
+DGGAL (authalic.ec), Copyright (c) 2014-2025 Ecere Corporation, BSD 3-Clause
+License. The full dodeca NOTICE and LICENSE are retained with the dependency;
+this notice records attribution per the dodeca NOTICE.

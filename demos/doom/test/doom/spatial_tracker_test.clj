@@ -3,6 +3,8 @@
             [doom.spatial-tracker :as st]
             [holon.spatial :as spatial]))
 
+(defn- approx? [a b] (< (Math/abs (- (double a) (double b))) 1e-9))
+
 (deftest heading-integration-and-calibration
   (testing "heading integrator uses measured turn rate and tics"
     (let [tr (st/make-tracker {:turn-rate 1.23})
@@ -45,7 +47,7 @@
           [lon lat] (st/metres->lon-lat 5.0 0.0)]
       (is (= st/map-resolution 23))
       (is (= st/deg-per-metre 5.0e-6))
-      (is (approx? 0.00001 lon))
+      (is (approx? 0.000025 lon))
       (is (approx? 0.0 lat))
       (is (integer? cell))
       (is (= cell (spatial/lon-lat->cell (st/metres->lon-lat 2.0 2.0)

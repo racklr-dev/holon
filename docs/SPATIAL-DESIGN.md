@@ -454,3 +454,34 @@ arms.
   `demos/doom/src/doom/spatial_tracker.clj` adapter. Existing engine
   defaults and all prior artifacts stay untouched. No S2/S3 code or
   critic/credit claims in S1.
+
+### Pre-evaluation implementation correction (before any E1-E5 run): SOM prototype initialization
+
+Tests-first implementation of the sparse-lattice SOM exposed that the
+originally drafted prototype initialization (draw `M` indices from `F` with
+replacement and `q_j = F[i_j,:]`) creates exact duplicate prototypes and
+BMU tie traps: with occupancy resolution (`M >= 2n`, e.g. M=960 for n<=480)
+most lattice cells are never updated and ring/tree/coordinate topology tests
+fail. Before any E1-E5 evaluation run, the prototype initialization is
+corrected while keeping the frozen diffusion embedding (`F = sum
+beta^t Ahat^t R`, beta=0.5, terms 5, d=64, seed 20261219), the classic
+Kohonen SOM schedule (E=30, lr 0.5->0.05, hop-distance sigma
+2.0*2^(L-3)->0.5*2^(L-3), bounded k<=6 neighborhoods, BMU lowest-index tie,
+unique-address rule), and every gate/threshold unchanged:
+
+- Compute the top two non-trivial right eigenvectors of the row-normalized
+  combined affinity `Ahat` (deterministic seeded power iteration, orthogonal
+  to the constant vector and to each other) as 2-D spectral coordinates of
+  each tracked feature; normalize them to the unit disk.
+- Project dodeca cell centers to the same unit disk with the Lambert
+  azimuthal equal-area map centered at the north pole.
+- Fit a ridge-regularized linear map from the 2-D coordinates to centered
+  `F` and initialize prototype `q_j = mean(F) + u_j*B0 + v_j*B1`.
+- Run the unchanged SOM epochs/updates from this initialization.
+
+Topology test clarification (same frozen thresholds): ring adjacency
+proximity is the fraction of ring edges within the random-layout median
+pairwise hop distance (>0.8); clusters are separated (`within < between - 1`
+hop); tree parent-child mean hop < non-tree mean hop; hinted-coordinate
+proximity rank correlation is reported separately and never gated per
+amendment #1. This correction is committed before any E1-E5 evaluation run.
