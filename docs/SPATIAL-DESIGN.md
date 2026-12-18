@@ -1105,3 +1105,75 @@ combined): an S1b online source-weighting item, not a gate change.
 4. **Sequence.** This erratum/reframing amendment + S1c clarification text ->
    failing tests (contrast computations) -> runner/report updates -> E2-only
    rerun (E1 artifacts unchanged) -> report.
+
+### S1 E3 final pre-registration (single-repository case study, before E3 run)
+
+E3 is strictly a single-repository case study (`holon@567f563`,
+`src/holon/**/*.clj`); no generalization claim to other codebases. Snapshot
+fixture: `test/fixtures/holon_567f563_src_holon.edn` (43 files, sha256
+`9b2ca554839fc70320cd1eee408cd9cd4d8090307d17d6d2a2aa31ee1c7bba82`).
+`tree-sitter-jolt` is not available in the local checkout or fetchable; no
+third-party dependency/licence is added, and the harness uses a deterministic
+static snapshot parser over the committed fixture (ids/calls frozen in that
+fixture). This limitation is reported with E3 results.
+
+1. **Dataset/graph.** Ids = namespace-qualified `defn`/`defn-` symbols
+   (first definition on duplicate). Calls = directed in-snapshot var
+   references from definition forms (comments/strings ignored), canonicalised
+   to unordered pairs for affinity/exclusion. Hints `:relations` = non-held
+   calls weight 1.0; `:groups` = namespace membership; `:hierarchy` =
+   namespace -> vars. Held-out edges are selected deterministically from
+   sorted canonical calls whose endpoints have an alternate path of length
+   <=3 in the full call graph when the edge is removed (inferable); take
+   every 4th qualifying edge. Held edges (369 canonical, 393 directed call
+   edges) are removed from `:relations` hints AND never traversed by the DFS
+   stream; held pairs are also zeroed from all training affinities via
+   `eval-training-data` (groups/hierarchy included); same exclusion for
+   random/scrambled controls. Temporal stream = static DFS from sorted entry
+   points (vars with no incoming non-held directed calls, plus remaining
+   sorted components), seeded tie-breaks (seeds 1-5), backtracking walk
+   covering all 681 functions; dynamic traces out of scope.
+2. **Evaluation seeds and arms.** Seeds 1-5 vary DFS tie-break order, random
+   layout seed and scrambled-hints seed; held snapshot fixed. Arms = sources
+   temporal-only / hints-only / combined / random / scrambled x where-block
+   off / P1/k0 (`where-block` P1/k0 appended for predictor ranking); plus
+   `no-info` (diagonal-only layout with no hints/temporal information) and
+   `oracle-full-hints` (relations = all calls including held, groups/hierarchy,
+   for ceiling check). `combined-p1-k0` is the primary E3 association arm;
+   all other arms/where variants are diagnostics (P1/k0 only where-block
+   primary; no best-of-three). Single-repository case-study report with
+   paired-seed bootstrap over 5 seeds (10,000 resamples seed 20261217,
+   percentile 95% CI).
+3. **Metrics.** (a) Held-out retrieval@10 by layout proximity: for each
+   directed held call edge `(u,v)`, check callee `v` in top-10 nearest
+   functions to caller `u` AND caller `u` in top-10 nearest to callee `v`
+   (hop ascending, tie `pr-str id`); average over both directions. (b)
+   Next-function predictor = spatial-prior ranking by
+   `score = 2.0*Jaccard(S(u),S(w)) - hop(u,w)` (higher better, tie
+   lexicographic; no count+where); where off uses Jaccard=0. Seen edges =
+   directed call transitions traversed by DFS (training transition count >0);
+   reported seen next-function top1/MRR/hit@3 by ranking true successor among
+   all functions != u. Zero-shot edges = directed held call edges; unseen
+   candidate set `C(u) = {w != u : c(u,w)=0}`; report MRR/hit@3/top1 and
+   training-graph-distance-matched subset (candidates w with training-graph
+   distance from u equal to dist_train(u,v), held distance 2-3) plus analytic
+   uniform chance MRR/hit@3. (c) Layout quality: namespace purity@5 =
+   mean fraction of 5 nearest layout neighbours sharing namespace;
+   topographic error = 1 - Spearman rank correlation between layout hop
+   distance and training-call-graph shortest-path distance over a
+   deterministic 2000-pair seeded sample (seed 20261219) of unordered
+   functions; report both.
+4. **Controls/ceiling tests (harness tests first).** Mechanical held-out
+   exclusion on the actual E3 dataset (held pairs zero in every training
+   source/combined and scrambled; absent from relations hints and DFS
+   transitions; every held edge inferable with training distance 2-3).
+   Oracle full-hints layout ceiling: seed1 retrieval@10 `>= 0.10` and
+   all-candidate zero-shot MRR `>= 0.05` (otherwise parser/metric/harness
+   broken). No-information control near chance: all-candidate zero-shot MRR
+   and retrieval@10 within `+0.05` of analytic uniform chance (10/680 for
+   retrieval@10); random/scrambled controls reported. No adoption gate is
+   asserted for this single-repo case study; all arms/controls/failures are
+   reported with paired-seed CIs, and E1/E2 remain the S1 gates.
+5. **E5 handoff.** E3 reports offline wall time, peak memory and per-dataset
+   table bytes against `<=10 min / <=2 GB` and no M^2 tables; determinism is
+   checked by exact rerun of executed E3 arms.
