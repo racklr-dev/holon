@@ -179,20 +179,38 @@ mechanism ON. No official artifacts or defaults were changed.
 | control default raw+shaping | -234.38 | 13/60 | 59.1 | 20.4% | 484.73 / 32 | 2.22 / 40 | old thresholds pass | reference |
 | control shaped-only | -62.63 | 30/60 | 30.0 | 66.0% | - | - | - | gate 1 comparator |
 | control needs-only (ablation) | -36.12 | 40/60 | 24.6 | 58.2% | - | - | - | ablation only |
-| R1 advantage-baseline (`{:window 101}`) | -170.77 | 26/60 | 41.97 | 88.16% | 491.13 / 32 | 2.10 / 43 | all pass (corrected T6) | FAIL 1 (mean < -72.63 and reached < 27), PASS 2, PASS 3 |
+| R1 (current-history median; superseded pre-fix diagnostic) | -170.77 | 26/60 | 41.97 | 88.16% | 491.13 / 32 | 2.10 / 43 | all pass (corrected T6) | FAIL 1 (mean < -72.63 and reached < 27), PASS 2, PASS 3 |
+| R1 (previous-history median; corrected) | -199.08 | 22/60 | 48.98 | 54.19% | 398.87 / 19 | 2.48 / 42 | all pass (corrected T6) | FAIL 1 (mean < -72.63 and reached < 27), FAIL 2 (health mean 398.87 < 469.73 and reached 19 < 29; defend passes), PASS 3 |
 | R2 robust centering (`{:clip 3.0}`) | -127.48 | 27/60 | 40.60 | 29.29% | 391.27 / 15 | 2.73 / 49 | all pass | FAIL 1 (mean -127.48 < -72.63; reached 27 passes), FAIL 2 (health mean drop 93.46 > 15 and reached drop 17 > 3; defend passes), PASS 3 |
 
 Gate decision: **neither R1 nor R2 passes all gates; both remain opt-in and
 the actor-critic limitation stays open.** No engine defaults changed, no
 official Doom artifacts rerun, and R3 (optional PopArt-lite) was not run in
-this bounded round. R1's advantage baseline helps basic relative to raw+shaping
-(-170.77 vs -234.38) and pushes fire-on to 88.2% but misses the shaped-only
-gate on both mean and reached; T6 was corrected after a harness bug (below), so
-the earlier "gate 3 fail" for R1 is invalid and gate 3 passes; the adoption
-verdict is unchanged (R1 still fails gate 1). R2 reaches 27/60 on basic but
-misses the basic mean gate and severely regresses health_gathering (health
-remains near default under R1). Both mechanisms are available as opt-in
+this bounded round. R1 was corrected after review so the baseline is the
+median of the PREVIOUS history (action-independent; the empty-history warm
+start with advantage 0 is the only action-dependent step); the original
+current-history arm is labelled above and preserved under
+`r1-current-history-*` artifacts. Corrected R1 still fails gate 1 (basic
+-199.08, 22/60; worse than the old diagnostic) and also misses gate 2 on
+health (398.87/19; defend passes); gate 3 passes (corrected T6). R2 reaches
+27/60 on basic but misses the basic mean gate and severely regresses
+health_gathering; gate 3 passes. Both mechanisms are available as opt-in
 options only (`:advantage-baseline`, `:reward-centering`).
+
+### R1 previous-history correction
+
+Tests-first correction (see `baseline-excludes-current-delta-and-warm-start`):
+baseline = median of history BEFORE appending the current delta;
+advantage = delta - baseline; then append delta capped at window. For history
+`[1 2 3]` and current delta 100, baseline = 2 and advantage = 98 (previously
+2.5/97.5); a current spike leaves the baseline unchanged; warm start (empty
+history) sets baseline = delta and advantage = 0. With the corrected
+previous-history baseline the pathology entropy at 500 steps is 0.4965 (max
+action probability 0.803) vs default 0.128 (max 0.972); the near-uniform test
+threshold is therefore recorded as entropy > 0.45 and max probability <= 0.85
+(still far from deterministic collapse), no adoption gate affected. The
+diagnostic runner now emits `r1-previous-history` artifacts alongside the
+preserved `r1-current-history` ones.
 
 ### T6 harness correction and T6b pre-registration
 
@@ -221,18 +239,18 @@ speed pressure). R2 is diagnostic-only and not a general fix; the unit test
 
 | Toy | Metric | Default | R1 | R2 | Threshold |
 |---|---|---:|---:|---:|---|
-| T1 | min best / max worst prob | 0.9985 / 0.0006 | 0.9966 / 0.0011 | 0.9985 / 0.0006 | best > 0.9, worst < 0.1 |
-| T2 | traced P(start=A) / lambda 0 | 0.9976 / 0.5000 | 0.9918 / 0.5000 | 0.9976 / 0.5000 | traced > 0.85, lambda0 < 0.7 |
+| T1 | min best / max worst prob | 0.9985 / 0.0006 | 0.9953 / 0.0008 | 0.9985 / 0.0006 | best > 0.9, worst < 0.1 |
+| T2 | traced P(start=A) / lambda 0 | 0.9976 / 0.5000 | 0.9924 / 0.5000 | 0.9976 / 0.5000 | traced > 0.85, lambda0 < 0.7 |
 | T3 | health P / ammo P | 0.9992 / 0.9996 | 0.9990 / 0.9996 | 0.9987 / 0.9996 | both > 0.9 |
-| T4 | before P / after P | 0.9967 / 0.9957 | 0.9962 / 0.9987 | 0.9967 / 0.9957 | both > 0.9 |
-| T5 | P(reduce) / P(other) | 0.9239 / 0.0761 | 0.9222 / 0.0778 | 0.9110 / 0.0890 | > 0.9 / < 0.1; unc 0, abs(last) < 0.05 |
+| T4 | before P / after P | 0.9967 / 0.9957 | 0.9943 / 0.9993 | 0.9967 / 0.9957 | both > 0.9 |
+| T5 | P(reduce) / P(other) | 0.9239 / 0.0761 | 0.9196 / 0.0804 | 0.9110 / 0.0890 | > 0.9 / < 0.1; unc 0, abs(last) < 0.05 |
 | T6 | on / off score (corrected env) | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | on >= 0.9 and on >= off (all pass; benefit not established) |
-| T7 | P(best) / P(worst) | 0.9986 / 0.0014 | 0.9986 / 0.0014 | 0.9983 / 0.0017 | > 0.9 / < 0.1 |
+| T7 | P(best) / P(worst) | 0.9986 / 0.0014 | 0.9988 / 0.0012 | 0.9983 / 0.0017 | > 0.9 / < 0.1 |
 | T8 | accuracy | 1.0000 | 1.0000 | 1.0000 | > 0.85 |
 
 R2 has no credit path on policy-only toys T1/T2/T4/T8 (same numbers by
 construction); R1 applies to all policies, R2 applies to T3/T5/T6/T7 (loop/
 credit). Tests first were added and observed failing before implementation;
-final green gates after the T6/R2 doc-fix tests: engine suite 286 tests /
-19,231 assertions; demo unit 35 tests / 264 assertions; demo + sidecar
-integration 42 tests / 292 assertions.
+final green gates after the T6/R2 doc-fix and R1 previous-history tests:
+engine suite 287 tests / 19,243 assertions; demo unit 35 tests / 264
+assertions; demo + sidecar integration 42 tests / 292 assertions.

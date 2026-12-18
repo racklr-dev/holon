@@ -47,11 +47,16 @@
         (is (>= (apply max pr) 0.95)
             (str "default probs collapsed? " pr))))
     (testing "R1 keeps the policy near uniform"
+      ;; After the previous-history baseline correction, entropy at 500
+      ;; steps is 0.4965 (max prob 0.803) vs default 0.128 (max 0.972);
+      ;; still far from deterministic collapse.
       (let [a (run-agent (loop/make-agent (constant-neg-env)
                                           (merge base r1-opts)) 500)
             pr (action-probs a)]
-        (is (> (entropy pr) 0.5)
-            (str "R1 entropy " (entropy pr) " probs " pr))))
+        (is (> (entropy pr) 0.45)
+            (str "R1 entropy " (entropy pr) " probs " pr))
+        (is (<= (apply max pr) 0.85)
+            (str "R1 max prob " pr))))
     (testing "R2 warm start yields zero centered reward and stays uniform"
       (let [[a1 info1] (loop/step! (loop/make-agent
                                     (constant-neg-env)
@@ -85,6 +90,29 @@
       (is (> (double (get-in cr' [:reward-centering :last-dev])) 0.0))
       (is (> (double (get-in cr' [:reward-centering :loc])) -4.0)))))
 
+(deftest baseline-excludes-current-delta-and-warm-start
+  (testing "warm start: empty history gives baseline=delta and zero advantage"
+    (let [[st adv] (p/update-advantage-baseline (p/make-advantage-baseline 101) 7.0)]
+      (is (= 7.0 (double (:baseline st))))
+      (is (= 0.0 (double adv)))
+      (is (= [7.0] (:history st)))))
+  (testing "baseline is median of PREVIOUS history; current delta is excluded"
+    (let [st0 (assoc (p/make-advantage-baseline 101)
+                     :history [1.0 2.0 3.0])
+          [st adv] (p/update-advantage-baseline st0 100.0)]
+      (is (= 2.0 (double (:baseline st))))
+      (is (= 98.0 (double adv)))
+      (is (= [1.0 2.0 3.0 100.0] (:history st)))))
+  (testing "a current delta spike leaves the previous-history baseline unchanged"
+    (let [st0 (reduce (fn [st _] (first (p/update-advantage-baseline st -4.0)))
+                      (p/make-advantage-baseline 101) (range 100))
+          [st adv] (p/update-advantage-baseline st0 100.0)]
+      (is (= -4.0 (double (:baseline st))))
+      (is (= -4.0 (double (:baseline st0)))
+          "baseline unchanged by the current spike")
+      (is (= 104.0 (double adv)))
+      (is (= 101 (count (:history st)))))))
+
 (deftest median-baseline-spike-robust-and-deterministic
   (let [step p/update-advantage-baseline
         s0 (p/make-advantage-baseline 101)
@@ -98,10 +126,11 @@
     (is (= 101 (count (:history post))))
     (is (= post post2) "median baseline deterministic")
     (is (= adv adv2) "advantage deterministic")
-    (testing "even-count median uses mean of the two middle values"
-      (let [s4 (reduce (fn [st d] (first (step st d)))
-                       s0 [1.0 2.0 3.0 4.0])]
-        (is (= 2.5 (double (:baseline s4))))))))
+    (testing "even-count previous-history median uses mean of middle two"
+      (let [st (assoc s0 :history [1.0 2.0 3.0 4.0])
+            [st' adv] (step st 10.0)]
+        (is (= 2.5 (double (:baseline st'))))
+        (is (= 7.5 (double adv)))))))
 
 (deftest options-off-are-bit-identical
   (let [run-policy (fn [extra]

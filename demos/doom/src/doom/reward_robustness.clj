@@ -15,9 +15,11 @@
 (def episodes 12)
 
 (def arms
-  [{:name "r1-advantage-baseline"
+  [{:name "r1-previous-history"
+    :label "R1 (previous-history median)"
     :advantage-baseline {:window 101}}
    {:name "r2-reward-centering"
+    :label "R2 (clipped warm-start centering)"
     :reward-centering {:clip 3.0}}])
 
 (defn- mean [xs]
@@ -101,6 +103,7 @@
                        _ (write-jsonl! (str out-dir "/" arm-name "-health_gathering.jsonl") health-eps)
                        _ (write-jsonl! (str out-dir "/" arm-name "-defend_the_center.jsonl") defend-eps)]]
            {:arm arm-name
+            :label (:label arm)
             :options opts
             :basic-raw+shaping (summarize basic-eps)
             :health_gathering (summarize health-eps)
@@ -125,8 +128,8 @@
                   :let [b (:basic-raw+shaping r)
                         h (:health_gathering r)
                         d (:defend_the_center r)]]
-            (println (format "%-24s basic mean %s reached %d/60 steps %s fire-on %s | health mean %s reached %d/60 | defend mean %s reached %d/60"
-                             (:arm r)
+            (println (format "%-32s basic mean %s reached %d/60 steps %s fire-on %s | health mean %s reached %d/60 | defend mean %s reached %d/60"
+                             (:label r)
                              (fmt3 (:mean-reward b)) (long (:reached b))
                              (fmt3 (:mean-steps b)) (fmt4 (:fire-on b))
                              (fmt3 (:mean-reward h)) (long (:reached h))

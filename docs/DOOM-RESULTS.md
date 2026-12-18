@@ -486,7 +486,8 @@ control -234.38/13 exactly), plus official health/defend with the option ON:
 |---|---|---|---|---|---|
 | control raw+shaping | -234.38 / 13 / 59.1 / 20.4% | 484.73 / 32 | 2.22 / 40 | old pass | reference |
 | control shaped-only | -62.63 / 30 / 30.0 / 66.0% | - | - | - | gate 1 |
-| R1 `:advantage-baseline {:window 101}` | -170.77 / 26 / 41.97 / 88.16% | 491.13 / 32 | 2.10 / 43 | all pass (corrected T6) | reject (gate 1 fails; gates 2-3 pass) |
+| R1 (current-history median; superseded pre-fix diagnostic) | -170.77 / 26 / 41.97 / 88.16% | 491.13 / 32 | 2.10 / 43 | all pass (corrected T6) | reject (gate 1 fails; gates 2-3 pass) |
+| R1 (previous-history median; corrected) | -199.08 / 22 / 48.98 / 54.19% | 398.87 / 19 | 2.48 / 42 | all pass (corrected T6) | reject (gates 1 and 2 fail; gate 3 passes) |
 | R2 `:reward-centering {:clip 3.0}` | -127.48 / 27 / 40.60 / 29.29% | 391.27 / 15 | 2.73 / 49 | all pass | reject (gates 1 and 2 fail) |
 
 Both mechanisms stay opt-in and the actor-critic limitation stays open; R3

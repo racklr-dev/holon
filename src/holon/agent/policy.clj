@@ -157,25 +157,33 @@
                        {:window window})))
      {:window w :history [] :baseline nil :last-advantage nil})))
 
+(defn- median-of [xs]
+  (let [sorted (vec (sort xs))
+        n (count sorted)
+        mid (quot n 2)]
+    (if (not (zero? (mod n 2)))
+      (double (nth sorted mid))
+      (* 0.5 (+ (double (nth sorted (dec mid)))
+                (double (nth sorted mid)))))))
+
 (defn update-advantage-baseline
-  "Append `delta` to the rolling history (capped at :window), compute the
-  median baseline (middle value for odd count, mean of middle two for even)
-  and return [state' advantage] where advantage = delta - baseline. The
-  first delta is warm-started: baseline = delta and advantage = 0."
+  "R1 baseline update. The baseline is the median of the PREVIOUS history
+  (before inserting `delta`; middle value for odd count, mean of middle two
+  for even), so it is action-independent. Advantage = delta - baseline;
+  `delta` is then appended to the history capped at :window. The single
+  warm-start step (empty history) uses baseline = delta and advantage = 0;
+  that is the only action-dependent step."
   [{:keys [window history]} ^double delta]
   (let [w (long window)
-        hist0 (conj (vec history) delta)
+        prev (vec history)
+        baseline (if (empty? prev)
+                   delta ; single warm-start step: advantage 0
+                   (median-of prev))
+        advantage (- delta baseline)
+        hist0 (conj prev delta)
         hist (if (> (count hist0) w)
                (subvec hist0 (- (count hist0) w))
-               hist0)
-        sorted (vec (sort hist))
-        n (count sorted)
-        mid (quot n 2)
-        baseline (if (not (zero? (mod n 2)))
-                   (double (nth sorted mid))
-                   (* 0.5 (+ (double (nth sorted (dec mid)))
-                             (double (nth sorted mid)))))
-        advantage (- delta baseline)]
+               hist0)]
     [{:window w :history hist :baseline baseline
       :last-advantage advantage}
      advantage]))

@@ -98,12 +98,16 @@ from the policy update only) and R2 robust reward centering
 (`:reward-centering {:clip 3.0}`, clipped warm-start EMA location). Both fail
 the pre-registered adoption gates and remain opt-in only:
 
-- R1: Doom basic raw+shaping -170.77 / 26/60 reach / 41.97 steps / 88.16%
-  fire-on (gate 1 fails: mean < -72.63 and reached < 27); health 491.13/32
-  and defend 2.10/43 pass; corrected T6 gives attention on 1.000 / off 1.000
-  (the earlier "T6 fail" was a future-context harness bug, not a gate-3
-  failure; gate 3 passes with corrected T6, toys T1-T8 all pass). Rejected
-  on gate 1 alone.
+- R1 (current-history median, superseded pre-fix diagnostic): Doom basic
+  raw+shaping -170.77 / 26/60 reach / 41.97 steps / 88.16% fire-on; health
+  491.13/32; defend 2.10/43; rejected on gate 1 only.
+- R1 (previous-history median, corrected baseline; the baseline excludes the
+  current delta, warm start advantage 0): Doom basic raw+shaping -199.08 /
+  22/60 reach / 48.98 steps / 54.19% fire-on (gate 1 fails: mean < -72.63
+  and reached < 27); health 398.87/19 fails gate 2 (mean < 469.73 and
+  reached < 29), defend 2.48/42 passes; corrected T6 gives on 1.000 / off
+  1.000 and toys T1-T8 all pass (the earlier "T6 fail" was a future-context
+  harness bug; gate 3 passes). Rejected (gates 1 and 2 fail).
 - R2: Doom basic raw+shaping -127.48 / 27/60 reach / 40.60 steps / 29.29%
   fire-on (gate 1 fails on mean); health 391.27/15 fails gate 2 (mean -93.46
   and reached -17 vs 484.73/32), defend 2.73/49 passes; corrected T6 gives
@@ -121,7 +125,7 @@ the pre-registered adoption gates and remain opt-in only:
 Candidate follow-up: spike-robust return/reward normalization or baseline
 bootstrapping in `holon.agent.credit`/`value`, target = Doom basic with
 raw+shaping matching shaped-only without regressing T1-T8, health_gathering
-or defend_the_center. Engine tests: 286 tests / 19,231 assertions green
-including pathology, sparse-event, median spike-robustness, option-off
+or defend_the_center. Engine tests: 287 tests / 19,243 assertions green
+including pathology, sparse-event, previous-history median, option-off
 bit-identity, T6 oracle/correction, R2 constant-reward erasure and state
 round-trip tests; demo unit 35/264 and demo+sidecar 42/292 green.
