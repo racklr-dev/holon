@@ -189,3 +189,172 @@ zero wandering env reward, event-shaping kill reward, raw reward retained in
 - Engine code is not changed here; the generic actor-critic limitation and a
   separately pre-registered follow-up candidate are noted in
   `docs/AGENT-RESULTS.md`.
+
+## Phase 8 pixel encoder A/B (pre-registered 2026-12-18)
+
+Scope: Doom `basic_pixels` pixel-conv front-end A/B only. Engine `src/holon`
+stays untouched; all changes are adapter/demo code. No tuning: every value
+below is fixed before any arm run. Pre-registered before tests, encoders, or
+runs. The brief's named kernel list had seven entries but specified eight
+maps/classes and eight E3 kernels; to freeze an exact 8-class layout we add
+one fixed hand-designed eighth kernel `:dog-large` (center minus 5x5
+surround). Exact weights, output shape (valid 5x5 stride-2 on 40x30 = 18x13),
+pooling, band indexing, targets and E3/E4 definitions are fixed below so
+there is no implementation-time choice. Any correction requires an amendment
+before any run.
+
+Arms (all on `basic_pixels` family, identical agent hyperparameters,
+seeds `1,2,3,4,5` x 12 episodes, max-steps 75, frame-skip 4; policies
+`agent` and `linear-q`; `random` is encoder-independent and also run for
+each arm as a consistency baseline):
+
+- **E1 control**: committed 8x6 tile-saliency encoder (`basic_pixels`,
+  hash `fnv1a32-f5a3d495`, unchanged).
+- **E2 conv front-end**: `basic_pixels_conv` (`fnv1a32-84417dce`).
+- **E3 random-projection control**: `basic_pixels_randproj`
+  (`fnv1a32-9f8b9132`).
+- **E4 no-spatial-pooling ablation** (`basic_pixels_nopool`,
+  `fnv1a32-a1f87448`): run ONLY if E2 passes all five adoption gates.
+
+New scenario files are byte-copies of `basic_pixels.edn` with only these
+changes: id, `:pixels-grid [40 30]`, and `:pixel-encoder` = `:conv` /
+`:randproj` / `:nopool` respectively. `basic_pixels.edn` and structured
+scenarios are not edited. Scenario hashes are FNV-1a32 of the exact file text
+(verified against existing files), recorded in `demos/doom/scenarios/`.
+
+### Sidecar grid and exact conv encoder
+
+- Sidecar option `pixels_grid: [40 30]` (rows, cols) emitted by the adapter
+  when the scenario has `:pixels-grid [40 30]` and `:pixels-only true`.
+  The payload gains `"grid"`: 1200 ints, row-major 40x30 mean-pooled GRAY8
+  (160x120 -> 40x30, 4x4 block means rounded like tiles). Tiles remain
+  emitted for compatibility. Terminal payloads carry the last grid.
+- Intensities normalized to [0,1] by `max(0,min(255,v))/255.0`.
+- All convs: 5x5 valid, stride 2, weight-shared across positions, output
+  shape 18 rows x 13 cols; patch for output cell (i,j) is grid rows
+  `2i..2i+4`, cols `2j..2j+4` (row 39 / col 29 unused by valid conv).
+- Fixed kernels (5x5 row-major, offsets 0..4; class order fixed):
+  0 `:dog-small`: center (2,2)=+1, eight cells in the 3x3 ring=-1/8, rest 0.
+  1 `:dog-medium`: inner 3x3 (rows 1..3, cols 1..3)=+1/9, outer 5x5 ring
+    (16 cells)=-1/16.
+  2 `:dog-large`: center (2,2)=+1, all other 24 cells=-1/24.
+  3 `:edge-h`: rows 0..1=+0.1, rows 3..4=-0.1, row 2=0.
+  4 `:edge-v`: cols 0..1=+0.1, cols 3..4=-0.1, col 2=0.
+  5 `:edge-d1`: r<c +0.1, r>c -0.1, r=c 0.
+  6 `:edge-d2`: r+c<4 +0.1, r+c>4 -0.1, r+c=4 0.
+  7 `:motion`: inner 3x3 ones (rows/cols 1..3), outer 0, applied to
+    `|grid_t - grid_{t-1}|`; zero map when no previous grid (reset).
+- Responses: kernels 0..6 use absolute response `|sum k*grid|`; motion is
+  nonnegative sum of `|diff|`. Every map is then normalized per frame by
+  dividing by that map's max value (zero map if max <= 0).
+- Pooling: 3 horizontal sectors by `min(2, floor(3*c/13))` = left, center,
+  right; 4 vertical bands indexed bottom-up band `b = 3 - min(3,
+  floor(4*r/18))`, so top->bottom rows are far(b=3), mid(b=2), mid(b=1),
+  near(b=0). Bucket value = max over cells in (sector, band).
+- Items: per kernel, 12 pooled buckets (sector 0..2, band 0..3), keep
+  normalized bucket value >= 0.25; sort descending value then sector asc
+  then band asc; take top 2. No global top-k truncation (up to 16 items).
+- Pixel code: 12 sorted distinct bits inside the existing 256-bit item block:
+  class index ci 0..7 -> bits `ci*4 .. ci*4+3` (0..31); sector s 0..2 ->
+  bits `32+s*4 .. +3` (32..43); band b 0..3 -> bits `44+b*4 .. +3`
+  (44..59). Items overlap by class/sector/band attributes. Item key
+  `:conv-<class>-s<sector>-b<band>`, category `:conv`, salience = normalized
+  bucket value, novelty 1.0.
+- Targets from pixels (raw, pre-normalization maps): `enemy-bearing` =
+  saliency-weighted centroid column of `(raw dog-medium + raw motion)` over
+  the 18x13 map, cell column center normalized `2*(c+0.5)/13 - 1` in
+  [-1,1]; if total weight <= 0 bearing = 0.0. `threat` = 1 iff max raw
+  dog-medium >= 0.30 else 0. `enemy-prox` = `1 - b/3` of the strongest
+  normalized pooled bucket (global max bucket; tie-break: highest raw bucket
+  value, then class index, sector asc, band asc; 0.0 if all maps zero).
+  Integration into `classify/observe` for pixel conv modes: scalars
+  `:threat` <- 0/1, `:enemy-prox` <- prox, `:aim-error` <- |bearing| when
+  threat=1 else 0; existing kill-delta threat drop still applies; targets
+  `:enemy-bearing` <- bearing when final threat positive else nil,
+  `:enemy-sector` from scenario sector-threshold 0.15, `:enemy-distance`
+  from strongest band (0 near, 1/2 mid, 3 far), `:enemy-count` <- final
+  threat; health/ammo scalars stay from vars as today. Feature width stays
+  627; agent hyperparameters unchanged.
+- E3 randproj: 8 seeded Gaussian 5x5 kernels, seed 20261218, classes
+  `:rp-0`..`:rp-7` in indices 0..7. Generation fixed: `holon.rng/make-rng
+  20261218`; for kernel ci=0..7, entries row-major 0..24: for each entry draw
+  `u1 = rng/next-double!`, `u2 = rng/next-double!`, weight =
+  `sqrt(-2*ln(max(1e-12,u1))) * cos(2*pi*u2)` (two draws per entry, 400
+  draws total). Identical conv/abs response/per-map normalization/pooling/
+  threshold/top-2/code layout, same bearing/threat formula structure using
+  raw `rp-1` as slot-1 analogue and raw `rp-7` as slot-7 analogue in
+  `(raw rp-1 + raw rp-7)`, `threat = max raw rp-1 >= 0.30`, and the same
+  strongest-bucket prox. Measured active item count / active code bits on
+  recorded frames must be within +/-10% of E2 (report measured).
+- E4 nopool (conditional): E2 kernels, no spatial pooling. Per kernel pick
+  top-2 exact cells of the normalized 18x13 map with value >= 0.25 (sort
+  value desc, row asc, col asc). Item code: class bits `ci*4..+3` (0..31)
+  plus 8-bit binary cell index `idx = r*13+c` at bits `60+k` for each set bit
+  k of idx (0..7); key `:nopool-<class>-r<r>-c<c>`, category `:conv`,
+  salience normalized cell value, novelty 1.0. Targets use the same slot-1 +
+  slot-7 raw formulas and strongest exact cell mapped to band
+  `3 - min(3,floor(4*r/18))` so prox = 1 - band/3. Runs only if E2 passes
+  all gates.
+
+### Tests first (written and observed failing before implementation)
+
+- Synthetic grid tests: bright blob at known position -> expected
+  sector/band items and bearing sign; moving blob -> motion kernel fires;
+  uniform grid -> no items (and threat 0/prox 0); threshold/top-q rule
+  (per kernel <=2 buckets, >=0.25); pixel code 12 bits and overlap-by-
+  attribute; E4 cell-code layout.
+- Weight-sharing test: translated 5x5 pattern produces the same kernel
+  response at translated output positions (up to pooling bucket).
+- Determinism: repeated encoder calls identical; E3 kernel generation
+  deterministic; E3 sparsity/active counts within +/-10% of E2 on recorded
+  frames.
+- Sidecar grid fixture test: record 40x30 frames into
+  `fixtures/pixels_grid_states.jsonl` (copy also under results fixtures),
+  assert 1200-int grid shape, tiles still 48 ints, decode values.
+- Scenario hashes: E1 unchanged `fnv1a32-f5a3d495`; E2
+  `fnv1a32-84417dce`; E3 `fnv1a32-9f8b9132`; E4 `fnv1a32-a1f87448`;
+  structured scenario hashes unchanged (`fnv1a32-5b25066f`,
+  `fnv1a32-e3db6126`, `fnv1a32-42f1f773`).
+- Feature width 627 unchanged for all encoders.
+- Structured scenarios bit-identical: golden observations/features on
+  committed structured fixtures + hashes unchanged; no code path change when
+  `:pixels-only` is false.
+- Integration latency budget test at full width on `basic_pixels_conv`
+  agent, frame-skip 4, using the 40x30 grid (sidecar JSON+decode reported
+  separately).
+
+### Metrics, gates and reporting
+
+All episode rewards are raw simulator reward from `:info/:raw-reward`;
+`reached?` uses scenario threshold raw >= 0.0. Pooled mean over seeds 1-5 x
+12 episodes per arm/policy. Paired-seed bootstrap: 5 seed clusters, paired
+per-seed mean raw-reward differences, 10,000 resamples, seed 20261217,
+percentile 95% CI (2.5/97.5 quantile as previous rounds). Report intervals
+for every arm contrast (for agent and linear-q: pairwise E2-E1, E3-E1,
+E2-E3, plus E4 contrasts if run, and each arm/policy vs random; random is
+encoder-independent and also verified identical across encoders).
+
+Gates (all required to adopt E2 as the D4 encoder):
+1. E2 agent pooled raw mean >= -100.0 AND reached >= 27/60 AND paired-seed
+   bootstrap E2 - E1 agent lower bound > 0 AND E2 - random lower bound > 0.
+2. E2 agent beats E3 agent with paired-seed CI excluding 0 in the improving
+   direction (lower bound > 0). If E2 ~ E3 (CI includes 0), report
+   "width not structure" (valid finding, no adoption of E2 specifically).
+3. Latency on `basic_pixels_conv` agent, 1200 requested decisions, seed 1,
+   frame-skip 4, full 627 width with 40x30 grid, quiet host: end-to-end
+   median <= 2.0 ms AND p99 <= 5.0 ms; sidecar JSON+decode reported
+   separately in latency.txt (plus E1/E3/E4-if-run latency for context).
+4. Reruns reproduce rows exactly: rerun every executed arm/policy
+   (agent/linear-q/random) on seeds 1-5 x 12 episodes; every episode row
+   must match the first run exactly (JSONL rows; no differing fields).
+5. Structured scenarios bit-identical: no code path change when
+   `:pixels-only` is false; structured hashes and structured fixture golden
+   observations/features identical; existing structured tests pass.
+
+E4 runs only if E2 passes all gates; otherwise E4 is skipped and reported.
+If E2 is adopted: PREREG amendment + full D4 official rerun under the new
+scenario hash. If E2 fails any gate, D4 stays on tiles and the result is
+reported as negative. Runner: `doom.phase8`; artifacts under
+`demos/doom/results/phase8-pixel-encoder/` (trials jsonl per encoder/policy,
+`summary.edn`, `latency.txt`, fixtures) and results narrative in
+`docs/PHASE8-RESULTS.md`.
