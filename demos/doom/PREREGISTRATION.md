@@ -487,7 +487,7 @@ are reused from accepted v2 artifacts for comparisons.
 | `policy-eta-0.01` | scenario policy `:eta 0.01` (5x official 0.002; all other policy opts unchanged) |
 | `policy-tau-0.5` | scenario policy `:tau 0.5` (sharper softmax; all other opts unchanged) |
 | `joint-action-group` | scenario `:action-groups` replaced by one 6-way product group of the scenario's two official groups in official order: basic/defend values (`turn x fire`) = `[[:left :off] [:left :on] [:still :off] [:still :on] [:right :off] [:right :on]]`; health values (`turn x move`) = `[[:left :still] [:left :forward] [:still :still] [:still :forward] [:right :still] [:right :forward]]`; group `:id :compound`, `:components` = official group ids in order. Adapter `actions-map` expands the selected compound value into the official component action map sent to the sidecar; one policy group/action selection means shared credit/reward update across both components (tests-first: all 6 actions map to distinct component pairs, action round-trip, one scalar update credits the chosen compound action jointly; official files/hashes unchanged). No engine change. |
-| `eps-0.1-eta-0.01` | scenario policy `:epsilon 0.2?` NO: fixed `:epsilon 0.1 :eta 0.01` (health exploration lever + defend step-size lever; existing generic epsilon option) |
+| `eps-0.1-eta-0.01` | scenario policy `:epsilon 0.1 :eta 0.01` (health exploration lever + defend step-size lever; existing generic epsilon option) |
 
 ### V3-C pre-registered adoption/effectiveness rule
 
