@@ -39,5 +39,5 @@ feedback signal).
 
 ## Verification
 
-Full engine suite: 271 tests / 19,102 assertions green (includes the agent
+Full engine suite: 272 tests / 19,109 assertions green (includes the agent
 tests above and the new state test). Bench suite green.

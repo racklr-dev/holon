@@ -420,9 +420,21 @@ threads reused across calls; idle threads kept 60s):
   with zero pool threads, bounded pool reuse/thread counts, and nested-worker guard.
 - Bench (`jolt -M:bench -m holon.bench.lattice`, 7,533 nodes, horizon 13, sims 16,
   Apple Silicon 10 logical cores, 2026-12-18):
-  - existing default forecast row: min 1997 ms (pool warm-up on first call);
-  - `workers 1`: min 7656 ms, median 7687 ms;
+  - pre-C1 `lat/forecast` row (~2.9 s) was already parallel: the old code ran
+    each chunk with `clojure.core/future`, which in Jolt forks a thread per
+    future (8 fresh threads per call). It was not a serial time.
+  - `workers 1`: min 7656 ms, median 7687 ms — first true serial measurement,
+    7.4 s, so it is not a regression against the old future-parallel row;
   - `workers 8`: min 1765 ms, median 1789 ms -> **4.30x** vs workers 1;
-  - default workers: min 1746 ms, median 1771 ms -> **4.34x** vs workers 1.
-- Full engine suite: 270 tests / 19,092 assertions green; bnm-compat 11 tests / 175
+  - default workers: min 1746 ms, median 1771 ms -> **4.34x** vs workers 1,
+    and about 1.6x faster than the old future-parallel ~2.9 s row, with no
+    per-call thread churn and bounded reusable workers.
+- Saturated-pool concurrency: when all supported workers are busy in another
+  call, `run-chunks` catches `RejectedExecutionException` around submission
+  and runs that chunk group inline on the submitting thread instead of
+  throwing; chunk outputs remain disjoint and bit-identical. Task exceptions
+  unwrap from `ExecutionException`. Tests cover two concurrent run-chunks
+  calls over a saturated pool, two concurrent above-threshold forecasts
+  matching workers 1 bit-for-bit, and unwrapped chunk exception propagation.
+- Full engine suite: 272 tests / 19,109 assertions green; bnm-compat 11 tests / 175
   assertions green (forecast outputs unchanged); bench test suite green.

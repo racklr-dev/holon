@@ -197,3 +197,48 @@
         (is (<= (parallel/worker-thread-count) 2))))
     (parallel/shutdown-pool!)
     (is (= 0 (parallel/worker-thread-count)))))
+
+(deftest saturated-pool-concurrent-callers-and-exception-propagation
+  (parallel/shutdown-pool!)
+  (testing "a second caller runs inline on a saturated pool instead of rejecting"
+    (let [started (java.util.concurrent.CountDownLatch. 8)
+          release (java.util.concurrent.CountDownLatch. 1)
+          background (future
+                       (parallel/run-chunks
+                        8 8
+                        (fn [i]
+                          (.countDown started)
+                          (.await release 5 java.util.concurrent.TimeUnit/SECONDS)
+                          i)))
+          _ (.await started 5 java.util.concurrent.TimeUnit/SECONDS)
+          result (atom [])]
+      (try
+        (is (= 8 (parallel/worker-thread-count)))
+        ;; pool is fully busy; this caller must degrade to caller-runs
+        (parallel/run-chunks 4 4 (fn [i] (swap! result conj i) i))
+        (is (= [0 1 2 3] (sort @result)))
+        (finally
+          (.countDown release)
+          @background)))
+    (is (<= (parallel/worker-thread-count) parallel/max-pool-size)))
+  (testing "concurrent large forecasts are bit-identical to serial"
+    (let [m (training-model)
+          opts {:horizon 13 :sims 512 :seed 29 :samples? true}
+          expected (lat/forecast m (assoc opts :workers 1))
+          f1 (future (lat/forecast m (assoc opts :workers 8)))
+          f2 (future (lat/forecast m (assoc opts :workers 8)))
+          a @f1
+          b @f2]
+      (is (fc-bit-equal? expected a))
+      (is (fc-bit-equal? expected b))
+      (is (fc-bit-equal? a b))))
+  (testing "chunk exceptions propagate unwrapped"
+    (let [msg (try
+                (parallel/run-chunks 4 2 (fn [i]
+                                           (when (= i 2)
+                                             (throw (ex-info "chunk boom" {:chunk i})))
+                                           i))
+                nil
+                (catch Exception e (ex-message e)))]
+      (is (= "chunk boom" msg))))
+  (parallel/shutdown-pool!))

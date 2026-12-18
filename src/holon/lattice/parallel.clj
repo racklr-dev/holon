@@ -77,31 +77,48 @@
               (reset! pool ex)
               ex)))))
 
+(defn- await-task [^java.util.concurrent.Future task]
+  (try
+    (.get task)
+    (catch java.util.concurrent.ExecutionException e
+      (throw (or (.getCause e) e)))))
+
 (defn run-chunks
   "Run `(f chunk)` for chunk in 0..(dec n-chunks), either inline or on the
   bounded shared pool with `workers` workers (already resolved/capped).
   Chunks are grouped into at most `workers` tasks so the pool creates no
-  more threads than requested for this call. Task exceptions propagate to
-  the caller."
+  more threads than requested for this call. A saturated pool runs rejected
+  chunk groups on the submitting thread (no rejection errors; chunk results
+  stay independent). Task exceptions propagate unwrapped."
   [^long n-chunks ^long workers f]
   (let [n-chunks (max 1 n-chunks)
         workers (max 1 (min workers n-chunks))]
     (if (or (<= workers 1) (<= n-chunks 1) (current-worker?))
       (do (dotimes [i n-chunks] (f i)) nil)
       (let [ex (ensure-pool)
-            tasks (object-array workers)]
+            tasks (object-array workers)
+            inline-error (atom nil)]
         (dotimes [w workers]
           (let [from (quot (* w n-chunks) workers)
-                to (quot (* (inc w) n-chunks) workers)]
-            (aset tasks w
-                  (.submit ex
-                           ^java.util.concurrent.Callable
-                           (fn []
-                             (binding [*in-worker* true]
-                               (doseq [i (range from to)]
-                                 (f i))))))))
+                to (quot (* (inc w) n-chunks) workers)
+                task (fn []
+                       (doseq [i (range from to)] (f i)))]
+            (try
+              (aset tasks w
+                    (.submit ex
+                             ^java.util.concurrent.Callable
+                             (fn [] (task))))
+              (catch java.util.concurrent.RejectedExecutionException _
+                ;; saturated pool: degrade to caller-runs for this group
+                (try
+                  (task)
+                  (catch Throwable e
+                    (reset! inline-error e)))))))
         (dotimes [w workers]
-          (.get ^java.util.concurrent.Future (aget tasks w)))
+          (when-let [t (aget tasks w)]
+            (await-task t)))
+        (when-let [e @inline-error]
+          (throw e))
         nil))))
 
 (defn worker-pool-live?
