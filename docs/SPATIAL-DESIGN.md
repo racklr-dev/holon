@@ -1259,3 +1259,191 @@ unchanged); engine defaults untouched.
    identity-persistence stress fixture, and off-path bit identity before E4
    runs. E4 artifacts use official scenarios unchanged; no defaults changed;
    no critic/credit claims.
+
+### S1b pre-registration amendment (online experience-driven map + E6) — design draft for review; no implementation
+
+This amendment is design-only and requires review before any S1b code. S1 is
+unchanged and signed off; S1b implements the experience-driven map and E6.
+Values below are frozen for S1b; no defaults or S1 artifacts change.
+
+1. **Per-feature state and versioning.** Each tracked feature id has: unit
+   3-vector position `u` (double, length 1 normalized), visit count `k`
+   (init 1 at birth), quantized address `addr` (unsigned A5 cell id at fixed
+   occupancy resolution `L`), per-feature address version (int, starts 0),
+   birth event index, and coarse P1/P2 indices. Map state carries
+   `:layout-version :holon.spatial.online/v1`, `:seed 20261219`,
+   `:address-epoch` (starts 0), stream-event counter and consolidation count.
+   `L` is fixed at map creation using S1 `choose-resolution(n_max)` where
+   `n_max` is the declared stream vocabulary including future births (E6
+   families `n_max <= 32`, so `L=3`); no runtime resolution change.
+   Quantization: unit vector -> `lon = atan2(y,x)` deg,
+   `lat = asin(clamp(z,-1,1))` deg -> `lon-lat->cell [lon lat] L`; unique
+   addresses use the S1 nearest-free-cell hop rule, tie lowest unsigned cell
+   id. Address updates are buffered within a stream step and committed
+   atomically at the step boundary. Global `address-epoch` increments by 1
+   for each committed step in which at least one existing feature's address
+   changes; per-feature address-version increments on each change; a change
+   event `{epoch :id :old :new :version :reason}` is recorded. Consumers read
+   only committed epochs; no silent mid-step layout mutation. Checkpoints
+   persist positions, k, addresses/versions, epoch, ids, hint state,
+   consolidation count, and RNG states; restoration requires exact layout
+   version/epoch or errors deterministically. Repeated runs from same
+   inputs/seed restore/emit bit-identical state and addresses.
+2. **Hysteresis and re-addressing.** Retain the current address while the raw
+   quantized target cell lies in the closed 1-hop dodeca neighbor ring of the
+   current address (`hop(current, raw_target) <= 1`), margin = one cell. Only
+   when `hop(current, raw_target) >= 2` (or a coordinate anchor's clamped
+   target is updated by a hint change) recompute a unique address for the
+   feature (nearest free cell hop distance, tie lowest unsigned cell id); commit
+   the new address only if it differs from current, bump per-feature version
+   and step epoch at commit. New features assign initial address at birth
+   (initial birth address is not counted as churn). Address churn per 1000
+   stream events = `1000 * (# post-birth feature address changes) / (# stream
+   events)`, counting changes caused by online steps, hint sweeps and sleep.
+3. **Event stream definition (same stream as S1).** A stream is a sequence of
+   steps `S_t` (sets of active feature ids). From it generate unordered pair
+   events matching S1 temporal-affinity support: for each step `t` and
+   `dt = 0..W-1` where `W=8` and `t+dt<T`, for every distinct pair
+   `{x,y}` with `x in S_t, y in S_{t+dt}` (dt=0: unordered pairs within
+   `S_t`), emit one event weight `w = 2.0` if `dt=1` else `1.0`.
+   Deterministic order: `[t, dt, pr-str min(x,y), pr-str max(x,y)]` with
+   `<` by `pr-str`; no duplicate pair within a `(t,dt)` batch; self-pairs
+   skipped. Each emitted pair is one "stream event" for E6 x-axes, churn and
+   budgets. A stream step with `k` active context items processes `O(k^2)`
+   pair updates (at `k=16`, <=240 pair-update equivalents including repulsion
+   samples). Dynamic traces are not used.
+4. **Attraction update.** Fixed `eta0 = 0.05`, `kappa = 32`; per-feature
+   `eta_a = eta0 / (1 + k_a/kappa)`. For an attraction event (pair event or
+   hint event, weight `w`), compute `alpha_a = eta_a * w`,
+   `alpha_b = eta_b * w` from pre-event positions and apply simultaneously:
+   `u_a' = normalize(u_a + alpha_a*(u_b - u_a))`,
+   `u_b' = normalize(u_b + alpha_b*(u_a - u_b))`; increment `k_a,k_b` by 1.
+   Clamped coordinate anchors never move (the other endpoint still moves
+   toward them); zero-norm results retain the old vector. Pair events are
+   processed in the deterministic order above.
+5. **Hint handling.** `:coordinates` are clamped anchors: mapping from 3D
+   coordinates to a unit vector is subtract centroid of all coordinate-hinted
+   ids, divide by max Euclidean radius (max(1e-12, radius)), normalize
+   (zero vector -> `[1,0,0]`); anchor position is fixed and excluded from
+   attraction movement, repulsion movement and sleep blending. `:relations`,
+   `:groups`, `:hierarchy` become weighted attraction events using S1 source
+   weights (relations 1.0, groups 0.5, hierarchy 0.5) times the S1 normalized
+   channel affinity `A_s(i,j)` (computed by S1 hint-affinity semantics;
+   coordinate affinity excluded from hint events); iterate sources in order
+   relations, groups, hierarchy then sorted canonical pairs with positive
+   weight. Hint sweeps apply at initialization, every 100 stream events, and
+   immediately after a hint/relation-change event; they update positions/visit
+   counts (k+1) but are not counted as stream events for x-axis/churn
+   denominators.
+6. **Homeostatic repulsion (fixed law).** Once per stream step after its
+   attraction events, draw exactly `S=8` unordered feature pairs from all
+   currently tracked ids via independent RNG `rep-rng` seeded `20261220`
+   (uniform `next-int!` draws, canonical sorted pair; duplicate samples
+   allowed; skip if <2 features). Skip any pair containing a clamped
+   coordinate anchor, any pair directly related by current `:relations`, in
+   the same `:groups` group, or in the same `:hierarchy` tree. If pair cosine
+   `dot(u_x,u_y) > cos(60 deg) = 0.5` (near), apply symmetric repulsion using
+   fixed `eta_rep = 0.005` and pre-event positions:
+   `u_x' = normalize(u_x + eta_rep*(u_x - u_y))`,
+   `u_y' = normalize(u_y + eta_rep*(u_y - u_x))`; do not change `k`.
+   Fixed constants: `S=8`, `theta_rep=60 deg`, `eta_rep=0.005`, `rep-rng`
+   seed `20261220`.
+7. **New-feature birth.** At first stream occurrence of an untracked id: if
+   it has a `:coordinates` hint, assign clamped anchor position; otherwise
+   birth context = distinct already-tracked ids active in the current step
+   and preceding `W-1` steps (exclude the new id); centroid `c` = normalized
+   sum of their unit positions (fallback `[0,0,0]` if empty/zero); seeded
+   jitter `j` = three independent N(0, 0.05^2) draws from `birth-rng` seeded
+   `20261219` (Box-Muller), `u_new = normalize(c + j)` (zero -> `[1,0,0]`);
+   `k_new=1`; quantize/unique-address immediately at step commit. No
+   coordinate leakage into non-coordinate features.
+8. **Affinity accumulator and consolidation ("sleep").** Maintain O(n)
+   symmetric sparse accumulators capped at **8 partners per feature**
+   (`affinity-degree-cap=8`; when adding an edge makes a node exceed 8, evict
+   the incident edge with smallest accumulated weight, tie lexicographically
+   largest partner id, from both endpoints). Accumulate temporal attraction
+   event weights and hint-event weights into this graph. Sleep trigger: every
+   **500 stream events** (including event 500,1000,1500,2000) and once after
+   the final event if not already triggered. At sleep: build normalized batch
+   affinity `A_batch` from the top-8 accumulated event graph plus current
+   hint affinities relations/groups/hierarchy with S1 source weights
+   (coordinates excluded; diagonal 1; max-normalized as S1), compute S1 batch
+   learner target unit positions `u_batch_i` via S1 spectral eigenmap
+   placement (S1's consolidation/batch step; diffusion+SOM remains optional),
+   then anchor-blend non-coordinate features:
+   `u_i <- normalize((1 - lambda_sleep)*u_i + lambda_sleep*u_batch_i)` with
+   fixed `lambda_sleep = 0.25`; clamped anchors unchanged; k unchanged.
+   Re-quantize all features with hysteresis/unique-address rule and commit one
+   epoch if any address changes. Sleep update is not a stream event and is
+   reported separately and amortized in budget.
+9. **Budgets, memory, determinism.** Target online step cost **<=0.1 ms per
+   stream step at k=16 active context items** on a quiet host (median and
+   mean; sleep sweep reported separately plus amortized); memory **O(n)**
+   (positions/k/address/versions plus capped 8n affinity accumulator plus
+   input hints; no M^2 hop tables). Global seed `20261219`; `birth-rng`
+   `20261219`, `rep-rng` `20261220`; no wall-clock dependence; repeated runs
+   bit-identical.
+10. **E6 protocol.** Synthetic streams use the same graph families as E1/E2
+    plus a hinted-coordinate family; seeds 1-5; each stream has 2000 stream
+    events with a defined change at event 1000:
+    - `ring32-rewire`: E1 ring32 full first+second hints/walk; at event 1000
+      deterministically rewire 4 canonical first-neighbour edges (replace
+      indices 0,8,16,24 with edges to +5 steps forward while avoiding
+      duplicates/self) and update hints.
+    - `torus4x4-new-items`: E2 torus4x4 base+diagonal hints/walk; at event
+      1000 add 4 new tokens connected by 2 deterministic edges each to
+      existing torus nodes (`n_max=20`), include them in hints/stream.
+    - `clusters15-rewire`: E2 clusters15 base+redundant hints/walk; at event
+      1000 rewire 2 connector/chord edges deterministically.
+    - `coords12-move`: 12-node hinted-coordinate path/ring graph; at event
+      1000 move two coordinate anchors by fixed `[+1,0,0]` offsets and update
+      coordinate hints.
+    Each family has a fixed held-out edge set H (every 5th canonical edge of
+    the union graph, absent from hints/stream for zero-shot evaluation) plus
+    current relation graph G for association AUC. Arms: `online` (full rule),
+    `batch-end` (S1 batch eigenmap on final top-8 event graph + final hints,
+    quantized at end only), `frozen-layout` (S1 batch layout on baseline hints
+    + first 100 events, quantized, frozen positions/addresses afterward; new
+    items born once and frozen), `random-init` (all n_max ids initialized
+    uniform random unit vectors from seed at start, anchors clamped, same
+    online rule without birth), `no-repulsion` (online with eta_rep=0),
+    `no-hysteresis` (online with hysteresis margin 0: re-address on any raw
+    cell change). Seeds paired across arms; 10,000 resample bootstrap seed
+    20261217, percentile 95% CI.
+    Metrics: learning-curve checkpoints at stream events
+    `[100,200,400,600,800,1000,1050,1100,1200,1300,1400,1500,1600,1800,2000]`:
+    E1-style association AUC on current relation graph G edges vs 24 seeded
+    random non-edges (tie-aware mid-rank hop proximity of current quantized
+    addresses), E2-style zero-shot MRR/hit@3/matched-subset on held-out H by
+    hop distance (no where-block), analytic chance; events-to-recovery after
+    event 1000 = first checkpoint where online AUC on post-change G is within
+    `0.05` absolute of final `batch-end` AUC on post-change G and remains
+    there through event 2000 (censored at 1000 events after change); identity
+    persistence = fraction of born IDs retained to end (must be 1.0);
+    address persistence = fraction of feature-epoch intervals with unchanged
+    address; churn per 1000 events as defined above; collapse diagnostic =
+    mean pairwise cosine at end and occupied coarse-cell count; learning
+    curve/recovery/churn reported per family and seed.
+    **Pre-registered adoption criteria for S1b (all required, else no default
+    change):** (a) end-of-stream non-inferiority/beat: pooled paired-seed
+    bootstrap lower bound (online - batch-end) > -0.02 on both E1 association
+    AUC and E2 zero-shot MRR; (b) recovery: online recovers within <=500
+    events after change on every family/seed, median <=500, and frozen-layout
+    is censored (>1000) on at least 3 of 4 families; (c) bounded churn:
+    online mean address churn <=100 per 1000 events on every family and mean
+    address persistence >=0.99, while no-hysteresis churn >=2x online on every
+    family; (d) collapse control: no-repulsion end mean pairwise cosine
+    >= online+0.20 and occupied coarse cells <=50% of online; (e) all controls
+    and failures reported; no critic/credit claims.
+11. **Tests first for S1b implementation (before any S1b run).**
+    Deterministic event ordering/weights; attraction eta decay and symmetric
+    normalization; clamped coordinate anchors/hint events/weights; birth
+    centroid+jitter+unique address; repulsion sampling/seeding/non-related
+    skip/threshold; hysteresis 1-hop retention vs >=2-hop re-address; unique
+    address/occupancy/collision; address epoch/version/atomic commit;
+    persistence/checkpoint restore exact and version mismatch error; capped
+    top-8 accumulator eviction; sleep trigger/blend/anchor regularization/
+    epoch; order-independent determinism & repeated-run exactness; churn per
+    1000 events; E6 fixtures/change events; E6 learning curve/AUC/MRR/
+    recovery/identity/churn/collapse metrics; controls behavior; latency
+    <=0.1 ms/step at k=16 and O(n) memory/no M^2 tables.
