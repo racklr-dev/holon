@@ -18,3 +18,19 @@ Holon ports algorithms, data layouts and tests from existing projects. Their lic
 ## bayesian-news-model (Apache-2.0)
 
 Design provenance for the lattice, store and backtest pieces is the sibling checkout `bayesian-news-model` (Apache-2.0); paths and commands refer to it via `BNM_DIR` or a sibling checkout. `holon.lattice.model` adapts the dynamic-GLM node/online-EM design of `bnm.model` to arbitrary channels and scopes; `holon.store` follows the deterministic binary store layout of `bnm.store`; `holon.lattice.eval` follows the reference evaluation contract and scoring rows/benchmarks of `bnm.eval` (validated by the Stage 2 D3 parity run); `holon.lattice.track` and `holon.lattice.calibrate` mirror the corresponding `bnm.track` and `bnm.calibrate` state/calibration semantics. The `scripts/bnm-ab` harness runs bnm from its external checkout read-only; its adapter code targets bnm's APIs and does not vendor bnm source. Source docstrings in `src/` stay project-name-free per the layout rule; this section records the origins.
+
+## MicroPsi2 (MIT)
+
+`holon.agent.modulators` ports `DoernerianEmotionalModulators` and `gentle_sigmoid` from `joschabach/micropsi2` (`micropsi_core/nodenet/stepoperators.py`). `holon.agent.goals` implements homeostatic needs/urges/motives following Bach's published equations and the Keramati & Gutkin (2014, eLife, CC-BY) drive form, using `motivation_machine/model/needs.py` only as a semantics reference (no code ported).
+
+## utilitai (MIT)
+
+`holon.agent.curves` ports the scalar response curves (`linear`, `inverse-linear`, `quadratic`, `inverse-quadratic`, `logistic`, `exponential`, `smoothstep`, `is-gt-zero`, `is-le-zero`, `clamped`, `geometric-mean`) from `tingard/utilitai` `src/utilitai/curves.py`.
+
+## godot-utility-ai (MIT)
+
+`holon.agent.curves/keyframe` adapts the piecewise response-curve keyframe semantics from `Pennycook/godot-utility-ai` `addons/utility_ai/core/utility_ai_response_curve.gd` (MIT, Copyright (c) 2023 John Pennycook).
+
+## pymdp (MIT)
+
+`holon.agent.preference` ports the expected-utility formula (`calc_expected_utility`) and the mutual-information state information gain (`calc_states_info_gain` / `spm_MDP_G`) from `infer-actively/pymdp` `pymdp/legacy/control.py`.

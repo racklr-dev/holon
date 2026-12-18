@@ -32,7 +32,11 @@
             [holon.agent.value-test]
             [holon.agent.policy-test]
             [holon.agent.credit-test]
-            [holon.agent.toys-test]))
+            [holon.agent.toys-test]
+            [holon.agent.curves-test]
+            [holon.agent.modulators-test]
+            [holon.agent.goals-test]
+            [holon.agent.preference-test]))
 
 (def test-namespaces
   '[holon.store-test
@@ -67,7 +71,11 @@
     holon.agent.value-test
     holon.agent.policy-test
     holon.agent.credit-test
-    holon.agent.toys-test])
+    holon.agent.toys-test
+    holon.agent.curves-test
+    holon.agent.modulators-test
+    holon.agent.goals-test
+    holon.agent.preference-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
