@@ -44,3 +44,21 @@ goal bias) from `opencog/attention`: `WARentCollectionAgent.cc`,
 `attentionbank/bank/StochasticImportanceDiffusion.cc` and
 `AttentionalFocusCB.cc`. It is a self-contained Clojure/Jolt implementation
 of those equations, not a line-by-line C++ port.
+
+## ViZDoom (MIT)
+
+`demos/doom/sidecar/doom_env.py` drives ViZDoom (Farama Foundation, MIT
+license) as an external Python process; ViZDoom is installed from PyPI and is
+not vendored or linked into Holon. The bundled ViZDoom scenario configs
+(`basic`, `health_gathering`, `defend_the_center`) and the Doom engine data
+ship under their own licenses.
+
+## pySaliencyMap (MIT)
+
+`demos/doom/src/doom/pixels.clj` implements a lightweight tile-scale
+saliency front-end for the D4 pixel stage: center-surround intensity contrast,
+motion and edge energy over a downsampled gray tile grid, followed by a
+winner-take-all attended tile set. The pyramid/center-surround normalization
+and attended-tile selection are adapted from the saliency design of
+`akisatok/pySaliencyMap` (MIT); the tile implementation is written from
+scratch for Jolt and is not a line-by-line port.

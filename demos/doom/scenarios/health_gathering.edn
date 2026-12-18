@@ -1,0 +1,27 @@
+{:id :health_gathering
+ :cfg "health_gathering.cfg"
+ :frame-skip 4
+ :max-steps 160
+ :episodes 12
+ :action-groups [{:id :turn :actions [:left :still :right]}
+                 {:id :move :actions [:still :forward]}]
+ :goal-exponent 1.0
+ :needs [{:id :health :setpoint 100.0 :range [70.0 100.0]
+          :weight 0.0005 :exponent 2.0 :floor nil}]
+ :health-var :health
+ :ammo-var nil
+ :ammo-max 50.0
+ :screen-width 160
+ :screen-height 120
+ :distance-thresholds [15.0 8.0]
+ :sector-threshold 0.15
+ :attention {:budget 6 :fund 15.0 :sti 0.2 :rent-rate 0.02
+             :wage-rate 0.2 :lti-floor 0.0}
+ :policy {:eta 0.002 :lambda 0.8 :gamma 0.95 :tau 1.0}
+ :critic {:alpha 0.002 :gamma 0.95}
+ :credit {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
+          :scale-rate 0.05 :scale-floor 1.0}
+ :baseline {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1
+            :epsilon-min 0.02 :epsilon-decay 0.9995}
+ :threshold {:metric :mean-episode-reward :op :>= :value 450.0}
+ :seeds [1 2 3 4 5]}

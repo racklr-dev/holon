@@ -1,0 +1,56 @@
+(ns doom.integration-test
+  "Sidecar-dependent checks (seeded pairing, async realtime smoke, end-to-end
+  latency budget). Only run by doom.test-runner when DOOM_PYTHON is set."
+  (:require [clojure.test :refer [deftest is testing]]
+            [doom.env :as denv]
+            [doom.run :as run]
+            [doom.scenarios :as sc]
+            [holon.agent.env :as env]))
+
+(deftest sidecar-seeding-paired-across-envs
+  (let [scenario (sc/load-scenario :basic)
+        cfg (assoc scenario :seed 2)
+        e1 (denv/sidecar-env cfg)
+        e2 (denv/sidecar-env cfg)]
+    (try
+      (let [o1a (env/reset-env e1)
+            o2a (env/reset-env e2)
+            o1b (env/reset-env e1)
+            o2b (env/reset-env e2)]
+        (testing "episode 0 starts identically for two fresh sidecars"
+          (is (= (set (keys (:items o1a))) (set (keys (:items o2a)))))
+          (is (= (:scalars o1a) (:scalars o2a)))
+          (is (= (:targets o1a) (:targets o2a))))
+        (testing "episode 1 starts identically across sidecars too"
+          (is (= (set (keys (:items o1b))) (set (keys (:items o2b)))))
+          (is (= (:targets o1b) (:targets o2b)))))
+      (finally (denv/close-env! e1) (denv/close-env! e2)))))
+
+(deftest sidecar-scripted-basic-learns-turn-and-shoot
+  (let [scenario (sc/load-scenario :basic)
+        r (run/run-baseline scenario :scripted {:seed 1 :episodes 1 :max-steps 75})]
+    (is (= 1 (count (:episodes r))))
+    (is (:reached? (first (:episodes r))))
+    (is (>= (double (:reward (first (:episodes r)))) 0.0))))
+
+(deftest async-realtime-smoke-no-skipped-tics
+  (let [scenario (sc/load-scenario :basic)
+        res (denv/async-smoke! scenario {:steps 20 :seed 1})]
+    (is (= 20 (:actions_sent res)))
+    (is (= 0 (:skipped_tics res)))
+    (is (= 20 (count (:play_log res))) (str res))
+    (is (every? #(>= (long (:delta %)) 4) (:play_log res))
+        "no measured decision advances fewer than frame_skip tics")
+    (is (<= (long (:overrun_tics res)) 3)
+        "at most scheduling-jitter tics over frame_skip")
+    (is (> (double (:tics_per_sec res)) 20.0))
+    (is (true? (:last_state res)))))
+
+(deftest end-to-end-latency-budget
+  (let [scenario (sc/load-scenario :defend_the_center)
+        r (run/measure-latency scenario {:steps 1000 :seed 1 :frame-skip 4})]
+    (is (= 627 (:feature-width r)))
+    (is (<= (double (get-in r [:e2e :median])) 2.0)
+        (str "end-to-end median " (get-in r [:e2e :median]) " ms"))
+    (is (<= (double (get-in r [:e2e :p99])) 5.0)
+        (str "end-to-end p99 " (get-in r [:e2e :p99]) " ms"))))

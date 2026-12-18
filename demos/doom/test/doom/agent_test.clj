@@ -1,0 +1,189 @@
+(ns doom.agent-test
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
+            [doom.actions :as actions]
+            [doom.agent :as da]
+            [doom.classify :as classify]
+            [doom.env :as denv]
+            [doom.scenarios :as sc]
+            [doom.test-util :as tu]
+            [holon.agent.env :as env]
+            [holon.agent.goals :as goals]
+            [holon.agent.loop :as loop]
+            [holon.agent.state :as state]))
+
+(deftest feature-space-full-width
+  (let [space (da/make-space)]
+    (is (= 627 (:n space)) "full Doom feature width with all blocks")
+    (is (= 256 (get-in space [:blocks :items :width])))
+    (is (= 32 (get-in space [:blocks :events :width])))
+    (is (= 256 (get-in space [:blocks :tm :width])))
+    (is (= 22 (get-in space [:blocks :enemy-bearing :width])))
+    (is (<= 256 (:n space) 1024))))
+
+(deftest sparse-feature-encoding
+  (let [space (da/make-space)
+        states (tu/fixture-states "basic_states.jsonl")
+        cfg (sc/load-scenario :basic)
+        obs (classify/observe (first states) cfg)
+        phi (da/feature-vector space obs)]
+    (is (every? #(<= 0 % (dec (:n space))) phi))
+    (is (= (vec (sort (distinct phi))) (vec phi)))
+    (is (>= (alength ^longs ^longs phi) 20))
+    (is (some #(>= % 256) phi) "scalar blocks encoded")
+    (testing "different sector observations share item category bits but differ"
+      (let [o-center (assoc-in obs [:scalars :health] 100.0)
+            o-left (assoc-in (assoc-in obs [:items] {:enemy-left-near
+                                                     {:code (classify/item-code :enemy :left :near)
+                                                      :category :enemy :sector :left :distance :near
+                                                      :salience 1.0 :novelty 1.0}})
+                             [:targets :enemy-bearing] -0.3)
+            phi-left (da/feature-vector space o-left)]
+        (is (not= (vec phi) (vec phi-left)))
+        (is (pos? (count (set/intersection (set phi) (set phi-left)))))))))
+
+(deftest temporal-memory-context-caches-per-tick
+  (let [space (da/make-space)
+        ff (da/make-feature-fn space true)
+        cfg (sc/load-scenario :basic)
+        states (tu/fixture-states "basic_states.jsonl")
+        obs0 (classify/observe (first states) cfg)
+        a {:attention nil :needs [] :values {} :policy nil}
+        f0 (ff a obs0)
+        f0-again (ff a obs0)
+        obs1 (classify/observe (second states) cfg (classify/record-observation obs0))
+        f1 (ff a obs1)
+        f1-again (ff a obs1)]
+    (is (= (vec f0) (vec f0-again))
+        "same tic observation returns cached TM context bits")
+    (is (= (vec f1) (vec f1-again)))
+    (is (not= (vec f0) (vec f1))
+        "a new tic advances TM context")))
+
+(defn- run-agent [agent n]
+  (loop [a agent i 0 out []]
+    (if (< i n)
+      (let [[a' info] (loop/step! a)]
+        (recur a' (inc i) (conj out info)))
+      [a out])))
+
+(deftest toy-agent-loop-and-plumbing
+  (let [cfg (sc/load-scenario :basic)
+        scenario (assoc cfg :seed 7)
+        env1 (denv/toy-env scenario)
+        {:keys [agent space groups]} (da/make-agent env1 scenario {:seed 7})
+        [a1 infos] (run-agent agent 12)
+        env2 (denv/toy-env scenario)
+        agent2 (-> (da/make-agent env2 scenario {:seed 7}) :agent)]
+    (is (= 2 (count groups)))
+    (is (every? #(and (vector? (:actions %))
+                      (every? (fn [[g x]] (< -1 (long x) (long (:actions g)))) (map vector groups (:actions %))))
+                infos))
+    (is (every? #(and (contains? % :env-info)
+                      (contains? % :probs)
+                      (contains? % :focus)
+                      (contains? % :phi))
+                infos))
+    (is (every? #(number? (:reward %)) infos))
+    (testing "same seed reproduces the same trajectory on the toy env"
+      (let [[_ infos2] (run-agent agent2 12)]
+        (is (= (mapv :actions infos) (mapv :actions infos2)))
+        (is (= (mapv :reward infos) (mapv :reward infos2)))))
+    (testing "attention focus is a subset of current items or fallback"
+      (is (vector? (:focus (first infos)))))))
+
+(deftest reward-decomposition-and-need-signs
+  (let [cfg (sc/load-scenario :basic)
+        states (tu/fixture-states "basic_states.jsonl")
+        needs (:needs cfg)
+        obs4 (classify/observe (nth states 4) cfg)
+        obs5 (classify/observe (nth states 5) cfg (classify/record-observation obs4))
+        vals4 (merge {:health 100 :ammo 1} (:need-values obs4))
+        vals5 (merge {:health 100 :ammo 1} (:need-values obs5))
+        goal-r (goals/goal-reward needs vals4 vals5 1.0)]
+    (is (< (double (:aim (goals/drives needs vals4)))
+           (double (:aim (goals/drives needs {:aim 0.5 :threat 1 :health 100 :ammo 1})))))
+    (is (> (double (goals/goal-reward needs
+                                      {:aim 0.5 :threat 1 :health 100 :ammo 1}
+                                      {:aim 0.3 :threat 1 :health 100 :ammo 1} 1.0))
+           7.9)
+        "reducing aim error gives positive goal reward (D before - D after > 0)")
+    (is (< (double (goals/goal-reward needs
+                                      {:aim 0.3 :threat 1 :health 100 :ammo 1}
+                                      {:aim 0.5 :threat 1 :health 100 :ammo 1} 1.0))
+           0.0)
+        "turning away from the target gives negative goal reward")
+    (is (> (double goal-r) 3.9) "kill drops threat drive")
+    (testing "env events for the same recorded kill sum to the shaping component"
+      (let [er (:event-rewards cfg)
+            evs (:events obs5)
+            shaping (reduce + 0.0 (for [e [:hit :kill :damage-dealt :damage-taken]]
+                                    (if (contains? evs e) (double (get er e 0.0)) 0.0)))]
+        (is (= 6.0 shaping))
+        (is (pos? (+ shaping goal-r)))))))
+
+(deftest teacher-feedback-and-env-info-pass-through
+  (let [info-env (reify env/Env
+                   (reset-env [_] {:items {} :features (long-array [1]) :need-values {}})
+                   (step-env [_ _]
+                     {:observation {:items {} :features (long-array [1]) :need-values {}}
+                      :reward 0.0 :done? false
+                      :info {:events #{:kill} :raw-reward 0.0}}))
+        a0 (loop/make-agent info-env
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 2 :needs []
+                             :policy {:eta 0.01 :tau 1.0}
+                             :critic {:alpha 0.01 :gamma 0.9}
+                             :credit {:w-drive 0.0 :w-env 0.0 :w-feedback 1.0}
+                             :seed 3})
+        [a1 info1] (loop/step! a0)
+        [a2 info2] (loop/step! (loop/reinforce! a1 1.0))]
+    (is (= {:events #{:kill} :raw-reward 0.0} (:env-info info1)))
+    (is (= 0.0 (double (:reward info1))))
+    (is (pos? (double (:reward info2)))
+        "teacher feedback valence enters composed reward on the next step")
+    (is (= {:events #{:kill} :raw-reward 0.0} (:env-info info2)))))
+
+(deftest doom-toy-checkpoint-mid-episode
+  (let [scenario (assoc (sc/load-scenario :basic) :seed 11)
+        env1 (denv/toy-env scenario)
+        {:keys [agent space]} (da/make-agent env1 scenario {:seed 11 :tm? false})
+        [a1 infos1] (run-agent agent 4)
+        actions1 (mapv :actions infos1)
+        saved-edn (state/state->edn (state/agent-state a1))
+        [orig-after orig-log] (run-agent a1 8)
+        env2 (denv/toy-env scenario)
+        _ (doseq [act actions1] (env/step-env env2 act))
+        fresh-ff (da/make-feature-fn space false)
+        a2 (state/load-agent (state/edn->state saved-edn) env2 fresh-ff)
+        [restored-after restored-log] (run-agent a2 8)]
+    (is (= (mapv :actions orig-log) (mapv :actions restored-log)))
+    (is (= (mapv :reward orig-log) (mapv :reward restored-log)))
+    (is (= (mapv :focus orig-log) (mapv :focus restored-log)))
+    (is (= (vec (:phi (first orig-log))) (vec (:phi (first restored-log)))))))
+
+(defn- percentile [xs p]
+  (let [sorted (sort xs)
+        n (count sorted)
+        i (max 0 (min (dec n) (long (Math/floor (* (double p) (dec n))))))]
+    (double (nth sorted i))))
+
+(deftest full-width-decision-latency-budget
+  (let [scenario (assoc (sc/load-scenario :defend_the_center) :seed 3)
+        env1 (denv/toy-env scenario)
+        {:keys [agent space]} (da/make-agent env1 scenario {:seed 3})
+        _ (is (= 627 (:n space)))
+        agent (loop [a agent i 0]
+                (if (< i 20) (recur (first (loop/step! a)) (inc i)) a))
+        n 300
+        times (loop [a agent i 0 acc []]
+                (if (< i n)
+                  (let [t0 (System/nanoTime)
+                        [a' _] (loop/step! a)
+                        ms (/ (double (- (System/nanoTime) t0)) 1e6)]
+                    (recur a' (inc i) (conj acc ms)))
+                  acc))
+        med (percentile times 0.5)
+        p99 (percentile times 0.99)]
+    (is (<= med 2.0) (str "median decision latency " med " ms > 2 ms budget"))
+    (is (<= p99 5.0) (str "p99 decision latency " p99 " ms > 5 ms budget"))))

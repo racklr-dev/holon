@@ -82,3 +82,24 @@
         (is (pos? (double (:base_age (:mods a'))))
             "modulators/step is called each loop step")
         (is (map? (:mods info)))))))
+
+(deftest step-info-carries-env-info-and-action-probs
+  (let [info-env (reify env/Env
+                   (reset-env [_] {:features (long-array [0]) :need-values {}})
+                   (step-env [_ _]
+                     {:observation {:features (long-array [0]) :need-values {}}
+                      :reward 0.0 :done? false
+                      :info {:events #{:kill} :raw-reward -4.0}}))
+        a (loop/make-agent info-env
+                           {:groups [{:id :act :actions 3}]
+                            :n-inputs 1 :seed 5
+                            :critic {:gamma 0.0 :alpha 0.1}})
+        [_ info] (loop/step! a)
+        probs (:probs info)]
+    (is (= {:events #{:kill} :raw-reward -4.0} (:env-info info))
+        "environment info map is passed through untouched for adapters")
+    (is (= 1 (count probs)))
+    (is (= 3 (alength ^doubles (first probs))))
+    (let [p ^doubles (first probs)]
+      (is (< (Math/abs (- 1.0 (+ (aget p 0) (aget p 1) (aget p 2)))) 1e-6)
+          "probabilities sum to one"))))

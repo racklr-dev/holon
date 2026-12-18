@@ -1,0 +1,5 @@
+{:paths ["src" "../../src"]
+ :aliases {:run {:main-opts ["-m" "doom.run"]}
+           :test {:extra-paths ["test"]
+                  :main-opts ["-m" "doom.test-runner"]}
+           :doom {:extra-paths ["src" "test"]}}}

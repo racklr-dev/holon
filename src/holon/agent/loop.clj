@@ -204,4 +204,5 @@
                 :total-reward (+ (double (:total-reward agent)) reward)))
      {:actions actions :reward reward :env-reward env-reward
       :goal-reward goal-reward :done? done? :focus focus :phi phi
+      :probs (:probs out) :env-info (:info res)
       :mods mods' :tau eff-tau :eta eff-eta :attention-budget eff-budget}]))
