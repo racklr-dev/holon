@@ -11,9 +11,11 @@
   Traces live in a bounded sparse table keyed by (group, feature) with one
   action-sized vector and a timestamp, decayed lazily by gamma*lambda per
   step. `act!` selects one action per group and updates traces; `update!`
-  applies a scalar reward/TD delta to every trace entry's weights and prunes
-  tiny or excess entries. Native kernels match the `*-pure!` references
-  bit-for-bit."
+  applies a scalar reward/TD delta to every trace entry's weights, advances
+  entry timestamps to the current step, and prunes tiny or excess entries.
+  Native kernels match the `*-pure!` references bit-for-bit. Policy values
+  are single-owner mutable state: older policy maps/returned values are stale
+  after `act!`/`update!` because weight and trace arrays mutate in place."
   (:require [holon.rng :as rng]
             [jolt.native :refer [native]]))
 
@@ -221,6 +223,8 @@
   Updates eligibility traces for the active features and returns
   [policy' {:actions [..] :probs [double-array ..] :logits [double-array ..]}]."
   [policy ^longs phi rng]
+  ;; Mutates trace arrays in place and returns the updated policy; older
+  ;; policy values are stale after this call.
   (let [t (inc (long (:step policy)))
         n (long (:n-inputs policy))
         tau (double (:tau policy))
@@ -339,4 +343,4 @@
                            kept)
                     nm (into {} (map (fn [[f e _]] [f e])) kept)]
                 (recur (next gs) (assoc traces id nm))))))
-        policy))))
+        (assoc policy :traces traces)))))

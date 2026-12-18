@@ -101,3 +101,158 @@
         b1 (mapv #(nth (probs-of p1 %) 0) [0 1])]
     (is (every? #(> % 0.75) b1) (str "lambda>0 learns: " b1))
     (is (some #(not (> % 0.75)) b0) (str "lambda=0 fails: " b0))))
+
+;; --- trace/update regression tests from the S1 probe -------------------------------------
+
+(deftest update-advances-trace-step
+  (let [pol (p/make-policy [{:id :act :actions 3}] 6
+                            {:eta 0.1 :lambda 0.8 :gamma 0.9 :tau 1.0})
+        [pol1 out] (p/act! pol (long-array [1 3]) (rng/make-rng 1))
+        pol2 (p/update! pol1 0.5)
+        entry (get-in pol2 [:traces :act 1])]
+    (is (= 1 (:step pol2)))
+    (is (some? entry))
+    (is (= (:step pol2) (:step entry)))
+    (is (every? number? (vec (:v entry))))))
+
+(deftest update-prunes-decayed-entries
+  (let [pol (p/make-policy [{:id :act :actions 2}] 4
+                            {:eta 0.1 :lambda 0.2 :gamma 0.5 :tau 1.0
+                             :trace-prune 0.3 :trace-cap 100})
+        r (rng/make-rng 2)
+        [p1 o1] (p/act! pol (long-array [0]) r)
+        p2 (p/update! p1 0.4)]
+    (is (contains? (get-in p2 [:traces :act]) 0))
+    (is (some? (:v (get-in p2 [:traces :act 0]))))
+    (let [[p3 _] (p/act! p2 (long-array [1]) r)
+          p4 (p/update! p3 0.4)]
+      ;; feature 0 was not active at step 2 and its trace (0.5 * decay)
+      ;; fell below trace-prune 0.3
+      (is (not (contains? (get-in p4 [:traces :act]) 0)))
+      (is (contains? (get-in p4 [:traces :act]) 1)))))
+
+(deftest update-caps-and-bounds-trace-table
+  (let [pol (p/make-policy [{:id :act :actions 2}] 16
+                            {:eta 0.05 :lambda 1.0 :gamma 1.0 :tau 1.0
+                             :trace-prune 0.0 :trace-cap 2})
+        r (rng/make-rng 3)
+        pol2 (reduce (fn [pol f]
+                       (let [[pol' _] (p/act! pol (long-array [f]) r)]
+                         (p/update! pol' 0.2)))
+                     pol [0 1 2 3 4])]
+    (is (= 2 (count (get-in pol2 [:traces :act])))))
+  (let [pol (p/make-policy [{:id :act :actions 3}] 4096
+                            {:eta 0.05 :lambda 0.8 :gamma 0.9 :tau 1.0
+                             :trace-prune 1e-5 :trace-cap 4096})
+        r (rng/make-rng 4)]
+    (loop [pol pol step 0 max-count 0]
+      (if (< step 300)
+        (let [[pol' _] (p/act! pol (long-array [(+ (* step 4) 0)
+                                                (+ (* step 4) 1)
+                                                (+ (* step 4) 2)
+                                                (+ (* step 4) 3)]) r)
+              pol'' (p/update! pol' 0.1)
+              cnt (count (get-in pol'' [:traces :act]))]
+          (recur pol'' (inc step) (max max-count cnt)))
+        (is (< max-count 300) (str "trace table grew to " max-count))))))
+
+(defn- dense-softmax [logits tau]
+  (let [out (double-array (alength ^doubles logits))]
+    (p/softmax-pure! out logits tau)
+    out))
+
+(defn- dense-logits [weights ^longs phi n-inputs na]
+  (let [out (double-array na)]
+    (p/logits-pure! out weights phi n-inputs)
+    out))
+
+(defn- dense-policy-run
+  "Eager dense-trace reference for one group, replaying the same action
+  stream deltas and feature stream as the sparse policy."
+  [na n-inputs steps phis deltas actions lambda gamma eta tau]
+  (let [w (double-array (* na n-inputs))
+        tr (double-array (* na n-inputs))
+        decay (* lambda gamma)
+        probs-hist (volatile! [])]
+    (dotimes [t steps]
+      (let [phi (nth phis t)
+            logits (double-array na)
+            _ (p/logits-pure! logits w phi n-inputs)
+            probs (double-array na)]
+        (p/softmax-pure! probs logits tau)
+        (vswap! probs-hist conj (vec probs))
+        ;; decay every trace, then add this step's gradient
+        (dotimes [i (alength tr)]
+          (aset tr i (* decay (aget tr i))))
+        (let [a* (long (nth actions t))]
+          (dotimes [f (alength ^longs phi)]
+            (let [fi (aget ^longs phi f)]
+              (dotimes [a na]
+                (let [idx (+ (* a n-inputs) fi)]
+                  (aset tr idx (+ (aget tr idx)
+                                  (- (if (= a a*) 1.0 0.0)
+                                     (aget probs a)))))))))
+        (let [delta (double (nth deltas t))
+              ed (* eta delta)]
+          (dotimes [i (alength w)]
+            (aset w i (+ (aget w i) (* ed (aget tr i))))))))
+    {:weights w :probs @probs-hist}))
+
+(deftest sparse-policy-matches-eager-dense-reference
+  (let [n-groups 2
+        groups [{:id :g0 :actions 3} {:id :g1 :actions 2}]
+        n-inputs 24
+        steps 2000
+        r (rng/make-rng 5)
+        phi-seq (vec (repeatedly steps #(long-array
+                                         (sort (distinct (repeatedly 4 #(rng/next-int! r n-inputs)))))))
+        delta-seq (vec (repeatedly steps #(- (* 2.0 (rng/next-double! r)) 1.0)))
+        pol0 (p/make-policy groups n-inputs
+                            {:eta 0.15 :lambda 0.8 :gamma 0.9 :tau 1.0
+                             :trace-prune 0.0 :trace-cap 100000})
+        rng (rng/make-rng 9)
+        {:keys [pol actions probs-hist]}
+        (reduce (fn [{:keys [pol actions probs-hist]} t]
+                  (let [[pol' out] (p/act! pol (nth phi-seq t) rng)
+                        pol'' (p/update! pol' (nth delta-seq t))]
+                    {:pol pol''
+                     :actions (conj actions (:actions out))
+                     :probs-hist (conj probs-hist
+                                       (mapv vec (:probs out)))}))
+                {:pol pol0 :actions [] :probs-hist []}
+                (range steps))]
+    (dotimes [g n-groups]
+      (let [na (:actions (nth groups g))
+            ref (dense-policy-run na n-inputs steps phi-seq delta-seq
+                                  (mapv #(nth % g) actions)
+                                  (:lambda pol0) (:gamma pol0) (:eta pol0) (:tau pol0))
+            ^doubles sw (:weights (nth (:groups pol) g))
+            ^doubles dw (:weights ref)
+            max-w (reduce max 0.0 (for [i (range (alength sw))]
+                                    (Math/abs (- (aget sw i) (aget dw i)))))
+            max-p (reduce max 0.0
+                          (for [t (range steps)
+                                :let [sp ^doubles (nth (get-in probs-hist [t]) g)
+                                      dp ^doubles (nth (:probs ref) t)]
+                                a (range na)]
+                            (Math/abs (- (aget sp a) (aget dp a)))))]
+        (is (< max-w 1e-9) (str "group " g " max weight diff " max-w))
+        (is (< max-p 1e-9) (str "group " g " max prob diff " max-p))))))
+
+(deftest typical-agent-step-latency-budget
+  (let [groups [{:id :g0 :actions 3} {:id :g1 :actions 3} {:id :g2 :actions 3}]
+        pol0 (p/make-policy groups 256 {:eta 0.05 :lambda 0.8 :gamma 0.9
+                                        :tau 1.0 :trace-cap 4096 :trace-prune 1e-5})
+        r (rng/make-rng 6)
+        phi (long-array [1 7 19 33 64 91 120 201])
+        run (fn [pol n]
+              (loop [pol pol i 0]
+                (if (< i n)
+                  (let [[pol' _] (p/act! pol phi r)]
+                    (recur (p/update! pol' 0.1) (inc i)))
+                  pol)))
+        warmed (run pol0 30)
+        t0 (System/nanoTime)
+        _ (run warmed 200)
+        avg-us (/ (double (- (System/nanoTime) t0)) 1000.0 200.0)]
+    (is (< avg-us 500.0) (str "typical agent step " avg-us " us"))))
