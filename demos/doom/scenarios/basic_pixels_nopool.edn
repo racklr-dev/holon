@@ -1,0 +1,34 @@
+{:id :basic_pixels_nopool
+ :cfg "basic.cfg"
+ :pixels-only true
+ :pixels-grid [40 30]
+ :pixel-encoder :nopool
+ :single-enemy-count 1
+ :pixel-attended 6
+ :frame-skip 4
+ :max-steps 75
+ :episodes 12
+ :action-groups [{:id :turn :actions [:left :still :right]}
+                 {:id :fire :actions [:off :on]}]
+ :goal-exponent 1.0
+ :needs [{:id :threat :setpoint 0.0 :range [0.0 0.0]
+          :weight 4.0 :exponent 2.0 :floor nil}]
+ :health-var nil
+ :ammo-var :ammo2
+ :ammo-max 50.0
+ :screen-width 160
+ :screen-height 120
+ :distance-thresholds [15.0 8.0]
+ :sector-threshold 0.15
+ :attention {:budget 6 :fund 15.0 :sti 0.2 :rent-rate 0.02
+             :wage-rate 0.2 :lti-floor 0.0}
+ :policy {:eta 0.002 :lambda 0.8 :gamma 0.95 :tau 1.0}
+ :critic {:alpha 0.002 :gamma 0.95}
+ :credit {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
+          :scale-rate 0.05 :scale-floor 1.0}
+ :event-rewards {:hit 1.0 :kill 5.0 :damage-taken -0.2}
+ :reward-mode :shaped-only
+ :baseline {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1
+            :epsilon-min 0.02 :epsilon-decay 0.9995}
+ :threshold {:metric :mean-episode-reward :op :>= :value 0.0}
+ :seeds [1 2 3 4 5]}

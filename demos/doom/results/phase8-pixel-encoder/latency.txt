@@ -1,0 +1,17 @@
+=== Phase 8 latency (basic_pixels family, agent, frame-skip 4, seed 1, 1200 steps) ===
+E1  E1 tiles control       scenario basic_pixels feature-width 627 steps 1200 decisions 1172 resets 28
+    end-to-end median 2.447 ms p95 4.112 ms p99 7.272 ms mean 2.711 ms max 26.309 ms
+    sidecar JSON+decode median 0.248 ms p99 1.008 ms | classify median 0.474 ms p99 0.614 ms | action encode median 0.006 ms p99 0.011 ms
+    env-side total median 0.914 ms p99 5.629 ms | agent compute median 1.492 ms p99 2.315 ms | reset median 3.950 ms p99 6.217 ms
+
+E2  E2 conv front-end      scenario basic_pixels_conv feature-width 627 steps 1200 decisions 1175 resets 25
+    end-to-end median 4.685 ms p95 6.685 ms p99 10.996 ms mean 5.028 ms max 19.455 ms
+    sidecar JSON+decode median 0.715 ms p99 2.096 ms | classify median 2.038 ms p99 2.382 ms | action encode median 0.012 ms p99 0.017 ms
+    env-side total median 2.950 ms p99 9.297 ms | agent compute median 1.654 ms p99 2.862 ms | reset median 7.886 ms p99 9.560 ms
+
+E3  E3 random-projection control scenario basic_pixels_randproj feature-width 627 steps 1200 decisions 1178 resets 22
+    end-to-end median 4.533 ms p95 6.610 ms p99 10.197 ms mean 4.881 ms max 18.681 ms
+    sidecar JSON+decode median 0.654 ms p99 5.753 ms | classify median 2.068 ms p99 2.389 ms | action encode median 0.011 ms p99 0.016 ms
+    env-side total median 3.000 ms p99 8.380 ms | agent compute median 1.468 ms p99 2.785 ms | reset median 8.078 ms p99 12.671 ms
+
+Gate 3 (E2 conv full width): median <= 2.000 ms FAIL; p99 <= 5.000 ms FAIL (median 4.685 p99 10.996 ms)

@@ -101,14 +101,16 @@
   env/Env
   (reset-env [_]
     (let [pixels? (boolean (:pixels-only config))
-          raw (send! p {:cmd "reset"
-                        :scenario (or (:cfg config) "basic.cfg")
-                        :seed (or (:seed config) 1)
-                        :frame_skip (or (:frame-skip config) 4)
-                        :mode (or (:mode config) "sync")
-                        :labels (not pixels?)
-                        :objects (not pixels?)
-                        :pixels pixels?})]
+          raw (send! p (cond-> {:cmd "reset"
+                                :scenario (or (:cfg config) "basic.cfg")
+                                :seed (or (:seed config) 1)
+                                :frame_skip (or (:frame-skip config) 4)
+                                :mode (or (:mode config) "sync")
+                                :labels (not pixels?)
+                                :objects (not pixels?)
+                                :pixels pixels?}
+                         (:pixels-grid config)
+                         (assoc :pixels_grid (:pixels-grid config))))]
       (reset! latest-raw raw)
       (reset! prev nil)
       (let [obs (classify/observe raw config nil)]

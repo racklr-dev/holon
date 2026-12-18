@@ -53,9 +53,9 @@
           "band 0 -> 44..47")))
   (testing "items overlap by class, sector or band attributes"
     (let [a (conv/pixel-code :dog-small 0 0)
-          b (conv/pixel-code :dog-small 1 0)
-          c (conv/pixel-code :dog-medium 0 0)
-          d (conv/pixel-code :dog-small 0 1)]
+          b (conv/pixel-code :dog-small 1 1)
+          c (conv/pixel-code :dog-medium 0 1)
+          d (conv/pixel-code :dog-medium 1 0)]
       (is (= 4 (count (set/intersection (set a) (set b))))
           "same class shares class bits")
       (is (= 4 (count (set/intersection (set a) (set c))))

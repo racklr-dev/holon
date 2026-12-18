@@ -4,6 +4,7 @@
   channels, need values, events, phase, targets). All Doom-specific tables
   and SDR item codes live here, outside the engine."
   (:require [clojure.string :as str]
+            [doom.conv :as conv]
             [doom.pixels :as pixels]))
 
 (def entity-table
@@ -275,11 +276,28 @@
   ([raw config] (observe raw config nil))
   ([raw config prev]
    (let [projection (project-state raw config)
-         scalars0 (scalars-for raw projection config)
+         scalars-base (scalars-for raw projection config)
          pixels? (boolean (:pixels-only config))
-         items (if pixels?
-                 (pixels/items-for raw config scalars0 (:tiles prev))
-                 (items-for projection config))
+         pixel-encoder (when pixels? (:pixel-encoder config))
+         conv? (contains? #{:conv :randproj :nopool} pixel-encoder)
+         grid (:grid raw)
+         conv-res (when conv?
+                    (conv/encode-grid grid (:grid prev)
+                                      {:encoder pixel-encoder}))
+         conv-targets (when conv-res (:targets conv-res))
+         scalars0 (if conv?
+                    (let [t (long (:threat conv-targets))
+                          b (double (:enemy-bearing conv-targets))
+                          prox (double (:enemy-prox conv-targets))]
+                      (assoc scalars-base
+                             :threat t
+                             :enemy-prox prox
+                             :aim-error (if (pos? t) (Math/abs b) 0.0)))
+                    scalars-base)
+         items (cond
+                 conv? (:items conv-res)
+                 pixels? (pixels/items-for raw config scalars-base (:tiles prev))
+                 :else (items-for projection config))
          done? (boolean (:done raw false))
          kill-delta (if prev
                       (max 0.0 (- (double (:kills scalars0 0.0))
@@ -303,15 +321,33 @@
                           :enemy-prox (if (zero? threat) 0.0 (:enemy-prox scalars0))
                           :aim-error (if (zero? threat) 0.0 (:aim-error scalars0)))
                    scalars0)
+         targets
+         (if conv?
+           (let [final-t (long (:threat scalars 0))
+                 b (double (:enemy-bearing conv-targets))
+                 thr (double (or (:sector-threshold config) 0.15))
+                 sector (cond (< b (- thr)) :left
+                              (> b thr) :right
+                              :else :center)
+                 band (:strongest-band conv-targets)
+                 dist (when (some? band)
+                        (case (long band) 0 :near 1 :mid 2 :mid 3 :far nil))]
+             (merge (targets-for projection)
+                    {:enemy-bearing (when (pos? final-t) b)
+                     :enemy-sector (when (pos? final-t) sector)
+                     :enemy-distance (when (pos? final-t) dist)
+                     :enemy-count final-t}))
+           (targets-for projection))
          base0 {:items items
                 :scalars scalars
                 :need-values (need-values-for scalars config)
                 :phase (phase-for scalars)
-                :targets (targets-for projection)
+                :targets targets
                 :tiles (:tiles raw)
                 :tics (:tics raw 0)
                 :raw-vars (:vars raw {})
                 :done-reason (:done_reason raw)}
+         base0 (cond-> base0 conv? (assoc :grid grid))
          events (detect-events prev base0)]
      (assoc base0 :events events))))
 
@@ -320,4 +356,5 @@
   deltas (avoid retaining item maps/arrays)."
   [obs]
   (when obs
-    (select-keys obs [:scalars :need-values :phase :targets :events :done-reason :tiles])))
+    (select-keys obs [:scalars :need-values :phase :targets :events :done-reason
+                      :tiles :grid])))

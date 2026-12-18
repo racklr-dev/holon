@@ -474,6 +474,28 @@ pixels vs -62.63 / 30 reached on structured basic; linear-Q -173.73 / 18 vs
 -181.97 / 15). Tile items lack persistent entity identity and aim-bearing
 geometry.
 
+### Phase 8 pixel encoder A/B (negative; D4 stays on tiles)
+
+Pre-registered in `demos/doom/PREREGISTRATION.md` ("Phase 8 pixel encoder
+A/B", 5662115 + reporting amendment 89bdf3b); full results, paired bootstrap,
+latency and reporting tables are in `docs/PHASE8-RESULTS.md`. E1 tiles
+reproduces D4 exactly (agent -127.55/28, linear-Q -173.73/18, random
+-143.80/17). E2 conv front-end (`basic_pixels_conv`, 40x30 grid, fixed 5x5
+stride-2 kernels 18x13 maps, max-pooled 3x4 buckets) scored agent -145.00 /
+29/60 and linear-Q -229.22 / 12/60; E3 random-projection control scored
+agent -234.07 / 15/60 and linear-Q -211.95 / 15/60. E2 failed adoption gate
+1 (mean < -100.0; paired E2-E1 -17.45 [-48.33,+17.55] and E2-random -1.20
+[-53.85,+51.45] both include 0) and gate 3 latency (median 4.685 ms, p99
+10.996 ms vs <=2/<=5 ms; conv classify alone ~2.04 ms median, sidecar
+JSON+decode 0.715 ms reported separately). E2 passed gate 2 (beats E3:
++89.07 [+41.93,+132.42]), gate 4 exact rerun, and gate 5 structured
+bit-identity. E4 no-pooling was skipped by rule. Reporting rates show E2
+threat rate 0.000 / all bearings nil under the frozen raw 0.30 DoG-medium
+threshold with ~15.8 items/decision from per-map max normalization, while E3
+saturated threat=1 with |bearing| mean ~0.017; no tuning was done. Decision:
+**E2 not adopted, D4 remains the validated 8x6 tile encoder**, official D4
+artifacts unchanged, no adoption amendment or D4 rerun.
+
 ## Reward-robustness diagnostics (R1/R2, opt-in, not adopted)
 
 Pre-registration and full tables are in `docs/REWARD-ROBUSTNESS.md`

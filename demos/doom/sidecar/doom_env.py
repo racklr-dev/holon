@@ -111,6 +111,7 @@ class Sidecar:
         self.labels = True
         self.objects = True
         self.pixels = False
+        self.pixels_grid = None
         self.tic = 0
         self.episode_index = 0
         self.last_payload = None
@@ -134,7 +135,12 @@ class Sidecar:
         labels = bool(opts.get("labels", True))
         objects = bool(opts.get("objects", True))
         pixels = bool(opts.get("pixels", False))
-        key = (scenario, mode, labels, objects, pixels)
+        pg = opts.get("pixels_grid")
+        if pg is not None:
+            pg = (int(pg[0]), int(pg[1]))
+            if pg[0] <= 0 or pg[1] <= 0:
+                raise ValueError("pixels_grid rows/cols must be positive")
+        key = (scenario, mode, labels, objects, pixels, pg)
         if self.game is None or self.game_key != key or opts.get("force_new", False):
             if self.game is not None:
                 self.game.close()
@@ -148,6 +154,7 @@ class Sidecar:
             self.labels = labels
             self.objects = objects
             self.pixels = pixels
+            self.pixels_grid = pg
             self.episode_index = 0
             self._refresh_meta()
         self.frame_skip = frame_skip
@@ -191,6 +198,9 @@ class Sidecar:
             }
             if self.pixels:
                 out["tiles"] = last.get("tiles", [0] * (TILE_ROWS * TILE_COLS))
+            if self.pixels and self.pixels_grid:
+                gr, gc = self.pixels_grid
+                out["grid"] = last.get("grid", [0] * (gr * gc))
             return out
         vars_map = {}
         if st.game_variables is not None:
@@ -231,6 +241,12 @@ class Sidecar:
             cropped = buf[:th * TILE_ROWS, :tw * TILE_COLS]
             tiles = cropped.reshape(TILE_ROWS, th, TILE_COLS, tw).mean(axis=(1, 3))
             out["tiles"] = [int(round(float(v))) for v in tiles.ravel()]
+            if self.pixels_grid:
+                gr, gc = self.pixels_grid
+                gh, gw = h // gr, w // gc
+                gcropped = buf[:gh * gr, :gw * gc]
+                grid = gcropped.reshape(gr, gh, gc, gw).mean(axis=(1, 3))
+                out["grid"] = [int(round(float(v))) for v in grid.ravel()]
         return out
 
     def reset(self, opts):

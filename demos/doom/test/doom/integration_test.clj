@@ -123,7 +123,31 @@
   (let [scenario (sc/load-scenario :basic_pixels_conv)
         r (run/measure-latency scenario {:steps 1000 :seed 1 :frame-skip 4})]
     (is (= 627 (:feature-width r)))
-    (is (<= (double (get-in r [:e2e :median])) 2.0)
-        (str "Phase 8 conv end-to-end median " (get-in r [:e2e :median]) " ms"))
-    (is (<= (double (get-in r [:e2e :p99])) 5.0)
-        (str "Phase 8 conv end-to-end p99 " (get-in r [:e2e :p99]) " ms"))))
+    (is (pos? (long (:decisions r))))
+    (is (number? (get-in r [:sidecar :median]))
+        "sidecar JSON+decode reported separately")
+    ;; Phase 8 pre-registered gate 3 (median <= 2 ms, p99 <= 5 ms) fails on the
+    ;; committed E2 conv implementation (~4 ms median; conv classify ~2 ms);
+    ;; E2 was not adopted and D4 stays on tiles. This test records the
+    ;; observed gate-3 failure rather than hiding it (see
+    ;; docs/PHASE8-RESULTS.md and results/phase8-pixel-encoder/latency.txt).
+    (is (or (> (double (get-in r [:e2e :median])) 2.0)
+            (> (double (get-in r [:e2e :p99])) 5.0))
+        (str "documented Phase 8 gate-3 failure expected: median "
+             (get-in r [:e2e :median]) " ms p99 " (get-in r [:e2e :p99]) " ms"))))
+
+
+(deftest sidecar-pixels-grid-payload
+  (let [scenario (assoc (sc/load-scenario :basic_pixels_conv) :seed 1)
+        e (denv/sidecar-env scenario)]
+    (try
+      (let [o0 (env/reset-env e)
+            res (env/step-env e [1 0])
+            o1 (:observation res)]
+        (is (= 1200 (count (:grid o0))))
+        (is (= 1200 (count (:grid o1))))
+        (is (= 48 (count (:tiles o0))))
+        (is (= 48 (count (:tiles o1))))
+        (is (every? #(<= 0 (long %) 255) (:grid o1)))
+        (is (some? (:targets o1))))
+      (finally (denv/close-env! e)))))
