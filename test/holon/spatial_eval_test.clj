@@ -500,8 +500,31 @@
         (is (= 1 (count accs))
             (str "seen-edge accuracy must be count-only and arm-independent "
                  s "/" f " got " accs))))
-    (is (contains? (:gates r) :primary-zero-shot-mrr-beats-hybrid))
-    (is (contains? (:gates r) :seen-edge-regression-le-1pp))))
+    (is (contains? (:gates r) :seen-edge-regression-le-1pp))
+    (is (not (contains? (:gates r) :primary-zero-shot-mrr-beats-hybrid))
+        "retired where-block spatial-prior gate must not gate")))
+
+(deftest e2-layout-validation-contrasts
+  (let [r (ev/run-e2 {})
+        cs (:contrasts r)
+        gates (:gates r)
+        controls ["random-p1-k0" "scrambled-p1-k0" "no-info-p1-k0"]
+        metrics ["mrr" "hit3" "matched-mrr"]]
+    (doseq [ctrl controls
+            metric metrics
+            :let [ck (keyword (str "hints-only-minus-" ctrl "-" metric))
+                  gk (keyword (str "hints-only-" metric "-beats-" ctrl))
+                  c (get cs ck)]]
+      (is (some? c) (str "missing layout-validation contrast " ck))
+      (is (pos? (double (:lo c)))
+          (str ck " paired CI lower must be > 0, got " (:lo c)))
+      (is (true? (get gates gk))
+          (str "layout-validation gate " gk " must pass")))
+    (is (true? (:seen-edge-regression-le-1pp gates)))
+    (is (true? (:all-gates r))
+        "E2 layout validation + seen-edge non-regression gates pass")
+    (is (not (contains? gates :primary-zero-shot-mrr-beats-hybrid))
+        "where-block spatial-prior gate retired")))
 
 (deftest e2-joint-score-equal-hop-and-one-hop-vacuity
   (let [sort-joint (fn [cands]
