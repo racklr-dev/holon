@@ -1003,6 +1003,10 @@ amendment/tests/rerun for valid S1 evaluation.
    Prerequisites: validated S1b online rule (pre-registration values frozen
    first). Stage: S1b implementation. Evaluation: latency/memory budget with
    native vs interpreted; exact numeric equality.
+5. **Evaluation requirement for any future where-block A/B.** Any future
+   where-block A/B test must include a same-width random-bits control and a
+   heading-only control to separate added capacity/context bits from spatial
+   information (E4 controls showed no spatial-specific attribution).
 
 ### S1 E2 readout integration amendment (before E2-only rerun)
 

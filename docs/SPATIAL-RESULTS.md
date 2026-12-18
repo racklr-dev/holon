@@ -237,6 +237,18 @@ PASS (+6/+6 >= -3); improvement-at-least-one FAIL (no CI lower > 0 on gated
 scenarios for primary allocentric; defend lo -0.05, basic lo -25.05). No
 defaults changed. Egocentric/shuffled are controls, not gated.
 
+**E4 reading — no spatial-specific attribution.** The controls show NO
+spatial-specific effect: `where-egocentric` (defend 2.867/52, basic
+-41.5/38) and `where-shuffled` (defend 2.833/49, basic -34.583/39) match or
+beat the primary `where-allocentric` (defend 2.717/46, basic -40.333/36) on
+both gated scenarios. The uniform improvement of all three where arms over
+baseline is most plausibly a generic added-context-bits/capacity effect (all
+three arms append the same heading-sector bit + track-presence bits at width
+827), not spatial tracking. E4's negative is therefore both a gate failure
+and a no-spatial-attribution result. Future where-block A/B tests must add a
+same-width random-bits control and a heading-only control to separate
+capacity from spatial information (recorded in the deferred backlog).
+
 Latency with tracker on (defend_the_center, frame-skip 4, 1200 requested,
 full 827-bit width, quiet host): 1191 steady decisions, median **1.231 ms**,
 p99 **1.724 ms** -> PASS (<=2/<=5 ms); tracker overhead separately median
