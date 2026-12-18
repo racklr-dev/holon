@@ -3,7 +3,7 @@
   predicted observation distribution under a preference. Expected utility
   and the mutual-information form of information gain follow pymdp
   legacy/control.py (calc_expected_utility, calc_states_info_gain, MIT)."
-  (:refer-clojure :exclude [update]))
+)
 
 (set! *unchecked-math* true)
 

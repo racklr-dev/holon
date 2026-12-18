@@ -5,7 +5,7 @@
   setpoint deviation^exponent outside, and aggregate drive is
   (sum_i drive_i)^(1/m). Goals are the same object as log-preferences
   C_i = -drive_i for preference scoring."
-  (:refer-clojure :exclude [update]))
+)
 
 (set! *unchecked-math* true)
 

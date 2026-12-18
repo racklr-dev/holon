@@ -3,7 +3,7 @@
   reward and teacher feedback are combined with weights, then scaled by a
   running EMA of the magnitude so the scalar sent to the learner stays
   bounded even when one source is large or intermittent."
-  (:refer-clojure :exclude [update]))
+)
 
 (set! *unchecked-math* true)
 

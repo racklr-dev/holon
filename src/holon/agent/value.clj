@@ -1,7 +1,7 @@
 (ns holon.agent.value
   "TD(0) critic over sparse features: V(s) = sum_i w_i x_i. The weight array
   is updated in place; `learn!` returns the TD error."
-  (:refer-clojure :exclude [update]))
+)
 
 (set! *unchecked-math* true)
 

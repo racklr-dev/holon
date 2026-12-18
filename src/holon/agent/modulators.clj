@@ -3,7 +3,7 @@
   (micropsi_core/nodenet/stepoperators.py, MIT). State is a map with the
   source's base_* and emo_* keys; `step` takes per-cycle base inputs and
   returns the updated modulators after resetting the per-cycle event bases."
-  (:refer-clojure :exclude [update]))
+)
 
 (set! *unchecked-math* true)
 

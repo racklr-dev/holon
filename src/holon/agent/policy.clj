@@ -14,7 +14,6 @@
   applies a scalar reward/TD delta to every trace entry's weights and prunes
   tiny or excess entries. Native kernels match the `*-pure!` references
   bit-for-bit."
-  (:refer-clojure :exclude [update])
   (:require [holon.rng :as rng]
             [jolt.native :refer [native]]))
 
