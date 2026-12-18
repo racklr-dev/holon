@@ -1,0 +1,27 @@
+ARM default
+ T1 min-best 0.9985 max-worst 0.0006
+ T2 traced-P0 0.9976 lambda0-P0 0.5000
+ T3 health-P0 0.9992 ammo-P1 0.9996
+ T4 before-P0 0.9967 after-P1 0.9957
+ T5 final-unc 0.0000 P-reduce 0.9239 P-other 0.0761 abs-last-reward 0.0000
+ T6 off-score 0.0000 on-score 0.3333
+ T7 P-best 0.9986 P-worst 0.0014
+ T8 accuracy 1.0000
+ARM R1
+ T1 min-best 0.9966 max-worst 0.0011
+ T2 traced-P0 0.9918 lambda0-P0 0.5000
+ T3 health-P0 0.9990 ammo-P1 0.9996
+ T4 before-P0 0.9962 after-P1 0.9987
+ T5 final-unc 0.0000 P-reduce 0.9222 P-other 0.0778 abs-last-reward 0.0000
+ T6 off-score 1.0000 on-score 0.3333
+ T7 P-best 0.9986 P-worst 0.0014
+ T8 accuracy 1.0000
+ARM R2
+ T1 min-best 0.9985 max-worst 0.0006
+ T2 traced-P0 0.9976 lambda0-P0 0.5000
+ T3 health-P0 0.9987 ammo-P1 0.9996
+ T4 before-P0 0.9967 after-P1 0.9957
+ T5 final-unc 0.0000 P-reduce 0.9110 P-other 0.0890 abs-last-reward 0.0004
+ T6 off-score 0.0000 on-score 0.3333
+ T7 P-best 0.9983 P-worst 0.0017
+ T8 accuracy 1.0000

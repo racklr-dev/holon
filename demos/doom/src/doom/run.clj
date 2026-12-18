@@ -87,9 +87,10 @@
 
 (defn run-agent
   "Run agent episodes for one scenario/seed. Options: :episodes :max-steps
-  :attention? :tm? :credit :teacher? :modulators :seed :trace-every :trace-atom."
+  :attention? :tm? :credit :teacher? :modulators :seed :trace-every :trace-atom
+  :advantage-baseline (R1 opt-in map) :reward-centering (R2 opt-in map)."
   [scenario {:keys [seed episodes max-steps attention? tm? credit teacher? modulators
-                    trace-every trace-atom]
+                    advantage-baseline reward-centering trace-every trace-atom]
              :or {seed 1 episodes 1 max-steps 200 attention? true tm? true}}]
   (let [config (assoc scenario :seed seed :teacher? (boolean teacher?))
         scenario (cond-> scenario
@@ -101,7 +102,9 @@
                                       {:seed seed
                                        :attention? attention?
                                        :tm? tm?
-                                       :modulators modulators})]
+                                       :modulators modulators
+                                       :advantage-baseline advantage-baseline
+                                       :reward-centering reward-centering})]
     (try
       (loop [agent agent
              ep 0
@@ -477,8 +480,15 @@
         attention? (and (not= "off" (:attention opts))
                         (not= false (:attention? ab)))
         tm? (and (not= "off" (:tm opts))
-                 (not= false (:tm? ab)))]
-    (merge ab {:attention? attention? :tm? tm?})))
+                 (not= false (:tm? ab)))
+        ab (cond-> (merge ab {:attention? attention? :tm? tm?})
+             (:advantage-baseline opts)
+             (assoc :advantage-baseline
+                    {:window (parse-long (str (:advantage-baseline opts)))})
+             (:reward-centering opts)
+             (assoc :reward-centering
+                    {:clip (parse-double (str (:reward-centering opts)))}))]
+    ab))
 
 (defn- write-jsonl! [path rows]
   (when path

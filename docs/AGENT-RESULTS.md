@@ -50,9 +50,33 @@ deltas for every sampled action early in training: uniform anti-reinforcement
 and policy collapse (fire-on probability falls from 0.5 to ~0-0.12 within
 3-20 steps before any reward event; 939/954 composed rewards negative in the
 Doom basic episode-0 diagnostic). This is an engine/credit-assignment
-limitation, not a Doom-specific bug; no engine code was changed for it.
+limitation, not a Doom-specific bug; no engine default was changed.
 
-Candidate follow-up (to be pre-registered separately, not implemented now):
-spike-robust return/reward normalization or baseline bootstrapping in
-`holon.agent.credit`/`value`. Target: Doom basic with raw+shaping matching
-shaped-only without regressing T1-T8, health_gathering or defend_the_center.
+The bounded reward-robustness round (`docs/REWARD-ROBUSTNESS.md`, 2026-12-18)
+tested two opt-in mechanisms first: R1 advantage-baseline
+(`:advantage-baseline {:window 101}`, median of last 101 TD errors subtracted
+from the policy update only) and R2 robust reward centering
+(`:reward-centering {:clip 3.0}`, clipped warm-start EMA location). Both fail
+the pre-registered adoption gates and remain opt-in only:
+
+- R1: Doom basic raw+shaping -170.77 / 26/60 reach / 41.97 steps / 88.16%
+  fire-on (gate 1 fails: mean < -72.63 and reached < 27); health 491.13/32
+  and defend 2.10/43 pass; toys T1-T8 fail T6 (attention on 0.333 <= off
+  1.000). Rejected.
+- R2: Doom basic raw+shaping -127.48 / 27/60 reach / 40.60 steps / 29.29%
+  fire-on (gate 1 fails on mean); health 391.27/15 fails gate 2 (mean -93.46
+  and reached -17 vs 484.73/32), defend 2.73/49 passes; toys T1-T8 all pass.
+  Rejected.
+- No engine default changed; official Doom artifacts are unchanged;
+  diagnostic artifacts are under
+  `demos/doom/results/diagnostic-reward-robustness/`. R3 (optional
+  PopArt-lite return normalization) was not run in this bounded round; if
+  pursued, its exact form must be pre-registered before running.
+
+Candidate follow-up: spike-robust return/reward normalization or baseline
+bootstrapping in `holon.agent.credit`/`value`, target = Doom basic with
+raw+shaping matching shaped-only without regressing T1-T8, health_gathering
+or defend_the_center. Engine tests: 284 tests / 19,221 assertions green
+including pathology, sparse-event, median spike-robustness, option-off
+bit-identity and state round-trip tests; demo unit 35/264 and demo+sidecar
+42/292 green.

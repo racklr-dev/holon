@@ -1,0 +1,4 @@
+=== Reward-robustness diagnostics (seeds 1-5 x 12 episodes) ===
+basic raw+shaping learning reward; health/defend official scenarios
+r1-advantage-baseline    basic mean -170.77 reached 26/60 steps 41.97 fire-on 0.8816 | health mean 491.13 reached 32/60 | defend mean 2.10 reached 43/60
+r2-reward-centering      basic mean -127.48 reached 27/60 steps 40.60 fire-on 0.2929 | health mean 391.27 reached 15/60 | defend mean 2.73 reached 49/60

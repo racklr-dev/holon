@@ -53,12 +53,15 @@
     :needs         vector of need specs (default [])
     :goal-exponent m in total drive D(H) (default 2)
     :attention     attention options map or nil (opt-in)
+    :advantage-baseline optional {:window 101} R1 median TD-error baseline
+                   subtracted from the policy update only (opt-in; default off;
+                   forwarded to policy/make-policy)
     :feature-fn    (fn [agent obs] bits) override feature encoding
     :modulators    initial modulator overrides
     :seed          RNG seed for policy sampling
     :values        initial homeostatic values map."
   [env-instance {:keys [groups n-inputs policy critic credit needs goal-exponent
-                        attention feature-fn modulators seed values]
+                        attention advantage-baseline feature-fn modulators seed values]
                  :or {groups [{:id :act :actions 3}]
                       n-inputs 64
                       policy {}
@@ -68,7 +71,10 @@
                       goal-exponent 2.0
                       seed 42
                       values {}}}]
-  (let [policy-opts (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0} policy)
+  (let [policy-opts (cond-> (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
+                                   policy)
+                     (some? advantage-baseline)
+                     (assoc :advantage-baseline advantage-baseline))
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
         obs (env/reset-env env-instance)
         attn (when attention (attention/make-attention [] attention))]

@@ -146,19 +146,61 @@
 
 ;; --- policy state --------------------------------------------------------------------
 
+(defn make-advantage-baseline
+  "Initial R1 advantage-baseline state for a rolling median window of
+  `window` TD errors (positive integer, default 101)."
+  ([] (make-advantage-baseline 101))
+  ([window]
+   (let [w (long window)]
+     (when-not (pos? w)
+       (throw (ex-info "advantage-baseline window must be positive"
+                       {:window window})))
+     {:window w :history [] :baseline nil :last-advantage nil})))
+
+(defn update-advantage-baseline
+  "Append `delta` to the rolling history (capped at :window), compute the
+  median baseline (middle value for odd count, mean of middle two for even)
+  and return [state' advantage] where advantage = delta - baseline. The
+  first delta is warm-started: baseline = delta and advantage = 0."
+  [{:keys [window history]} ^double delta]
+  (let [w (long window)
+        hist0 (conj (vec history) delta)
+        hist (if (> (count hist0) w)
+               (subvec hist0 (- (count hist0) w))
+               hist0)
+        sorted (vec (sort hist))
+        n (count sorted)
+        mid (quot n 2)
+        baseline (if (not (zero? (mod n 2)))
+                   (double (nth sorted mid))
+                   (* 0.5 (+ (double (nth sorted (dec mid)))
+                             (double (nth sorted mid)))))
+        advantage (- delta baseline)]
+    [{:window w :history hist :baseline baseline
+      :last-advantage advantage}
+     advantage]))
+
 (defn make-policy
   "Create a policy over `groups` (action counts or {:id :actions maps}) and
   a sparse feature space of `n-inputs` bits. Options: :eta (learning rate),
   :lambda (trace decay), :gamma (discount for trace decay), :tau (softmax
   temperature), :trace-cap (max sparse trace entries per group),
-  :trace-prune (drop entries whose max |trace| is below this after update)."
+  :trace-prune (drop entries whose max |trace| is below this after update),
+  :advantage-baseline optional {:window w} R1 median TD-error baseline
+  subtracted from the policy update only (default off)."
   ([groups n-inputs] (make-policy groups n-inputs {}))
-  ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune]
+  ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune
+                            advantage-baseline]
                      :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
                           trace-cap 4096 trace-prune 1e-5}}]
    (let [n (long n-inputs)
          _ (when-not (pos? n)
              (throw (ex-info "policy n-inputs must be positive" {:n-inputs n})))
+         _ (when (and advantage-baseline (not (map? advantage-baseline)))
+             (throw (ex-info "advantage-baseline must be a map or nil/false"
+                             {:advantage-baseline advantage-baseline})))
+         ab (when advantage-baseline
+              (make-advantage-baseline (or (:window advantage-baseline) 101)))
          gs (vec (map-indexed
                   (fn [i g]
                     (let [m (if (map? g) g {:actions g})
@@ -171,16 +213,17 @@
                   groups))]
      (when-not (= (count gs) (count (distinct (map :id gs))))
        (throw (ex-info "duplicate policy group ids" {:ids (mapv :id gs)})))
-     {:n-inputs n
-      :groups gs
-      :traces (into {} (for [g gs] [(:id g) {}]))
-      :step 0
-      :eta (double eta)
-      :lambda (double lambda)
-      :gamma (double gamma)
-      :tau (double tau)
-      :trace-cap (long trace-cap)
-      :trace-prune (double trace-prune)})))
+     (cond-> {:n-inputs n
+              :groups gs
+              :traces (into {} (for [g gs] [(:id g) {}]))
+              :step 0
+              :eta (double eta)
+              :lambda (double lambda)
+              :gamma (double gamma)
+              :tau (double tau)
+              :trace-cap (long trace-cap)
+              :trace-prune (double trace-prune)}
+       ab (assoc :advantage-baseline ab)))))
 
 (defn clear-traces
   "Return `policy` with every group's eligibility trace table emptied.
@@ -302,13 +345,20 @@
         mx))))
 
 (defn update!
-  "Apply reward/TD `delta` to all trace entries: W += eta * delta * trace.
-  Decays traces lazily to the current step, prunes entries below
-  :trace-prune, and caps each group's sparse table at :trace-cap entries
-  (dropping the smallest max-|trace| entries). Weights are updated in
-  place; returns policy' with updated traces."
+  "Apply reward/TD `delta` (or its R1 advantage when :advantage-baseline is
+  enabled) to all trace entries: W += eta * delta * trace. Decays traces
+  lazily to the current step, prunes entries below :trace-prune, and caps
+  each group's sparse table at :trace-cap entries (dropping the smallest
+  max-|trace| entries). Weights are updated in place; returns policy' with
+  updated traces and advantage-baseline state."
   [policy ^double delta]
-  (let [t (long (:step policy))
+  (let [ab-state (:advantage-baseline policy)
+        [policy delta]
+        (if ab-state
+          (let [[ab' adv] (update-advantage-baseline ab-state delta)]
+            [(assoc policy :advantage-baseline ab') adv])
+          [policy delta])
+        t (long (:step policy))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
         eta (double (:eta policy))
         n (long (:n-inputs policy))

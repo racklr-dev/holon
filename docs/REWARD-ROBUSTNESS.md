@@ -164,3 +164,49 @@ A mechanism is adopted as engine default only if all hold:
 
 Diagnostics report per arm: basic raw+shaping mean/reached/mean steps/fire-on,
 health mean/reached, defend mean/reached, and T1-T8 old vs new numbers.
+
+## Results (2026-12-18; appended after runs)
+
+Diagnostics: `demos/doom/results/diagnostic-reward-robustness/` (`report.txt`,
+`summary.edn`, per-arm JSONL episodes, `toys.txt`). Seeds 1-5 x 12 episodes,
+same pairing; basic diagnostic clears `:reward-mode` on the `:basic` scenario
+(raw+shaping learning reward; the harness reproduces the raw+shaping control
+-234.38/13 exactly). Health/defend use the official scenarios with the
+mechanism ON. No official artifacts or defaults were changed.
+
+| Arm | basic raw+shaping mean | reached | mean steps | fire-on | health mean / reached | defend mean / reached | T1-T8 | Gates |
+|---|---:|---:|---:|---:|---|---|---|---|
+| control default raw+shaping | -234.38 | 13/60 | 59.1 | 20.4% | 484.73 / 32 | 2.22 / 40 | old thresholds pass | reference |
+| control shaped-only | -62.63 | 30/60 | 30.0 | 66.0% | - | - | - | gate 1 comparator |
+| control needs-only (ablation) | -36.12 | 40/60 | 24.6 | 58.2% | - | - | - | ablation only |
+| R1 advantage-baseline (`{:window 101}`) | -170.77 | 26/60 | 41.97 | 88.16% | 491.13 / 32 | 2.10 / 43 | T6 fails (on 0.3333 <= off 1.0000) | FAIL 1 (mean < -72.63 and reached < 27), PASS 2, FAIL 3 |
+| R2 robust centering (`{:clip 3.0}`) | -127.48 | 27/60 | 40.60 | 29.29% | 391.27 / 15 | 2.73 / 49 | all pass | FAIL 1 (mean -127.48 < -72.63; reached 27 passes), FAIL 2 (health mean drop 93.46 > 15 and reached drop 17 > 3; defend passes), PASS 3 |
+
+Gate decision: **neither R1 nor R2 passes all gates; both remain opt-in and
+the actor-critic limitation stays open.** No engine defaults changed, no
+official Doom artifacts rerun, and R3 (optional PopArt-lite) was not run in
+this bounded round. R1's advantage baseline helps basic relative to raw+shaping
+(-170.77 vs -234.38) and pushes fire-on to 88.2% but misses the shaped-only
+gate on both mean and reached and breaks the T6 attention threshold; R2 reaches
+27/60 on basic but misses the basic mean gate and severely regresses
+health_gathering (health remains near default under R1). Both mechanisms are
+available as opt-in options only (`:advantage-baseline`, `:reward-centering`).
+
+### T1-T8 numbers old vs new (thresholds in tests first)
+
+| Toy | Metric | Default | R1 | R2 | Threshold |
+|---|---|---:|---:|---:|---|
+| T1 | min best / max worst prob | 0.9985 / 0.0006 | 0.9966 / 0.0011 | 0.9985 / 0.0006 | best > 0.9, worst < 0.1 |
+| T2 | traced P(start=A) / lambda 0 | 0.9976 / 0.5000 | 0.9918 / 0.5000 | 0.9976 / 0.5000 | traced > 0.85, lambda0 < 0.7 |
+| T3 | health P / ammo P | 0.9992 / 0.9996 | 0.9990 / 0.9996 | 0.9987 / 0.9996 | both > 0.9 |
+| T4 | before P / after P | 0.9967 / 0.9957 | 0.9962 / 0.9987 | 0.9967 / 0.9957 | both > 0.9 |
+| T5 | P(reduce) / P(other) | 0.9239 / 0.0761 | 0.9222 / 0.0778 | 0.9110 / 0.0890 | > 0.9 / < 0.1; unc 0, abs(last) < 0.05 |
+| T6 | on / off score | 0.3333 / 0.0000 | 0.3333 / 1.0000 | 0.3333 / 0.0000 | on > off (R1 fails) |
+| T7 | P(best) / P(worst) | 0.9986 / 0.0014 | 0.9986 / 0.0014 | 0.9983 / 0.0017 | > 0.9 / < 0.1 |
+| T8 | accuracy | 1.0000 | 1.0000 | 1.0000 | > 0.85 |
+
+R2 has no credit path on policy-only toys T1/T2/T4/T8 (same numbers by
+construction); R1 applies to all policies, R2 applies to T3/T5/T6/T7 (loop/
+credit). Tests first were added and observed failing before implementation;
+final green gates: engine suite 284 tests / 19,221 assertions; demo unit 35
+tests / 264 assertions; demo + sidecar integration 42 tests / 292 assertions.

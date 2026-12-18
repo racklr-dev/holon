@@ -474,6 +474,26 @@ pixels vs -62.63 / 30 reached on structured basic; linear-Q -173.73 / 18 vs
 -181.97 / 15). Tile items lack persistent entity identity and aim-bearing
 geometry.
 
+## Reward-robustness diagnostics (R1/R2, opt-in, not adopted)
+
+Pre-registration and full tables are in `docs/REWARD-ROBUSTNESS.md`
+(engine options are opt-in; no defaults changed; official artifacts above
+are unchanged). Diagnostics ran seeds 1-5 x 12 episodes on basic with the
+raw+shaping learning reward (`:basic` with `:reward-mode` cleared; reproduces
+control -234.38/13 exactly), plus official health/defend with the option ON:
+
+| Arm | basic mean / reached / steps / fire-on | health mean / reached | defend mean / reached | Toy gate | Decision |
+|---|---|---|---|---|---|
+| control raw+shaping | -234.38 / 13 / 59.1 / 20.4% | 484.73 / 32 | 2.22 / 40 | old pass | reference |
+| control shaped-only | -62.63 / 30 / 30.0 / 66.0% | - | - | - | gate 1 |
+| R1 `:advantage-baseline {:window 101}` | -170.77 / 26 / 41.97 / 88.16% | 491.13 / 32 | 2.10 / 43 | T6 fails (on 0.333 <= off 1.0) | reject (gates 1 and 3 fail) |
+| R2 `:reward-centering {:clip 3.0}` | -127.48 / 27 / 40.60 / 29.29% | 391.27 / 15 | 2.73 / 49 | all pass | reject (gates 1 and 2 fail) |
+
+Both mechanisms stay opt-in and the actor-critic limitation stays open; R3
+(optional PopArt-lite) was not run in this bounded round. Diagnostic artifacts
+(per-arm episodes/summary/report/toys numbers) are under
+`demos/doom/results/diagnostic-reward-robustness/`.
+
 ## Memory
 
 A Doom agent state after 20 toy steps (627-bit space, both action groups,

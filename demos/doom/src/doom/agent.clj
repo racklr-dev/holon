@@ -193,9 +193,12 @@
 (defn make-agent
   "Build a Holon loop agent with the Doom adapter feature space/actions and
   scenario needs/modulator/policy config. Options: :attention? (default
-  true), :tm? (default true), :modulators override, :seed."
+  true), :tm? (default true), :modulators override, :seed,
+  :advantage-baseline {:window 101} (R1 opt-in), :reward-centering
+  {:clip 3.0} (R2 opt-in)."
   ([env scenario] (make-agent env scenario {}))
-  ([env scenario {:keys [seed attention? tm? modulators]
+  ([env scenario {:keys [seed attention? tm? modulators
+                         advantage-baseline reward-centering]
                   :or {attention? true tm? true}}]
    (let [space (make-space)
          groups (actions/make-groups (:action-groups scenario))
@@ -205,22 +208,26 @@
                              :rent-rate 0.02 :wage-rate 0.2
                              :lti-floor 0.0}
                             (:attention scenario)))
+         credit-opts (cond-> (merge {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
+                                     :scale-rate 0.05 :scale-floor 1.0}
+                                    (:credit scenario))
+                       reward-centering (assoc :reward-centering reward-centering))
          agent (loop/make-agent
                 env
-                {:groups groups
-                 :n-inputs (:n space)
-                 :needs (vec (:needs scenario))
-                 :goal-exponent (double (or (:goal-exponent scenario) 2.0))
-                 :policy (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
-                                (:policy scenario))
-                 :critic (merge {:alpha 0.1 :gamma 0.95} (:critic scenario))
-                 :credit (merge {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
-                                 :scale-rate 0.05 :scale-floor 1.0}
-                                (:credit scenario))
-                 :attention attn-opts
-                 :modulators modulators
-                 :feature-fn (make-feature-fn space tm?)
-                 :seed seed})]
+                (cond-> {:groups groups
+                         :n-inputs (:n space)
+                         :needs (vec (:needs scenario))
+                         :goal-exponent (double (or (:goal-exponent scenario) 2.0))
+                         :policy (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
+                                        (:policy scenario))
+                         :critic (merge {:alpha 0.1 :gamma 0.95} (:critic scenario))
+                         :credit credit-opts
+                         :attention attn-opts
+                         :modulators modulators
+                         :feature-fn (make-feature-fn space tm?)
+                         :seed seed}
+                  advantage-baseline
+                  (assoc :advantage-baseline advantage-baseline)))]
      {:agent agent :space space :groups groups :scenario scenario})))
 
 (defn feature-vector

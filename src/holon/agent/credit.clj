@@ -8,18 +8,31 @@
 (set! *unchecked-math* true)
 
 (defn make-credit
+  "Create credit state. Optional :reward-centering {:clip 3.0} enables R2
+  clipped warm-start EMA reward centering (default off)."
   ([] (make-credit {}))
-  ([{:keys [w-drive w-env w-feedback scale-rate scale-floor]
+  ([{:keys [w-drive w-env w-feedback scale-rate scale-floor reward-centering]
      :or {w-drive 1.0 w-env 1.0 w-feedback 1.0
           scale-rate 0.05 scale-floor 1.0}}]
-   {:w-drive (double w-drive)
-    :w-env (double w-env)
-    :w-feedback (double w-feedback)
-    :scale-rate (double scale-rate)
-    :scale-floor (double scale-floor)
-    :ema 0.0
-    :scale (double scale-floor)
-    :last-raw 0.0}))
+   (when (and reward-centering (not (map? reward-centering)))
+     (throw (ex-info "reward-centering must be a map or nil/false"
+                     {:reward-centering reward-centering})))
+   (let [rc (when reward-centering
+              (let [clip (double (or (:clip reward-centering) 3.0))]
+                (when-not (pos? clip)
+                  (throw (ex-info "reward-centering clip must be positive"
+                                  {:clip clip})))
+                {:clip clip :loc nil :samples 0
+                 :last-clipped nil :last-dev nil :last-scaled nil}))]
+     (cond-> {:w-drive (double w-drive)
+              :w-env (double w-env)
+              :w-feedback (double w-feedback)
+              :scale-rate (double scale-rate)
+              :scale-floor (double scale-floor)
+              :ema 0.0
+              :scale (double scale-floor)
+              :last-raw 0.0}
+       rc (assoc :reward-centering rc)))))
 
 (defn raw-reward
   "Weighted sum of {:drive-reduction :env-reward :feedback} signals."
@@ -32,12 +45,48 @@
   "Combine signals and update the running scale. Returns [credit' reward]
   where reward is raw divided by max(scale-floor, ema(|raw|)); the first
   large spike is bounded by about 1/scale-rate and sustained magnitudes
-  converge to unit scale."
+  converge to unit scale.
+
+  With R2 :reward-centering {:clip 3.0}, raw is first centered by a clipped
+  warm-start EMA location (loc starts at the first raw sample; later raw is
+  clamped to loc +/- clip*max(scale-floor, ema), loc moves toward the clipped
+  raw at :scale-rate; dev = raw - loc', then the existing abs-EMA scaling on
+  |dev| is applied). Option off leaves state/output identical."
   [credit signals]
   (let [raw (raw-reward credit signals)
         rate (double (:scale-rate credit))
-        ema (+ (* (- 1.0 rate) (double (:ema credit)))
-               (* rate (Math/abs raw)))
-        scale (max (double (:scale-floor credit)) ema)
-        scaled (if (pos? scale) (/ raw scale) 0.0)]
-    [(assoc credit :ema ema :scale scale :last-raw raw) scaled]))
+        floor (double (:scale-floor credit))
+        rc (:reward-centering credit)]
+    (if-not rc
+      (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))
+                   (* rate (Math/abs raw)))
+            scale (max floor ema)
+            scaled (if (pos? scale) (/ raw scale) 0.0)]
+        [(assoc credit :ema ema :scale scale :last-raw raw) scaled])
+      (let [clip (double (:clip rc))
+            old-loc (:loc rc)
+            first? (nil? old-loc)
+            old-ema (double (:ema credit))
+            robust (max floor old-ema)
+            clipped (if first?
+                      raw
+                      (Math/max (- (double old-loc) (* clip robust))
+                                (Math/min (+ (double old-loc) (* clip robust))
+                                          raw)))
+            loc (if first?
+                  raw
+                  (+ (double old-loc) (* rate (- (double clipped)
+                                                 (double old-loc)))))
+            dev (- raw loc)
+            ema (+ (* (- 1.0 rate) old-ema) (* rate (Math/abs dev)))
+            scale (max floor ema)
+            scaled (if (pos? scale) (/ dev scale) 0.0)
+            rc' (assoc rc
+                       :loc loc
+                       :samples (inc (long (:samples rc)))
+                       :last-clipped clipped
+                       :last-dev dev
+                       :last-scaled scaled)]
+        [(assoc credit :ema ema :scale scale :last-raw raw
+                :reward-centering rc')
+         scaled]))))

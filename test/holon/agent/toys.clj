@@ -12,6 +12,16 @@
 
 ;; --- T1 contextual seek/avoid, delayed 3 steps -------------------------------------------
 
+(defn- with-robustness-policy [opts robustness]
+  (cond-> opts
+    (:advantage-baseline robustness)
+    (assoc :advantage-baseline (:advantage-baseline robustness))))
+
+(defn- with-robustness-credit [opts robustness]
+  (cond-> opts
+    (:reward-centering robustness)
+    (assoc :reward-centering (:reward-centering robustness))))
+
 (def t1-n-inputs 48)
 (def t1-decoration 3)
 
@@ -28,11 +38,13 @@
     :else 0.0))
 
 (defn t1-train
-  [{:keys [steps seed lambda eta gamma tau delay]
+  [{:keys [steps seed lambda eta gamma tau delay robustness]
     :or {steps 6000 seed 3 lambda 0.8 eta 0.05 gamma 0.95 tau 1.0 delay 3}}]
   (let [pol (p/make-policy [{:id :act :actions 3}] t1-n-inputs
-                            {:eta eta :lambda lambda :gamma gamma :tau tau
-                             :trace-cap 512 :trace-prune 1e-5})
+                            (with-robustness-policy
+                              {:eta eta :lambda lambda :gamma gamma :tau tau
+                               :trace-cap 512 :trace-prune 1e-5}
+                              robustness))
         r (rng/make-rng seed)]
     (loop [pol pol q [] i 0]
       (if (< i steps)
@@ -56,11 +68,13 @@
 ;; --- T2 delayed-credit T-maze ------------------------------------------------------------
 
 (defn t2-train
-  [{:keys [trials seed lambda eta gamma tau]
+  [{:keys [trials seed lambda eta gamma tau robustness]
     :or {trials 800 seed 9 lambda 0.9 eta 0.15 gamma 1.0 tau 1.0}}]
   (let [pol (p/make-policy [{:id :act :actions 2}] 4
-                            {:eta eta :lambda lambda :gamma gamma :tau tau
-                             :trace-cap 64 :trace-prune 1e-5})
+                            (with-robustness-policy
+                              {:eta eta :lambda lambda :gamma gamma :tau tau
+                               :trace-cap 64 :trace-prune 1e-5}
+                              robustness))
         r (rng/make-rng seed)]
     (loop [pol pol i 0 start-a 0]
       (if (< i (* 4 trials))
@@ -82,12 +96,14 @@
 ;; --- T4 contingency flip -----------------------------------------------------------------
 
 (defn t4-flip
-  [{:keys [phase1 phase2 seed eta lambda gamma tau]
+  [{:keys [phase1 phase2 seed eta lambda gamma tau robustness]
     :or {phase1 400 phase2 1200 seed 5 eta 0.08 lambda 0.7 gamma 0.95 tau 1.0}}]
   (let [phi (long-array [0 1])
         mk (fn [] (p/make-policy [{:id :act :actions 2}] 2
-                                     {:eta eta :lambda lambda :gamma gamma :tau tau
-                                      :trace-cap 32 :trace-prune 1e-5}))
+                                     (with-robustness-policy
+                                       {:eta eta :lambda lambda :gamma gamma :tau tau
+                                        :trace-cap 32 :trace-prune 1e-5}
+                                       robustness)))
         r (rng/make-rng seed)
         reward (fn [best a] (if (= a best) 1.0 -1.0))
         train (fn [pol n best]
@@ -106,13 +122,18 @@
 ;; --- T7 teacher feedback only ------------------------------------------------------------
 
 (defn t7-train
-  [{:keys [steps seed eta lambda gamma tau]
+  [{:keys [steps seed eta lambda gamma tau robustness]
     :or {steps 1800 seed 7 eta 0.1 lambda 0.7 gamma 0.9 tau 1.0}}]
   (let [pol (p/make-policy [{:id :act :actions 2}] 1
-                            {:eta eta :lambda lambda :gamma gamma :tau tau
-                             :trace-cap 32 :trace-prune 1e-5})
-        cr (credit/make-credit {:w-drive 0.0 :w-env 0.0 :w-feedback 1.0
-                                :scale-rate 0.1 :scale-floor 1.0})
+                            (with-robustness-policy
+                              {:eta eta :lambda lambda :gamma gamma :tau tau
+                               :trace-cap 32 :trace-prune 1e-5}
+                              robustness))
+        cr (credit/make-credit
+            (with-robustness-credit
+              {:w-drive 0.0 :w-env 0.0 :w-feedback 1.0
+               :scale-rate 0.1 :scale-floor 1.0}
+              robustness))
         r (rng/make-rng seed)
         phi (long-array [0])]
     (loop [pol pol cr cr i 0]
@@ -139,11 +160,13 @@
 (def t8-probe (long-array [24 25 26 27]))
 
 (defn t8-train
-  [{:keys [trials seed eta lambda gamma tau]
+  [{:keys [trials seed eta lambda gamma tau robustness]
     :or {trials 700 seed 11 eta 0.08 lambda 0.7 gamma 0.9 tau 1.0}}]
   (let [pol (p/make-policy [{:id :act :actions 2}] 256
-                            {:eta eta :lambda lambda :gamma gamma :tau tau
-                             :trace-cap 2048 :trace-prune 1e-5})
+                            (with-robustness-policy
+                              {:eta eta :lambda lambda :gamma gamma :tau tau
+                               :trace-cap 2048 :trace-prune 1e-5}
+                              robustness))
         r (rng/make-rng seed)
         tm0 (reduce (fn [m i]
                       (-> m
@@ -198,23 +221,33 @@
         {:observation {:features (long-array [0]) :need-values vals}
          :reward 0.0 :done? false}))))
 
-(defn t3-agent [health-weight ammo-weight seed]
-  (let [health {:id :health :kind :physiological :setpoint 100.0
-                :range [95.0 100.0] :weight health-weight :exponent 2.0}
-        ammo {:id :ammo :kind :supply :setpoint 100.0
-              :range [95.0 100.0] :weight ammo-weight :exponent 2.0}]
-    (loop/make-agent (need-bandit-env)
-                     {:groups [{:id :act :actions 2}]
-                      :n-inputs 1
-                      :needs [health ammo]
-                      :critic {:gamma 0.0 :alpha 0.2}
-                      :policy {:eta 0.1 :lambda 0.7 :gamma 0.95 :tau 1.0}
-                      :credit {:scale-rate 0.05 :scale-floor 1.0}
-                      :seed seed})))
+(defn t3-agent
+  ([health-weight ammo-weight seed] (t3-agent health-weight ammo-weight seed nil))
+  ([health-weight ammo-weight seed robustness]
+   (let [health {:id :health :kind :physiological :setpoint 100.0
+                 :range [95.0 100.0] :weight health-weight :exponent 2.0}
+         ammo {:id :ammo :kind :supply :setpoint 100.0
+               :range [95.0 100.0] :weight ammo-weight :exponent 2.0}
+         credit (with-robustness-credit
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+     (loop/make-agent
+      (need-bandit-env)
+      (cond-> {:groups [{:id :act :actions 2}]
+               :n-inputs 1
+               :needs [health ammo]
+               :critic {:gamma 0.0 :alpha 0.2}
+               :policy {:eta 0.1 :lambda 0.7 :gamma 0.95 :tau 1.0}
+               :credit credit
+               :seed seed}
+        (:advantage-baseline robustness)
+        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
 
-(defn t3-train [health-weight ammo-weight steps]
-  (let [a (t3-agent health-weight ammo-weight 31)]
-    (reduce (fn [a _] (first (loop/step! a))) a (range steps))))
+(defn t3-train
+  ([health-weight ammo-weight steps]
+   (t3-train health-weight ammo-weight steps nil))
+  ([health-weight ammo-weight steps robustness]
+   (let [a (t3-agent health-weight ammo-weight 31 robustness)]
+     (reduce (fn [a _] (first (loop/step! a))) a (range steps)))))
 
 (defn t3-probs [agent]
   (vec (first (p/probabilities (:policy agent) (long-array [0])))))
@@ -241,27 +274,36 @@
                          :need-values {:uncertainty @u}}
            :reward 0.0 :done? false})))))
 
-(defn t5-agent [seed]
-  (let [uncertainty {:id :uncertainty :setpoint 0.0 :range [0.0 0.0]
-                     :weight 50.0 :exponent 2.0}]
-    (loop/make-agent (intrinsic-uncertainty-env)
-                     {:groups [{:id :act :actions 2}]
-                      :n-inputs 1
-                      :needs [uncertainty]
-                      :critic {:gamma 0.0 :alpha 0.05}
-                      :policy {:eta 0.3 :lambda 0.7 :gamma 0.95 :tau 1.0}
-                      :credit {:scale-rate 0.05 :scale-floor 1.0}
-                      :seed seed})))
+(defn t5-agent
+  ([seed] (t5-agent seed nil))
+  ([seed robustness]
+   (let [uncertainty {:id :uncertainty :setpoint 0.0 :range [0.0 0.0]
+                      :weight 50.0 :exponent 2.0}
+         credit (with-robustness-credit
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+     (loop/make-agent
+      (intrinsic-uncertainty-env)
+      (cond-> {:groups [{:id :act :actions 2}]
+               :n-inputs 1
+               :needs [uncertainty]
+               :critic {:gamma 0.0 :alpha 0.05}
+               :policy {:eta 0.3 :lambda 0.7 :gamma 0.95 :tau 1.0}
+               :credit credit
+               :seed seed}
+        (:advantage-baseline robustness)
+        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
 
-(defn t5-run [steps]
-  (let [[a infos] (reduce (fn [[a infos] _]
-                            (let [[a' info] (loop/step! a)]
-                              [a' (conj infos info)]))
-                          [(t5-agent 37) []] (range steps))]
+(defn t5-run
+  ([steps] (t5-run steps nil))
+  ([steps robustness]
+   (let [[a infos] (reduce (fn [[a infos] _]
+                             (let [[a' info] (loop/step! a)]
+                               [a' (conj infos info)]))
+                           [(t5-agent 37 robustness) []] (range steps))]
     {:agent a
      :final-uncertainty (get-in a [:values :uncertainty])
      :probs (vec (first (p/probabilities (:policy a) (long-array [0]))))
-     :last-reward (:reward (peek infos))}))
+     :last-reward (:reward (peek infos))})))
 
 ;; --- T6 attention ablation: contextual seek/avoid with many distractors ------------------
 
@@ -299,20 +341,27 @@
            :reward (reward-for ctx a)
            :done? false})))))
 
-(defn t6-agent [attention? seed]
-  (loop/make-agent (t6-env)
-                   {:groups [{:id :act :actions 3}]
-                    :n-inputs 64
-                    :attention (when attention?
-                                 {:budget 1 :fund 100.0
-                                  :bottom-up-rate 0.5
-                                  :wage-rate 0.2
-                                  :rent-rate 0.01
-                                  :lti-floor 0.0})
-                    :critic {:gamma 0.0 :alpha 0.02}
-                    :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
-                    :credit {:scale-rate 0.05 :scale-floor 1.0}
-                    :seed seed}))
+(defn t6-agent
+  ([attention? seed] (t6-agent attention? seed nil))
+  ([attention? seed robustness]
+   (let [credit (with-robustness-credit
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+     (loop/make-agent
+      (t6-env)
+      (cond-> {:groups [{:id :act :actions 3}]
+               :n-inputs 64
+               :attention (when attention?
+                            {:budget 1 :fund 100.0
+                             :bottom-up-rate 0.5
+                             :wage-rate 0.2
+                             :rent-rate 0.01
+                             :lti-floor 0.0})
+               :critic {:gamma 0.0 :alpha 0.02}
+               :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
+               :credit credit
+               :seed seed}
+        (:advantage-baseline robustness)
+        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
 
 (defn t6-score
   "Fraction of contexts whose greedy action is best."
@@ -327,6 +376,8 @@
                        1.0))
        (double 3))))
 
-(defn t6-train [attention? steps seed]
-  (let [a (t6-agent attention? seed)]
-    (reduce (fn [a _] (first (loop/step! a))) a (range steps))))
+(defn t6-train
+  ([attention? steps seed] (t6-train attention? steps seed nil))
+  ([attention? steps seed robustness]
+   (let [a (t6-agent attention? seed robustness)]
+     (reduce (fn [a _] (first (loop/step! a))) a (range steps)))))

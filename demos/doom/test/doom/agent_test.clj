@@ -145,6 +145,29 @@
         "teacher feedback valence enters composed reward on the next step")
     (is (= {:events #{:kill} :raw-reward 0.0} (:env-info info2)))))
 
+(deftest robustness-options-pass-through
+  (let [scenario (sc/load-scenario :basic)
+        e1 (denv/toy-env scenario)
+        a1 (:agent (da/make-agent e1 scenario
+                                   {:seed 5
+                                    :advantage-baseline {:window 101}}))
+        e2 (denv/toy-env scenario)
+        a2 (:agent (da/make-agent e2 scenario
+                                   {:seed 5
+                                    :reward-centering {:clip 3.0}}))]
+    (is (= 101 (get-in a1 [:policy :advantage-baseline :window])))
+    (is (= [] (get-in a1 [:policy :advantage-baseline :history])))
+    (is (= 3.0 (get-in a2 [:credit :reward-centering :clip])))
+    (let [[a1a _] (loop/step! a1)
+          [a1b _] (loop/step! a1a)
+          [a2a _] (loop/step! a2)
+          [a2b _] (loop/step! a2a)]
+      (is (= 2 (count (get-in a1b [:policy :advantage-baseline :history]))))
+      (is (number? (get-in a1b [:policy :advantage-baseline :baseline])))
+      (is (number? (get-in a1b [:policy :advantage-baseline :last-advantage])))
+      (is (= 2 (long (get-in a2b [:credit :reward-centering :samples]))))
+      (is (number? (get-in a2b [:credit :reward-centering :loc]))))))
+
 (deftest adapter-manual-episode-reset-clears-traces
   (let [scenario (assoc (sc/load-scenario :basic) :seed 11)
         e (denv/toy-env scenario)
