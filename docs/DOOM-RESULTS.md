@@ -633,3 +633,98 @@ a separate Python process with ViZDoom's own footprint (not included).
   attention.txt,latency.txt,async-smoke.txt}`; superseded amendment #1
   raw+shaping diagnostic copies are under
   `demos/doom/results/diagnostic-raw-shaping/`.
+
+## Doom effectiveness round v2: long-horizon benchmark + health_gathering diagnosis (2026-12-18)
+
+Pre-registered in `demos/doom/PREREGISTRATION.md` (commit `982f384`);
+artifacts under `demos/doom/results/effectiveness-v2/` (`summary.edn` plus
+175 per-task shards). Official scenario files and 12-episode artifacts are
+unchanged; no mechanism was adopted. The generic policy `:epsilon` option is
+default off and bit-identical (tests-first: `holon.agent.policy-test`).
+
+### V2-A long-horizon benchmark (5 seeds x 60 episodes = 300/ scenario/policy)
+
+Raw simulator reward, official shaped-only scenarios; 12-episode block
+means are blocks `0-11 / 12-23 / 24-35 / 36-47 / 48-59`. Per-seed means are
+in `summary.edn`; block 0 reproduces the 12-episode reference exactly
+(basic agent -62.6, defend 2.2, health 484.7).
+
+| Scenario | Policy | Mean | SD | Steps | Reached | 12-episode block means |
+|---|---|---:|---:|---:|---:|---|
+| basic | agent | +17.72 | 102.92 | 16.1 | 237/300 | -62.6 / 7.6 / 43.6 / 46.9 / 53.1 |
+| basic | linear-Q | -72.08 | 170.91 | 32.8 | 164/300 | -182.0 / -63.0 / -46.0 / -50.4 / -19.0 |
+| basic | scripted | +57.03 | 51.01 | 8.8 | 287/300 | 58.0 / 59.9 / 47.5 / 54.0 / 65.9 |
+| basic | random | -142.70 | 198.23 | 41.2 | 108/300 | -143.8 / -177.3 / -143.6 / -80.3 / -168.5 |
+| health_gathering | agent | 466.65 | 154.67 | 131.4 | 142/300 | 484.7 / 467.5 / 483.5 / 454.7 / 442.9 |
+| health_gathering | linear-Q | 516.27 | 152.16 | 139.7 | 194/300 | 523.8 / 470.3 / 513.3 / 551.8 / 522.1 |
+| health_gathering | scripted | 457.64 | 103.91 | 134.2 | 105/300 | 453.2 / 447.3 / 463.0 / 463.1 / 461.6 |
+| health_gathering | random | 396.63 | 106.98 | 121.6 | 67/300 | 370.7 / 420.0 / 421.3 / 381.8 / 389.4 |
+| defend_the_center | agent | 3.18 | 2.48 | 113.6 | 216/300 | 2.2 / 2.3 / 3.6 / 3.4 / 4.4 |
+| defend_the_center | linear-Q | 5.87 | 3.79 | 127.3 | 251/300 | 3.0 / 5.6 / 6.5 / 7.3 / 7.1 |
+| defend_the_center | scripted | 0.98 | 1.14 | 79.9 | 79/300 | 1.0 / 1.1 / 1.0 / 0.7 / 1.0 |
+| defend_the_center | random | 0.58 | 1.16 | 85.7 | 52/300 | 0.8 / 0.6 / 0.5 / 0.6 / 0.5 |
+
+Agent per-seed 60-ep means/reached: basic -2.5/48, 32.6/49, 28.7/50,
+-8.3/40, 38.1/50; health 321.3/1, 391.3/15, 538.1/42, 477.2/30, 605.3/54;
+defend 3.6/55, 4.2/46, 0.3/7, 3.3/57, 4.5/51. The 60-episode protocol
+confirms basic/defend improve over the 12-episode reference, while
+health_gathering is flat-to-slightly-declining and remains the diagnosis
+target; linear-Q is the strongest equal-budget health/defend baseline
+(health 516.27, defend 5.87), scripted is strongest on basic (57.03).
+
+### V2-B health_gathering diagnosis arms (5 seeds x 60 episodes = 300/arm/scenario)
+
+Strength baseline on health = strongest equal-budget V2-A baseline
+(linear-Q 516.27). `diff` is arm - linear-Q pooled paired-seed difference
+with 95% bootstrap CI (10,000 resamples seed 20261217); adoption requires CI
+lo > 0 and basic/defend no-regression gates.
+
+| Arm | Health mean / reached | Health 12-ep blocks | Diff vs linear-Q [CI] | Basic mean / reached | Defend mean / reached | Basic NR | Defend NR | Adopt? |
+|---|---:|---|---:|---:|---:|---|---|---|
+| default | 466.65 / 142 | 485/467/483/455/443 | -49.61 [-161.73, +62.51] | 17.72 / 237 | 3.18 / 216 | yes | yes | no |
+| explore-eps0.1 | 514.00 / 193 | 499/488/520/525/538 | -2.27 [-85.84, +67.71] | 28.86 / 237 | 2.82 / 221 | yes | yes | no |
+| critic-c1 | 381.92 / 70 | 427/339/382/386/375 | -134.35 [-214.84, -23.60] | 21.96 / 241 | 3.57 / 276 | yes | yes | no |
+| critic-alpha0.01 | 451.51 / 140 | 475/446/429/471/436 | -64.76 [-81.12, -44.37] | 18.90 / 229 | 3.19 / 253 | no | yes | no |
+| critic-c1+alpha0.01 | 431.88 / 127 | 446/451/427/426/409 | -84.39 [-170.51, +1.73] | 18.00 / 234 | 3.60 / 268 | yes | yes | no |
+| channel-norm-a5 | 388.08 / 79 | 392/381/384/389/394 | -128.19 [-208.15, -32.27] | 29.23 / 257 | 3.55 / 274 | yes | yes | no |
+| env-only | 384.99 / 68 | 392/345/396/384/409 | -131.28 [-210.52, -45.67] | -160.26 / 136 | 4.03 / 274 | no | yes | no |
+| tm-off | 410.33 / 103 | 437/428/418/393/376 | -105.93 [-186.48, +9.68] | 8.06 / 228 | 3.75 / 263 | no | yes | no |
+
+No arm meets health efficacy (all CI lower bounds <= 0); `explore-eps0.1`
+is the closest (514.0 vs 516.3, CI includes 0; it is above default +47.35
+and passes basic/defend no-regression), but fails the primary efficacy gate,
+so **adopted arms: none**. `critic-alpha0.01`, `env-only`, and `tm-off` also
+fail basic no-regression (env-only collapses basic to -160.26).
+
+### Outcome-independent frozen-checkpoint V calibration (health_gathering)
+
+Frozen policy/critic snapshots at episode checkpoints [0,15,30,45,59],
+one frozen probe episode per checkpoint/seed (probe seed `500+seed`; zero
+learning rates), all probe decisions pooled across checkpoints/seeds, no
+future-outcome filtering. G is the realized discounted composed learning
+reward (gamma 0.95); V is pre-update critic estimate.
+
+| Arm | n states | mean V | mean G | bias (V-G) | RMSE | corr |
+|---|---:|---:|---:|---:|---:|---:|
+| default | 3176 | 14.40 | 18.31 | -3.91 | 10.09 | 0.323 |
+| critic-c1 | 2792 | 12.24 | 17.63 | -5.39 | 10.84 | 0.473 |
+| critic-alpha0.01 | 3344 | 12.14 | 18.55 | -6.41 | 10.00 | 0.566 |
+| critic-c1+alpha0.01 | 3120 | 12.11 | 18.36 | -6.25 | 10.37 | 0.562 |
+
+All four arms underestimate mean returns on health; larger critic alpha and
+C1 improve correlation but not mean bias. The pre-registered aligned subset
+(enemy visible with `|enemy-bearing| <= 0.12`) is empty on health_gathering
+because the scenario has no enemies; all-states calibration is reported and
+the aligned-subset fields are nil/N/A.
+
+### 200-episode ceiling curves (health_gathering, 5 seeds = 1000 episodes/policy)
+
+| Policy | Mean | Reached | Steps | Per-seed means | 20-episode block means |
+|---|---:|---:|---:|---|---|
+| agent | 475.56 | 508/1000 | 132.0 | 297.1, 509.3, 582.5, 366.3, 622.6 | 472/484/444/470/475/503/501/470/470/467 |
+| linear-Q | 547.33 | 740/1000 | 145.2 | 558.8, 567.0, 518.1, 551.0, 541.7 | 504/512/533/577/548/577/572/555/570/525 |
+
+Longer training does not lift the agent's health ceiling above linear-Q; the
+agent remains flat around 467-503 after episode 60 and seeds 1/4 remain weak.
+No Doom official scenario/config/12-episode artifact changed; the 12-episode
+protocol remains the short-horizon reference.

@@ -1,5 +1,5 @@
 (ns holon.agent.policy-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.policy :as p]
             [holon.rng :as rng]))
 
@@ -256,3 +256,38 @@
         _ (run warmed 200)
         avg-us (/ (double (- (System/nanoTime) t0)) 1000.0 200.0)]
     (is (< avg-us 500.0) (str "typical agent step " avg-us " us"))))
+
+(deftest epsilon-greedy-option-default-off-and-uniform-when-one
+  (let [groups [{:id :turn :actions 3} {:id :fire :actions 2}]
+        phi (long-array [1 3 5])]
+    (testing "invalid epsilon rejected"
+      (is (thrown? Exception (p/make-policy groups 8 {:epsilon 1.5})))
+      (is (thrown? Exception (p/make-policy groups 8 {:epsilon -0.1}))))
+    (testing "default and epsilon=0 consume identical rng/actions"
+      (let [pa (p/make-policy groups 8 {:tau 1.0})
+            pb (p/make-policy groups 8 {:tau 1.0 :epsilon 0.0})
+            ra (rng/make-rng 123)
+            rb (rng/make-rng 123)
+            run (fn [pol r]
+                  (loop [pol pol r r out [] i 0]
+                    (if (< i 20)
+                      (let [[pol' info] (p/act! pol phi r)]
+                        (recur pol' r (conj out (:actions info)) (inc i)))
+                      out)))]
+        (is (= (run pa ra) (run pb rb)))))
+    (testing "epsilon=1 uniformly random per group, softmax probs retained"
+      (let [pol (p/make-policy groups 8 {:tau 1.0 :epsilon 1.0})
+            r (rng/make-rng 9)
+            acts (loop [pol pol i 0 out []]
+                   (if (< i 200)
+                     (let [[pol' info] (p/act! pol phi r)]
+                       (recur pol' (inc i) (conj out (:actions info))))
+                     out))
+            turn-counts (frequencies (map first acts))
+            fire-counts (frequencies (map second acts))]
+        (is (= #{0 1 2} (set (keys turn-counts))))
+        (is (= #{0 1} (set (keys fire-counts))))
+        (is (every? #(and (>= (long %) 25) (<= (long %) 100))
+                    (vals turn-counts)))
+        (is (every? #(and (>= (long %) 50) (<= (long %) 150))
+                    (vals fire-counts)))))))

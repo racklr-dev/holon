@@ -12,7 +12,8 @@
             [doom.classify-test]
             [doom.pixels-test]
             [doom.conv-test]
-            [doom.scenarios-test]))
+            [doom.scenarios-test]
+            [doom.effectiveness-v2-test]))
 
 (def unit-namespaces
   '[doom.classify-test
@@ -24,7 +25,8 @@
     doom.attention-eval-test
     doom.agent-test
     doom.spatial-tracker-test
-    doom.spatial-e4-test])
+    doom.spatial-e4-test
+    doom.effectiveness-v2-test])
 
 (defn sidecar-configured? []
   (or (seq (System/getenv "DOOM_PYTHON"))

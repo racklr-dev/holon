@@ -249,13 +249,23 @@
   :advantage-baseline optional {:window w} R1 median TD-error baseline
   subtracted from the policy update only (default off),
   :advantage-scale optional R3 map {:rate :inner-clip :floor :clip}
-  (requires :advantage-baseline; default off)."
+  (requires :advantage-baseline; default off),
+  :epsilon optional mixed epsilon-greedy behavior sampling in act! in [0,1]
+  (default off/0; with probability epsilon choose a uniform random action per
+  group, else sample from softmax logits/tau; policy probabilities and traces
+  remain the softmax policy gradient)."
   ([groups n-inputs] (make-policy groups n-inputs {}))
   ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune
-                            advantage-baseline advantage-scale]
+                            advantage-baseline advantage-scale epsilon]
                      :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
                           trace-cap 4096 trace-prune 1e-5}}]
    (let [n (long n-inputs)
+         _ (when (and (some? epsilon)
+                      (not (and (number? epsilon)
+                                (>= (double epsilon) 0.0)
+                                (<= (double epsilon) 1.0))))
+             (throw (ex-info "policy :epsilon must be in [0,1]"
+                             {:epsilon epsilon})))
          _ (when-not (pos? n)
              (throw (ex-info "policy n-inputs must be positive" {:n-inputs n})))
          _ (when (and advantage-baseline (not (map? advantage-baseline)))
@@ -293,7 +303,8 @@
               :trace-cap (long trace-cap)
               :trace-prune (double trace-prune)}
        ab (assoc :advantage-baseline ab)
-       as (assoc :advantage-scale as)))))
+       as (assoc :advantage-scale as)
+       (some? epsilon) (assoc :epsilon (double epsilon))))))
 
 (defn clear-traces
   "Return `policy` with every group's eligibility trace table emptied.
@@ -349,6 +360,7 @@
   (let [t (inc (long (:step policy)))
         n (long (:n-inputs policy))
         tau (double (:tau policy))
+        eps (double (or (:epsilon policy) 0.0))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
         _ (when-not (and (>= decay 0.0) (<= decay 1.0))
             (throw (ex-info "lambda*gamma must be in [0,1]"
@@ -371,7 +383,11 @@
                   (softmax! probs logits tau)
                   (let [a* (argmax logits)]
                     (aset probs a* 1.0)))
-              a* (if rng (sample-action probs rng) (argmax probs))
+              a* (cond
+                   (nil? rng) (argmax probs)
+                   (and (pos? eps) (< (rng/next-double! rng) eps))
+                   (rng/next-int! rng na)
+                   :else (sample-action probs rng))
               chosen (long-array [a*])
               old-map (get traces id {})
               new-map (if (pos? m)
