@@ -375,3 +375,81 @@ threshold may saturate threat=1 on textured frames, while the motion-based
 bearing centroid is biased toward 0 when the view scrolls; these reported
 rates are needed to interpret a negative E2 result (encoder uninformative vs
 agent unable to use it) and do not alter any gate.
+
+## Doom effectiveness round v2: long-horizon benchmark + health_gathering diagnosis (pre-registered 2026-12-18)
+
+Status: pre-registered before implementing any new mechanism option or running
+any v2 arm. Official scenario files and the 12-episode reference protocol are
+unchanged. No tuning of the 12-episode configuration is performed or claimed;
+v2 is a new evaluation with equal-budget curves and baselines.
+
+### V2-A: long-horizon benchmark
+
+- Scenarios: official `basic`, `health_gathering`, `defend_the_center`
+  (shaped-only hashes unchanged: `fnv1a32-5b25066f`,
+  `fnv1a32-e3db6126`, `fnv1a32-42f1f773`); max-steps/frame-skip/action
+  groups/thresholds/needs/agent hyperparameters unchanged.
+- Seeds 1-5, **60 episodes per seed for every policy** (`agent`, `linear-q`,
+  `scripted`, `random`), paired seeds across policies. No seed/episode dropped.
+  The 12-episode protocol remains the short-horizon reference.
+- Report per scenario/policy: pooled mean raw episode reward, SD, mean steps,
+  reached count/300, per-seed means/reached, and 12-episode block curves
+  (`0-11,12-23,24-35,36-47,48-59`); paired-seed bootstrap contrasts (10,000
+  resamples, seed 20261217) between agent and each baseline at 60 episodes.
+
+### V2-B: health_gathering diagnosis arms at the 60-episode budget
+
+Primary scenario `health_gathering`; the same arms are also run on `basic`
+and `defend_the_center` at 60 episodes for the no-regression gates. Seeds 1-5,
+60 episodes/seed, official thresholds; all arms use the official scenario as
+base and change only the listed opt-in values:
+
+| arm | fixed opt-in value |
+|---|---|
+| `default` | official agent (control; same as V2-A agent) |
+| `explore-eps0.1` | policy `:epsilon 0.1` mixed epsilon-greedy sampling (generic opt-in; probability 0.1 uniform random action per group, else existing softmax sample at tau 1.0; traces/softmax probabilities unchanged) |
+| `critic-c1` | critic `:lambda 0.8` (TD(lambda) critic) |
+| `critic-alpha0.01` | critic `:alpha 0.01` (5x official 0.002) |
+| `critic-c1+alpha0.01` | critic `:lambda 0.8 :alpha 0.01` (paired arm) |
+| `channel-norm-a5` | credit `:channel-normalize true` (independent per-channel abs-EMA normalization A5; weights unchanged) |
+| `env-only` | credit `:w-drive 0.0 :w-env 1.0 :w-feedback 0.0` under shaped-only rewards |
+| `tm-off` | `:tm? false` for actor and critic (no TM context block) |
+
+Entropy bonus is not run because the exploration arm is fixed to mixed
+epsilon-greedy epsilon 0.1. No other arm/value is changed.
+
+**Outcome-independent V calibration (critic arms default, critic-c1,
+critic-alpha0.01, critic-c1+alpha0.01).** At training checkpoints after
+episode indices `[0,15,30,45,59]`, snapshot/freeze policy and critic weights.
+From each checkpoint snapshot, run one frozen evaluation probe episode on a
+fresh sidecar with fixed probe seed `(+ 500 seed)` (same probe seed for every
+arm/checkpoint/seed pair; policy and critic weights frozen via zero learning
+rates, same scenario/max-steps/frame-skip/attention/TM options as the arm)
+and record every decision's pre-update V(s) and the realized discounted return
+G_t (discount gamma 0.95) of the agent's composed learning reward for that
+probe episode. Pool all probe decisions across checkpoints/seeds (all states,
+no future-outcome filtering) and report bias mean(V-G), RMSE, Pearson
+correlation; also report the currently-aligned subset (enemy visible and
+`|enemy-bearing| <= 0.12` from the current observation) across all outcomes.
+Calibration is reported, not used to condition adoption on future outcomes.
+
+**200-episode ceiling curves.** `health_gathering` only, policies `agent`
+(official default) and `linear-q`, seeds 1-5 x 200 episodes; report per-seed
+pooled means and 20-episode block curves (`0-19,...,180-199`) plus last-50
+mean (episodes 150-199); paired-seed bootstrap 10,000 seed 20261217.
+
+**Adoption criteria (all required):**
+1. Health efficacy at 60 episodes: arm pooled mean raw reward minus the
+   strongest equal-budget baseline among `linear-q`/`scripted`/`random`
+   (strongest = highest 60-episode pooled mean in V2-A) paired by seed;
+   bootstrap 95% CI lower bound > 0.
+2. No gated regression on `basic` and `defend_the_center` at 60 episodes: for
+   each scenario, arm pooled mean >= default 60-episode pooled mean -
+   max(1.0, 0.05 * |default mean|), and arm reached count >= default reached
+   - 3 episodes (out of 300).
+3. All arms/seeds/blocks, calibration, and failures reported; no arm/value
+   tuned after v2 results; official 12-episode artifacts unchanged.
+
+Implementation is tests-first (generic policy epsilon option default off
+bit-identical); no engine default changes. Artifacts will live under
+`demos/doom/results/effectiveness-v2/`.

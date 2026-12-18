@@ -1487,3 +1487,64 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     recovery/identity/churn/collapse metrics; controls behavior; latency
     <=0.1 ms/E6 singleton-active stream step, separate k=16 stress row runtime
     measurement, and O(n) memory/no M^2 tables.
+
+### S1b-2 amendment (E6 redesign + two mechanism arms) — design/pre-registration only; no implementation before review
+
+This amendment is design-only. S1b implementation at `43022e2` is accepted
+as a valid negative and is not changed or adopted by this text. No code or
+run starts until this amendment is reviewed. All other S1b pre-registered
+values and criteria remain frozen except the explicit changes below.
+
+1. **Larger structural change events + discriminating recovery harness.**
+   E6 change events at event 1000 are enlarged deterministically:
+   - `ring32-rewire`: rewire 8 canonical first-neighbour edges at sorted
+     first-neighbour indices `[0,4,8,12,16,20,24,28]`, replacing `(i,i+1)`
+     with `(i,i+5 mod 32)` (skip/avoid duplicates or self-pairs); update
+     hints/stream after event 1000.
+   - `torus4x4-new-items`: add 8 new tokens `:t16..:t23` (`n_max=24`), each
+     connected by 2 deterministic edges to existing torus nodes `:t((m mod
+     16))` and `:t(((m+4) mod 16))` for `m=0..7`, include in post-change
+     hints/stream.
+   - `clusters15-rewire`: rewire 5 canonical base edges: take the sorted
+     base-edge list, remove indices `[0,3,6,9,12]` and add edges
+     `(i,i+5 mod 15)` for each removed edge's first endpoint where not
+     self/duplicate/existing; update hints/stream.
+   - `coords24-move`: move 8 coordinate anchors `:c0,:c3,:c6,:c9,:c12,:c15,
+     :c18,:c21` by fixed `[+1,0,0]` offsets and update coordinate hints;
+     coords24 remains reported separately and excluded from pooled (a)/(b).
+   Harness test before any E6 rerun: on every graph family
+   (`ring32-rewire`, `torus4x4-new-items`, `clusters15-rewire`) and every
+   seed 1-5, the frozen-layout end-of-stream AUC on post-change G must be at
+   least 0.08 below batch-end end-of-stream AUC (`batch-end - frozen >=
+   0.08`); if any family/seed fails, the harness stops before recovery
+   scoring/reporting. Recovery threshold remains `online_auc >= batch_end_auc
+   - 0.05` on post-change G, stable through event 2000, first post-change
+   checkpoint; with the >=0.08 frozen deficit a frozen arm cannot satisfy the
+   threshold, so recovery can discriminate. Recovery remains censored at
+   >1000 events; criteria otherwise unchanged.
+2. **Two mechanism arms (fixed values; at most two; all reported).**
+   - `S1b-2a consolidation-strong`: `lambda_sleep=0.5` and sleep interval
+     `250` stream events (sleep at 250,500,750,1000,1250,1500,1750,2000 with
+     the same event-1000 ordering: process event 1000, record checkpoint
+     1000, apply change+hint sweep, then sleep; other multiples sleep then
+     checkpoint).
+   - `S1b-2b stabilization-slow`: `eta_rep=0.002` and hysteresis margin `2`
+     hops (both fixed; addresses retained when raw target within closed
+     2-hop ring of current address; re-address only at hop>=3; no-hysteresis
+     control remains margin 0).
+   Hypothesis: `S1b-2a` raises consolidation contribution to close the
+   online-batch gap; `S1b-2b` reduces repulsion drift and ring churn.
+   All other constants, arms/controls, event generation, held-out H,
+   negatives, seeds, bootstrap, and reporting stay as frozen in S1b; no
+   tuning after results.
+3. **Collapse criterion and churn.** Criterion (d) is amended to keep the
+   cosine separation gate only: `no-repulsion end mean pairwise cosine >=
+   online + 0.20`; occupied coarse-cell count is reported as a diagnostic and
+   is not an adoption gate (strengthened repulsion S=32/eta_rep 0.01 is not
+   selected). Criterion (c) keeps `online mean churn <= 100 per 1000 events`
+   on every graph family, mean address persistence >= 0.99, and
+   `no-hysteresis churn >= 2x online` on every family, re-evaluated under the
+   larger-change redesign; `S1b-2b` supplies the 2-hop-margin arm if
+   hysteresis needs widening. All other adoption criteria (a), (b), (c),
+   (d-cosine-amended), (e) remain required; `coords24-move` remains separate
+   and excluded from pooled (a)/(b).
