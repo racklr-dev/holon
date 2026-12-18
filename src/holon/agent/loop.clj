@@ -33,7 +33,7 @@
   (if-let [ffn (:feature-fn agent)]
     (long-array (or (ffn agent obs) []))
     (cond
-      (and (:attention agent) focus)
+      (and (:attention agent) (seq focus))
       (sdr/union-many (vec (keep #(get-in obs [:items % :code]) focus)))
 
       (seq (:items obs))
@@ -70,7 +70,8 @@
                       values {}}}]
   (let [policy-opts (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0} policy)
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
-        obs (env/reset-env env-instance)]
+        obs (env/reset-env env-instance)
+        attn (when attention (attention/make-attention [] attention))]
     {:env env-instance
      :obs obs
      :policy (policy/make-policy groups n-inputs policy-opts)
@@ -80,7 +81,11 @@
      :goal-exponent (double goal-exponent)
      :values (merge values (:need-values obs {}))
      :mods (modulators/make-modulators (or modulators {}))
-     :attention (when attention (attention/make-attention [] attention))
+     :modulators? (some? modulators)
+     :base-tau (double (:tau policy-opts))
+     :base-eta (double (:eta policy-opts))
+     :base-attention-budget (long (or (:budget attn) 0))
+     :attention attn
      :feature-fn feature-fn
      :rng (rng/make-rng seed)
      :step 0
@@ -103,19 +108,43 @@
         needs (:needs agent)
         values-before (merge (:values agent) (:need-values obs {}))
         drives (if (seq needs) (goals/drives needs values-before) {})
+        mods-before (or (:mods agent) (modulators/make-modulators {}))
+        modulated? (boolean (:modulators? agent))
+        base-tau (double (or (:base-tau agent) (:tau (:policy agent) 1.0)))
+        base-eta (double (or (:base-eta agent) (:eta (:policy agent) 0.08)))
+        tau-mod (if modulated?
+                  (* (max 0.25 (min 2.0 (double (:emo_resolution mods-before 1.0))))
+                     (+ 1.0 (* 0.5 (max 0.0 (double (:emo_activation mods-before 0.0))))))
+                  1.0)
+        eta-mod (if modulated?
+                  (max 0.25 (min 2.0 (* 2.0 (double (:emo_competence mods-before 0.5)))))
+                  1.0)
+        eff-tau (* base-tau (max 0.1 tau-mod))
+        eff-eta (* base-eta eta-mod)
+        budget-mod (if modulated?
+                     (max 0.1 (- 1.0 (double (:emo_selection_threshold mods-before 0.0))))
+                     1.0)
+        base-budget (long (or (:base-attention-budget agent)
+                              (:budget (:attention agent) 0)))
+        eff-budget (if (pos? base-budget)
+                     (max 1 (long (Math/round (* (double base-budget) budget-mod))))
+                     base-budget)
         [attn focus]
         (if-let [a (:attention agent)]
-          (let [[a' info] (attention/cycle
+          (let [a (if modulated? (assoc a :budget eff-budget) a)
+                [a' info] (attention/cycle
                            a {:salience (item-salience obs)
                               :novelty (item-novelty obs)
                               :drives drives
                               :reward (double (:last-reward agent))
-                              :outcome-goals (:last-outcome-goals agent)})]
+                              :outcome-goals (:last-outcome-goals agent)})
+                a' (if (pos? base-budget) (assoc a' :budget base-budget) a')]
             [a' (:focus info)])
           [nil nil])
         attn-agent (assoc agent :attention attn)
         phi (encode-phi attn-agent obs focus)
-        [pol' out] (policy/act! (:policy agent) phi (:rng agent))
+        pol-for-step (assoc (:policy agent) :tau eff-tau :eta eff-eta)
+        [pol' out] (policy/act! pol-for-step phi (:rng agent))
         actions (:actions out)
         res (env/step-env (:env agent) actions)
         obs2 (:observation res)
@@ -135,6 +164,22 @@
         phi2 (encode-phi attn-agent obs2 focus)
         delta (value/learn! (:critic agent) phi reward phi2 done?)
         pol'' (policy/update! pol' delta)
+        drive-sum (reduce + 0.0 (map double (vals drives)))
+        max-drive (reduce max 0.0 (map double (vals drives)))
+        active-motives (count (filter #(pos? (double %)) (vals drives)))
+        mods' (modulators/step
+               mods-before
+               {:base_sum_importance_of_intentions drive-sum
+                :base_sum_urgency_of_intentions max-drive
+                :base_competence_for_intention
+                (double (:emo_competence mods-before 0.5))
+                :base_importance_of_intention (if (seq drives) 1.0 0.0)
+                :base_urgency_of_intention (if (seq drives) 1.0 0.0)
+                :base_number_of_active_motives (double active-motives)
+                :base_number_of_expected_events (if (>= reward 0.0) 1.0 0.0)
+                :base_number_of_unexpected_events (if (< reward 0.0) 1.0 0.0)
+                :base_urge_change reward
+                :base_sum_of_urges drive-sum})
         outcome-goals (if (or (seq drives) (seq (:last-outcome-goals agent)))
                         (into {} (for [g (distinct (concat (keys drives)
                                                            (keys (:last-outcome-goals agent))))]
@@ -150,6 +195,7 @@
                 :policy pol''
                 :credit credit'
                 :values values-next
+                :mods mods'
                 :step (inc (long (:step agent)))
                 :last-reward reward
                 :last-outcome-goals outcome-goals
@@ -157,4 +203,5 @@
                 :episode-reward episode-reward
                 :total-reward (+ (double (:total-reward agent)) reward)))
      {:actions actions :reward reward :env-reward env-reward
-      :goal-reward goal-reward :done? done? :focus focus :phi phi}]))
+      :goal-reward goal-reward :done? done? :focus focus :phi phi
+      :mods mods' :tau eff-tau :eta eff-eta :attention-budget eff-budget}]))

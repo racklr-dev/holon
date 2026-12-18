@@ -1,5 +1,5 @@
 (ns holon.eval.suite
-  "Evaluation discipline adapted from bayesian-news-model: forecasts are
+  "Evaluation discipline: forecasts are
   issued before each bin, resolved after it, scored by Brier and log loss in
   the ledger, and compared against a climatology baseline. A candidate input
   or link is tested nested (with vs without it) and against a placebo (the

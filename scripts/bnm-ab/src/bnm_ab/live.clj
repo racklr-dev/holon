@@ -100,9 +100,12 @@
   [hm rm bin by-source {:keys [sparse?] :or {sparse? false}}]
   (let [rm (-> rm (assoc :bin bin) (series/with-volumes bin))
         [rm obs] (series/observations rm bin by-source)
+        e (reduce + 0.0 (vals (:exposure rm)))
+        scale (double (get-in rm [:config :scale] 1000.0))
+        unit (if (pos? e) (/ scale e) 1.0)
         hm (if (and sparse? (seq obs))
-             (lat/observe! hm bin obs {:active (vec (keys obs))})
-             (lat/observe! hm bin obs))]
+             (lat/observe! hm bin obs {:active (vec (keys obs)) :unit unit})
+             (lat/observe! hm bin obs {:unit unit}))]
     [hm rm obs]))
 
 (defn drive

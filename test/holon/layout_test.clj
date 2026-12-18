@@ -1,7 +1,8 @@
 (ns holon.layout-test
   "Layout invariant: everything under src/holon is the general engine only.
   No source file may require a namespace without a file under src/holon, and
-  no source file may mention benchmark, bnm or doom namespaces."
+  no source file may mention benchmark/project namespaces or hard-coded
+  domain ontology literals."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]))
@@ -61,7 +62,9 @@
           (let [p (ns->src-path sym)]
             (when-not (.exists (io/file root p))
               (swap! violations conj {:file rel :require sym :path p :kind :missing-src-ns}))))
-        (when-let [m (re-find #"(?i)holon\.bench|\bbnm\b|\bdoom\b" text)]
+        (when-let [m (re-find
+                      #"(?i)holon\.bench|\bbnm\b|\bdoom\b|\bnewsroom\b|bayesian-news-model|:verbal-coop|:material-coop|:verbal-conflict|:protest|:coercion|:violence|:gdelt|:newsroom|:dyad|:subregion|:actor\b|:province\b|:country\b|:region\b|:world\b"
+                      text)]
           (swap! violations conj {:file rel :match m :kind :forbidden-mention}))))
     @violations))
 

@@ -26,9 +26,33 @@
    :parent-same 0.05 :parent-cross 0.002
    :neighbor-same 0.03 :neighbor-cross 0.001})
 
+(def eval-options
+  "Domain evaluation options supplied by this adapter to the generic
+  holon.lattice.eval and holon.lattice.track engines: ontology channel names,
+  escalation channels, scored kinds, kind order, excluded outcome levels and
+  track level names/levels."
+  {:channels [:verbal-coop :material-coop :verbal-conflict
+              :protest :coercion :violence]
+   :escalation-channels [:violence :protest :coercion :verbal-conflict]
+   :scored-kinds #{:actor :province :country :subregion}
+   :kind-order [:dyad :pair :rest :actor :province :country :subregion :region :world]
+   :outcome-exclude-levels #{:region :world}
+   :level-names {0 :leaf 1 :local 2 :country 3 :subregion 4 :region 5 :world}
+   :levels #{:local :country :subregion :region :world}})
+
 (def default-config
-  "Default holon config merged by `create-holon` (bnm has six channels)."
-  {:channels 6})
+  "Default holon config merged by `create-holon` (bnm has six channels).
+  Historical Stage 1a/1b contract arms pinned the pre-parity Holon options
+  (L1 penalty, per-kind prior normalization, adaptive dispersion), so the
+  adapter keeps them explicitly; the engine core defaults are bnm-equivalent."
+  {:channels 6
+   :alpha-l1 1.0
+   :prior-normalize :kind
+   :disp-update :adaptive-rate
+   :disp-rate 0.2
+   :forecast-mode :per-channel
+   :channel-names [:verbal-coop :material-coop :verbal-conflict
+                   :protest :coercion :violence]})
 
 (defn kind-of
   "bnm node kind from the bnm.geo id syntax: :world :region :subregion
@@ -96,6 +120,7 @@
     :calibration (or calibration {})
     :spread (or spread {})
     :spread-mode (or spread-mode bnm-spread-mode)
+    :eval-options eval-options
     :track (or track {})}))
 
 (defn prepare-forecast
@@ -105,7 +130,8 @@
   (ev/prepare-forecast (:model state) fc
                        (merge {:calibration (:calibration state)
                                :spread (:spread state)
-                               :spread-mode (:spread-mode state)}
+                               :spread-mode (:spread-mode state)
+                               :eval-options (or (:eval-options state) eval-options)}
                               opts)))
 
 (defn learn-period

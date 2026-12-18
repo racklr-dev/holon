@@ -4,7 +4,8 @@
   vs actual by volume stratum and kind. Holon numbers come from the
   :diagnostics section of stage3-real summaries; bnm numbers are computed
   from the bnm run's rows/*.tsv files."
-  (:require [clojure.edn :as edn]
+  (:require [bnm-ab.lattice-adapter :as la]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [holon.lattice.eval :as heval]))
@@ -33,8 +34,8 @@
 
 (defn- add-scored [acc r]
   (let [lvl (:level r) st (:stratum r) ch (:channel r)]
-    (if (and (contains? heval/scored-kinds lvl)
-             (heval/escalation-row? r))
+    (if (and (contains? (:scored-kinds la/eval-options) lvl)
+             (heval/escalation-row? r la/eval-options))
       (-> acc
           (add-row [:overall] r)
           (add-row [:kind-stratum lvl st] r)

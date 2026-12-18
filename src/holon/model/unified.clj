@@ -89,7 +89,8 @@
   (let [h (get-in u [:hybrid])]
     (cond-> (-> u
                 (assoc :prev nil :ctx [] :mix-temperature 1.0
-                       :apical-sdr (long-array 0))
+                       :apical-sdr (long-array 0)
+                       :pending-forecasts {})
                 (assoc-in [:hybrid :tm] (tm/reset (:tm h))))
       (:gla h) (assoc-in [:hybrid :gla-state] (gla/init-stream-state (:gla h))))))
 

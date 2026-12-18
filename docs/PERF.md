@@ -249,44 +249,49 @@ coverage histograms; plus the 265-node Stage 1b structure). Timings are
 min/median microseconds on fixed seeds after warmup. The host load varied
 widely during this round (load averages ~3 to ~59), so absolute minima are
 noisy; the before/after comparison below pairs the recorded Stage 2 D2
-baseline with the final run. The reviewer's interleaved old-vs-new run
-(clean git-archive copies, same session) is the authoritative comparison for
-rows it measured and is cited where it contradicts the recorded numbers.
+baseline with the final run. The quiet-host interleaved old-vs-new run
+(clean git-archive copies of 8e89e6a and 386fb92, same session, load ~5)
+is the authoritative comparison; it is reproducible with
+`bench/scripts/compare-trees.sh 8e89e6a 386fb92 3` (exports both revisions
+with git archive, runs interleaved `holon.bench.perf` pairs and one
+`holon.bench.lattice` pass each, prints side-by-side min tables, and copies
+the scale bench into an old revision that predates it).
 
 ### Microbench (min us, `holon.bench.perf`)
 
 | Row | Stage 2 D2 baseline | Perf Round 2 | Target | Result |
 |---|---:|---:|---:|---|
-| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | regression at small active sets: review measured old 30-31 us vs new 43-44 us (median 44-45) in interleaved pairs, ~40% slower at 2 active nodes; target not met |
-| `lat/forecast` sims=16 `[fine]` | 26-27 | 12-13 | <=16-18 | met (~2.1x) |
+| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 41-42* | <=18-20 | regression at small active sets: quiet interleaved old 29-31 vs new 41-44 (median 30 vs 42), ~40% slower at 2 active nodes; target not met; Perf Round 2b open |
+| `lat/forecast` sims=16 `[fine]` | 26-27 | 12-13 | <=16-18 | met (~2x; quiet old 24-25 vs new 12) |
 | `lat/predict-rates` ids=`[fine coarse]` | 7-8 | 6-7 | no regression | met |
 | `lat/emergent-features` `[coarse]` | 15-17 | 15-16 | no regression | met |
-| unified step! vocab=256 | 508 min (PERF-6 467-481) | 387 | <=450 min, no regression vs 467 | not confirmed under load: review old 503-511 vs new 511-529; 387 needs a quiet host |
-| unified step! vocab=6 | 264 | 221 | no regression | met |
+| unified step! vocab=256 | 508 min (PERF-6 467-481) | 400-442 | <=450 min, no regression vs 467 | met in quiet interleaved runs (old 429-462 vs new 400-442, ~5-7% faster; 387 one-off not reproduced) |
+| unified step! vocab=6 | 264 | 218-225 | no regression | met (~11% faster; quiet old 249-254) |
 
-\* Corrected after review. The recorded 40-42 us was not comparable: in
-interleaved old-vs-new runs under equal load at 2 active nodes the new code
-is slower (old 30-31 us, median 32; new 43-44 us, median 44-45), a ~40%
-regression. The earlier "normalized ~14-18" and 2.3-2.6x claims came from an
-unequal-load one-off on a different closure and are withdrawn. The fixed
-per-call cost dominates at small active sets: validation, closure expansion,
-packing, and five native dispatches per active node. Next candidate is
-batching the per-node kernels into one native call per `observe!` so the
-dispatch count drops with the active set.
+\* Corrected after review. In quiet interleaved runs (load ~5) at 2 active
+nodes the new code is slower in every pair (old 29-31 us, median 30; new
+41-44 us, median 42), a stable ~40% regression also seen under load. The
+earlier "normalized ~14-18" and 2.3-2.6x claims came from an unequal-load
+one-off on a different closure and are withdrawn. The fixed per-call cost
+dominates at small active sets: validation, closure expansion, packing, and
+five native dispatches per active node. Perf Round 2b batches the per-node
+kernels into one native call per `observe!` and caches unchanged active
+sets; acceptance is interleaved new-vs-old at 2 active nodes <= old 29 us,
+bit-exact, with the 64-active and full-closure rows not regressing.
 
 ### Scale bench (`holon.bench.lattice`, min / median ms or us)
 
 | Row | Stage 2 D2 baseline | Perf Round 2 | Target |
 |---|---:|---:|---:|
-| 7,533-node `lat/create` (cold) | 1,205 ms | 321 ms | <=600-800 ms |
-| dense observe 7,533 nodes | 672 / 678 ms | 169 / 169 ms | <=250-350 ms |
-| sparse observe 64 active (closure 64) | 5.45 / 5.79 ms | 1.21 / 1.30 ms | faster |
-| sparse observe 71 active incl world (synthetic closure 7,533 = all nodes) | 577 / 581 ms | 184 / 186 ms | <=200-300 ms (full-closure row, same reachability as dense) |
-| `lat/restructure` / pool drop 10 dyads | 1,436 / 1,469 ms | 339 / 414 ms | <=1,000 ms |
-| 7,533-node horizon 13, sims 16 (all nodes) | 28,756 ms | 2,953 ms | faster |
-| Stage 1b 265-node horizon 1, sims 64 | 41.5 ms | 27.2 / 27.9 ms recorded; review 56.2-56.3 vs old 44.4 | regression (~27%), needs a look |
-| Stage 1b 265-node horizon 13, sims 64 | 6,628 ms | 612 / 615 ms | — |
-| horizon 13 per-step / horizon 1 ratio | 12.34x | 1.70x recorded (depends on one-step row above) | <=2.0x, unresolved until one-step is re-measured |
+| 7,533-node `lat/create` (cold) | 1,113 ms (quiet old) | 319-321 ms | <=600-800 ms met (3.5x) |
+| dense observe 7,533 nodes | 619 ms (quiet old) | 160-161 ms | <=250-350 ms met (3.9x) |
+| sparse observe 64 active (closure 64) | 4.93 ms (quiet old) | 1.19-1.21 ms | faster (4.1x) |
+| sparse observe 71 active incl world (synthetic closure 7,533 = all nodes) | 534 ms (quiet old) | 178-179 ms | <=200-300 ms (3.0x; full-closure row, same reachability as dense) |
+| `lat/restructure` / pool drop 10 dyads | 1,333 ms (quiet old) | 338-340 ms | <=1,000 ms met (3.9x) |
+| 7,533-node horizon 13, sims 16 (all nodes) | 26,272 ms (quiet old) | 2,860-2,878 ms | faster (9.2x) |
+| Stage 1b 265-node horizon 1, sims 64 | 35.9 ms (quiet old) | 26.2-27.1 ms | met (~25-27% faster; earlier apparent regression was host load) |
+| Stage 1b 265-node horizon 13, sims 64 | 6,014 ms (quiet old) | 601-609 ms | faster (10x) |
+| horizon 13 per-step / horizon 1 ratio | 12.9x (quiet old) | 1.73-1.77x | <=2.0x met |
 
 Memory: 7,533 nodes / 197.9 MB arrays (unchanged model schema; the 6x256
 residual histograms are ~92 MB of that). Scratch buffers are per-model and

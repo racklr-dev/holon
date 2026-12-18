@@ -1,6 +1,5 @@
 (ns holon.lattice.eval
-  "Backtest scoring for holon lattice forecasts under the reference
-  evaluation contract: rows per node/channel with persistence/climatology benchmarks, peak-rate
+  "Backtest scoring for holon lattice forecasts: rows per node/channel with persistence/climatology benchmarks, peak-rate
   strata, escalation probability and Brier/AUC/AP/top-k scores, CRPS,
   coverage and PIT, history/climatology updates, and aggregation across
   periods. Forecast samples are period totals per simulation (from
@@ -15,73 +14,77 @@
             [holon.lattice.calibrate :as cal]
             [holon.lattice.model :as lat]))
 
-(def channels
-  "Channel names by index (reference ontology order). Forecasts may override
-  with :channels."
-  [:verbal-coop :material-coop :verbal-conflict :protest :coercion :violence])
+(def default-options
+  "Generic evaluation defaults. Callers supply :channels,
+  :escalation-channels, :scored-kinds, :kind-order and
+  :outcome-exclude-levels as options (or through a prepared forecast's
+  :eval-options); nil means all channels/kinds (or first-seen order)."
+  {:escalation-ratio 1.5
+   :escalation-floor 0.04
+   :escalation-channels nil
+   :history-length 6
+   :quiet-rate 0.1
+   :active-rate 1.0
+   :strata [:quiet :low :active]
+   :top-k 10
+   :scored-kinds nil
+   :kind-order nil
+   :outcome-exclude-levels #{}})
 
-(def channel-index (zipmap channels (range)))
+(defn options
+  "Evaluation options from a prepared forecast (or plain options map)."
+  [fc]
+  (merge default-options (:eval-options fc)))
 
-(def escalation-ratio 1.5)
+(defn scored-kind?
+  "Whether `level` is a scored kind under `opts` (nil scored-kinds means all)."
+  [level opts]
+  (let [sk (:scored-kinds opts)]
+    (or (nil? sk) (contains? sk level))))
 
-(def escalation-floor
-  "An escalation must add at least this much per bin of the horizon, so noise
-  in tiny counts does not count."
-  0.04)
+(defn channel-index
+  "Index of channel `ch` in `channels`, or nil."
+  [channels ch]
+  (some (fn [[i c]] (when (= c ch) i)) (map-indexed vector channels)))
 
-(def escalation-channels [:violence :protest :coercion :verbal-conflict])
-
-(def history-length
-  "Periods of history kept per node for the strata and benchmarks."
-  6)
-
-(def quiet-rate
-  "Below this peak rate per bin over its history a node is quiet."
-  0.1)
-
-(def active-rate
-  "From this peak rate per bin a node is active."
-  1.0)
-
-(def strata [:quiet :low :active])
-
-(def top-k 10)
-
-(def scored-kinds
-  "The kinds of node whose escalations are pooled and reported."
-  #{:actor :province :country :subregion})
-
-(def kind-order [:dyad :pair :rest :actor :province :country :subregion :region :world])
-
-(defn escalated? [a b horizon]
-  (and (>= (double a) (* escalation-ratio (double b)))
-       (>= (- (double a) (double b)) (* escalation-floor (double horizon)))))
+(defn escalated?
+  ([a b horizon] (escalated? a b horizon {}))
+  ([a b horizon opts]
+   (let [{:keys [escalation-ratio escalation-floor]} (merge default-options opts)]
+     (and (>= (double a) (* (double escalation-ratio) (double b)))
+          (>= (- (double a) (double b))
+              (* (double escalation-floor) (double horizon)))))))
 
 (defn escalation-p
   "P(escalation) from a forecast sample `xs` of the total, the last total `b`
   and the horizon: the log-normal tail of the sample above the bar."
-  ^double [^doubles xs b horizon]
-  (let [n (alength xs)
-        bar (Math/log1p (max (* escalation-ratio (double b))
-                             (+ (double b) (* escalation-floor (double horizon)))))
-        mu (loop [i 0 s 0.0]
-             (if (< i n)
-               (recur (inc i) (+ s (Math/log1p (aget xs i))))
-               (/ s (double n))))
-        sd (Math/sqrt (loop [i 0 s 0.0]
-                        (if (< i n)
-                          (let [d (- (Math/log1p (aget xs i)) mu)]
-                            (recur (inc i) (+ s (* d d))))
-                          (/ s (double n)))))]
-    (if (< sd 1e-9)
-      (if (>= mu bar) 1.0 0.0)
-      (- 1.0 (m/normal-cdf (/ (- bar mu) sd))))))
+  ([^doubles xs b horizon] (escalation-p xs b horizon {}))
+  ([^doubles xs b horizon opts]
+   (let [{:keys [escalation-ratio escalation-floor]} (merge default-options opts)
+         n (alength xs)
+         bar (Math/log1p (max (* (double escalation-ratio) (double b))
+                              (+ (double b) (* (double escalation-floor) (double horizon)))))
+         mu (loop [i 0 s 0.0]
+              (if (< i n)
+                (recur (inc i) (+ s (Math/log1p (aget xs i))))
+                (/ s (double n))))
+         sd (Math/sqrt (loop [i 0 s 0.0]
+                         (if (< i n)
+                           (let [d (- (Math/log1p (aget xs i)) mu)]
+                             (recur (inc i) (+ s (* d d))))
+                           (/ s (double n)))))]
+     (if (< sd 1e-9)
+       (if (>= mu bar) 1.0 0.0)
+       (- 1.0 (m/normal-cdf (/ (- bar mu) sd)))))))
 
-(defn stratum [peak horizon]
-  (let [r (/ (double peak) (double horizon))]
-    (cond (< r quiet-rate) :quiet
-          (< r active-rate) :low
-          :else :active)))
+(defn stratum
+  ([peak horizon] (stratum peak horizon {}))
+  ([peak horizon opts]
+   (let [{:keys [quiet-rate active-rate]} (merge default-options opts)
+         r (/ (double peak) (double horizon))]
+     (cond (< r (double quiet-rate)) :quiet
+           (< r (double active-rate)) :low
+           :else :active))))
 
 ;; --- benchmarks --------------------------------------------------------------------------
 
@@ -105,9 +108,12 @@
 (defn history-rate
   "How often `series` (oldest first) escalated from one period to the next,
   with two pseudo-periods at `prior`."
-  [series horizon prior]
-  (let [k (count (filter true? (map (fn [b a] (escalated? a b horizon)) series (rest series))))]
-    (/ (+ k (* 2.0 (double prior))) (+ (dec (count series)) 2.0))))
+  ([series horizon prior] (history-rate series horizon prior {}))
+  ([series horizon prior opts]
+   (let [k (count (filter true?
+                          (map (fn [b a] (escalated? a b horizon opts))
+                               series (rest series))))]
+     (/ (+ k (* 2.0 (double prior))) (+ (dec (count series)) 2.0)))))
 
 (def ^:private dcls (Class/forName "[D"))
 
@@ -121,29 +127,43 @@
 
 (defn add-history
   "`hist` with a period's `actual` totals appended for every node in either,
-  zeros for a node with no events, keeping the last `history-length`. Optional
-  C defaults to 6."
-  ([hist actual] (add-history hist actual 6))
-  ([hist actual C]
-   (let [zero (double-array C)]
+  zeros for a node with no events, keeping the last :history-length periods."
+  ([hist actual] (add-history hist actual 6 {}))
+  ([hist actual C] (add-history hist actual C {}))
+  ([hist actual C opts]
+   (let [hl (long (or (:history-length (merge default-options opts)) 6))
+         zero (double-array C)]
      (reduce (fn [h id]
                (let [v (conj (get h id []) (get actual id zero))]
-                 (assoc h id (if (> (count v) history-length) (subvec v 1) v))))
+                 (assoc h id (if (> (count v) hl) (subvec v 1) v))))
              hist (distinct (concat (keys hist) (keys actual)))))))
 
 ;; --- prepared forecast and rows ----------------------------------------------------------
 
 (defn prepare-forecast
-  "Wrap a holon lattice forecast map (from lat/forecast with :samples? true)
-  plus model context for scoring:
-    {:period p :horizon h :sims S :ids [..] :samples {id [C arrays]}
-     :kinds {id kind} :calibration cal :spread spread :spread-mode mode
-     :channels channels}.
-  Options override values from `model` (:calibration, :spread,
-  [:config :spread-mode], node :kind)."
-  [model fc {:keys [period horizon sims ids calibration spread spread-mode channels kinds]
-             :or {channels channels}}]
-  (let [ids (or ids (vec (keys fc)))
+  "Wrap a forecast map (from lat/forecast with :samples? true) plus model
+  context for scoring: period, horizon, sims, ids, samples, kinds, channels,
+  calibration, spread, spread-mode and eval-options. Channel names come from
+  :channels, else the model config's :channel-names, else generated :chN
+  names. Options override model node kinds."
+  [model fc opts]
+  (let [{:keys [period horizon sims ids calibration spread spread-mode channels kinds]} opts
+        C (long (or (get-in model [:config :channels]) 1))
+        cfg-names (get-in model [:config :channel-names])
+        default-names (mapv #(keyword (str "ch" %)) (range C))
+        opt-names (:channels (:eval-options opts))
+        chs (vec (or channels opt-names
+                     (when (and (sequential? cfg-names) (seq cfg-names))
+                       (vec (take C (concat cfg-names default-names))))
+                     default-names))
+        ids (or ids
+                (let [model-ids (vec (keep (fn [n]
+                                             (let [id (:id n)]
+                                               (when (contains? fc id) id)))
+                                           (:nodes model)))
+                      model-set (set model-ids)
+                      extras (vec (remove model-set (keys fc)))]
+                  (into model-ids extras)))
         kinds (or kinds
                   (into {} (for [id ids]
                              [id (let [i (get-in model [:index id])
@@ -161,7 +181,10 @@
                                    (vec (map #(if (instance? dcls %) % (double-array %)) sm))
                                    (vec sm))])))
         first-c (some-> (first (vals samples)) first alength)
-        sims (or sims first-c)]
+        sims (or sims first-c)
+        eval-opts (merge default-options
+                         (:eval-options opts)
+                         (select-keys opts (keys default-options)))]
     (when-not sims
       (throw (ex-info "eval forecast has no simulations" {:ids ids})))
     {:period period
@@ -170,7 +193,8 @@
      :ids (vec ids)
      :samples samples
      :kinds kinds
-     :channels (vec channels)
+     :channels chs
+     :eval-options eval-opts
      :calibration (or calibration {})
      :spread (or spread {})
      :spread-mode (or spread-mode :coverage)}))
@@ -189,7 +213,8 @@
   [fc {:keys [actual hist clim]}]
   (let [h (:horizon fc)
         chs (:channels fc)
-        C (count chs)]
+        C (count chs)
+        opts (options fc)]
     (vec
      (for [id (:ids fc)
            :let [past (get hist id)]
@@ -201,7 +226,7 @@
            :let [ch (nth chs c)
                  series (mapv #(chan-val % c) past)
                  b (peek series)
-                 st (stratum (reduce max series) h)
+                 st (stratum (reduce max series) h opts)
                  raw (let [a (double-array (map #(double (aget ^doubles (nth samples c) %))
                                                 (range (alength ^doubles (nth samples c)))))]
                        (java.util.Arrays/sort a)
@@ -209,7 +234,7 @@
                  xs (cal/widen-by (:spread-mode fc) (:spread fc) [level ch st] raw)
                  n (alength xs)
                  a (chan-val act c)
-                 p (escalation-p xs b h)
+                 p (escalation-p xs b h opts)
                  pc (climate-rate clim level ch st)]]
        {:id id :level level :channel ch :stratum st
         :actual a :last b
@@ -223,8 +248,8 @@
         :sims (long (:sims fc))
         :p-cal (pcal/calibrate (:calibration fc) [ch st] p cal/probability)
         :p-clim pc
-        :p-hist (history-rate series h pc)
-        :escalated (escalated? a b h)}))))
+        :p-hist (history-rate series h pc opts)
+        :escalated (escalated? a b h opts)}))))
 
 (defn- log-err [x a] (Math/abs (- (Math/log1p (max 0.0 (double x))) (Math/log1p (double a)))))
 
@@ -239,29 +264,37 @@
    :coverage80 (mean (map #(if (<= (double (:q10 %)) (double (:actual %)) (double (:q90 %))) 1.0 0.0) rs))
    :pit (let [bs (keep :pit rs)] (when (seq bs) (vec (sc/pit-histogram bs 10))))})
 
-(defn escalation-row? [r]
-  (some #{(:channel r)} escalation-channels))
+(defn escalation-row?
+  ([r] (escalation-row? r {}))
+  ([r opts]
+   (let [ech (:escalation-channels (merge default-options opts))]
+     (or (nil? ech) (some #{(:channel r)} ech)))))
 
 (defn outcomes
   "Resolved escalation forecasts for augur.calibrate/learn, keyed by channel
   and stratum."
-  [rs]
-  (for [r rs
-        :when (and (not (#{:region :world} (:level r))) (escalation-row? r))]
-    {:key [(:channel r) (:stratum r)] :p (:p-escalate r) :outcome (:escalated r)}))
+  ([rs] (outcomes rs {}))
+  ([rs opts]
+   (let [excl (set (:outcome-exclude-levels (merge default-options opts)))]
+     (for [r rs
+           :when (and (not (contains? excl (:level r)))
+                      (escalation-row? r opts))]
+       {:key [(:channel r) (:stratum r)] :p (:p-escalate r) :outcome (:escalated r)}))))
 
 (defn score
   "Scores forecast `fc` in context `ctx` ({:actual :hist :clim}). Returns
-  :period :rows :outcomes :scored (scored-kinds escalation rows) and :totals
+  :period :rows :outcomes :scored (scored-kind escalation rows) and :totals
   (sorted map [level channel] -> total-scores)."
   [fc ctx]
   (let [rs (rows fc ctx)
-        period (:period fc)]
+        period (:period fc)
+        opts (options fc)]
     {:period period
      :rows rs
-     :outcomes (vec (outcomes rs))
+     :outcomes (vec (outcomes rs opts))
      :scored (vec (for [r rs
-                        :when (and (scored-kinds (:level r)) (escalation-row? r))]
+                        :when (and (scored-kind? (:level r) opts)
+                                   (escalation-row? r opts))]
                     (-> (select-keys r [:id :level :channel :stratum :last :actual
                                         :p-escalate :sims :p-cal :p-hist :p-clim
                                         :escalated])
@@ -316,38 +349,41 @@
      :recall (when (pos? pos) (/ hits (double pos)))}))
 
 (defn escalation-scores
-  "Scores of the escalation rows `g`, pooled."
-  [g]
-  (let [ys (mapv :escalated g)]
-    {:n (count g)
-     :positives (count (filter true? ys))
-     :rate (mean (map #(if % 1.0 0.0) ys))
-     :brier-model (brier (map :p-escalate g) ys)
-     :brier-cal (brier (map :p-cal g) ys)
-     :brier-hist (brier (map :p-hist g) ys)
-     :brier-clim (brier (map :p-clim g) ys)
-     :auc-model (sc/auc (map :p-escalate g) ys)
-     :auc-hist (sc/auc (map :p-hist g) ys)
-     :ap-model (sc/avg-precision (map :p-escalate g) ys)
-     :ap-hist (sc/avg-precision (map :p-hist g) ys)
-     :top-model (top g :p-escalate top-k)
-     :top-hist (top g :p-hist top-k)
-     :mc-se (mean (for [r g :when (:sims r)]
-                    (Math/sqrt (/ (* (double (:p-escalate r))
-                                     (- 1.0 (double (:p-escalate r))))
-                                  (double (:sims r))))))
-     :brier-mc (mean (for [r g :when (:sims r)]
-                       (/ (* (double (:p-escalate r))
-                             (- 1.0 (double (:p-escalate r))))
-                          (double (:sims r)))))}))
+  "Scores of the escalation rows `g`, pooled; :top-k from opts (default 10)."
+  ([g] (escalation-scores g {}))
+  ([g opts]
+   (let [ys (mapv :escalated g)
+         k (long (:top-k (merge default-options opts)))]
+     {:n (count g)
+      :positives (count (filter true? ys))
+      :rate (mean (map #(if % 1.0 0.0) ys))
+      :brier-model (brier (map :p-escalate g) ys)
+      :brier-cal (brier (map :p-cal g) ys)
+      :brier-hist (brier (map :p-hist g) ys)
+      :brier-clim (brier (map :p-clim g) ys)
+      :auc-model (sc/auc (map :p-escalate g) ys)
+      :auc-hist (sc/auc (map :p-hist g) ys)
+      :ap-model (sc/avg-precision (map :p-escalate g) ys)
+      :ap-hist (sc/avg-precision (map :p-hist g) ys)
+      :top-model (top g :p-escalate k)
+      :top-hist (top g :p-hist k)
+      :mc-se (mean (for [r g :when (:sims r)]
+                     (Math/sqrt (/ (* (double (:p-escalate r))
+                                      (- 1.0 (double (:p-escalate r))))
+                                   (double (:sims r))))))
+      :brier-mc (mean (for [r g :when (:sims r)]
+                        (/ (* (double (:p-escalate r))
+                              (- 1.0 (double (:p-escalate r))))
+                           (double (:sims r)))))})))
 
 (defn- pooled-escalation
   "Escalation scores of `scored` rows, pooled by level, channel and stratum,
   and over :all strata."
-  [scored]
-  (let [groups (concat (group-by (juxt :level :channel :stratum) scored)
-                       (group-by (juxt :level :channel (constantly :all)) scored))]
-    (into {} (for [[k g] groups] [k (escalation-scores g)]))))
+  ([scored] (pooled-escalation scored {}))
+  ([scored opts]
+   (let [groups (concat (group-by (juxt :level :channel :stratum) scored)
+                        (group-by (juxt :level :channel (constantly :all)) scored))]
+     (into {} (for [[k g] groups] [k (escalation-scores g opts)])))))
 
 (defn- pooled-totals [results]
   (into (sorted-map)
@@ -367,15 +403,27 @@
   ([results]
    {:periods (mapv :period results)
     :totals (pooled-totals results)
-    :escalation (pooled-escalation (mapcat :scored results))})
-  ([results scored-path]
-   {:periods (mapv :period results)
-    :totals (pooled-totals results)
-    :escalation (into {}
-                      (for [l (sort-by #(.indexOf ^java.util.List kind-order %) scored-kinds)
-                            ch escalation-channels]
-                        [(keyword (str l) (str ch))
-                         (pooled-escalation (read-scored scored-path l ch))]))}))
+    :escalation (pooled-escalation (mapcat :scored results) default-options)})
+  ([results scored-path] (aggregate results scored-path {}))
+  ([results scored-path opts]
+   (let [opts (merge default-options opts)
+         rows (read-scored scored-path)
+         filtered (filterv (fn [r]
+                             (and (scored-kind? (:level r) opts)
+                                  (escalation-row? r opts)))
+                           rows)
+         order (or (:kind-order opts) (distinct (map :level filtered)))]
+     {:periods (mapv :period results)
+      :totals (pooled-totals results)
+      :escalation (into {}
+                        (for [l (sort-by #(.indexOf ^java.util.List (vec order) %) order)
+                              ch (or (:escalation-channels opts)
+                                     (distinct (map :channel filtered)))]
+                          [(keyword (str l) (str ch))
+                           (pooled-escalation
+                            (filter #(and (= l (:level %)) (= ch (:channel %)))
+                                    filtered)
+                            opts)]))})))
 
 (defn slim
   "A scored result without its rows, for keeping over a whole run."

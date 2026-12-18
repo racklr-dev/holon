@@ -1,0 +1,58 @@
+=== stage3 report q-subset-parity periods 11 bnm rows 142948 holon rows 142948 period-labels-match true
+bnm rows labels 11 holon labels 11 exact true
+-- per-period rows: all rows (holon / bnm) | scored escalation rows (holon / bnm)
+  20240125   dev     all  44460 / 44460  scored 12948 / 12948
+  20240425   dev     all  45036 / 45036  scored 13044 / 13044
+  20240725   dev     all  45036 / 45036  scored 13044 / 13044
+  20241024   dev     all  45036 / 45036  scored 13044 / 13044
+  20250123   confirm all  43086 / 43086  scored 12752 / 12752
+  20250424   confirm all  45048 / 45048  scored 13048 / 13048
+  20250724   confirm all  45048 / 45048  scored 13048 / 13048
+  20251023   confirm all  45048 / 45048  scored 13048 / 13048
+  20260122   confirm all  43734 / 43734  scored 12880 / 12880
+  20260423   confirm all  45036 / 45036  scored 13044 / 13044
+  20260723   confirm all  45048 / 45048  scored 13048 / 13048
+-- dev holon rows 52080 bnm rows 52080
+holon n 52080 pos 550 rate 0.0106 | BSS raw   +12.0% cal   +15.8% hist    -1.7% | AUC 0.91273 / 0.75457 AP 0.13645 / 0.04672 P@10 0.40000 / 0.05000 R@10 0.02909 / 0.00364 | brier 0.01080 / 0.01034 / 0.01249 / 0.01228 mc 0.00439
+bnm   n 52080 pos 550 rate 0.0106 | BSS raw   +12.0% cal   +15.8% hist    -1.7% | AUC 0.91273 / 0.75457 AP 0.13645 / 0.04672 P@10 0.40000 / 0.05000 R@10 0.02909 / 0.00364 | brier 0.01080 / 0.01034 / 0.01249 / 0.01228 mc 0.00439
+paired period-bootstrap (holon - bnm, 1000 reps seed 20261217 ; win = P(holon better)):
+  bss-raw-diff       mean  -0.00000  CI95 [ -0.00000,  +0.00000]  win 0.128
+  bss-cal-diff       mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.127
+  bss-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  brier-raw-diff     mean  +0.00000  CI95 [ -0.00000,  +0.00000]  win 0.128
+  brier-cal-diff     mean  -0.00000  CI95 [ -0.00000,  +0.00000]  win 0.127
+  p10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  p10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+-- confirm holon rows 90868 bnm rows 90868
+holon n 90868 pos 1277 rate 0.0141 | BSS raw    -2.7% cal    +2.9% hist    -7.3% | AUC 0.91086 / 0.82184 AP 0.14483 / 0.06878 P@10 0.20000 / 0.11429 R@10 0.01096 / 0.00626 | brier 0.01366 / 0.01291 / 0.01428 / 0.01330 mc 0.00556
+bnm   n 90868 pos 1277 rate 0.0141 | BSS raw    -2.7% cal    +2.9% hist    -7.3% | AUC 0.91086 / 0.82184 AP 0.14483 / 0.06878 P@10 0.20000 / 0.11429 R@10 0.01096 / 0.00626 | brier 0.01366 / 0.01291 / 0.01428 / 0.01330 mc 0.00556
+paired period-bootstrap (holon - bnm, 1000 reps seed 20261217 ; win = P(holon better)):
+  bss-raw-diff       mean  -0.00000  CI95 [ -0.00000,  +0.00000]  win 0.000
+  bss-cal-diff       mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  bss-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  brier-raw-diff     mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  brier-cal-diff     mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  p10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  p10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+-- all holon rows 142948 bnm rows 142948
+holon n 142948 pos 1827 rate 0.0128 | BSS raw    +2.4% cal    +7.4% hist    -5.4% | AUC 0.91194 / 0.78323 AP 0.14130 / 0.04962 P@10 0.27273 / 0.09091 R@10 0.01642 / 0.00547 | brier 0.01262 / 0.01198 / 0.01363 / 0.01293 mc 0.00513
+bnm   n 142948 pos 1827 rate 0.0128 | BSS raw    +2.4% cal    +7.4% hist    -5.4% | AUC 0.91194 / 0.78323 AP 0.14130 / 0.04962 P@10 0.27273 / 0.09091 R@10 0.01642 / 0.00547 | brier 0.01262 / 0.01198 / 0.01363 / 0.01293 mc 0.00513
+paired period-bootstrap (holon - bnm, 1000 reps seed 20261217 ; win = P(holon better)):
+  bss-raw-diff       mean  +0.00000  CI95 [ -0.00000,  +0.00000]  win 0.189
+  bss-cal-diff       mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.040
+  bss-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  brier-raw-diff     mean  -0.00000  CI95 [ -0.00000,  +0.00000]  win 0.189
+  brier-cal-diff     mean  -0.00000  CI95 [ -0.00000,  +0.00000]  win 0.035
+  p10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-diff           mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  p10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+  r10-hist-diff      mean  +0.00000  CI95 [ +0.00000,  +0.00000]  win 0.000
+-- totals
+holon all     n 491616 | err 0.04507 persist 0.04650 clim 0.04360 median 0.04624 | crps 0.03470 (hist 0.03280 ) | cover80 0.8019 PIT [7 8 9 10 11 11 11 9 8 12]
+holon dev     n 179568 | err 0.04284 persist 0.04225 clim 0.04077 median 0.04232 | crps 0.03176 (hist 0.03148 ) | cover80 0.7622 PIT [9 9 10 10 10 10 9 9 8 12]
+holon confirm n 312048 | err 0.04636 persist 0.04895 clim 0.04522 median 0.04849 | crps 0.03639 (hist 0.03356 ) | cover80 0.8247 PIT [6 7 9 11 12 12 11 10 8 12]
+bnm   report  n 44694 | err 0.04519 persist 0.04670 clim 0.04359 median 0.04629 | crps 0.03477 (hist 0.03293 ) | cover80 0.8022 PIT [7 8 9 10 11 11 11 9 8 12]

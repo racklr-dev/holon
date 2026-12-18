@@ -1,10 +1,10 @@
 (ns holon.store.sqlite
   "A live ModelStore over SQLite (system libsqlite3 through jolt-lang/db).
 
-  The mapping follows newsroom's world-model-store for bayesian-news-model:
-  two tables, model_parts (name, value as EDN text, saved_at) and model_nodes
-  (id, level, links as EDN text, data as a blob). One connection, writes
-  serialised by a lock, each write one transaction."
+  Mapping pattern: two tables, model_parts (name, value as EDN text,
+  saved_at) for parts and model_nodes (id, level, links as EDN text, data as
+  a blob) for node rows. One connection, writes serialised by a lock, each
+  write one transaction."
   (:require [db.jdbc]
             [holon.store :as store]
             [jdbc.core :as jdbc]

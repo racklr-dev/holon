@@ -9,6 +9,16 @@
 
 (def C 6)
 
+(def test-channels [:verbal-coop :material-coop :verbal-conflict :protest :coercion :violence])
+(def test-eval-options
+  {:channels test-channels
+   :escalation-channels [:violence :protest :coercion :verbal-conflict]
+   :scored-kinds #{:actor :province :country :subregion}
+   :kind-order [:dyad :pair :rest :actor :province :country :subregion :region :world]
+   :outcome-exclude-levels #{:region :world}
+   :level-names {0 :leaf 1 :local 2 :country 3 :subregion 4 :region 5 :world}
+   :levels #{:local :country :subregion :region :world}})
+
 (defn- samples [n & vals]
   (let [per-ch (partition n (concat (mapcat #(repeat n (double %)) vals)
                                     (repeat (* C n) 0.0)))]
@@ -20,7 +30,8 @@
           :samples samples-map
           :kinds (into {} (map (fn [id] [id :country]) (keys samples-map)))
           :calibration {} :spread {} :spread-mode :coverage
-          :channels ev/channels}
+          :channels test-channels
+          :eval-options test-eval-options}
          opts))
 
 (defn- hist-entry [& vals]
@@ -189,7 +200,7 @@
                       a)))
         m (reduce (fn [mm t] (lat/observe! mm t {"USA" (get bins t)})) m0 (range 60))
         fc (lat/forecast m {:horizon 2 :sims 8 :seed 3 :samples? true})
-        pf (ev/prepare-forecast m fc {:period 5 :horizon 2 :sims 8})
+        pf (ev/prepare-forecast m fc {:period 5 :horizon 2 :sims 8 :eval-options test-eval-options})
         ctx {:actual {"USA" (double-array [0 0 0 0 0 8.0])}
              :hist {"USA" [(hist-entry 0 0 0 0 0 4.0)]}
              :clim {}}
@@ -206,7 +217,8 @@
                  :last 10.0 :low 5.0 :median 10.0 :high 15.0
                  :bin 1 :horizon 2}]
           state0 {:model (assoc (lat/create struct {:channels C :period-bins 2}) :bin 1)
-                  :calibration {} :spread {} :spread-mode :coverage :track {}}
+                  :calibration {} :spread {} :spread-mode :coverage
+                  :eval-options test-eval-options :track {}}
           mt (tr/register state0 rows)
           _ (is (tr/registered? mt 1))
           _ (is (tr/period-eve? state0))
@@ -236,9 +248,66 @@
       ;; outlook produces scorable rows and registers at an eve
       (let [mo {:model (assoc m :bin 61)
                 :calibration {} :spread {} :spread-mode :coverage
+                :eval-options test-eval-options
                 :track {:hist {"USA" [(hist-entry 0 0 0 0 0 4.0)]}}}
             out (tr/outlook mo {:horizon 2 :sims 8 :seed 2 :min-rate 0.0})
             vout (first (filter #(= :violence (:channel %)) out))]
         (is (= 6 (count out)))
         (is (<= 0.0 (double (:p-escalate vout)) 1.0))
         (is (<= (double (:low vout)) (double (:median vout)) (double (:high vout))))))))
+
+(deftest generic-eval-defaults-options-and-track-derivation
+  (testing "generic channel names, escalation channels, kinds, order and thresholds"
+    (let [struct {:nodes [{:id "n" :level 0 :kind :sensor}]}
+          m (lat/create struct {:channels 2})
+          fc (lat/forecast m {:horizon 2 :sims 4 :seed 1 :samples? true})
+          opts {:eval-options {:channels [:a :b]
+                               :escalation-channels [:b]
+                               :scored-kinds #{:sensor}
+                               :kind-order [:sensor]
+                               :top-k 1
+                               :history-length 2
+                               :escalation-ratio 2.0
+                               :escalation-floor 0.5
+                               :quiet-rate 0.2 :active-rate 2.0}}
+          pf (ev/prepare-forecast m fc (merge {:period 1 :horizon 2 :sims 4} opts))
+          ctx {:actual {"n" (double-array [1.0 3.0])}
+               :hist {"n" [(double-array [1.0 1.0])]}
+               :clim {}}
+          r (ev/score pf ctx)]
+      (is (= [:a :b] (:channels pf)))
+      (is (= ["n"] (:ids pf)))
+      (is (= 1 (count (:scored r))) "only escalation channel :b")
+      (is (= [:b] (distinct (map :channel (:scored r)))))
+      (is (= :b (first (map (comp first :key) (:outcomes r)))))
+      (is (true? (ev/escalated? 2.0 0.9 2 {:escalation-ratio 2.0 :escalation-floor 0.5})))
+      (is (not (ev/escalated? 1.3 0.9 2)))
+      (is (= :quiet (ev/stratum 0.38 2 {:quiet-rate 0.2})))
+      (is (= :low (ev/stratum 2.0 2 {:quiet-rate 0.2 :active-rate 2.0})))
+      (is (pos? (count (keys (get (ev/aggregate [r]) :escalation)))))
+      (let [h (reduce (fn [h p]
+                        (ev/add-history h {"a" (double-array [(double p)])} 1
+                                        {:history-length 2}))
+                      {} (range 5))
+            got (get h "a")]
+        (is (= 2 (count got)))
+        (is (= [3.0 4.0] (mapv #(aget ^doubles % 0) got))))
+      (is (= 1.0 (get-in (ev/escalation-scores (:scored r) {:top-k 1})
+                         [:top-model :recall])))))
+    (testing "channel names default to generated :chN names when config has none"
+      (let [m (lat/create {:nodes [{:id "n" :level 0}]} {:channels 2})
+            fc (lat/forecast m {:horizon 1 :sims 2 :seed 1 :samples? true})
+            pf (ev/prepare-forecast m fc {:period 1 :horizon 1 :sims 2})]
+        (is (= [:ch0 :ch1] (:channels pf)))))
+  (testing "track derives level names/levels from model nodes and channel names from config"
+    (let [m (lat/create {:nodes [{:id "p" :level 1 :kind :aggregate :children ["c"]}
+                                 {:id "c" :level 0 :kind :leaf}]}
+                        {:channels 2 :channel-names [:a :b] :period-bins 2})
+          state {:model (assoc m :bin 1)
+                 :calibration {} :spread {} :spread-mode :coverage
+                 :track {:hist {"c" [(double-array [1.0 1.0])]}}}
+          out (tr/outlook state {:horizon 2 :sims 4 :seed 1 :min-rate 0.0})]
+      (is (seq out))
+      (is (every? #{:a :b} (map :channel out)))
+      (is (every? #(= :aggregate (:level %)) out))
+      (is (every? #(= "p" (:node %)) out)))))

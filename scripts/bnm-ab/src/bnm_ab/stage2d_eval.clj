@@ -81,6 +81,7 @@
                           hm (into {} (for [[id sm] samples-map] [id {:samples sm}]))
                           {:period p :horizon horizon :sims 16 :ids ids
                            :calibration cal :spread spread :spread-mode mode
+                           :eval-options la/eval-options
                            :kinds kinds})
                     actual (into {} (for [id ids]
                                       [id (double-array (for [c (range C)]
@@ -98,7 +99,7 @@
                     spread-b (bcal/learn-by mode spread (:rows rb))
                     spread-h (hcal/learn-by mode spread (:rows rh))
                     cal-b (pcal/learn cal (beval/outcomes (:rows rb)) bcal/probability)
-                    cal-h (pcal/learn cal (heval/outcomes (:rows rh)) hcal/probability)
+                    cal-h (pcal/learn cal (heval/outcomes (:rows rh) la/eval-options) hcal/probability)
                     widen-now
                     (every? (fn [key]
                               (let [xs (double-array [0.0 1.0 2.0 4.0 8.0 16.0 32.0 64.0])
@@ -110,7 +111,7 @@
                              [:country :violence :quiet]
                              [:region :protest :low]])
                     hist-b (beval/add-history hist actual)
-                    hist-h (heval/add-history hist actual C)
+                    hist-h (heval/add-history hist actual C la/eval-options)
                     clim-b (beval/learn-climate clim (:scored rb))
                     clim-h (heval/learn-climate clim (:scored rh))
                     step-ok (and rows-ok scored-ok outcomes-ok totals-ok esc-ok
@@ -152,7 +153,8 @@
                (btrack/observe 4 {"USA" (double-array C)}))
         hstate0 {:model (-> (la/create-holon struct {:channels C :period-bins 2})
                             (assoc :bin 1))
-                 :calibration {} :spread {} :spread-mode :coverage :track {}}
+                 :calibration {} :spread {} :spread-mode :coverage
+                 :eval-options la/eval-options :track {}}
         hs (-> (htrack/register hstate0 rows)
                (htrack/observe 2 {"USA" (doto (double-array C) (aset 5 12.0))})
                (htrack/observe 3 {"USA" (doto (double-array C) (aset 5 8.0))})
@@ -304,7 +306,7 @@
                 (let [r (when pending (heval/score pending {:actual actual :hist hist :clim clim}))
                       state (if r (la/learn-period state (:rows r) (:outcomes r)) state)
                       clim (cond-> clim r (heval/learn-climate (:scored r)))
-                      hist (heval/add-history hist actual C)
+                      hist (heval/add-history hist actual C la/eval-options)
                       results (cond-> results r (conj r))]
                   [state {} hist clim results nil])
                 [state actual hist clim results pending])

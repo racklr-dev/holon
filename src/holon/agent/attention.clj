@@ -18,6 +18,7 @@
    :lti-gain 0.1
    :lti-decay 0.01
    :lti-floor 0.02
+   :new-lti 0.1
    :hebbian-rate 0.1
    :assoc-rate 0.1
    :salience-rate 0.05
@@ -53,10 +54,12 @@
 (defn- ensure-item [attn id]
   (if (contains? (:items attn) id)
     attn
-    (assoc attn
-           :items (assoc (:items attn)
-                         id {:sti 0.0 :lti 0.0 :salience 0.0 :novelty 1.0})
-           :links (assoc (:links attn) id {}))))
+    (let [init-lti (max (double (:new-lti attn 0.1))
+                        (* 1.5 (double (:lti-floor attn 0.02))))]
+      (assoc attn
+             :items (assoc (:items attn)
+                           id {:sti 0.0 :lti init-lti :salience 0.0 :novelty 1.0})
+             :links (assoc (:links attn) id {})))))
 
 (defn pay!
   "Transfer up to `amount` STI from the fund to item `id` (wage). Raises
@@ -130,7 +133,8 @@
                     (assoc-in [:links i j] (+ rate (double (get-in a [:links i j] 0.0))))
                     (assoc-in [:links j i] (+ rate (double (get-in a [:links j i] 0.0)))))))
             (reduce (fn [a id] (if (contains? a id) a (ensure-item a id))) attn fs)
-            (for [i fs j fs :when (not= i j)] [i j]))))
+            (for [a (range (count fs)) b (range (inc a) (count fs))]
+              [(nth fs a) (nth fs b)]))))
 
 (defn goal-bias
   "Top-down bias per item: sum_g drives[g] * A[item, g]."

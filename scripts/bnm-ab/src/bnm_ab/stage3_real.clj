@@ -53,14 +53,25 @@
 
 (defn holon-config
   "Translate the super-set bnm config into holon lattice options, keeping
-  overlapping model parameters identical and leaving holon-owned defaults
-  (e.g. forecast shock, cusum) unchanged so this is the configured holon
-  model rather than a tuned variant."
+  overlapping model parameters identical and pinning the reference-equivalent
+  paths (no L1 penalty, total prior normalization, reference dispersion and
+  forecast sampler, cusum off, reference shock/param-uncertainty/bottom-up)
+  so this is a like-for-like reference configuration."
   [cfg]
-  (merge {:channels 6}
+  (merge {:channels 6
+          ;; bnm.model has no L1 excitation penalty and normalizes prior
+          ;; shares over every source (not per distinct source kind)
+          :alpha-l1 0.0
+          :prior-normalize :total
+          :disp-update :constant-rate
+          :cusum-enabled false
+          :forecast-mode :posterior-nb
+          :channel-names [:verbal-coop :material-coop :verbal-conflict
+                          :protest :coercion :violence]}
          (select-keys cfg [:decays :forget :level-discount :prior-weight
                            :share :scale-split :max-growth :max-branching
-                           :blend-forget :disp-rate :pooling :level-noise])))
+                           :blend-forget :disp-rate :pooling :level-noise
+                           :param-uncertainty :shock :bottom-up])))
 
 (defn- add-actual [actual bin]
   (let [dcls (Class/forName "[D")]
@@ -81,34 +92,60 @@
   (when (and x ref (pos? (double ref)))
     (* 100.0 (- 1.0 (/ (double x) (double ref))))))
 
-(defn- pooled-totals [results]
+(defn pooled-totals
+  "Row-pooled per-key totals across periods: sums n, sums n*metric and PIT
+  counts from raw period totals, then divides by the summed n."
+  [results]
   (into (sorted-map)
         (for [key (distinct (mapcat (comp keys :totals) results))
-              :let [xs (keep #(get-in % [:totals key]) results)]]
-          [key (merge (into {} (for [f [:n :err-model :err-median :err-persist :err-clim
-                                      :crps-model :crps-hist :coverage80]
-                                   :let [vs (keep f xs)]
-                                   :when (seq vs)]
-                               [f (mean vs)]))
-                      (let [ps (keep :pit xs)]
-                        (when (seq ps)
-                          {:pit (apply mapv (fn [& v] (mean v)) ps)})))])))
+              :let [xs (keep #(get-in % [:totals key]) results)
+                    nsum (reduce + 0.0 (keep #(when (:n %) (double (:n %))) xs))]
+              :when (pos? nsum)]
+          [key (let [wmean (fn [f]
+                             (let [vs (keep (fn [t]
+                                              (when-let [v (f t)]
+                                                [(double (:n t)) (double v)]))
+                                            xs)
+                                   wn (reduce + 0.0 (map first vs))]
+                               (when (pos? wn)
+                                 (/ (reduce + 0.0 (map #(* (first %) (second %)) vs))
+                                    wn))))
+                     pit (when (some :pit xs)
+                           (vec (for [i (range 10)]
+                                  (/ (reduce + 0.0
+                                             (for [t xs :when (:pit t)]
+                                               (* (double (:n t))
+                                                  (double (nth (:pit t) i)))))
+                                     nsum))))]
+                 (cond-> {:n (long nsum)
+                          :err-model (wmean :err-model)
+                          :err-median (wmean :err-median)
+                          :err-persist (wmean :err-persist)
+                          :err-clim (wmean :err-clim)
+                          :crps-model (wmean :crps-model)
+                          :crps-hist (wmean :crps-hist)
+                          :coverage80 (wmean :coverage80)}
+                   pit (assoc :pit pit)))])))
 
-(defn- split-metrics [results scored-rows]
-  (let [totals (vals (pooled-totals results))
-        nsum (reduce + (keep :n totals))
+(defn split-metrics
+  "Weighted split metrics from per-key pooled totals (which carry summed n);
+  escalation metrics use the pooled scored rows when provided."
+  [results scored-rows]
+  (let [tm (pooled-totals results)
+        totals (vals tm)
+        nsum (reduce + 0.0 (keep :n totals))
         wmean (fn [f] (when (pos? nsum)
-                        (/ (reduce + (for [t totals :when (f t)]
-                                       (* (double (:n t)) (double (f t)))))
-                           (double nsum))))
+                        (/ (reduce + 0.0 (for [t totals :when (f t)]
+                                            (* (double (:n t)) (double (f t)))))
+                           nsum)))
         pit (when (pos? nsum)
               (vec (for [i (range 10)]
-                     (/ (reduce + (for [t totals :when (:pit t)]
-                                    (* (double (:n t)) (double (nth (:pit t) i)))))
-                        (double nsum)))))
-        esc (when scored-rows (heval/escalation-scores scored-rows))]
+                     (/ (reduce + 0.0 (for [t totals :when (:pit t)]
+                                        (* (double (:n t)) (double (nth (:pit t) i)))))
+                        nsum))))
+        esc (when scored-rows (heval/escalation-scores scored-rows la/eval-options))]
     (cond-> {:periods (count results)
-             :totals-map (pooled-totals results)
+             :totals-map tm
              :rows (reduce + (for [res results [_ t] (:totals res)] (long (:n t))))
              :err-model (wmean :err-model)
              :err-median (wmean :err-median)
@@ -186,8 +223,8 @@
   [acc rows]
   (reduce
    (fn [m r]
-     (if (and (contains? heval/scored-kinds (:level r))
-              (heval/escalation-row? r))
+     (if (and (contains? (:scored-kinds la/eval-options) (:level r))
+              (heval/escalation-row? r la/eval-options))
        (let [lvl (:level r) st (:stratum r) ch (:channel r)]
          (-> m
              (diag-row-add [:overall] r)
@@ -215,6 +252,52 @@
                       :mean-q90 (/ (double (:sum-q90 s)) (double n))
                       :mean-actual (/ (double (:sum-actual s)) (double n))
                       :mean-last (/ (double (:sum-last s)) (double n))))])))
+
+(defn period-complete?
+  "Whether a pending forecast covers all `observed-bins` of its horizon."
+  [pending observed-bins]
+  (boolean (and (some? pending)
+                (= (long observed-bins) (long (:horizon pending))))))
+
+(defn close-period
+  "Close the current period at a boundary or end-of-stream. Scores and
+  records the period only when `pending` exists and `observed-bins` equals
+  its horizon; a partial period is returned as :incomplete-entry without
+  scoring. When `pending` is nil (pre-eval warmup) history is still appended
+  if :always-history? is true. Returns the updated ctx plus :r :scored
+  :complete? :incomplete-entry."
+  [{:keys [pending actual hist clim state dev-w conf-w results
+           kept-dev kept-conf diag-dev diag-conf hold-scored?
+           observed-bins always-history?]
+    :as ctx}]
+  (cond
+    (nil? pending)
+    (assoc ctx :r nil :scored nil :complete? false :incomplete-entry nil
+           :hist (if always-history?
+                   (heval/add-history hist actual C la/eval-options)
+                   hist))
+    (not (period-complete? pending observed-bins))
+    (assoc ctx :r nil :scored nil :complete? false
+           :incomplete-entry {:period (:period pending)
+                              :observed-bins (long observed-bins)
+                              :horizon (long (:horizon pending))})
+    :else
+    (let [r (heval/score pending {:actual actual :hist hist :clim clim})
+          scored (:scored r)
+          split (if (<= (period-year (:period r)) (long 2024)) :dev :confirm)
+          _ (heval/write-scored! (if (= split :dev) dev-w conf-w) scored)
+          state (la/learn-period state (:rows r) (:outcomes r))
+          clim (heval/learn-climate clim scored)
+          hist (heval/add-history hist actual C la/eval-options)
+          results (conj results (assoc (heval/slim r) :split split))
+          kept-dev (if (and hold-scored? (= split :dev)) (into kept-dev scored) kept-dev)
+          kept-conf (if (and hold-scored? (= split :confirm)) (into kept-conf scored) kept-conf)
+          diag-dev (if (= split :dev) (diag-acc diag-dev (:rows r)) diag-dev)
+          diag-conf (if (= split :confirm) (diag-acc diag-conf (:rows r)) diag-conf)]
+      (assoc ctx :r r :scored scored :complete? true :incomplete-entry nil
+             :state state :clim clim :hist hist :results results
+             :kept-dev kept-dev :kept-conf kept-conf
+             :diag-dev diag-dev :diag-conf diag-conf))))
 
 (defn run
   [{:keys [data-dir sources from eval-from eval-to every sims config
@@ -258,40 +341,58 @@
         (try
           (loop [stream (seq stream) state state0 rm rm
                  period nil start nil actual {} hist {} clim {}
-                 pending nil results [] nbin 0 nent 0
-                 kept-dev [] kept-conf [] diag-dev {} diag-conf {}]
+                 pending nil results [] nbin 0 nent 0 pbins 0
+                 kept-dev [] kept-conf [] diag-dev {} diag-conf {}
+                 incomplete []]
             (if-not stream
-              {:results results :nbin nbin :nent nent :state state
-               :kept-dev kept-dev :kept-conf kept-conf
-               :diag-dev diag-dev :diag-conf diag-conf
-               :finish-ms (/ (double (- (System/nanoTime) started)) 1e6)}
+              (let [closed (close-period
+                            {:pending pending :actual actual :hist hist :clim clim
+                             :state state :dev-w dev-w :conf-w conf-w
+                             :results results :kept-dev kept-dev :kept-conf kept-conf
+                             :diag-dev diag-dev :diag-conf diag-conf
+                             :hold-scored? hold-scored?
+                             :observed-bins pbins :always-history? false})
+                    r (:r closed)
+                    incomplete (if-let [e (:incomplete-entry closed)]
+                                 (conj incomplete e) incomplete)]
+                (when r
+                  (println "period" (:period r) "done; rows" (count (:rows r))
+                           "scored" (count (:scored closed))
+                           "nodes" (count (:nodes (:model (:state closed))))
+                           "elapsed"
+                           (format "%.1f"
+                                   (/ (double (- (System/nanoTime) started)) 1e9))
+                           "s")
+                  (flush))
+                {:results (:results closed) :nbin nbin :nent nent
+                 :state (:state closed)
+                 :kept-dev (:kept-dev closed) :kept-conf (:kept-conf closed)
+                 :diag-dev (:diag-dev closed) :diag-conf (:diag-conf closed)
+                 :incomplete incomplete
+                 :finish-ms (/ (double (- (System/nanoTime) started)) 1e6)})
               (let [[b by-source] (first stream)
                     p (period-of b)
                     year (year-of b)]
                 (if (and period (not= p period))
-                  (let [t0 (System/nanoTime)
-                        r (when pending
-                            (heval/score pending {:actual actual :hist hist :clim clim}))
-                        scored (:scored r)
-                        split (if (and (:period r)
-                                        (<= (period-year (:period r)) (long 2024)))
-                                :dev :confirm)
-                        _ (when r
-                            (heval/write-scored! (if (= split :dev) dev-w conf-w) scored))
-                        state (if r (la/learn-period state (:rows r) (:outcomes r)) state)
-                        clim (if r (heval/learn-climate clim scored) clim)
-                        ;; history accumulates every period, including the
-                        ;; pre-eval warmup periods, exactly like bnm.train
-                        hist (heval/add-history hist actual C)
-                        results (if r (conj results (assoc (heval/slim r) :split split)) results)
-                        kept-dev (if (and hold-scored? r (= split :dev))
-                                   (into kept-dev scored) kept-dev)
-                        kept-conf (if (and hold-scored? r (= split :confirm))
-                                    (into kept-conf scored) kept-conf)
-                        diag-dev (if (and r (= split :dev))
-                                   (diag-acc diag-dev (:rows r)) diag-dev)
-                        diag-conf (if (and r (= split :confirm))
-                                    (diag-acc diag-conf (:rows r)) diag-conf)
+                  (let [closed (close-period
+                                {:pending pending :actual actual :hist hist :clim clim
+                                 :state state :dev-w dev-w :conf-w conf-w
+                                 :results results :kept-dev kept-dev :kept-conf kept-conf
+                                 :diag-dev diag-dev :diag-conf diag-conf
+                                 :hold-scored? hold-scored?
+                                 :observed-bins pbins :always-history? true})
+                        r (:r closed)
+                        scored (:scored closed)
+                        state (:state closed)
+                        clim (:clim closed)
+                        hist (:hist closed)
+                        results (:results closed)
+                        kept-dev (:kept-dev closed)
+                        kept-conf (:kept-conf closed)
+                        diag-dev (:diag-dev closed)
+                        diag-conf (:diag-conf closed)
+                        incomplete (if-let [e (:incomplete-entry closed)]
+                                     (conj incomplete e) incomplete)
                         year-changed? (or (not every) (not= year (year-of start)))
                         rm (if (and year-changed? (:restructure? bnm-cfg true))
                              (live/restructure-routing rm structure-opts)
@@ -328,14 +429,18 @@
                                              (/ (double (- (System/nanoTime) started)) 1e9))
                                      "s")
                             (flush))]
-                    (recur (next stream) state rm p b {} hist clim pending results
-                           nbin nent kept-dev kept-conf diag-dev diag-conf))
+                    ;; keep the current bin in the stream: the boundary branch
+                    ;; scores the ended period and issues the next forecast; the
+                    ;; observation branch must still observe bin b (bnm.train
+                    ;; re-cons's it for the same reason).
+                    (recur stream state rm p b {} hist clim pending results
+                           nbin nent 0 kept-dev kept-conf diag-dev diag-conf incomplete))
                   (let [[hm' rm' obs] (live/observe-bin (:model state) rm b by-source {:sparse? false})
                         state (assoc state :model hm')
                         actual' (add-actual actual obs)]
                     (recur (next stream) state rm' p (or start b) actual'
                            hist clim pending results (inc nbin) (+ nent (count obs))
-                           kept-dev kept-conf diag-dev diag-conf))))))
+                           (inc pbins) kept-dev kept-conf diag-dev diag-conf incomplete))))))
           (finally
             (heval/close-scored! dev-w)
             (heval/close-scored! conf-w)
@@ -353,7 +458,7 @@
                             :eval-to eval-to :every every :sims sims
                             :seed-offset seed-offset
                             :data-dir data-dir
-                            :bnm-config bnm-cfg :holon-config hcfg
+                            :reference-config bnm-cfg :holon-config hcfg
                             :holon-extra holon-extra
                             :spread-mode (:spread-mode bnm-cfg :coverage)
                             :nodes-initial (count (:nodes structure))
@@ -363,6 +468,7 @@
                             :period-labels (mapv :period results)
                             :dev-scored-path dev-scored-path
                             :confirm-scored-path conf-scored-path
+                            :incomplete-periods (:incomplete result)
                             :finish-ms (:finish-ms result)}
                  :dev dev-m :confirm conf-m :all all-m
                  :diagnostics {:dev (diag-finalize (:diag-dev result))

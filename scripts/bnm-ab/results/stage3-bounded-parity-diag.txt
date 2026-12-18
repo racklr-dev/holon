@@ -1,0 +1,34 @@
+WARNING: parents already refers to: #'clojure.core/parents in namespace: bnm.geo, being replaced by: #'bnm.geo/parents
+=== stage3 diagnostics (scored escalation rows) ===
+-- overall
+parity             n=142948 q50=0 0.0957 actual=0 0.1127 | mean 1.23576 q10 0.60169 q50 0.98912 q90 2.12852 actual 1.14973 last 1.14782
+bnm                n=142948 q50=0 0.0957 actual=0 0.1127 | mean 1.23576 q10 0.60169 q50 0.98912 q90 2.12852 actual 1.14973 last 1.14782
+-- by kind and stratum (averaged over escalation channels)
+model              kind       stratum  n     q50=0  forecast mean / q50 / q90   actual
+parity             actor      active     509 0.0000  32.51674 / 30.06872 / 46.02286  29.82265
+parity             actor      low       4475 0.0000  2.58474 / 2.43782 / 3.73002  2.42076
+parity             actor      quiet    60880 0.0965  0.09560 / 0.08091 / 0.17490  0.09643
+parity             country    active     934 0.0000  52.15306 / 38.78945 / 90.07683  47.07415
+parity             country    low       3228 0.0000  3.18487 / 2.95315 / 4.61871  3.00242
+parity             country    quiet     6378 0.0601  0.22875 / 0.20152 / 0.38014  0.23049
+parity             province   active     457 0.0000  20.37205 / 18.32975 / 33.77349  19.07418
+parity             province   low       4637 0.0002  3.01555 / 2.84902 / 4.35851  2.80326
+parity             province   quiet    60482 0.1226  0.07402 / 0.06179 / 0.13565  0.07251
+parity             subregion  active     609 0.0000  87.93320 / 60.70655 / 175.63191  82.68199
+parity             subregion  low        243 0.0000  3.63300 / 3.52044 / 4.73767  3.42052
+parity             subregion  quiet      116 0.0000  0.49213 / 0.47266 / 0.65819  0.46261
+-- by kind and stratum (averaged over escalation channels)
+model              kind       stratum  n     q50=0  forecast mean / q50 / q90   actual
+bnm                actor      active     509 0.0000  32.51674 / 30.06872 / 46.02286  29.82265
+bnm                actor      low       4475 0.0000  2.58474 / 2.43782 / 3.73002  2.42076
+bnm                actor      quiet    60880 0.0965  0.09560 / 0.08091 / 0.17490  0.09643
+bnm                country    active     934 0.0000  52.15306 / 38.78945 / 90.07683  47.07415
+bnm                country    low       3228 0.0000  3.18487 / 2.95315 / 4.61871  3.00242
+bnm                country    quiet     6378 0.0601  0.22875 / 0.20152 / 0.38014  0.23049
+bnm                province   active     457 0.0000  20.37205 / 18.32975 / 33.77349  19.07418
+bnm                province   low       4637 0.0002  3.01555 / 2.84902 / 4.35851  2.80326
+bnm                province   quiet    60482 0.1226  0.07402 / 0.06179 / 0.13565  0.07251
+bnm                subregion  active     609 0.0000  87.93320 / 60.70655 / 175.63191  82.68199
+bnm                subregion  low        243 0.0000  3.63300 / 3.52044 / 4.73767  3.42052
+bnm                subregion  quiet      116 0.0000  0.49213 / 0.47266 / 0.65819  0.46261
+out /tmp/stage3-parity-diag-final.edn

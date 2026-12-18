@@ -36,9 +36,6 @@
 
 (defn period-start ^long [st ^long p] (* p (period-bins st)))
 
-(def level-names
-  {0 :leaf 1 :local 2 :country 3 :subregion 4 :region 5 :world})
-
 (defn- model-kind [model id]
   (let [i (get-in model [:index id])]
     (if (some? i)
@@ -49,6 +46,36 @@
       (or (when-let [kf (get-in model [:config :kind-fn])] (kf id))
           :default))))
 
+(defn- model-channels [model opts]
+  (let [C (long (or (get-in model [:config :channels]) 1))
+        cfg-names (get-in model [:config :channel-names])
+        default-names (mapv #(keyword (str "ch" %)) (range C))]
+    (vec (or (:channels opts)
+             (when (and (sequential? cfg-names) (seq cfg-names))
+               (vec (take C (concat cfg-names default-names))))
+             default-names))))
+
+(defn- eval-opts [state opts]
+  (let [base (or (:eval-options state) {})
+        top (or (:eval-options opts) {})]
+    (merge ev/default-options base top
+           (select-keys opts (keys ev/default-options)))))
+
+(defn- level-names-for [state model opts]
+  (or (:level-names (:eval-options state))
+      (:level-names opts)
+      (get-in model [:config :level-names])
+      (into {} (for [n (:nodes model)]
+                 [(:level n) (or (:kind n) (model-kind model (:id n)) :default)]))))
+
+(defn- default-levels [state model lnames opts]
+  (or (:levels opts)
+      (:levels (:eval-options state))
+      (let [nonleaf (set (for [n (:nodes model)
+                               :when (seq (:children n))]
+                           (get lnames (:level n) :default)))]
+        (if (seq nonleaf) nonleaf (set (vals lnames))))))
+
 ;; --- what a node's history says --------------------------------------------------------------
 
 (defn baseline
@@ -56,17 +83,19 @@
   measured from, and its stratum and benchmarks: {:last :stratum :p-clim
   :p-hist}. With a history, :last is the last period's total; without, the
   node's typical total over the horizon, `typical`."
-  ([track id c horizon typical] (baseline track id c horizon typical :default))
-  ([track id c horizon typical kind]
+  ([track id c horizon typical] (baseline track id c horizon typical :default nil {}))
+  ([track id c horizon typical kind] (baseline track id c horizon typical kind nil {}))
+  ([track id c horizon typical kind ch] (baseline track id c horizon typical kind ch {}))
+  ([track id c horizon typical kind ch opts]
    (let [series (mapv #(ev/chan-val % c) (get-in track [:hist id]))
-         ch (nth ev/channels c)
+         ch (or ch (keyword (str "ch" c)))
          level kind]
      (if (seq series)
-       (let [st (ev/stratum (reduce max series) horizon)
+       (let [st (ev/stratum (reduce max series) horizon opts)
              pc (ev/climate-rate (:clim track) level ch st)]
          {:last (peek series) :stratum st :p-clim pc
-          :p-hist (ev/history-rate series horizon pc)})
-       (let [st (ev/stratum typical horizon)
+          :p-hist (ev/history-rate series horizon pc opts)})
+       (let [st (ev/stratum typical horizon opts)
              pc (ev/climate-rate (:clim track) level ch st)]
          {:last typical :stratum st :p-clim pc :p-hist pc})))))
 
@@ -83,16 +112,17 @@
     (if (and (some? p)
              (= horizon (period-bins state))
              (= (inc bin) (period-start state p)))
-      (assoc-in state [:track :forecasts p]
-                {:rows (into {}
-                             (for [[id rs] (group-by :node rows)]
-                               [id (into {}
-                                         (for [r rs
-                                               :when (some #{(:channel r)} ev/escalation-channels)]
-                                           [(:channel r)
-                                            (select-keys r [:p-escalate :sims :p-cal :p-hist
-                                                            :p-clim :stratum :last :low :median
-                                                            :high])]))]))})
+      (let [opts (eval-opts state {})]
+        (assoc-in state [:track :forecasts p]
+                  {:rows (into {}
+                               (for [[id rs] (group-by :node rows)]
+                                 [id (into {}
+                                           (for [r rs
+                                                 :when (ev/escalation-row? r opts)]
+                                             [(:channel r)
+                                              (select-keys r [:p-escalate :sims :p-cal :p-hist
+                                                              :p-clim :stratum :last :low :median
+                                                              :high])]))]))}))
       state)))
 
 (defn registered?
@@ -119,19 +149,21 @@
   :expected :low :median :high :stratum :p-escalate :sims :p-cal :p-clim
   :p-hist :bin :horizon}, using the state's spread and probability
   calibration and its :track history/climate. Options: :horizon (default
-  13), :sims (50), :seed (1), :levels (default non-leaf levels), :min-rate
-  (0.5), :channels. A forecast is made internally from the model."
+  13), :sims (50), :seed (1), :levels (default non-leaf levels derived from
+  model nodes or level names), :min-rate (0.5), :channels, :eval-options."
   [state {:keys [horizon sims seed levels min-rate channels]
-          :or {horizon 13 sims 50 seed 1
-               levels #{:local :country :subregion :region :world}
-               min-rate 0.5}}]
+          :or {horizon 13 sims 50 seed 1 min-rate 0.5}
+          :as opts}]
   (let [model (state-model state)
         cal-map (or (:calibration state) {})
         spread (or (:spread state) {})
         mode (or (:spread-mode state) :coverage)
         tr (:track state)
-        chs (vec (or channels ev/channels))
+        eopts (eval-opts state opts)
+        chs (model-channels model eopts)
         C (count chs)
+        lnames (level-names-for state model eopts)
+        levels (or levels (default-levels state model lnames eopts))
         fc (lat/forecast model {:horizon horizon :sims sims :seed seed :samples? true})
         nodes (:nodes model)
         row (fn [node c]
@@ -145,14 +177,15 @@
                                                            (range (alength ^doubles (nth samples c)))))]
                                    (java.util.Arrays/sort a) a)
                     {:keys [last stratum p-clim p-hist]}
-                    (baseline tr id c horizon recent kind)
+                    (baseline tr id c horizon recent kind ch eopts)
                     ^doubles xs (cal/widen-by mode spread [kind ch stratum] raw)
                     n (alength xs)
                     sm (loop [i 0 s 0.0] (if (< i n) (recur (inc i) (+ s (aget xs i))) s))
                     mean (/ sm (double n))]
                 (when (>= (max recent mean) (double min-rate))
-                  (let [p (ev/escalation-p xs last horizon)]
-                    {:node id :name id :kind kind :level (level-names (:level node))
+                  (let [p (ev/escalation-p xs last horizon eopts)
+                        level-name (get lnames (:level node) (:kind node))]
+                    {:node id :name id :kind kind :level level-name
                      :channel ch :recent recent :last last :expected mean
                      :low (m/quantile xs 0.1) :median (m/quantile xs 0.5)
                      :high (m/quantile xs 0.9) :stratum stratum
@@ -162,7 +195,7 @@
                      :bin (:bin model) :horizon horizon}))))]
     (vec
      (for [node nodes
-           :when (levels (level-names (:level node)))
+           :when (levels (get lnames (:level node) (:kind node)))
            c (range C)
            :let [r (row node c)]
            :when r]
@@ -175,21 +208,24 @@
   gives them for a backtest."
   [state {:keys [rows]} actual]
   (let [h (period-bins state)
-        model (state-model state)]
-    (vec (for [[id chs] rows
-               [ch {:keys [p-escalate last] :as r}] chs
-               :let [a (double (or (some-> (get actual id)
-                                           (nth (ev/channel-index ch) 0.0))
+        model (state-model state)
+        opts (eval-opts state {})
+        chs (model-channels model opts)]
+    (vec (for [[id chs-rows] rows
+               [ch {:keys [p-escalate last] :as r}] chs-rows
+               :let [ci (or (ev/channel-index chs ch) 0)
+                     a (double (or (some-> (get actual id)
+                                           (nth (long ci) 0.0))
                                    0.0))]]
            (assoc r :id id :level (model-kind model id) :channel ch :actual a
                   :p-escalate p-escalate
-                  :escalated (ev/escalated? a last h))))))
+                  :escalated (ev/escalated? a last h opts))))))
 
-(defn- summary [period rows]
+(defn- summary [period rows opts]
   {:period period
    :escalation (into (sorted-map)
                      (for [[k g] (group-by (juxt :level :channel) rows)]
-                       [k (ev/escalation-scores g)]))
+                       [k (ev/escalation-scores g opts)]))
    :ranges (into (sorted-map)
                  (for [[k g] (group-by (juxt :level :channel) (filter :high rows))]
                    [k {:n (count g)
@@ -198,9 +234,12 @@
 
 (defn- close [state]
   (let [{:keys [period actual forecasts hist clim record]} (:track state)
+        opts (eval-opts state {})
         rows (when-let [fc (get forecasts period)] (score state fc actual))
-        scored (filterv #(ev/scored-kinds (:level %)) rows)
-        outcomes (ev/outcomes rows)
+        scored (filterv #(and (ev/scored-kind? (:level %) opts)
+                              (ev/escalation-row? % opts))
+                        rows)
+        outcomes (ev/outcomes rows opts)
         ranges (for [r rows :when (:median r)]
                  (assoc r :q10 (:low r) :q50 (:median r) :q90 (:high r)))
         mode (or (:spread-mode state) :coverage)
@@ -213,11 +252,13 @@
                                        (or (:spread state) {}) ranges
                                        (cal/shock-learning cfg))))
         (assoc :track
-               {:hist (ev/add-history (or hist {}) actual)
+               {:hist (ev/add-history (or hist {}) actual
+                                (long (or (get-in (:model state) [:config :channels]) 6))
+                                opts)
                 :clim (cond-> (or clim {})
                         (seq scored) (ev/learn-climate scored))
                 :record (cond-> (vec record)
-                          (seq rows) (-> (conj (summary period scored))
+                          (seq rows) (-> (conj (summary period scored opts))
                                          (->> (take-last record-length) vec)))
                 :actual {}
                 :forecasts (into {} (filter #(> (long (key %)) (long period)) forecasts))}))))

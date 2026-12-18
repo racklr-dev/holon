@@ -3,7 +3,7 @@
   holon.store/ModelStore.
 
   A model is stored as a :header part (config without runtime :kind-fn,
-  bin, stats, data->pool pool), one row per node (:id :level :links :data)
+  bin, stats, unit, data->pool pool), one row per node (:id :level :links :data)
   where :links is EDN node structure kinds/parents/neighbors/children/
   sources/order and :data is store/encode-arrays-mixed of the node's
   learned arrays, including dispersion, exceedance/coverage calibration
@@ -98,6 +98,7 @@
    :config (dissoc (:config mdl) :kind-fn)
    :bin (:bin mdl)
    :stats (:stats mdl)
+   :unit (:unit mdl)
    :pool (lat/pool->data (:pool mdl))})
 
 (defn rows
@@ -124,7 +125,7 @@
                         {:id (:id row)})))
       (decode-into! node (:data row)))
     (lat/refresh! (merge mdl
-                         (select-keys header [:bin :stats])))))
+                         (select-keys header [:bin :stats :unit])))))
 
 (defn save-model!
   "Write `mdl` to `store` (header, every node row, deleting dropped node

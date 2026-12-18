@@ -68,3 +68,23 @@
     (is (= [:low] forgotten))
     (is (not (contains? (:items a1) :low)))
     (is (approx (a/total-sti a1) total))))
+
+(deftest new-items-survive-the-cycle-and-empty-focus-is-possible
+  (let [[attn info] (a/cycle (a/make-attention [] {})
+                             {:salience {:x 1.0} :novelty {:x 1.0}})]
+    (is (empty? (:forgotten info)) "new item is not forgotten on the same cycle")
+    (is (contains? (:items attn) :x))
+    (is (>= (double (get-in attn [:items :x :lti])) (double (:lti-floor attn))))
+    (is (some #{:x} (:focus info)))))
+
+(deftest hebbian-update-adds-rate-once-symmetrically
+  (let [attn (a/make-attention [:a :b] {:hebbian-rate 0.1})
+        a1 (a/hebbian-update! attn [:a :b])]
+    (is (< (Math/abs (- 0.1 (double (get-in a1 [:links :a :b])))) 1e-12))
+    (is (< (Math/abs (- 0.1 (double (get-in a1 [:links :b :a])))) 1e-12))
+    (is (= (double (get-in a1 [:links :a :b]))
+           (double (get-in a1 [:links :b :a])))
+        "links are symmetric")
+    (let [a2 (a/hebbian-update! a1 [:a :b])]
+      (is (< (Math/abs (- 0.2 (double (get-in a2 [:links :a :b])))) 1e-12)
+          "second update adds one more rate"))))

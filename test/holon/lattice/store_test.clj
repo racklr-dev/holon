@@ -48,6 +48,7 @@
 (defn- models-bit-equal? [a b]
   (and (= (:bin a) (:bin b))
        (= (:stats a) (:stats b))
+       (= (:unit a) (:unit b))
        (= (:config a) (:config b))
        (= (mapv :id (:nodes a)) (mapv :id (:nodes b)))
        (every? true?
@@ -161,3 +162,20 @@
       (lst/save-model! s m)
       (store/write! s {} [(assoc other-row :id "p")] [])
       (is (thrown? Exception (lst/load-model s))))))
+
+
+(deftest store-round-trip-preserves-observe-unit
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                       {:channels 1 :disp-update :constant-rate})
+        m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [(double (mod t 3))])}
+                                  {:unit 2.5}))
+                  m0 (range 8))
+        s (store/memory-store)
+        _ (lst/save-model! s m)
+        back (lst/load-model s)]
+    (is (= 2.5 (:unit m) (:unit back)))
+    (is (models-bit-equal? m back))
+    (let [fa (lat/forecast m {:sims 8 :seed 3 :horizon 2})
+          fb (lat/forecast back {:sims 8 :seed 3 :horizon 2})]
+      (is (forecast-bit-equal? fa fb)))))

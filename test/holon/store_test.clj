@@ -138,12 +138,15 @@
       (is (= [] (vec (:x (store/decode-arrays b1)))))
       (is (= [] (vec (:x (store/decode-arrays b2)))))
       (is (= [5.0] (vec (:y (store/decode-arrays b2)))))))
-  (testing "long arrays encode byte-identically to their double equivalents"
+  (testing "long arrays are type-tagged and decode exactly in typed form"
     (let [mixed (store/encode-arrays-mixed {:a (long-array [1 2 3])
                                             :b (double-array [1.5 -2.0])})
-          doubles (store/encode-arrays {:a (double-array [1.0 2.0 3.0])
-                                        :b (double-array [1.5 -2.0])})]
-      (is (= (vec doubles) (vec mixed))))))
+          typed (store/decode-arrays-typed mixed #{:a})
+          plain (store/decode-arrays mixed)]
+      (is (= [1 2 3] (vec (:a typed))))
+      (is (instance? (Class/forName "[J") (:a typed)))
+      (is (= [1.5 -2.0] (vec (:b typed))))
+      (is (= [1.0 2.0 3.0] (vec (:a plain)))))))
 
 (deftest blob-format-is-little-endian-hln1
   (is (= [0x31 0x4E 0x4C 0x48 1 0 0 0 1 0 0 0 97 1 0 0 0 0 0 0 0 0 0 0xF0 0x3F]
@@ -185,3 +188,41 @@
       (let [good (store/encode-arrays {:a (double-array [1.0])})
             longer (java.util.Arrays/copyOf ^bytes good (inc (alength ^bytes good)))]
         (is (thrown? Exception (store/decode-arrays-typed longer #{:a})))))))
+
+(deftest mixed-encoding-int64-payload-is-bit-exact-and-old-blobs-decode
+  (testing "int64 round-trips at the double precision boundary and extremes"
+    (let [vals [(dec (bit-shift-left 1 53)) (bit-shift-left 1 53)
+                (inc (bit-shift-left 1 53)) Long/MIN_VALUE Long/MAX_VALUE
+                -1 0 9007199254740993]
+          arrays {:big (long-array vals)
+                  :d (double-array [1.5 -2.25])
+                  :empty (long-array 0)}
+          data (store/encode-arrays-mixed arrays)
+          typed (store/decode-arrays-typed data #{:big :empty})]
+      (is (= vals (vec (:big typed))))
+      (is (instance? (Class/forName "[J") (:big typed)))
+      (is (= [1.5 -2.25] (vec (:d typed))))
+      (is (instance? (Class/forName "[D") (:d typed)))
+      (is (= [] (vec (:empty typed)))))
+    (testing "exact values decode through the slow path too"
+      (let [big 9007199254740993
+            data (store/encode-arrays-mixed {:x (long-array [big Long/MIN_VALUE Long/MAX_VALUE])})
+            typed (store/decode-arrays-typed data #{:x})]
+        (is (= [big Long/MIN_VALUE Long/MAX_VALUE] (vec (:x typed))))
+        (is (= [big Long/MIN_VALUE Long/MAX_VALUE]
+               (vec (:x (#'holon.store/decode-arrays-typed-slow data #{:x}))))
+            "slow fallback matches"))))
+  (testing "old untagged blob with long values encoded as doubles still decodes"
+    (let [old (store/encode-arrays {:a (double-array [1.0 2.0 3.0])
+                                    :x (double-array [9007199254740992.0])})
+          typed (store/decode-arrays-typed old #{:x})]
+      (is (= [9007199254740992] (vec (:x typed))))
+      (is (instance? (Class/forName "[J") (:x typed)))
+      (is (= [1.0 2.0 3.0] (vec (:a typed))))))
+  (testing "a mixed node blob round-trips long and double arrays together"
+    (let [data (store/encode-arrays-mixed
+                {:regime-last (long-array [9007199254740993 Long/MAX_VALUE])
+                 :mu (double-array [0.5 1.25])})
+          typed (store/decode-arrays-typed data #{:regime-last})]
+      (is (= [9007199254740993 Long/MAX_VALUE] (vec (:regime-last typed))))
+      (is (= [0.5 1.25] (vec (:mu typed)))))))

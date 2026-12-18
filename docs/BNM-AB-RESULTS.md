@@ -453,7 +453,7 @@ nodes at the 1972 rebuild):
 | holon live run | 164 bins observed, 2355 observation entries, 12 forecasts |
 
 Generic-kind refactor verification: `run.sh stage2d-adapter` passes
-(4 tests/42 assertions); `run.sh stage2d-live` rerun still has exact parity
+(6 tests/69 assertions); `run.sh stage2d-live` rerun still has exact parity
 (12/12 every-13 origins and ids, 2/2 calendar-year origins, 157/157
 observation/exposure/volume bins, restructure ids at bins 52/104; scale
 numbers refreshed below). Stage 1a multiworld rerun (12 worlds + reference,
@@ -591,11 +591,12 @@ Addressed in Stage 2 C:
   Brier/CRPS ahead, ECE within 0.004).
 
 Remaining gaps before drop-in claims:
-1. **Stage 3 bounded backtest verdict: no-go on replacing bnm** (D2/D3/D4
-   parity done; Perf Round 2 accepted for unblocking with the sparse-observe
-   small-active-set item tracked separately; bounded pre-registered Stage 3
-   slice complete, full 2000-2024 run remains unrun). See the Stage 3
-   results and verdict below. No drop-in replacement claim is made.
+1. **Stage 3 bounded backtest**: the historical pre-parity baseline was a
+   no-go, but the root-cause parity fixes below (posterior-predictive core
+   defaults, dispersion unit, forecast sampler, and two driver defects)
+   closed the core/forecast gap; the corrected bounded Stage 3 run matches
+   bnm v4-q on the same slice and protocol. Full 2000-2024 dev remains
+   unrun. See "Stage 3 parity fixes and corrected run" below.
 2. Normalized Stage 1b log score is slightly behind bnm (+0.0054 mean; holon
    lower on 76,041/159,000 rows) while holon leads Brier/CRPS and is close on
    ECE/coverage. Both Stage 1b contracts are single early-window,
@@ -603,11 +604,10 @@ Remaining gaps before drop-in claims:
    normalized uses production bnm exposure state with fractional normalized
    counts handled by holon's zero-inflated Gamma branch.
 
-Recommendation: **no-go on claiming drop-in replacement** for Holon's
-defaults against bnm v4-q (raw BSS, Brier, top-k, CRPS and coverage all
-worse than bnm; mean log error tied, calibrated BSS comparable). A
-matched-dispersion configuration arm is tracked in Phase 4 before treating
-that as a model verdict. bnm remains the reference and is untouched.
+Recommendation: the bounded Stage 3 result is a parity tie under the
+posterior-predictive configuration and core defaults; optional mechanisms
+(CUSUM, calibration modes, prior variants) are evaluated separately rather
+than assumed in defaults. bnm remains the reference and is untouched.
 
 ## Pinned hashes
 
@@ -644,7 +644,7 @@ e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  store_test.clj
 b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  lattice_adapter.clj
 ```
 
-## Stage 3: real-data `bnm.train --every 13` backtest (bounded pre-registered subset)
+## Stage 3: real-data `bnm.train --every 13` backtest (bounded pre-registered subset, historical pre-parity baseline)
 
 Protocol (registered before looking at the subset results): the full
 2000-2024 / 106-period run at 100 simulation draws is beyond this shared
@@ -674,12 +674,17 @@ dev+confirm stream at sims=100. The bounded subset is therefore:
   [0.6 0.97], forget 0.99, level-discount 0.95, prior-weight 8.0, bnm share,
   scale-split [0.4 0.6], blend-forget 0.95, disp-rate 0.02, max-growth 20,
   max-branching 0.95, param-uncertainty true, pooling true, level-noise 0,
-  bottom-up #{:country}, spread-mode :symmetric, scale 1000). Holon receives
-  the shared parameters verbatim (`holon-config` in `stage3_real.clj`) and
-  keeps holon-owned defaults (cusum enabled, calibrate/coverage defaults,
-  forecast shock sd 0.0 vs bnm default 0.4, no posterior parameter
-  uncertainty, no `:bottom-up` subset). Those are model differences to
-  report as gaps, not tuning knobs.
+  bottom-up #{:country}, spread-mode :symmetric, scale 1000). The original
+  bounded baseline run below (historical, pre-parity) passed the shared
+  parameters verbatim but kept Holon's old defaults (L1 penalty 1.0, per-kind
+  prior normalization, adaptive dispersion, Holon forecast sampler, cusum on,
+  shock sd 0.0 vs bnm 0.4, no posterior parameter uncertainty, no bottom-up
+  subset). Those defaults were later identified as parity defects (see "Stage
+  3 parity fixes" below). The parity rerun maps the full reference config in
+  `holon-config`: alpha-l1 0.0, prior-normalize :total, disp-update
+  :constant-rate, cusum false, forecast-mode :posterior-nb, param-uncertainty true,
+  shock {:sd 0.4 :volume 20.0}, bottom-up #{:country}, and unit =
+  scale/sum(exposure) passed to observe!.
 - Scoring: bnm lanes scored by `bnm.eval` (from the bnm subset run), holon by
   `holon.lattice.eval` (bit-compatible, Stage 2 D3 parity); period spread
   calibration `:symmetric`, probability calibration `:probability` learned
@@ -696,7 +701,7 @@ dev+confirm stream at sims=100. The bounded subset is therefore:
   `{:sources "gdelt" :from "2023" :to "2026" :eval-from "2024" :eval-to "2026"
   :every "13" :sims "100" :config <v4-q config> :name "q-subset"}`.
 
-### Stage 3 results (corrected history accumulation)
+### Stage 3 results (pre-parity run, corrected history accumulation)
 
 First run found a driver bug: `stage3_real.clj` only appended a period's
 history when a pending forecast existed, whereas `bnm.train` appends history
@@ -770,24 +775,149 @@ period-averaged rows per report convention):
 | coverage80 | 0.6451 | 0.8022 |
 | PIT tenths x10 (normalized to %) | 3 3 3 3 3 4 9 17 24 32 | 7 8 9 10 11 11 11 9 8 12 |
 
-Verdict: **no-go for Holon defaults against bnm v4-q** on this bounded
-real-data backtest; a like-for-like configuration is untested. Review
-pointed out that the Holon arm ran with its default forecast shock sd 0.0
-while bnm v4-q used `:shock {:sd 0.4 :volume 20.0}` and
-`:param-uncertainty true`; the lattice supports `:shock` with the same
-shape, so this is configuration rather than capability. The losses sit
-where a missing shock would put them: mean log error is tied/slightly ahead
-(0.04506 vs 0.04519) and calibrated escalation BSS is statistically
-comparable (all -1.12 points, CI crosses zero), but raw BSS is significantly
-worse (-7.37 points, CI entirely negative), Brier raw is worse, top-k P/R is
-worse especially on dev, CRPS is 0.0495 vs 0.0348, coverage is 0.645 vs
-0.802 with PIT piled at the high end (ranges too narrow/undercovered), and
-median error is much worse (0.074 vs 0.046). Phase 4 records the
-matched-dispersion rerun (Holon `:shock {:sd 0.4 :volume 20.0}`), the
-q50=0/volume-stratum diagnostic, the 2018 burn-in sensitivity arm, and the
-reproducible bnm baseline runner; posterior parameter uncertainty is not
-implemented in holon.lattice.model and remains a model gap. The 0.02%
-row-set drift at restructure boundaries and the full 2000-2024 106-period
-run (unrun, ~2h+/model ceiling) remain recorded gaps. bnm stays the
-reference implementation and is untouched.
+#### Historical pre-parity verdict (superseded)
 
+That baseline run was a no-go: raw BSS -7.37 points against bnm, CRPS
+0.04953 vs 0.03477, coverage80 0.645 vs 0.802, median error 0.074 vs 0.046,
+and PIT piled at the high end. A matched shock arm
+(`BNM_AB_STAGE3_HOLON_EXTRA` with `:shock {:sd 0.4 :volume 20.0}`,
+`results/stage3-bounded-shock-report.txt`) was worse still (CRPS 0.05316,
+coverage80 0.6476, q50=0 35.95% vs baseline 35.05%), showing the missing
+shock was not the main cause. The root causes were core parity defects plus
+a driver defect found by the R1/R2 parity diagnostics below: structure
+normalization symmetrized asymmetric parent/child links, prior normalization
+was per distinct source kind instead of over all source rows, `:alpha-l1`
+defaulted to 1.0, dispersion omitted the raw unit and used a different
+update rule, the forecast sampler drew counts/parameters differently (no
+posterior parameter draws, shock, bottom-up totals, or fixed chunk RNG
+streams), and the Stage 3 driver skipped the first bin of every period
+(`(next stream)` instead of keeping the current bin at a period boundary)
+and had no unit passed to learning. The pre-parity artifacts above are kept
+for history; they are not the parity verdict.
+
+### Stage 3 parity fixes and corrected run
+
+Parity fixes (verified by `results/stage3-core-parity.txt`):
+
+- **R1 core parity** (`run.sh stage3-parity`): both models get one structure
+  and the shared reference config, identical observations bin by bin
+  (synthetic 20 bins; real GDELT slice 52 bins with unit =
+  scale/sum(exposure)), comparing mu/alpha/ybar/lam/disp/kappa/mu-share/
+  prior/h/lam-own/lam-ch/loss-own/loss-ch/chsum. Synthetic max field
+  relative difference 1.37e-15; slice max field relative difference 5.34e-15;
+  no divergence beyond rel 1e-6 / abs 1e-9.
+- **R2 forecast parity**: horizon-13 sims matched samples and moments on
+  synthetic (2000 sims, max sample abs 4.26e-14, max moment rel 4.07e-16)
+  and on the real slice (7506 nodes, 5 sims, max sample abs 2.73e-12, max
+  moment rel 3.71e-15), including posterior parameter draws, persistent
+  shock, and country bottom-up totals. The forecast port lives in
+  `holon.lattice.model/forecast-posterior-nb` (`:forecast-mode :posterior-nb`,
+  the core default); the older Holon sampler stays available as
+  `:forecast-mode :per-channel`.
+- **Core defaults** are posterior-predictive: `:alpha-l1 0.0` (opt-in
+  Laplace sparsity with `> 0`), `:prior-normalize :total` (opt-in `:kind`),
+  `:disp-update :constant-rate` with `:disp-rate 0.02` and raw-unit floor
+  (opt-in `:adaptive-rate`), and `:forecast-mode :posterior-nb`; old behaviours are
+  tested options. `observe!` accepts `{:unit u}` (validated positive finite)
+  used by the reference dispersion/kappa rules; `restructure` and
+  `holon.lattice.store` preserve `:unit`. The Stage 3 live adapter computes
+  unit = scale/sum(exposure) exactly like bnm.model/unit.
+  `bnm-ab.lattice-adapter/default-config` explicitly pins the historical
+  pre-parity Holon options for Stage 1/2d callers so their results keep
+  their old semantics.
+- **Structure normalization** preserves explicit `:parents`/`:children`
+  order (asymmetric structures and source order matter for exact forecast
+  draws) and infers only a missing side, with index-based link inference.
+- **Driver fixes**: the Stage 3 boundary branch now keeps the current bin in
+  the stream so it is observed (matching bnm.train's re-cons), and period
+  history accumulates every period including pre-eval warmup. Row counts
+  now match bnm exactly in every period (142,948 rows, 1,827 escalation
+  positives, zero row drift).
+- **Store/restructure**: `:unit` is part of the store header and round-trips
+  bit-exact; observe rejects non-positive/non-finite units; live ingestion
+  passes the unit on both dense and sparse updates.
+
+Additional defect fixes and engine generality changes in the same commit:
+the posterior-predictive forecast iterates the model's child-before-parent
+`:order` for node simulation and multi-level `:bottom-up` totals (parent-first
+structures now track children correctly; bnm-ordered structures preserve R2
+parity); `observe!` rejects non-positive/non-finite units; `:channel-names`
+is optional config with generated `:chN` fallback; `holon.lattice.eval` and
+`holon.lattice.track` take channels, escalation channels, scored kinds, kind
+order, outcome-excluded levels, thresholds, history length, top-k, level
+names and levels as options with generic defaults, supplied for the harness
+by `bnm-ab.lattice-adapter/eval-options`; `holon.store` mixed encoding writes
+non-empty long arrays as type-tagged int64 payloads (negative length marker)
+so all int64 values round-trip bit-exact while legacy double-encoded blobs
+still decode; attention initializes new items above the LTI floor, falls
+through when focus is empty, and updates each Hebbian pair once; unified
+reset clears pending forecasts; the agent loop steps modulators from
+drives/reward/competence and applies resolution/competence/selection
+threshold/activation to policy temperature, learning rate and attention
+budget when `:modulators` is supplied; `holon.layout-test` forbids hard-coded
+domain ontology literals in `src/holon`; the `bayesian-news-model` section
+was removed from `THIRD_PARTY_NOTICES.md` (user's own project).
+
+Corrected Stage 3 bounded run: same slice, same 11 periods, 100 sims, seed
+20261217 bootstrap, same bnm v4-q baseline (`results/stage3-bounded-bnm-report.txt`),
+with `holon-config` mapping the full reference config (no L1, total prior
+normalization, constant-rate dispersion/posterior-predictive forecast, cusum off, shock
+{:sd 0.4 :volume 20.0}, param-uncertainty true, bottom-up #{:country}) and
+the driver fixes above. Report artifact:
+`results/stage3-bounded-parity-report.txt`; diagnostics:
+`results/stage3-bounded-parity-diag.txt`.
+
+Per-period row alignment matches bnm exactly in all 11 scored periods:
+491,616 total row entries (dev 179,568 / confirm 312,048) and 142,948 scored
+escalation rows (dev 52,080 / 550 positives; confirm 90,868 / 1,277
+positives; all 1,827 positives). The summary also records the final partial
+period `20261022` as incomplete (`:observed-bins 6 :horizon 13`, not scored)
+under `:incomplete-periods`.
+
+Escalation metrics (pooled scored rows; Holon and bnm are identical):
+
+| split | model | n (pos) | BSS raw / cal / hist | AUC | AP | P@10 | R@10 | Brier raw |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| dev | holon = bnm | 52080 (550) | +12.0% / +15.8% / -1.7% | .91273 | .13645 | .400 | .029 | .01080 |
+| confirm | holon = bnm | 90868 (1277) | -2.7% / +2.9% / -7.3% | .91086 | .14483 | .200 | .011 | .01366 |
+| all | holon = bnm | 142948 (1827) | +2.4% / +7.4% / -5.4% | .91194 | .14130 | .273 | .016 | .01262 |
+
+Paired period bootstrap (1000 reps, seed 20261217, holon - bnm) differences
+all round to 0.00000 with 95% CI [-0.00000, +0.00000] for BSS raw/cal/hist,
+Brier raw/cal and top-k metrics; win fractions vary only from floating-point
+tie signs. Diagnostics also match exactly: q50=0 9.57% vs actual=0 11.27%,
+mean 1.23576, q50 0.98912, q90 2.12852, actual 1.14973, last 1.14782 (identical
+to bnm's rows).
+
+Totals (Holon is row-pooled `sum(n*metric)/sum(n)` with summed row counts;
+bnm's `report.txt` retains its own period-averaged totals convention, so its
+totals differ only by aggregation weighting):
+
+| metric | holon row-pooled | bnm report.txt |
+|---|---:|---:|
+| rows | 491,616 total (44,692 period avg) | 44,694 period avg |
+| err model (mean) | 0.04507 | 0.04519 |
+| err persistence | 0.04650 | 0.04670 |
+| err climatology | 0.04360 | 0.04359 |
+| err median | 0.04624 | 0.04629 |
+| CRPS (own-history) | 0.03470 (0.03280) | 0.03477 (0.03293) |
+| coverage80 | 0.8019 | 0.8022 |
+| PIT tenths x10 | 7 8 9 10 11 11 11 9 8 12 | 7 8 9 10 11 11 11 9 8 12 |
+
+Checks in the same commit: engine suite 266 tests / 19,049 assertions,
+bench suite 2 tests / 11 assertions, stage2d adapter 6/69, stage3-real-test
+3/18 (complete final period scored, mid-period flagged incomplete, row-pooled
+weighting), stage2d-eval parity (480 rows across four spread modes + track),
+stage2d-live parity unchanged, and updated R1/R2 core-parity artifact.
+
+Verdict: **parity tie on the bounded Stage 3 slice** under the
+posterior-predictive core defaults and the reference-equivalent Stage 3
+configuration. Row counts, escalation scores and diagnostics match bnm v4-q
+exactly across all 11 complete periods; the remaining totals difference is
+only the row-pooled vs period-averaged aggregation convention (and bnm
+report.txt's own convention), not a model or config gap. The final partial
+period is explicitly flagged incomplete rather than scored. The full
+2000-2024 dev run remains unrun; optional mechanisms (CUSUM, calibration
+modes, prior/dispersion variants), hybrid forecasting, parallelism, and the
+newsroom facade are separate follow-up phases and are not assumed in the
+defaults.

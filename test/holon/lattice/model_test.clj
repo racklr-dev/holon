@@ -17,6 +17,11 @@
                   :neighbor-same 0.4 :neighbor-cross 0.001}
           :scale-split [0.85 0.15]
           :max-branching 0.95
+          :alpha-l1 1.0
+          :prior-normalize :kind
+          :disp-update :adaptive-rate
+          :disp-rate 0.2
+          :forecast-mode :per-channel
           :cusum-enabled false}
          overrides))
 
@@ -294,6 +299,9 @@
                    "not-a-map"]]
         (is (thrown? Exception (lat/observe! m 0 bad))
             (str "observation should be rejected: " bad)))
+      (doseq [bad-unit [0.0 -1.0 Double/NaN Double/POSITIVE_INFINITY]]
+        (is (thrown? Exception (lat/observe! m 0 {} {:unit bad-unit}))
+            (str "observation unit should be rejected: " bad-unit)))
       (let [m1 (lat/observe! m 0 {})]
         (is (= 1 (long (get-in m1 [:stats :bins])))
             "an empty observation map is valid and means both nodes saw zero"))))
@@ -771,7 +779,10 @@
   "Observe a one-node one-channel stream for all bins, scoring 10/90
   coverage from forecasts on eval bins [start, end)."
   [stream {:keys [start end seed] :or {seed 1}}]
-  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]} {:channels 1})
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                       {:channels 1 :alpha-l1 1.0 :prior-normalize :kind
+                        :disp-update :adaptive-rate :disp-rate 0.2
+                        :forecast-mode :per-channel})
         n (count stream)
         res
         (loop [t 0 m m0 covered 0 rows 0 psum 0.0 ypos 0.0]
@@ -845,7 +856,8 @@
 
 (deftest coverage-calibration-is-outcome-driven-not-feedback-from-forecasts
   (let [stream (make-stream :poisson 160 404)
-        m0 (lat/create {:nodes [{:id "a" :level 0}]} {:channels 1})
+        m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                       {:channels 1 :forecast-mode :per-channel})
         run (fn [with-forecasts?]
               (loop [t 0 m m0]
                 (if (< t (count stream))
@@ -995,7 +1007,9 @@
   (let [struct {:nodes [{:id "dst" :level 0}]}
         old-cfg {:channels 1 :level-discount 0.95 :cusum-enabled false
                  :cusum-h 8.0 :cusum-forget 0.85 :cusum-level-discount 0.3
-                 :cusum-decay 0.85 :cusum-disp-power 1.0}
+                 :cusum-decay 0.85 :cusum-disp-power 1.0
+                 :alpha-l1 1.0 :prior-normalize :kind
+                 :disp-update :adaptive-rate :disp-rate 0.2}
         stat-stream (fn [seed]
                       (let [g (m/rng (+ 9000 seed))]
                         (vec (repeatedly 500 #(double (m/poisson! g 2.0))))))
@@ -1004,13 +1018,15 @@
                               (:log (stage2c-run (lat/create struct cfg)
                                                  (stat-stream seed) nil nil))))
                   (double 4)))
-        log-new (stat {:channels 1})
+        new-cfg {:channels 1 :alpha-l1 1.0 :prior-normalize :kind
+                 :disp-update :adaptive-rate :disp-rate 0.2}
+        log-new (stat new-cfg)
         log-old (stat old-cfg)
         g (m/rng 90210)
         pre 400 post 300
         shift-stream (vec (concat (repeatedly pre #(double (m/poisson! g 1.5)))
                                   (repeatedly post #(double (m/poisson! g 5.0)))))
-        r-new (:recovery (stage2c-run (lat/create struct {:channels 1})
+        r-new (:recovery (stage2c-run (lat/create struct new-cfg)
                                       shift-stream pre 5.0))
         r-old (:recovery (stage2c-run (lat/create struct old-cfg)
                                       shift-stream pre 5.0))]
@@ -1135,7 +1151,8 @@
         train (fn [cfg]
                 (reduce (fn [mm t]
                           (lat/observe! mm t {"a" (double-array [(nth bins t)])}))
-                        (lat/create {:nodes [{:id "a" :level 0}]} (merge {:channels 1} cfg))
+                        (lat/create {:nodes [{:id "a" :level 0}]}
+                                    (merge {:channels 1 :forecast-mode :per-channel} cfg))
                         (range 300)))
         m (train {})
         m-shock (train {:shock {:sd 0.4 :volume 20.0}})
@@ -1304,7 +1321,7 @@
                                                  [id (double-array
                                                       [(if (= id "QUIET") 0.0 (nth bins t))])]))]
                               (lat/observe! mm t obs)))
-                          (lat/create struct {:channels 1 :pooling false})
+                          (lat/create struct {:channels 1})
                           (range 80))))
         m-busy (train ["A1" "B2"])
         m-with-q (train ["A1" "B2" "QUIET"])
@@ -1467,3 +1484,204 @@
         ^doubles after (:calib-pred (lat/node m2 "a"))]
     (is (= (vec (map #(Double/doubleToLongBits (aget before %)) (range 2)))
            (vec (map #(Double/doubleToLongBits (aget after %)) (range 2)))))))
+
+(defn- sparse-state-bits [m]
+  (let [dkeys [:mu :alpha :smu :tmu :h :ybar :lam-own :lam :lam-ch :chsum
+               :calib-pred :obs :frac :disp :cal-n :cal-pos :cal-scale
+               :cusum-pos :cusum-neg :regime-strength :res-hist :res-scale
+               :res-total :kappa :sk :tk :loss-own :loss-ch]
+        lkeys [:regime-flag :regime-last]]
+    (mapv (fn [node]
+            (into {}
+                  (for [k (concat dkeys lkeys)]
+                    [k (some-> (get node k) vec)])))
+          (:nodes m))))
+
+(deftest sparse-observe-pure-native-and-cache-agree
+  (let [structure {:nodes [{:id "p" :level 2}
+                           {:id "c1" :level 0 :parents ["p"]}
+                           {:id "c2" :level 0 :parents ["p"]}]}
+        config (cfg {:channels 2
+                     :decays [0.5 0.9]
+                     :cusum-enabled true
+                     :coverage? true
+                     :calib? true})
+        mk (fn [threshold]
+             (lat/create structure (assoc config :sparse-pure-threshold threshold)))
+        m-pure (mk 100)
+        m-native (mk 0)
+        obs1 {"c1" (double-array [1.0 0.5])}
+        obs2 {"c2" (double-array [0.2 2.0])}
+        obs-dense {"p" (double-array [0.3 0.4])
+                   "c1" (double-array [0.0 1.0])}
+        step! (fn [m b obs opts]
+                (lat/observe! m b obs opts))
+        ;; two cached sparse calls with the same active set, then a different
+        ;; set, a dense call and sparse again; link-child invalidates closure
+        [m-pure m-native]
+        (let [m-pure (step! m-pure 1 obs1 {:active ["c1"]})
+              m-native (step! m-native 1 obs1 {:active ["c1"]})
+              m-pure (step! m-pure 2 obs1 {:active ["c1"]})
+              m-native (step! m-native 2 obs1 {:active ["c1"]})
+              m-pure (step! m-pure 3 obs2 {:active ["c2"]})
+              m-native (step! m-native 3 obs2 {:active ["c2"]})
+              m-pure (step! m-pure 4 obs-dense nil)
+              m-native (step! m-native 4 obs-dense nil)
+              m-pure (step! m-pure 5 obs1 {:active ["p"]})
+              m-native (step! m-native 5 obs1 {:active ["p"]})
+              m-pure (lat/link-child! m-pure "c1" "c2")
+              m-native (lat/link-child! m-native "c1" "c2")
+              m-pure (step! m-pure 6 obs2 {:active ["c2"]})
+              m-native (step! m-native 6 obs2 {:active ["c2"]})]
+          [m-pure m-native])]
+    (is (= (sparse-state-bits m-pure) (sparse-state-bits m-native)))
+    (let [f1 (lat/forecast m-pure {:horizon 2 :sims 4 :seed 7 :samples? true})
+          f2 (lat/forecast m-native {:horizon 2 :sims 4 :seed 7 :samples? true})]
+      (is (= (keys f1) (keys f2)))
+      (doseq [id (keys f1)]
+        (is (= (mapv vec (get-in f1 [id :samples]))
+               (mapv vec (get-in f2 [id :samples]))))))))
+
+(deftest sparse-observe-cache-hits-match-uncached
+  (let [structure {:nodes [{:id "p" :level 2}
+                           {:id "c1" :level 0 :parents ["p"]}
+                           {:id "c2" :level 0 :parents ["p"]}]}
+        config (cfg {:channels 2 :decays [0.5 0.9] :cusum-enabled true
+                     :coverage? true :calib? true})
+        mk (fn [] (lat/create structure config))
+        clear! (fn [m]
+                 (let [sc (:scratch m)]
+                   (aset ^objects (:closure-cache sc) 0 nil)
+                   (aset ^objects (:flat-cache sc) 0 nil))
+                 m)
+        obs1 {"c1" (double-array [1.0 0.5])}
+        obs2 {"c2" (double-array [0.2 2.0])}
+        run (fn [m clear?]
+              (reduce (fn [m [b obs active]]
+                        (let [m (if clear? (clear! m) m)]
+                          (lat/observe! m b obs {:active active})))
+                      m
+                      [[1 obs1 ["c1"]] [2 obs1 ["c1"]] [3 obs1 ["c1"]]
+                       [4 obs2 ["c2"]] [5 obs2 ["p"]] [6 obs2 ["p"]]]))
+        a (run (mk) false)
+        b (run (mk) true)]
+    (is (= (sparse-state-bits a) (sparse-state-bits b)))))
+
+(deftest core-defaults-match-bnm-model-semantics
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]})
+        cfg (:config m)]
+    (is (= 0.0 (double (:alpha-l1 cfg))))
+    (is (= :total (:prior-normalize cfg)))
+    (is (= :constant-rate (:disp-update cfg)))
+    (is (= 0.02 (double (:disp-rate cfg))))
+    (is (= :posterior-nb (:forecast-mode cfg)))
+    (is (false? (:param-uncertainty cfg)))
+    (is (= #{} (:bottom-up cfg)))))
+
+
+(deftest reference-forecast-is-default-with-param-uncertainty-and-bottom-up
+  (let [struct {:nodes [{:id "c1" :kind :leaf :level 0}
+                        {:id "c2" :kind :leaf :level 0}
+                        {:id "p" :kind :country :level 1 :children ["c1" "c2"]}]}
+        g (m/rng 811)
+        mkbin (fn []
+                (let [v1 (double (m/poisson! g 2.0))
+                      v2 (double (m/poisson! g 1.0))]
+                  {"c1" (double-array [v1])
+                   "c2" (double-array [v2])
+                   "p" (double-array [(+ v1 v2 (double (m/poisson! g 0.5)))])}))
+        base {:channels 1 :bottom-up #{:country} :param-uncertainty true
+              :shock {:sd 0.4 :volume 20.0}}
+        train (fn [cfg]
+                (reduce (fn [mm t] (lat/observe! mm t (mkbin)))
+                        (lat/create struct cfg) (range 60)))
+        m (train base)
+        m-plain (train (assoc base :param-uncertainty false))
+        f (lat/forecast m {:sims 32 :seed 9 :horizon 3 :samples? true})
+        f2 (lat/forecast m {:sims 32 :seed 9 :horizon 3 :samples? true})
+        f-plain (lat/forecast m-plain {:sims 32 :seed 9 :horizon 3 :samples? true})
+        p (get f "p") c1 (get f "c1") c2 (get f "c2")]
+    (is (= :posterior-nb (get-in m [:config :forecast-mode])))
+    (is (= #{"p" "c1" "c2"} (set (keys f))))
+    (is (= (mapv vec (:samples p)) (mapv vec (:samples (get f2 "p")))))
+    (doseq [c (range 1)]
+      (let [^doubles sp (nth (:samples p) c)
+            ^doubles s1 (nth (:samples c1) c)
+            ^doubles s2 (nth (:samples c2) c)]
+        (dotimes [s 32]
+          (is (< (Math/abs (- (aget sp s) (+ (aget s1 s) (aget s2 s)))) 1e-9)
+              (str "bottom-up total is children sum sim " s)))))
+    (is (not= (mapv vec (:samples p)) (mapv vec (:samples (get f-plain "p"))))
+        "parameter uncertainty changes reference forecast draws")))
+
+(deftest posterior-nb-forecast-respects-topological-order-for-parent-first-structures
+  (let [struct {:nodes [{:id "top" :kind :top :level 2 :children ["mid"]}
+                        {:id "mid" :kind :mid :level 1 :children ["leaf"]}
+                        {:id "leaf" :kind :leaf :level 0}]}
+        g (m/rng 909)
+        obs (fn [t]
+              (let [v (double (m/poisson! g 2.0))]
+                {"leaf" (double-array [v])
+                 "mid" (double-array [(double (m/poisson! g 1.0))])
+                 "top" (double-array [(double (m/poisson! g 1.0))])}))
+        m (reduce (fn [mm t] (lat/observe! mm t (obs t)))
+                  (lat/create struct {:channels 1 :bottom-up #{:top :mid}})
+                  (range 60))
+        f (lat/forecast m {:sims 64 :seed 7 :horizon 3 :samples? true :paths? true})
+        ^doubles top (get-in f ["top" :samples 0])
+        ^doubles mid (get-in f ["mid" :samples 0])
+        ^doubles leaf (get-in f ["leaf" :samples 0])
+        ^doubles top-p (get-in f ["top" :paths 0])
+        ^doubles mid-p (get-in f ["mid" :paths 0])
+        ^doubles leaf-p (get-in f ["leaf" :paths 0])]
+    (is (not= (:order m) [0 1 2]) "parent-first structure is reordered")
+    (dotimes [s 64]
+      (is (< (Math/abs (- (aget top s) (aget leaf s))) 1e-9)
+          (str "top total tracks leaf sim " s))
+      (is (< (Math/abs (- (aget mid s) (aget leaf s))) 1e-9)
+          (str "mid total tracks leaf sim " s)))
+    (dotimes [i (alength top-p)]
+      (is (< (Math/abs (- (aget top-p i) (aget leaf-p i))) 1e-9)
+          (str "top path tracks leaf " i))
+      (is (< (Math/abs (- (aget mid-p i) (aget leaf-p i))) 1e-9)
+          (str "mid path tracks leaf " i)))))
+
+(defn- sample-var ^double [^doubles a]
+  (let [n (alength a)
+        mean (/ (loop [i 0 s 0.0] (if (< i n) (recur (inc i) (+ s (aget a i))) s)) n)]
+    (/ (loop [i 0 s 0.0]
+         (if (< i n)
+           (let [d (- (aget a i) mean)] (recur (inc i) (+ s (* d d))))
+           s))
+       (double n))))
+
+(deftest posterior-nb-shock-spread-uses-channel-names-with-generic-fallback
+  (let [struct {:nodes [{:id "a" :level 0}]}
+        h (m/rng 55)
+        bins (vec (repeatedly 50 #(double (m/poisson! h 2.0))))
+        observe! (fn [cfg]
+                   (let [C (long (:channels cfg))]
+                     (reduce (fn [mm t]
+                               (let [a (double-array C)]
+                                 (dotimes [c C] (aset a c (double (nth bins t))))
+                                 (lat/observe! mm t {"a" a})))
+                             (lat/create struct cfg) (range 50))))
+        var-of (fn [m c]
+                 (let [f (lat/forecast m {:sims 500 :seed 11 :horizon 1 :samples? true})
+                       ^doubles xs (nth (get-in f ["a" :samples]) c)]
+                   (sample-var xs)))]
+    (let [m3 (observe! {:channels 3
+                        :channel-names [:a :b :c]
+                        :shock {:sd 0.05 :volume 20.0}
+                        :spread {[:shock :default :c] {:sd 2.0}}})
+          va (var-of m3 0)
+          vc (var-of m3 2)]
+      (is (> vc va) "provided channel name selects its shock spread"))
+    (let [m9 (observe! {:channels 9
+                        :shock {:sd 0.05 :volume 20.0}
+                        :spread {[:shock :default :ch8] {:sd 2.0}}})
+          va (var-of m9 0)
+          v8 (var-of m9 8)]
+      (is (> v8 va) "channels beyond six fall back to generated :chN names"))
+    (is (thrown? Exception
+                 (lat/create struct {:channels 3 :channel-names "not-a-seq"})))))

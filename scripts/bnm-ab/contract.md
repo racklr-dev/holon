@@ -25,27 +25,44 @@ special-case synthetic parents. For Stage 1b the ids are real
 
 Configs verbatim (each model's defaults; no per-dataset tuning):
 
-holon `holon.lattice.model/create` with `{:channels 6}` (merged config):
+holon `holon.lattice.model/create` core defaults with `{:channels 6}`
+(merged config after the Stage 3 parity fixes):
 
 ```clojure
 {:channels 6 :decays [0.5 0.93] :forget 0.98 :level-discount 0.96
- :prior-weight 0.5
+ :prior-weight 0.5 :pooling true
  :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
          :parent-same 0.05 :parent-cross 0.002
          :neighbor-same 0.03 :neighbor-cross 0.001}
  :scale-split [0.85 0.15] :max-growth 20.0 :max-branching 0.95
- :blend-forget 0.95 :alpha-l1 1.0
+ :blend-forget 0.95 :alpha-l1 0.0
  :cusum-enabled true :cusum-warmup 10 :cusum-k 0.5 :cusum-h 4.5
  :cusum-forget 0.98 :cusum-level-discount 0.3 :cusum-decay 0.85
  :cusum-disp-power 1.0
- :disp-rate 0.2 :disp-rate-min 0.005 :disp-min 0.05 :disp-max 100.0
+ :disp-rate 0.02 :disp-rate-min 0.005 :disp-update :constant-rate
+ :disp-min 0.05 :disp-max 100.0
  :calib? true
  :calib-edges [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0]
  :calib-shrink 1.0 :calib-forget 0.999
  :coverage? true :cov-bins 256 :cov-lo -12.0 :cov-hi 4.0
  :cov-forget 0.995 :cov-qlo 0.1 :cov-qhi 0.9 :cov-min 10.0
+ :prior-normalize :total :forecast-mode :posterior-nb
+ :param-uncertainty false :bottom-up #{}
  :shock {:sd 0.0 :volume 20.0} :level-noise 0.0}
 ```
+
+The core defaults are reference-equivalent for learning and forecasting:
+no L1 excitation penalty, total prior normalization, the reference
+dispersion update (`:disp-update :constant-rate`, `:disp-rate 0.02`), and the
+reference forecast sampler (`:forecast-mode :posterior-nb`). The older Holon
+behaviours stay opt-in: `:alpha-l1` > 0 for Laplace sparsity,
+`:prior-normalize :kind`, `:disp-update :adaptive-rate` with `:disp-rate 0.2`,
+and `:forecast-mode :per-channel` (the per-bin sampler with outcome-driven
+calibration/coverage intervals). The Stage 1/2d harness adapter
+`bnm-ab.lattice-adapter/default-config` pins those pre-parity Holon options
+for every `la/create-holon` caller, so the pinned Stage 1a/1b/2d artifacts
+below reproduce unchanged; the Stage 3 driver passes the reference config
+and maps its overlapping keys explicitly.
 
 bnm `bnm.model/create` with `{}` (merged config):
 
@@ -61,7 +78,7 @@ bnm `bnm.model/create` with `{}` (merged config):
  :spread-mode :coverage :scale 1000.0}
 ```
 
-The Stage 2 A holon defaults use bnm's sparse hierarchical share map and
+Stage 2 A aligned the Holon share map with bnm's sparse hierarchy and
 `:prior-weight 0.5`. Stage 2 C sets `:level-discount 0.96` and enables a
 dispersion-standardized CUSUM by default (`:cusum-enabled true`,
 `:cusum-h 4.5`, `:cusum-disp-power 1.0`, `:cusum-forget 0.98` so an alarm
@@ -88,6 +105,15 @@ section). `bnm.model/observe!` is called directly with empty `:exposure`, so
 forecast draws. Both models and all baselines are therefore in the same raw
 count units (verified on Stage 0 stationary rates; see
 `results/stage0.txt`).
+
+`holon.lattice.model/observe!` accepts `{:unit u}` (default 1.0), storing the
+raw count unit; the reference dispersion update uses it as its floor and
+scales the kappa prior weight (`w * unit`). The Stage 3 live driver computes
+`unit = scale / sum(exposure)` exactly like `bnm.model/unit` and passes it
+into `observe!`; restructure and `holon.lattice.store` preserve it. The
+Stage 1b pinned contract still observes directly without `:unit` (unit 1.0)
+so its original cross-model artifacts are unchanged; Stage 3 uses the
+unit-aware path.
 
 Forecasts/predictions for bin `t` are issued before `observe!` sees bin `t`:
 holon point mean from `predict-rates` pre-observe; holon samples from
@@ -164,8 +190,9 @@ Stage 2 D2 adds pooling by node kind and structure restructuring:
   structure (`:parents :neighbors :children :sources :kinds`) so links are
   retained/added/dropped as the structure changes, new nodes/sources start
   fresh at prior (no stats leakage, no resurrection after drop/readd), and
-  old arrays are not mutated. `:pooling` must be boolean. Core carries only
-  generic node arrays and `:bin`/`:stats` top-level state; bnm-specific
+  old arrays are not mutated; top-level `:unit` is carried. `:pooling` must
+  be boolean. Core carries only generic node arrays and
+  `:bin`/`:stats`/`:unit` top-level state; bnm-specific
   exposure/volumes live in the live routing state, and calibration/spread
   evaluation state stays in the adapter/evaluation workflow, not in
   holon.lattice.model.
@@ -259,7 +286,7 @@ Stage 2 D4 adds lattice ModelStore serialization and driver cleanup:
 
 - `holon.lattice.store` stores a holon lattice model through any
   holon.store/ModelStore (memory/file/sqlite): header part `{:format 1
-  :config (dissoc config :kind-fn) :bin :stats :pool (pool->data pool)}` and
+  :config (dissoc config :kind-fn) :bin :stats :unit :pool (pool->data pool)}` and
   one row per node `{:id :level :links :data}`. `:links` is EDN
   `{:kind :parents :neighbors :children :sources :order}` (the resolved node
   :kind is stored so a runtime :kind-fn is not needed on load); `:data` is
@@ -414,6 +441,11 @@ BNM_AB_EVAL_MODE=parity scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-p
 BNM_AB_EVAL_MODE=raw scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-raw.out
 BNM_AB_EVAL_MODE=normalized scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-normalized.out
 BNM_AB_EVAL_MODE=synthetic scripts/bnm-ab/run.sh stage2d-eval > /tmp/stage2d-eval-synthetic.out
+scripts/bnm-ab/run.sh stage3-parity
+BNM_AB_PARITY_MODE=slice BNM_AB_PARITY_BINS=52 BNM_AB_PARITY_FORECAST=1 BNM_AB_PARITY_SIMS=5 BNM_AB_DATA_DIR=/tmp/stage3-subset/bins scripts/bnm-ab/run.sh stage3-parity
+BNM_AB_STAGE3_FROM=2023 BNM_AB_STAGE3_EVAL_FROM=2024 BNM_AB_STAGE3_EVAL_TO=2026 BNM_AB_STAGE3_SIMS=100 BNM_AB_STAGE3_HOLD_SCORED=0 BNM_AB_DATA_DIR=/tmp/stage3-subset/bins BNM_AB_STAGE3_TAG=q-subset-parity BNM_AB_STAGE3_OUT=/tmp/stage3-holon-subset-parity.edn scripts/bnm-ab/run.sh stage3-real
+BNM_AB_STAGE3_SUMMARY=/tmp/stage3-holon-subset-parity.edn BNM_AB_STAGE3_BNM_RUN=/tmp/stage3-bnm-run/data/runs/q-subset scripts/bnm-ab/run.sh stage3-report
+scripts/bnm-ab/run.sh stage3-real-test
 ```
 
 `BNM_AB_WORK` defaults to `scripts/bnm-ab/stage1b-work`; `BNM_AB_WORLDS` and
@@ -435,6 +467,10 @@ unbound `y0` (now binds it), and core `restructure` carried `:cal-pred`
 instead of `:calib-pred` (now preserved and tested). Stage 2 D2 live parity,
 D3 eval parity (480 rows/all four spread modes/track), adapter tests,
 Stage 1a multiworld hash, and Stage 1b raw/normalized hashes are unchanged.
+Perf Round 2b adds cached closure/flat packing for sparse observe (with a pure
+Jolt fallback for small active closures) and `bench/scripts/compare-trees.sh`
+for reproducible interleaved old-vs-new comparisons from clean git archives;
+details and measurements are in docs/PERF.md.
 
 Follow-up fixes from reviewer verification: `live.clj` `run-train-stream` is
 now covered by an adapter test that asserts `:initial-year` / `:initial-nodes`
@@ -468,20 +504,83 @@ pooled escalation scores, paired period bootstrap for Brier skill/top-k and
 pooled totals from the bnm report vs holon totals-map (bnm's tenths-scaled
 PIT values are normalized to proportions). A bounded pre-registered subset
 (2023-2026 slice hash 26093e77b65f7ae0e187db5d0d2da469650ca4729bbfd0f9c9a195eddc6e6499,
-2024 dev / 2025-26 confirm, 100 sims, 11 scored periods) is documented with
-the verdict (no-go for Holon defaults against bnm v4-q; matched-dispersion
-arm pending) in docs/BNM-AB-RESULTS.md; full 2000-2024 dev remains unrun
-because of the measured ~2h+/model ceiling. Result artifacts:
-results/stage3-bounded-report.txt and results/stage3-bounded-bnm-report.txt.
-The bnm baseline lane is reproducible without touching the bnm checkout via
+2024 dev / 2025-26 confirm, 100 sims, 11 scored periods) was used for the
+historical pre-parity baseline (`results/stage3-bounded-report.txt`,
+`results/stage3-bounded-bnm-report.txt`) and the corrected reference-equivalent
+run (`results/stage3-bounded-parity-report.txt`,
+`results/stage3-bounded-parity-diag.txt`). Root-cause parity fixes and the
+verdict are documented in docs/BNM-AB-RESULTS.md; full 2000-2024 dev remains
+unrun because of the measured ~2h+/model ceiling. The bnm baseline lane is
+reproducible without touching the bnm checkout via
 `run-bnm-baseline.sh` and `stage3_bnm_baseline.clj` (same v4-q config; run
 dir under BNM_AB_BNM_WORK/data/runs/<name>). Paired bootstrap win fractions
 use P(holon better) with metric direction applied. `run.sh stage3-diag`
 reads the `:diagnostics` section of holon summaries (q50=0 fraction and
 forecast mean/q50/q90 vs actual by kind and volume stratum) and the bnm
 rows/*.tsv files. `BNM_AB_STAGE3_HOLON_EXTRA` is an EDN map merged into the
-holon config and recorded in the summary contract (used for the matched
-`:shock {:sd 0.4 :volume 20.0}` arm).
+holon config and recorded in the summary contract (used for the historical
+matched `:shock {:sd 0.4 :volume 20.0}` arm).
+
+`run.sh stage3-parity` runs `bnm-ab.stage3-parity`: it builds
+`holon.lattice.model` and `bnm.model` from one structure and the shared
+reference config, feeds identical observation maps bin by bin (synthetic
+mode: fixed small hierarchy and seeded random counts; slice mode: real GDELT
+first-year structure, first N bins, unit = scale/sum(exposure), yearly
+restructure), and compares per-node/channel `mu alpha ybar lam disp kappa
+mu-share prior h lam-own lam-ch loss-own loss-ch chsum` at rel 1e-6 /
+abs 1e-9. With `BNM_AB_PARITY_FORECAST=1` it also compares horizon-13
+forecast samples/moments (mean/sd/q10/q50/q90/p-any). Committed output:
+`results/stage3-core-parity.txt`.
+
+Parity fixes and defaults: structure normalization preserves explicit
+`:parents`/`:children` order (bnm structures are asymmetric and source order
+determines forecast RNG draws) and infers only a missing side; core defaults
+are reference-equivalent (`:alpha-l1 0.0`, `:prior-normalize :total`,
+`:disp-update :constant-rate`, `:disp-rate 0.02`, `:forecast-mode :posterior-nb`)
+with the old behaviours opt-in (`:alpha-l1 > 0`, `:prior-normalize :kind`,
+`:disp-update :adaptive-rate`, `:forecast-mode :per-channel`). `observe!` accepts
+`{:unit u}` (positive finite, default 1.0) used by the reference dispersion
+floor/update and kappa prior weight; `restructure` and `holon.lattice.store`
+preserve `:unit`. `live/observe-bin` passes
+`unit = scale / sum(exposure)` exactly like `bnm.model/unit`.
+`bnm-ab.lattice-adapter/default-config` explicitly pins the historical
+pre-parity Holon options for Stage 1/2d callers so those pinned artifacts
+reproduce unchanged. The Stage 3 driver's `holon-config` maps the full
+reference config (no L1, total prior normalization, reference dispersion and
+forecast sampler, cusum off, shock/param-uncertainty/bottom-up from the
+reference config) and records `:reference-config` in the summary. Two driver
+bugs were found and fixed while closing parity: period history now
+accumulates every period including pre-eval warmup, and the boundary branch
+no longer skips the first bin of each period (it keeps the current stream bin
+so the observation branch still sees it, matching bnm.train's re-cons).
+Earlier pre-parity artifacts predate these driver fixes.
+
+Generality and defect fixes folded into the same commit: engine keywords are
+semantic (`:disp-update :constant-rate|:adaptive-rate`,
+`:forecast-mode :posterior-nb|:per-channel`); model `:channel-names` is
+optional config (omitted channels fall back to generated `:chN` names) and
+the adapter supplies the ontology channel names. `holon.lattice.eval` and
+`holon.lattice.track` take channels, escalation channels, scored kinds, kind
+order, outcome-excluded levels, thresholds, history length, top-k, level
+names and levels as options with generic defaults (generated `:chN` channels,
+all kinds/channels, first-seen kind order, level names derived from model
+nodes, non-leaf levels); `bnm-ab.lattice-adapter/eval-options` supplies the
+ontology values for parity. `holon.lattice.model` forecasts in
+child-before-parent `:order` for simulation and multi-level bottom-up;
+`observe!` validates `:unit`. `holon.store` mixed-array encoding writes
+non-empty long arrays as type-tagged int64 payloads (negative length marker)
+so all int64 values round-trip bit-exact while legacy double-encoded blobs
+still decode. Agent fixes: attention new-item LTI above the forget floor and
+empty-focus feature fallback, Hebbian updates each unordered pair once,
+unified reset clears pending forecasts, and the agent loop steps modulators
+from drives/reward/competence and applies resolution/competence/
+selection-threshold/activation to policy temperature, learning rate and
+attention budget when `:modulators` is supplied. Stage 3 closes the pending
+period at end-of-stream through `close-period` (complete final periods are
+scored, partial periods are flagged in `:incomplete-periods` without
+scoring) and `pooled-totals` weights per-period metrics by row count
+(sum(n*metric)/sum(n)) with PIT counts. `holon.layout-test` now also forbids
+hard-coded domain ontology literals in `src/holon`.
 
 ## Repository layout
 
@@ -505,31 +604,32 @@ stage2d-live.txt.
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
-3e91dd3dc0ced785f5eae8c4ebe6dcc9568ef9788a375e07dae05d69376c60ce  holon/src/holon/lattice/model.clj
+d8268714d10d3f02dedfc9ee20bbf0f3f10dfc503b76c5d822f64cb4c645e890  holon/src/holon/lattice/model.clj
 3851445abf8deeab3d2d15fbdc97398f5c861d116d190fd4b5152158d13e9392  holon/src/holon/lattice/kernels.clj
 d84ca6cf21399583439b70c3a7c9e3d7743bdd2b589e25ff2996ffc38939b021  holon/bench/src/holon/bench/lattice.clj
 d6a9969b2af78410abef7a55da7bfb34f15a0e5b4c67e1e5bc996cd17c94ed2c  holon/test/holon/lattice/kernels_test.clj
-a617cc6cb1bee28979aee59882a2012b79829d0a30fa53f57261574219792e4c  holon/test/holon/lattice/model_test.clj
+4158ad202f28d0fce21820f6e7c790b79fd31763e59f9270b9dfbe08ab2ff35c  holon/test/holon/lattice/model_test.clj
 4b52007195d2cdefc02c5bd7fb1fdebeffbf46060b4c5885486ab8d9f54c2427  holon/src/holon/lattice/calibrate.clj
-e4214398a0bc8a574cb2774352c7c394946ddbbc585da59f8e7caf119fc48373  holon/src/holon/lattice/eval.clj
-7d5c4bc8ae526046be092dacb8215b84f5f72a1b9ded4ac92d79b4a350dfffdf  holon/src/holon/lattice/track.clj
-11e0b312a851eee0aca7ad983ff089f010568801feb14114a2a2ba3c54c0f588  holon/src/holon/lattice/store.clj
-5c20409ed32fb112035fa80973656b49111fb5b50b27bc09945b1b2e2137e8d4  holon/test/holon/lattice/eval_test.clj
-e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  holon/test/holon/lattice/store_test.clj
-b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  src/bnm_ab/lattice_adapter.clj
+ee119511f16887741c707f87cae56847846c979a53f7615077a60def5d0c3b6d  holon/src/holon/lattice/eval.clj
+c56e5692c155b34f34668bcb279a287fe83b3d0cf5c1270abd6a70fd1e754189  holon/src/holon/lattice/track.clj
+37bdf18824c14081a71e61e7a738d82d6e4c37b7e7a1b08ad820ca8a8ecded1e  holon/src/holon/lattice/store.clj
+484b19b6732d66282b12a7d46e6535491c95ff90b53b4b379722831c2c820528  holon/test/holon/lattice/eval_test.clj
+9145af6b3bcb4dc2ef281a3514270882dc4ce4c20c6b4e340b84c4db9301ab69  holon/test/holon/lattice/store_test.clj
+a999d4e11fc54e9322480b63d14d0393b268e0612334545b26155b5c2e8e996d  src/bnm_ab/lattice_adapter.clj
 8466ccffff82c318b4e7e41d16cb7604ff6fe29f1c22bcd92df7165b76a38faa  src/bnm_ab/lattice_adapter_test.clj
-678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
+5fc581ac773ec326389bc3c9050e2803782bd718c29e81bff7c983e4300c20e4  src/bnm_ab/live.clj
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
-e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/stage2d_eval.clj
+3285bc73686641a52e1287b510922d7baec1914a597681dfe5ebc0031b318d80  src/bnm_ab/stage2d_eval.clj
 91cf363fb33e9e62afb9eeff6b5a3ec234fe4e4ccd84d14a2e1094c56aa906dc  results/stage2d-live.txt (timings machine-dependent)
 4c8c9316642122ef499b0cb42ba3b6eefa68c61fa42e89746a23aa1f5ed8084d  results/stage2d-eval-parity.txt
 b401671be53aff257b81ae1e30afd22baf339a54fd9afcbc8ef282206860f553  results/stage2d-eval-raw.txt
 ae93fc2d2883754818a744297a0053edccd8bee35aa3da139bdbfd4f950b58b1  results/stage2d-eval-normalized.txt
 c82e6825e48ddf0cee7b8f2f93b98969756761875d4ac2c9f3122a781e9e04bd  results/stage2d-eval-synthetic.txt
-1aef9f7ac4defbeeaab45220453f6cfdb8e8c1ddedd85e0914c861cfccd04e0b  run.sh
-2bb0e6b3685e881f26e22042241f21953eef31d5026035a36bb9e4716b9f2f8e  src/bnm_ab/stage3_real.clj
+0b2a8409ec6d761b62267aac0f46f14dda0951492be7ae2a1df566b5267fb36e  run.sh
+62524e828a34698301dbddb4e3c3c03a310392d3b3d1916566835d1853155c31  src/bnm_ab/stage3_real.clj
 a7d4b7be5c80422bbbb2e666e21333ca271b0fc6d892e177193319e84a8a1001  src/bnm_ab/stage3_report.clj
-cade3575396256a9d60b633d5f751fd42e93412ba1f717a490fd6367da064592  src/bnm_ab/stage3_diag.clj
+76264fd2924d739bc0e3bbeee0fd3d0d3c19c793685769c2690598493f546063  src/bnm_ab/stage3_diag.clj
+dad68ef9f6e0f8a5c210d62f34f944e5ddceb7af74f43125edcde2616d3c2d4e  src/bnm_ab/stage3_parity.clj
 5ecca6a3f581e69fec41214b58e8eaf0b4b8ee117245bb94ab95f748896b3ae5  results/stage3-bounded-bnm-report.txt
 11a00619fa9aa019a88376031d3bdbc582f7c2ade743821b9f0f0d1923467702  run-bnm-baseline.sh
 234a28ba04eb6f124117c6cc364b613df0a9424c64e9a4a23b7934334915d80c  stage3_bnm_baseline.clj
@@ -555,4 +655,12 @@ e43a090111426bc3e2f4728d4d9be46e50c8549cd5cbd499b27babd7afdce00c  results/gdelt-
 186bf4ee3253e7a346a114b1db5667f9229e7977a4ebd8a94d77933a1927c17b  early GDELT extract bins 469..768
 ccebca840c3dd538941608f117b66097099c59421a762f4b7bbaf93691672f73  subset.raw.tsv
 b9c007fb46812202151ab2be40f78e01e997c95295c037073ae3c7af345e9937  subset.norm.tsv
+7558571a2ee62b8e959f5348dc516681d58afeb1680410c6a407b2fc5cfe8980  src/bnm_ab/stage3_real_test.clj
+35bc98437f778ff0661a7fe44f1638ae41a423bc645203cd7a6f58bf81db8139  results/stage3-core-parity.txt
+5687ebe7f3812a8e54e572862930e52d47ec680f5ba7b6ce79d430a524174390  results/stage3-bounded-shock-report.txt
+acd6a8e55370dfe6c222f290c4d90ce2d27f5fa5d97d78514112a15d4890828a  results/stage3-bounded-parity-report.txt
+49f399e09084f028f32cfdbea644b43d3a41d2eef5e4858f6aa4a80d10543bf1  results/stage3-bounded-parity-diag.txt
+9c402534cfa9dba6e47b339e61a16fa656869c2f72393354954303ccf42fb57e  holon/test/holon/layout_test.clj
+035715c7c0383db653bd12096bb6c7e534d0d34088ca2352922507d5bafb44b3  holon/src/holon/store.clj
+36e1ae8f50ac9968c4f754dceb3793ddbe12c9615eaabb69e08d8181ead379bd  holon/src/holon/store/sqlite.clj
 ```

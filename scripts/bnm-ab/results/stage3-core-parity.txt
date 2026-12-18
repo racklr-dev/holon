@@ -1,0 +1,44 @@
+=== synthetic parity (20 bins, forecast 2000 sims, horizon 13, seed 42) ===
+== forecast parity horizon 13 sims 2000 ==
+forecast nodes 12 checks 72 max-sample-abs 4.263256414560601E-14 max-moment-rel 4.0690703228322E-16
+forecast samples/moments match
+mode synthetic bins 20
+max relative diff by field:
+  mu       max-rel 4.769e-16  max-abs 8.882e-16
+  alpha    max-rel 1.374e-15  max-abs 1.332e-15
+  ybar     max-rel 0.000e+00  max-abs 0.000e+00
+  lam      max-rel 1.106e-15  max-abs 1.776e-15
+  disp     max-rel 5.703e-16  max-abs 6.661e-16
+  kappa    max-rel 0.000e+00  max-abs 0.000e+00
+  mu-share max-rel 0.000e+00  max-abs 0.000e+00
+  prior    max-rel 0.000e+00  max-abs 0.000e+00
+  h        max-rel 0.000e+00  max-abs 0.000e+00
+  lam-own  max-rel 1.130e-15  max-abs 1.776e-15
+  lam-ch   max-rel 7.844e-16  max-abs 1.776e-15
+  loss-own max-rel 6.527e-16  max-abs 1.776e-15
+  loss-ch  max-rel 6.006e-16  max-abs 1.776e-15
+  chsum    max-rel 7.568e-16  max-abs 2.665e-15
+no divergence beyond rel 1e-6 / abs 1e-9
+
+=== slice parity (GDELT 2023 slice 52 bins, unit=scale/sum(exposure), forecast 5 sims, horizon 13) ===
+slice structure nodes 7506 obs-entries first bin 52 last-unit 0.0013179918795937187
+== forecast parity horizon 13 sims 5 ==
+forecast nodes 7506 checks 45036 max-sample-abs 2.7284841053187847E-12 max-moment-rel 3.708502463086169E-15
+forecast samples/moments match
+mode slice bins 52
+max relative diff by field:
+  mu       max-rel 2.452e-15  max-abs 1.705e-13
+  alpha    max-rel 5.050e-15  max-abs 7.105e-15
+  ybar     max-rel 0.000e+00  max-abs 0.000e+00
+  lam      max-rel 5.191e-15  max-abs 2.274e-13
+  disp     max-rel 3.238e-15  max-abs 2.842e-14
+  kappa    max-rel 0.000e+00  max-abs 0.000e+00
+  mu-share max-rel 0.000e+00  max-abs 0.000e+00
+  prior    max-rel 0.000e+00  max-abs 0.000e+00
+  h        max-rel 0.000e+00  max-abs 0.000e+00
+  lam-own  max-rel 5.344e-15  max-abs 3.979e-13
+  lam-ch   max-rel 4.052e-15  max-abs 2.274e-13
+  loss-own max-rel 2.228e-15  max-abs 8.882e-15
+  loss-ch  max-rel 2.062e-15  max-abs 5.329e-15
+  chsum    max-rel 4.052e-15  max-abs 2.274e-13
+no divergence beyond rel 1e-6 / abs 1e-9

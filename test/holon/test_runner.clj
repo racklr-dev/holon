@@ -37,7 +37,8 @@
             [holon.agent.modulators-test]
             [holon.agent.goals-test]
             [holon.agent.preference-test]
-            [holon.agent.attention-test]))
+            [holon.agent.attention-test]
+            [holon.agent.loop-test]))
 
 (def test-namespaces
   '[holon.store-test
@@ -77,7 +78,8 @@
     holon.agent.modulators-test
     holon.agent.goals-test
     holon.agent.preference-test
-    holon.agent.attention-test])
+    holon.agent.attention-test
+    holon.agent.loop-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]

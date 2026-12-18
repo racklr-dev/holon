@@ -240,3 +240,17 @@
     (is (every? #(<= 0 (long %) 31) (:spatial-columns info)))
     (is (= 1 (long (:timestep (:spatial-pooler-state (get-in u1 [:hybrid]))))))
     (is (number? (:loss info)))))
+
+(deftest reset-sequence-clears-pending-forecasts
+  (let [u0 (unified/make-unified
+            {:hybrid-opts {:vocab 6 :seed 61}
+             :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+             :lattice-cfg {:channels 1}})
+        [u1 i1] (unified/step! u0 0 true)
+        _ (is (seq (:pending-forecasts u1)) "learning step issues a pending forecast")
+        ur (unified/reset-sequence u1)
+        [u2 i2] (unified/step! ur 0 true)]
+    (is (empty? (:pending-forecasts ur)) "reset clears pending forecasts")
+    (is (zero? (long (get-in i2 [:forecast-check :total])))
+        "the next sequence's first token does not resolve a previous forecast")
+    (is (map? (:forecast i2)))))
