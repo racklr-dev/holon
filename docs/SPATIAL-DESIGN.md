@@ -701,3 +701,76 @@ remain otherwise unchanged.
    (B) this amendment text -> (C) failing harness/learner tests -> (D)
    spectral learner and benchmark fixes -> (E) rerun E1/E2 -> (F) report.
    E3-E5 remain gated on valid E1/E2 review; S1b/S2/S3 remain separate paths.
+
+### S1c: emergent regions (design only; pre-registration values deferred to the S1c amendment; no implementation)
+
+**Motivation (cortical principle).** The neocortex is a uniform substrate
+that partitions into communicating regions according to what inputs/outputs
+they are connected to (eyes -> vision, ears -> hearing, region-to-region ->
+higher cognition). Regions create locality (less global computation) and
+abstraction (a group of cells models one input signal and produces a signal
+other regions consume; higher regions receive signals from lower ones). The
+goal is the same principle in Holon: the network should organize and
+specialize from its inputs, not from hand-written adapters or ontologies.
+
+**What exists today (honest state).** Holon has generic learning elements
+(SP columns, TM cells, readouts, lattice nodes, experts); micro-scale
+partitioning via SP topology/local inhibition; context-based partitioning
+via unified scopes and controller active-set routing; and a lattice
+hierarchy hand-built by ontology. Missing are regions that form from
+connectivity, run local models, and publish consumable signals; all features
+are flattened into one vector for a single policy/critic, and the Doom
+adapter hand-codes the per-modality front-end.
+
+**Mechanism (on top of the S1b experience-driven map).**
+1. **Input channels attach at places.** A modality's bits enter through
+   anchored positions supplied via the existing `:coordinates`/`:groups` hint
+   channels.
+2. **Regions form as contiguous clusters on the layout.** Coarse dodeca cells
+   with high internal and low external affinity are found by clustering the
+   layout and revised online as experience accumulates; there is no hand
+   assignment.
+3. **Each region runs a local model.** TM/hybrid/lattice node over only its
+   features, so compute and learning scale with region size.
+4. **Regions publish outputs.** Predictive cells, burst/surprise and readout
+   are packaged as a sparse region-output signal that is itself a feature on
+   the map placed at the region's centroid. Regions whose inputs are mostly
+   region-outputs are the higher areas; hierarchy grows from provenance
+   instead of being declared.
+5. **The learning rule is modality-agnostic.** Specialization is a property
+   of the input, not the region.
+6. **The policy/critic consume region outputs** (abstract, compact) instead
+   of the raw flat vector; controller routing remains the inter-region
+   communication mechanism.
+
+**Doom mapping.** A heading region learns path integration from turn actions
+(the S1 hand-coded tracker becomes the reference the learned heading region
+must match), a vision region models entity appearance/motion, a homeostatic
+region models health/ammo, and a task region consumes their outputs to drive
+the policy.
+
+**Evaluation (to pre-register in the S1c amendment).**
+(a) **Re-wiring test**: the same uniform network under different
+channel->region assignments (and a shuffled-assignment control) shows any
+region learns whichever modality it is connected to;
+(b) **locality**: per-decision compute, wiring and weight updates scale with
+active regions (report vs flat baseline);
+(c) **abstraction**: higher-region outputs decode task variables (enemy
+bearing, heading) better than raw features and the policy on region outputs
+matches or beats the flat baseline at lower cost (paired seeds, same gates as
+earlier Doom rounds);
+(d) **continual adaptation**: regions re-partition when inputs change;
+(e) **latency/memory budgets unchanged** (`<= 2 ms / 5 ms` with regions on).
+
+**Tests first (S1c).** Region formation determinism and stability under layout
+churn; channel anchoring; region-local model isolation (updates touch only
+region features); region-output placement and provenance; hierarchy
+detection; shuffled-assignment control; off path bit-identical.
+
+**Staging.** S1 (current) -> S1b online experience-driven map -> S1c emergent
+regions (requires the online map, since regions are clusters on it) -> S2
+learned displacement/path integration -> S3 unchanged.
+
+**Open questions to settle in the S1c amendment.** Region count/size control,
+region-output code-space allocation, routing policy between regions, stability
+of downstream consumers under re-partitioning.
