@@ -201,7 +201,7 @@ B2 ~20-40 min on bounded token subsets.
   period's symbol is observed.
 - Slice token counts:
   - Stage 1a: 12 worlds x 14 nodes x 4 channels = 672 streams x 53 tokens =
-    35,616 tokens (eval indices 39..52, 4,704 eval tokens); edges periods
+    35,616 tokens (eval indices 39..52, 9,408 eval tokens); edges periods
     0..38.
   - Stage 1b raw and Stage 1b normalized (separate slices): scored-kind nodes
     x 4 channels x 23 tokens; eval indices 16..22 (7 eval tokens/stream);
