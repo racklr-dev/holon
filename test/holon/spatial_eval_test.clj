@@ -135,7 +135,7 @@
           (is (every? #(contains? full-set %) held-set)))))))
 
 (deftest e2-dataset-coverage-and-nonzero-zero-shot
-  (doseq [fam (ev/e2-families)
+  (doseq [fam ev/e2-families
           seed [1 2 3 4 5]]
     (let [{:keys [ids held walk steps visits transitions zero-edges
                   seen-edges]} (ev/e2-dataset seed fam)
@@ -168,7 +168,7 @@
       (is (= :b (first (ev/e2-predict ids counts nil :a)))))))
 
 (deftest actual-e2-datasets-exclude-held-out-edges
-  (doseq [fam (ev/e2-families)
+  (doseq [fam ev/e2-families
           :let [ds (ev/e2-dataset 1 fam)
                 ids (:ids ds)
                 held (:held ds)

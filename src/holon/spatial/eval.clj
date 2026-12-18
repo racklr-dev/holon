@@ -386,53 +386,81 @@
 
 ;; --- E2 TEM-style structural generalization (spatial-prior probe) -------------
 
+(def e2-families [:ring :torus :clusters])
+
+(defn- norm-edges [raw]
+  (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
+                (distinct (map (fn [[a b]] (edge-key a b)) raw)))))
+
 (defn e2-graph-family
-  "Pre-registered graph families with canonical undirected edges."
+  "Redesigned inferable E2 families (tree dropped). Returns base graph edges
+  (for held-out selection and training walks) and redundant hint relations."
   [fam]
-  (let [id (fn [i] (keyword (str "t" i)))
-        ids (fn [n] (mapv id (range n)))
-        r4 (range 4)
-        c5 (range 5)]
-    (case fam
-      :ring
-      (let [n 16]
-        {:n n :ids (ids n)
-         :edges (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
-                              (distinct
-                               (for [i (range n)]
-                                 (edge-key (id i) (id (mod (inc i) n)))))))})
-      :torus
-      (let [n 16
-            raw (concat
-                 (for [r r4 c r4]
-                   [(id (+ (* r 4) c))
-                    (id (+ (* r 4) (mod (inc c) 4)))])
-                 (for [r r4 c r4]
-                   [(id (+ (* r 4) c))
-                    (id (+ (* (mod (inc r) 4) 4) c))]))]
-        {:n n :ids (ids n)
-         :edges (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
-                              (distinct (map (fn [[a b]] (edge-key a b)) raw))))})
-      :tree
-      (let [n 15
-            raw (for [i (range 7)
-                      child [(inc (* 2 i)) (+ 2 (* 2 i))]]
-                  [(id i) (id child)])]
-        {:n n :ids (ids n)
-         :edges (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
-                              (distinct (map (fn [[a b]] (edge-key a b)) raw))))})
-      :clusters
-      (let [n 15
-            offsets [0 5 10]
-            raw (concat
-                 (for [off offsets i c5]
-                   [(id (+ off i)) (id (+ off (mod (inc i) 5)))])
-                 [[(id 0) (id 5)]
-                  [(id 5) (id 10)]
-                  [(id 0) (id 10)]])]
-        {:n n :ids (ids n)
-         :edges (vec (sort-by (fn [[a b]] [(pr-str a) (pr-str b)])
-                              (distinct (map (fn [[a b]] (edge-key a b)) raw))))}))))
+  (case fam
+    :ring
+    (let [n 16
+          ids (mapv #(keyword (str "t" %)) (range n))]
+      {:n n :ids ids
+       :base-edges (norm-edges (for [i (range n)]
+                                 [(nth ids i) (nth ids (mod (inc i) n))]))
+       :redundant-edges (norm-edges (for [i (range n)]
+                                      [(nth ids i) (nth ids (mod (+ i 2) n))]))
+       :held-every 4})
+    :torus
+    (let [w 4
+          n 16
+          ids (mapv #(keyword (str "t" %)) (range n))
+          id (fn [r c] (nth ids (+ (* r w) c)))]
+      {:n n :ids ids
+       :base-edges (norm-edges
+                    (concat
+                     (for [r (range w) c (range w)]
+                       [(id r c) (id r (mod (inc c) w))])
+                     (for [r (range w) c (range w)]
+                       [(id r c) (id (mod (inc r) w) c)])))
+       :redundant-edges (norm-edges
+                         (concat
+                          (for [r (range w) c (range w)]
+                            [(id r c) (id (mod (inc r) w) (mod (inc c) w))])
+                          (for [r (range w) c (range w)]
+                            [(id r c) (id (mod (inc r) w) (mod (dec c) w))])))
+       :held-every 5})
+    :clusters
+    (let [clusters [[0 1 2 3 4] [5 6 7 8 9] [10 11 12 13 14]]
+          n 15
+          ids (mapv #(keyword (str "t" %)) (range n))
+          id (fn [i] (nth ids i))]
+      {:n n :ids ids
+       :base-edges (norm-edges
+                    (concat
+                     (for [cl clusters i (range 5)]
+                       [(id (nth cl i)) (id (nth cl (mod (inc i) 5)))])
+                     [[(id 0) (id 5)] [(id 5) (id 10)] [(id 0) (id 10)]]))
+       :redundant-edges (norm-edges
+                         (for [cl clusters i (range 5)]
+                           [(id (nth cl i)) (id (nth cl (mod (+ i 2) 5)))]))
+       :held-every 5})
+    (throw (ex-info "unknown E2 graph family" {:family fam}))))
+
+(defn- graph-distances [ids edges]
+  (let [adj (reduce (fn [m [a b]]
+                      (-> m (update a (fnil conj []) b)
+                            (update b (fnil conj []) a)))
+                    {} edges)]
+    (into {}
+          (for [s ids]
+            [s (loop [queue [s] dist {s 0}]
+                 (if (empty? queue)
+                   dist
+                   (let [x (first queue)
+                         nxt (vec (distinct
+                                   (for [y (get adj x [])
+                                         :when (not (contains? dist y))]
+                                     y)))
+                         d (long (get dist x))
+                         dist' (reduce (fn [m y] (assoc m y (inc d)))
+                                       dist nxt)]
+                     (recur (into (vec (rest queue)) nxt) dist'))))]))))
 
 (defn- components [ids edges]
   (let [adj (reduce (fn [m [a b]]
@@ -475,23 +503,25 @@
               (recur (into rst fresh) parent'))))))))
 
 (defn e2-dataset
-  "Corrected E2 dataset: held-out edges removed from relations hints and
-  training walk; seeded walks over each connected component of the non-held
-  graph plus deterministic coverage paths guarantee every node (thus both
-  endpoints of every held-out edge) is visited without traversing held-out
-  edges."
+  "Redesigned E2 dataset: held-out base edges absent from training hints and
+  walk; redundant relation hints (second-neighbour/diagonal/cluster 2-step)
+  make held edges inferable at training-graph distance 2. No arbitrary groups
+  hint. Seeded walks restart per component of the non-held base graph plus
+  coverage paths visit every node without traversing held-out edges."
   [seed fam]
-  (let [{:keys [n ids edges]} (e2-graph-family fam)
-        held (vec (keep-indexed (fn [i e] (when (zero? (mod i 5)) e)) edges))
+  (let [{:keys [n ids base-edges redundant-edges held-every]}
+        (e2-graph-family fam)
+        held (vec (keep-indexed (fn [i e] (when (zero? (mod i held-every)) e))
+                                base-edges))
         held-set (set held)
-        non-held (vec (remove held-set edges))
+        non-held (vec (remove held-set base-edges))
         adj (reduce (fn [m [a b]]
                       (-> m (update a (fnil conj []) b)
                             (update b (fnil conj []) a)))
                     {} non-held)
         comps (components ids non-held)
         r (rng/make-rng (+ 4000 seed
-                             (* 17 (case fam :ring 0 :torus 1 :tree 2 :clusters 3))))
+                             (* 17 (case fam :ring 0 :torus 1 :clusters 2))))
         result
         (loop [cs comps walk [] transitions []]
           (if (seq cs)
@@ -513,7 +543,6 @@
                                      (conj lt [cur nx])))
                             [lw lt]))
                         [lw lt])))
-                  ;; coverage repair: visit every remaining node via BFS path
                   [lwalk ltrans]
                   (loop [lw lwalk0 lt ltrans0 visited (set lwalk0)]
                     (let [missing (vec (remove #(contains? visited %) comp))]
@@ -544,31 +573,36 @@
         train-counts (reduce (fn [m [u v]]
                                (update m [u v] (fnil inc 0)))
                              {} transitions)
-        groups (into {}
-                     (for [g (range 4)]
-                       [(keyword (str "g" g))
-                        (vec (for [i (range n)
-                                   :when (= g (mod i 4))]
-                               (nth ids i)))]))
-        hints {:relations (mapv (fn [[a b]]
-                                  {:a a :b b :weight 1.0 :kind :graph})
-                                non-held)
-               :groups groups}
-        full-hints {:relations (mapv (fn [[a b]]
-                                       {:a a :b b :weight 1.0 :kind :graph})
-                                     edges)
-                    :groups groups}]
+        rel-entry (fn [e w kind]
+                    {:a (first e) :b (second e) :weight w :kind kind})
+        hints {:relations
+               (vec (concat
+                     (map #(rel-entry % 1.0 :graph) non-held)
+                     (map #(rel-entry % 0.5 :graph-redundant) redundant-edges)))}
+        no-info-hints {:relations
+                       (vec (map #(rel-entry % 1.0 :graph) non-held))}
+        full-hints {:relations
+                    (vec (concat
+                          (map #(rel-entry % 1.0 :graph) base-edges)
+                          (map #(rel-entry % 0.5 :graph-redundant) redundant-edges)))}
+        train-hint-edges (norm-edges (concat non-held redundant-edges))
+        train-distances (graph-distances ids train-hint-edges)]
     {:experiment "E2"
      :seed seed
      :family fam
      :n n
      :ids ids
-     :edges edges
+     :edges base-edges
+     :base-edges base-edges
+     :redundant-edges redundant-edges
      :held held
      :non-held non-held
      :components (mapv count comps)
      :hints hints
+     :no-info-hints no-info-hints
      :full-hints full-hints
+     :train-hint-edges train-hint-edges
+     :train-distances train-distances
      :walk walk
      :steps (mapv vector walk)
      :transitions transitions
@@ -613,7 +647,9 @@
    {:name "random-p1-k0" :mode :random :where [1 0]}
    {:name "scrambled-p1-k0" :mode :scrambled :where [1 0]}
    {:name "temporal-only-p1-k0" :mode :temporal-only :where [1 0]}
-   {:name "hints-only-p1-k0" :mode :hints-only :where [1 0]}])
+   {:name "hints-only-p1-k0" :mode :hints-only :where [1 0]}
+   {:name "no-info-p1-k0" :mode :combined :where [1 0]
+    :hints-key :no-info-hints}])
 
 (defn where-support [layout ids where]
   (when where
@@ -684,51 +720,122 @@
               [a (into {} (for [b ids]
                             [b (long (spatial/layout-hop-distance layout a b))]))])))))
 
+(defn- harmonic-mean [n]
+  (if (pos? (long n))
+    (/ (reduce + 0.0 (for [k (range 1 (inc (long n)))]
+                        (/ 1.0 (double k))))
+       (double n))
+    0.0))
+
+(defn- summarize-ranks [entries]
+  (let [entries (vec (remove nil? entries))
+        n (count entries)]
+    (if (zero? n)
+      {:n 0 :top1-count 0 :top1 0.0 :mrr 0.0 :hit3 0.0 :hit5 0.0
+       :chance-mrr 0.0 :chance-hit3 0.0 :chance-hit5 0.0}
+      (let [hits1 (count (filter #(= 1 (long (:rank %))) entries))
+            hit3 (count (filter #(<= (long (:rank %)) 3) entries))
+            hit5 (count (filter #(<= (long (:rank %)) 5) entries))
+            mrr (reduce + 0.0 (map #(/ 1.0 (double (:rank %))) entries))]
+        {:n n
+         :top1-count hits1
+         :top1 (/ (double hits1) (double n))
+         :mrr (/ mrr (double n))
+         :hit3 (/ (double hit3) (double n))
+         :hit5 (/ (double hit5) (double n))
+         :chance-mrr (/ (reduce + 0.0 (map #(harmonic-mean (:n %)) entries))
+                        (double n))
+         :chance-hit3 (/ (reduce + 0.0
+                                 (map #(/ (double (min 3 (long (:n %))))
+                                          (double (max 1 (long (:n %)))))
+                                      entries))
+                         (double n))
+         :chance-hit5 (/ (reduce + 0.0
+                                 (map #(/ (double (min 5 (long (:n %))))
+                                          (double (max 1 (long (:n %)))))
+                                      entries))
+                         (double n))}))))
+
+(defn- rank-of [ranked v]
+  (let [idx (first (keep-indexed (fn [i w] (when (= w v) i)) ranked))]
+    (if idx (inc (long idx)) (max 1 (count ranked)))))
+
 (defn- spatial-metrics-edges [ds where-support hop-map edges]
   (let [ids (:ids ds)
         counts (:train-counts ds)
-        eval-edge
-        (fn [[u v]]
+        tdist (:train-distances ds)
+        per-edge
+        (for [[u v] edges]
           (let [us (if where-support (get where-support u #{}) #{})
-                ranked
-                (sort-by
-                 (fn [w]
-                   (let [hop (long (get (get hop-map u) w 0))
-                         j (if where-support
-                             (jaccard us (get where-support w #{}))
-                             0.0)]
-                     [(double hop) (- (double j)) (pr-str w)]))
-                 (for [w ids
-                       :when (and (not= w u)
-                                  (zero? (get counts [u w] 0)))]
-                   w))
-                rank (first (keep-indexed
-                             (fn [i w] (when (= w v) (inc (long i))))
-                             ranked))]
-            (if rank rank (max 1 (count ranked)))))]
-    (let [n (count edges)
-          ranks (mapv eval-edge edges)
-          hits (count (filter #(= 1 (long %)) ranks))
-          mrr (if (pos? n)
-                (/ (reduce + 0.0 (map #(/ 1.0 (double %)) ranks))
-                   (double n))
-                0.0)]
-      {:n n
-       :top1-count hits
-       :top1 (if (pos? n) (/ (double hits) (double n)) 0.0)
-       :mrr mrr})))
+                dm (get tdist u)
+                dtrue (get dm v)
+                cands (vec (for [w ids
+                                 :when (and (not= w u)
+                                            (zero? (get counts [u w] 0)))]
+                             w))
+                ranked (sort-by
+                        (fn [w]
+                          (let [hop (long (get (get hop-map u) w 0))
+                                j (if where-support
+                                    (jaccard us (get where-support w #{}))
+                                    0.0)]
+                            [(double hop) (- (double j)) (pr-str w)]))
+                        cands)
+                n-all (max 1 (count ranked))
+                rank-all (rank-of ranked v)
+                matched-cands (if (some? dtrue)
+                                (vec (filter #(= (long dtrue)
+                                                 (long (get dm % 0)))
+                                             ranked))
+                                [])
+                n-m (count matched-cands)]
+            {:all {:rank rank-all :n n-all}
+             :matched (when (pos? n-m)
+                        {:rank (rank-of matched-cands v) :n n-m})}))
+        all-summary (summarize-ranks (map :all per-edge))
+        matched-summary (summarize-ranks (map :matched per-edge))]
+    (assoc all-summary :matched matched-summary)))
 
 (defn e2-spatial-prior-metrics
   "Zero-shot spatial-prior ranking of true unseen successor among unseen
   candidates C(u) = tokens w != u with training transition count 0.
   Ranking ascending by hop distance, higher where-overlap Jaccard (when
-  where-support present), lexicographic token id. Returns top-1 and MRR."
+  where-support present), lexicographic token id. Reports MRR, hit@3, hit@5,
+  top-1, analytic uniform chance, and the training-graph-distance-matched
+  candidate subset (same training-graph distance as the true successor)."
   ([ds layout where-support]
    (e2-spatial-prior-metrics ds layout where-support (:zero-edges ds)))
   ([ds layout where-support edges]
    (spatial-metrics-edges ds where-support
                           (layout-hop-map layout (:ids ds))
                           edges)))
+
+(defn e2-seen-edge-acc
+  "Count-only next-token predictor over seen transitions for all arms
+  (unchanged by where support): argmax_{w : c(u,w)>0} c(u,w), ties
+  lexicographic token id."
+  [ds]
+  (let [ids (:ids ds)
+        counts (:train-counts ds)
+        best-for (fn [u]
+                   (let [cands (vec (for [w ids
+                                          :let [c (long (get counts [u w] 0))]
+                                          :when (pos? c)]
+                                      [w c]))]
+                     (when (seq cands)
+                       (first (sort-by (fn [[w c]] [(- c) (pr-str w)])
+                                       cands)))))
+        us (set (map first (:seen-edges ds)))
+        best-map (into {} (for [u us] [u (best-for u)]))
+        edges (:seen-edges ds)
+        n (count edges)]
+    (if (pos? n)
+      (/ (double (count (for [[u v] edges
+                              :let [b (get best-map u)]
+                              :when (and b (= v (first b)))]
+                          1)))
+         (double n))
+      0.0)))
 
 (defn- held-path-order [comp adj]
   (if (<= (count comp) 1)
@@ -798,7 +905,7 @@
 (defn run-e2
   ([] (run-e2 {}))
   ([_]
-   (let [fams [:ring :torus :tree :clusters]
+   (let [fams e2-families
          seeds [1 2 3 4 5]
          datasets
          (vec
@@ -817,10 +924,11 @@
                          :let [arm-name (:name arm-def)
                                mode (:mode arm-def)
                                where (:where arm-def)
+                               hints-key (:hints-key arm-def :hints)
                                lt0 (System/nanoTime)
                                layout (eval-layout
                                        (:ids ds)
-                                       {:hints (:hints ds)
+                                       {:hints (get ds hints-key)
                                         :temporal-steps (:steps ds)}
                                        (:held ds) mode {})
                                ws (where-support layout (:ids ds) where)
@@ -832,8 +940,9 @@
                                            (e2-predict (:ids ds)
                                                        (:train-counts ds)
                                                        ws u))
-                               seen-acc (edge-acc predictor (:seen-edges ds))
-                               zero-acc (edge-acc predictor (:zero-edges ds))
+                               seen-acc (e2-seen-edge-acc ds)
+                               seen-count-zero-acc
+                               (edge-acc predictor (:zero-edges ds))
                                bins (into {}
                                           (for [[label lo hi]
                                                 [["1" 1 1]
@@ -850,8 +959,10 @@
                                               [label
                                                {:n (count es)
                                                 :seen-count-acc (edge-acc predictor es)
-                                                :spatial-top1 (:top1 sm)
-                                                :spatial-mrr (:mrr sm)}])))
+                                                :spatial-mrr (:mrr sm)
+                                                :spatial-hit3 (:hit3 sm)
+                                                :spatial-hit5 (:hit5 sm)
+                                                :spatial-top1 (:top1 sm)}])))
                                table-bytes (spatial/runtime-table-bytes layout)
                                wall-ms (/ (double (- (System/nanoTime) lt0)) 1e6)]]
                      {:experiment "E2"
@@ -859,12 +970,30 @@
                       :family (name fam)
                       :arm arm-name
                       :seen-edge-acc (double seen-acc)
-                      :seen-count-zero-shot-acc (double zero-acc)
-                      :spatial-prior-zero-shot-top1
-                      (double (:top1 spatial-metrics))
                       :spatial-prior-zero-shot-mrr
                       (double (:mrr spatial-metrics))
-                      :zero-shot-edge-acc (double zero-acc)
+                      :spatial-prior-zero-shot-hit3
+                      (double (:hit3 spatial-metrics))
+                      :spatial-prior-zero-shot-hit5
+                      (double (:hit5 spatial-metrics))
+                      :spatial-prior-zero-shot-top1
+                      (double (:top1 spatial-metrics))
+                      :spatial-prior-matched-mrr
+                      (double (get-in spatial-metrics [:matched :mrr] 0.0))
+                      :spatial-prior-matched-hit3
+                      (double (get-in spatial-metrics [:matched :hit3] 0.0))
+                      :spatial-prior-matched-hit5
+                      (double (get-in spatial-metrics [:matched :hit5] 0.0))
+                      :spatial-chance-mrr
+                      (double (:chance-mrr spatial-metrics))
+                      :spatial-chance-hit3
+                      (double (:chance-hit3 spatial-metrics))
+                      :spatial-chance-hit5
+                      (double (:chance-hit5 spatial-metrics))
+                      :spatial-matched-chance-mrr
+                      (double (get-in spatial-metrics [:matched :chance-mrr] 0.0))
+                      :seen-count-zero-shot-acc (double seen-count-zero-acc)
+                      :zero-shot-edge-acc (double seen-count-zero-acc)
                       :n-zero-edges (count (:zero-edges ds))
                       :seen-edges (count (:seen-edges ds))
                       :zero-shot-by-revisits bins
@@ -893,18 +1022,24 @@
                    (let [rs (filter #(and (= arm (:arm %)) (= s (:seed %))) rows)]
                      (mean (map key rs))))
                  seeds))
-         base (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-top1)
-         prim (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-top1)
-         ci (paired-ci prim base)
          base-mrr (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-mrr)
          prim-mrr (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-mrr)
          ci-mrr (paired-ci prim-mrr base-mrr)
+         base-hit3 (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-hit3)
+         prim-hit3 (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-hit3)
+         ci-hit3 (paired-ci prim-hit3 base-hit3)
+         base-hit5 (seed-arm-mean "hybrid-only" :spatial-prior-zero-shot-hit5)
+         prim-hit5 (seed-arm-mean "p1-k0" :spatial-prior-zero-shot-hit5)
+         ci-hit5 (paired-ci prim-hit5 base-hit5)
+         base-mm (seed-arm-mean "hybrid-only" :spatial-prior-matched-mrr)
+         prim-mm (seed-arm-mean "p1-k0" :spatial-prior-matched-mrr)
+         ci-mm (paired-ci prim-mm base-mm)
          seen-base (seed-arm-mean "hybrid-only" :seen-edge-acc)
          seen-prim (seed-arm-mean "p1-k0" :seen-edge-acc)
          seen-reg (/ (- (reduce + 0.0 seen-base)
                          (reduce + 0.0 seen-prim))
                      (double (count seeds)))
-         gates {:primary-zero-shot-top1-beats-hybrid (pos? (double (:lo ci)))
+         gates {:primary-zero-shot-mrr-beats-hybrid (pos? (double (:lo ci-mrr)))
                 :seen-edge-regression-le-1pp (<= seen-reg 0.01)}]
      {:experiment "E2"
       :rows rows
@@ -915,26 +1050,40 @@
                         :max-runtime-table-bytes (:max-runtime-table-bytes d)
                         :peak-heap-used-bytes (:peak-heap-used-bytes d)
                         :exclusion-ok (:exclusion-ok d)}))
-      :contrasts {:p1-k0-minus-hybrid-only ci
-                  :p1-k0-minus-hybrid-only-mrr ci-mrr}
-      :arm-zero-shot-mean
-      (into {}
-            (for [arm-def e2-arms]
-              [(:name arm-def)
-               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
-                       (:seen-count-zero-shot-acc r)))]))
-      :arm-spatial-top1-mean
-      (into {}
-            (for [arm-def e2-arms]
-              [(:name arm-def)
-               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
-                       (:spatial-prior-zero-shot-top1 r)))]))
+      :contrasts {:p1-k0-minus-hybrid-only-mrr ci-mrr
+                  :p1-k0-minus-hybrid-only-hit3 ci-hit3
+                  :p1-k0-minus-hybrid-only-hit5 ci-hit5
+                  :p1-k0-minus-hybrid-only-matched-mrr ci-mm}
       :arm-spatial-mrr-mean
       (into {}
             (for [arm-def e2-arms]
               [(:name arm-def)
                (mean (for [r rows :when (= (:name arm-def) (:arm r))]
                        (:spatial-prior-zero-shot-mrr r)))]))
+      :arm-spatial-hit3-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:spatial-prior-zero-shot-hit3 r)))]))
+      :arm-spatial-hit5-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:spatial-prior-zero-shot-hit5 r)))]))
+      :arm-spatial-matched-mrr-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:spatial-prior-matched-mrr r)))]))
+      :arm-zero-shot-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:seen-count-zero-shot-acc r)))]))
       :arm-seen-mean
       (into {}
             (for [arm-def e2-arms]
