@@ -68,25 +68,58 @@
        (features/union [base (features/encode-bits space :tm tm-active-cells)])
        base))))
 
-(defn- context-sdr
-  "Compact context SDR (column indices) from the observation's item codes,
-  scalar buckets, events and phase for the temporal memory."
+(defn bearing-bucket
+  "Quantized target bearing bucket for TM context: 0 means missing/nil
+  bearing; a present bearing b is clamped to [-1,1] and split into four equal
+  bins [-1,-0.5), [-0.5,0), [0,0.5), [0.5,1], returned as 1..4."
+  [b]
+  (if (nil? b)
+    0
+    (let [x (Math/max -1.0 (Math/min 1.0 (double b)))
+          bin (long (Math/floor (* 4.0 (/ (+ x 1.0) 2.0))))
+          bin (max 0 (min 3 bin))]
+      (inc bin))))
+
+(defn context-sdr
+  "Compact 64-column context SDR for the temporal memory.
+
+  Column map:
+    0..44   legacy item/scalar/event/phase bits folded modulo 45
+    45..49  enemy bearing bucket (5 buckets: 0 missing, 1..4 bins)
+    50..54  health bearing bucket
+    55..59  ammo bearing bucket
+    60..63  constant warm bits
+
+  Target-bearing columns are disjoint from the folded legacy columns, so
+  observations that differ only in a target bearing always produce distinct
+  context SDRs. Output is sorted unique column indices in 0..63."
   [obs]
-  (let [item-bits (mapcat (fn [[_ it]] (vec (:code it))) (:items obs {}))
+  (let [^booleans on (boolean-array 64)
+        mark! (fn [i] (aset on (int (mod (long i) 64)) true))
+        item-bits (mapcat (fn [[_ it]] (vec (:code it))) (:items obs {}))
         sc (:scalars obs {})
         evs (:events obs #{})
         phase (:phase obs :explore)
-        bits (concat
-              (map #(mod (long %) 64) item-bits)
-              [(mod (long (:health sc 100.0)) 64)
-               (mod (+ 16 (long (* 8.0 (double (:ammo-frac sc 1.0))))) 64)
-               (mod (+ 32 (long (:threat sc 0.0))) 64)
-               (mod (+ 40 (max 0 (.indexOf ^java.util.List (vec phases) phase))) 64)]
-              (map (fn [e]
-                     (mod (+ 48 (max 0 (.indexOf ^java.util.List (vec events) e))) 64))
-                   evs)
-              [0 1 2 3])]
-    (long-array (vec (sort (distinct (take 64 (map long bits))))))))
+        tg (:targets obs {})
+        phase-idx (max 0 (.indexOf ^java.util.List (vec phases) phase))]
+    ;; legacy context bits folded into columns 0..44
+    (doseq [b item-bits] (mark! (mod (long b) 45)))
+    (mark! (mod (long (:health sc 100.0)) 45))
+    (mark! (mod (+ 16 (long (* 8.0 (double (:ammo-frac sc 1.0))))) 45))
+    (mark! (mod (+ 32 (long (:threat sc 0.0))) 45))
+    (mark! (mod (+ 40 phase-idx) 45))
+    (doseq [e evs]
+      (mark! (mod (+ 48 (max 0 (.indexOf ^java.util.List (vec events) e))) 45)))
+    ;; target bearings: 5 buckets per bearing in disjoint columns 45..59
+    (mark! (+ 45 (bearing-bucket (get tg :enemy-bearing))))
+    (mark! (+ 50 (bearing-bucket (get tg :health-bearing))))
+    (mark! (+ 55 (bearing-bucket (get tg :ammo-bearing))))
+    ;; constant warm bits
+    (dotimes [i 4] (mark! (+ 60 i)))
+    (loop [i 0 acc []]
+      (if (< i 64)
+        (recur (inc i) (if (aget on i) (conj acc i) acc))
+        (long-array acc)))))
 
 (defn present-focus
   "Attention focus restricted to items actually present in the current

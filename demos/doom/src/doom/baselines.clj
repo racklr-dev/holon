@@ -187,11 +187,14 @@
         (let [off (* (long a) n)]
           (dotimes [i m] (aset tr (+ off (aget phi i)) (+ (aget tr (+ off (aget phi i))) 1.0))))
         (when (not= delta 0.0)
-          (let [step (* eta delta)]
-            (dotimes [i m]
-              (let [f (aget phi i)
-                    idx (+ (* (long a) n) f)]
-                (aset w idx (+ (aget w idx) (* step (aget tr idx)))))))))))
+          (let [step (* eta delta)
+                total (alength tr)]
+            ;; full Q(lambda): every nonzero trace entry, across all actions
+            ;; and features, contributes to the weight update.
+            (dotimes [x total]
+              (let [tv (aget tr x)]
+                (when (not= tv 0.0)
+                  (aset w x (+ (aget w x) (* step tv)))))))))))
   lq)
 
 (defn linear-q-reset-traces! [lq]

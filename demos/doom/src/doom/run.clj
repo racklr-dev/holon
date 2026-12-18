@@ -19,7 +19,8 @@
             [doom.scenarios :as scenarios]
             [holon.agent.env :as env]
             [holon.agent.goals :as goals]
-            [holon.agent.loop :as loop]))
+            [holon.agent.loop :as loop]
+            [holon.agent.policy :as policy]))
 
 (set! *unchecked-math* true)
 
@@ -63,15 +64,20 @@
 
 (declare summarize-episodes)
 
-(defn- reset-agent-episode [agent env]
+(defn reset-agent-episode
+  "Reset an agent for a fresh episode without a terminal env step (the
+  adapter's step-cap path). Clears eligibility traces as well so stale
+  pre-reset credit cannot update weights in the new episode."
+  [agent env]
   (let [obs (env/reset-env env)]
-    (assoc agent
-           :obs obs
-           :values (merge (:values agent) (:need-values obs {}))
-           :feedback 0.0
-           :last-reward 0.0
-           :last-outcome-goals {}
-           :episode-reward 0.0)))
+    (-> agent
+        (assoc :obs obs
+               :values (merge (:values agent) (:need-values obs {}))
+               :feedback 0.0
+               :last-reward 0.0
+               :last-outcome-goals {}
+               :episode-reward 0.0)
+        (update :policy policy/clear-traces))))
 
 (defn- drives-for [agent obs]
   (let [needs (:needs agent)]
@@ -85,7 +91,7 @@
   [scenario {:keys [seed episodes max-steps attention? tm? credit teacher? modulators
                     trace-every trace-atom]
              :or {seed 1 episodes 1 max-steps 200 attention? true tm? true}}]
-  (let [config (assoc scenario :seed seed)
+  (let [config (assoc scenario :seed seed :teacher? (boolean teacher?))
         scenario (cond-> scenario
                    credit (update :credit merge credit))
         fs (long (or (:frame-skip scenario) 4))
@@ -115,9 +121,6 @@
             (let [obs (:obs agent)
                   drives (drives-for agent obs)
                   [agent' info] (loop/step! agent)
-                  events (get-in info [:env-info :events] #{})
-                  teacher-signal (when (and teacher? (contains? events :kill)) 1.0)
-                  agent' (if teacher-signal (loop/reinforce! agent' teacher-signal) agent')
                   shaped (double (:env-reward info 0.0))
                   reward (double (or (get-in info [:env-info :raw-reward]) shaped))
                   composed (double (:reward info 0.0))

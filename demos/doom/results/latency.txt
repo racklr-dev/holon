@@ -1,33 +1,33 @@
 scenario defend_the_center frame-skip 2 feature-width 627 decisions 1194 (episode resets reported separately: 6)
-end-to-end median 1.297 ms, p95 2.621 ms, p99 3.450 ms, mean 1.468 ms, max 11.593 ms, 681.1 decisions/s
+end-to-end median 0.889 ms, p95 1.187 ms, p99 1.378 ms, mean 0.920 ms, max 8.813 ms, 1087.1 decisions/s
 budget median <= 2.000 ms PASS, p99 <= 5.000 ms PASS
 breakdown (median / p99 ms):
-  sidecar round-trip + JSON decode 0.655 / 2.683
-  classify + events 0.043 / 0.126
-  action encode 0.004 / 0.012
-  env-side total (sidecar + classify + encode) 0.629 / 2.515
-  agent compute (features + attention + act + credit + critic + update) 0.600 / 1.341
-  episode reset (new_episode, excluded from decision percentiles): median 3.968 / p99 4.511 ms
+  sidecar round-trip + JSON decode 0.172 / 0.336
+  classify + events 0.024 / 0.091
+  action encode 0.003 / 0.008
+  env-side total (sidecar + classify + encode) 0.296 / 0.530
+  agent compute (features + attention + act + credit + critic + update) 0.589 / 0.943
+  episode reset (new_episode, excluded from decision percentiles): median 1.834 / p99 1.989 ms
 
-scenario defend_the_center frame-skip 4 feature-width 627 decisions 1188 (episode resets reported separately: 12)
-end-to-end median 1.613 ms, p95 3.011 ms, p99 4.300 ms, mean 1.769 ms, max 5.292 ms, 565.1 decisions/s
+scenario defend_the_center frame-skip 4 feature-width 627 decisions 1190 (episode resets reported separately: 10)
+end-to-end median 0.900 ms, p95 1.182 ms, p99 1.386 ms, mean 0.921 ms, max 1.558 ms, 1086.1 decisions/s
 budget median <= 2.000 ms PASS, p99 <= 5.000 ms PASS
 breakdown (median / p99 ms):
-  sidecar round-trip + JSON decode 0.429 / 3.113
-  classify + events 0.044 / 0.504
-  action encode 0.004 / 0.022
-  env-side total (sidecar + classify + encode) 0.700 / 3.247
-  agent compute (features + attention + act + credit + critic + update) 0.746 / 1.826
-  episode reset (new_episode, excluded from decision percentiles): median 3.376 / p99 4.896 ms
+  sidecar round-trip + JSON decode 0.191 / 0.354
+  classify + events 0.026 / 0.077
+  action encode 0.003 / 0.007
+  env-side total (sidecar + classify + encode) 0.288 / 0.477
+  agent compute (features + attention + act + credit + critic + update) 0.605 / 0.972
+  episode reset (new_episode, excluded from decision percentiles): median 1.967 / p99 2.107 ms
 
 scenario defend_the_center frame-skip 8 feature-width 627 decisions 1181 (episode resets reported separately: 19)
-end-to-end median 1.798 ms, p95 3.641 ms, p99 4.768 ms, mean 2.004 ms, max 7.038 ms, 499.1 decisions/s
+end-to-end median 1.088 ms, p95 1.505 ms, p99 1.741 ms, mean 1.126 ms, max 2.995 ms, 888.3 decisions/s
 budget median <= 2.000 ms PASS, p99 <= 5.000 ms PASS
 breakdown (median / p99 ms):
-  sidecar round-trip + JSON decode 0.642 / 3.086
-  classify + events 0.050 / 0.190
-  action encode 0.005 / 0.015
-  env-side total (sidecar + classify + encode) 0.870 / 3.896
-  agent compute (features + attention + act + credit + critic + update) 0.825 / 1.900
-  episode reset (new_episode, excluded from decision percentiles): median 4.486 / p99 6.466 ms
+  sidecar round-trip + JSON decode 0.236 / 0.512
+  classify + events 0.028 / 0.088
+  action encode 0.003 / 0.008
+  env-side total (sidecar + classify + encode) 0.366 / 0.829
+  agent compute (features + attention + act + credit + critic + update) 0.719 / 1.121
+  episode reset (new_episode, excluded from decision percentiles): median 2.086 / p99 2.339 ms
 

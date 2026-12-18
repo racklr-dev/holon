@@ -5,6 +5,7 @@
             [doom.agent :as da]
             [doom.classify :as classify]
             [doom.env :as denv]
+            [doom.run :as run]
             [doom.scenarios :as sc]
             [doom.test-util :as tu]
             [holon.agent.env :as env]
@@ -143,6 +144,83 @@
     (is (pos? (double (:reward info2)))
         "teacher feedback valence enters composed reward on the next step")
     (is (= {:events #{:kill} :raw-reward 0.0} (:env-info info2)))))
+
+(deftest adapter-manual-episode-reset-clears-traces
+  (let [scenario (assoc (sc/load-scenario :basic) :seed 11)
+        e (denv/toy-env scenario)
+        {:keys [agent]} (da/make-agent e scenario {:seed 11 :tm? false})
+        [a _] (run-agent agent 3)]
+    (is (some seq (vals (:traces (:policy a)))))
+    (let [r (run/reset-agent-episode a e)]
+      (is (every? empty? (vals (:traces (:policy r)))))
+      (is (contains? (set (get-in r [:obs :events])) :episode-start))
+      (is (= 0.0 (double (:feedback r)))))))
+
+(deftest teacher-feedback-applies-terminal-kill-not-next-episode
+  (is (= 1.0 (denv/feedback-for {:teacher? true} #{:kill})))
+  (is (= 0.0 (denv/feedback-for {:teacher? false} #{:kill})))
+  (is (= 0.0 (denv/feedback-for {:teacher? true} #{:hit :shot})))
+  (let [ep (atom 0)
+        e (reify env/Env
+            (reset-env [_]
+              (swap! ep inc)
+              {:features (long-array [0]) :need-values {}})
+            (step-env [_ _]
+              (let [events (if (= 1 @ep) #{:kill} #{})
+                    fb (denv/feedback-for {:teacher? true} events)]
+                (if (= 1 @ep)
+                  {:observation {:features (long-array [0]) :need-values {}}
+                   :reward 0.0 :done? true :feedback fb
+                   :info {:events events :raw-reward 0.0}}
+                  {:observation {:features (long-array [1]) :need-values {}}
+                   :reward 0.0 :done? false :feedback fb
+                   :info {:events events :raw-reward 0.0}}))))
+        a0 (loop/make-agent e
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 2 :seed 1
+                             :policy {:eta 0.0 :tau 1.0}
+                             :critic {:alpha 0.0 :gamma 0.0}
+                             :credit {:w-drive 0.0 :w-env 0.0 :w-feedback 1.0
+                                      :scale-floor 1.0}})
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)]
+    (is (= 1.0 (double (:reward i1)))
+        "terminal kill feedback credits the kill transition")
+    (is (= 0.0 (double (:reward i2)))
+        "episode 2 is not credited by the previous terminal kill")
+    (is (= 0.0 (double (:feedback a1))))
+    (is (= 0.0 (double (:feedback a2))))))
+
+(defn- tm-bits [space phi]
+  (let [{:keys [offset width]} (get-in space [:blocks :tm])]
+    (set (filter #(and (>= (long %) (long offset))
+                       (< (long %) (+ (long offset) (long width))))
+                 phi))))
+
+(deftest context-sdr-includes-quantized-target-bearings
+  (let [base (classify/observe (first (tu/fixture-states "basic_states.jsonl"))
+                               (sc/load-scenario :basic))
+        vary (fn [k v] (assoc-in base [:targets k] v))
+        c0 (vec (da/context-sdr base))
+        ce (vec (da/context-sdr (vary :enemy-bearing 0.8)))
+        ch (vec (da/context-sdr (assoc-in base [:targets :health-bearing] -0.8)))
+        ca (vec (da/context-sdr (assoc-in base [:targets :ammo-bearing] 0.8)))
+        space (da/make-space)
+        tm-features (fn [obs]
+                      (let [ff (da/make-feature-fn space true)
+                            a {:attention nil :needs [] :values {} :policy nil}]
+                        (tm-bits space (ff a obs))))
+        base-b (vary :enemy-bearing -0.8)
+        enemy-b (vary :enemy-bearing 0.8)
+        health-b (assoc-in base-b [:targets :health-bearing] -0.8)
+        ammo-b (assoc-in base-b [:targets :ammo-bearing] 0.8)]
+    (is (not= c0 ce))
+    (is (not= c0 ch))
+    (is (not= c0 ca))
+    (is (not= (tm-features base-b) (tm-features enemy-b)))
+    (is (not= (tm-features base-b) (tm-features health-b)))
+    (is (not= (tm-features base-b) (tm-features ammo-b)))
+    (is (= 627 (:n space)))))
 
 (deftest doom-toy-checkpoint-mid-episode
   (let [scenario (assoc (sc/load-scenario :basic) :seed 11)

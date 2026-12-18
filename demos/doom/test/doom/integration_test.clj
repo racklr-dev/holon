@@ -2,6 +2,8 @@
   "Sidecar-dependent checks (seeded pairing, async realtime smoke, end-to-end
   latency budget). Only run by doom.test-runner when DOOM_PYTHON is set."
   (:require [clojure.test :refer [deftest is testing]]
+            [doom.actions]
+            [doom.baselines :as baselines]
             [doom.env :as denv]
             [doom.run :as run]
             [doom.scenarios :as sc]
@@ -25,6 +27,39 @@
           (is (= (set (keys (:items o1b))) (set (keys (:items o2b)))))
           (is (= (:targets o1b) (:targets o2b)))))
       (finally (denv/close-env! e1) (denv/close-env! e2)))))
+
+(deftest sidecar-wandering-step-carries-negative-raw-reward
+  (let [scenario (sc/load-scenario :basic)
+        e (denv/sidecar-env (assoc scenario :seed 1))]
+    (try
+      (env/reset-env e)
+      (let [still-off [1 0] ; turn still, fire off
+            res (env/step-env e still-off)]
+        (is (< (double (:reward res)) 0.0)
+            "wandering step carries raw living cost in internal reward")
+        (is (< (double (get-in res [:info :raw-reward])) 0.0))
+        (is (= (double (:reward res))
+               (denv/reward-for scenario
+                                (double (get-in res [:info :raw-reward]))
+                                (get-in res [:info :events] #{})))))
+      (finally (denv/close-env! e)))))
+
+(deftest sidecar-teacher-feedback-on-kill-transition
+  (let [scenario (assoc (sc/load-scenario :basic) :seed 1 :teacher? true)
+        groups (doom.actions/make-groups (:action-groups scenario))
+        e (denv/sidecar-env scenario)]
+    (try
+      (let [pol (baselines/scripted-policy scenario groups)]
+        (loop [obs (env/reset-env e) i 0 feedback 0.0 done? false]
+          (if (or (>= i 30) done?)
+            (do (is done?)
+                (is (= 1.0 feedback)
+                    "kill transition carries teacher feedback"))
+            (let [res (env/step-env e (pol obs))]
+              (recur (:observation res) (inc i)
+                     (double (:feedback res 0.0))
+                     (boolean (:done? res)))))))
+      (finally (denv/close-env! e)))))
 
 (deftest sidecar-scripted-basic-learns-turn-and-shoot
   (let [scenario (sc/load-scenario :basic)

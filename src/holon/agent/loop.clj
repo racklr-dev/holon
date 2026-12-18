@@ -155,15 +155,18 @@
                       (goals/goal-reward needs values-before values-after
                                          (:goal-exponent agent))
                       0.0)
+        feedback-total (+ (double (:feedback agent 0.0))
+                          (double (:feedback res 0.0)))
         [credit' reward] (credit/compose (:credit agent)
                                          {:drive-reduction goal-reward
                                           :env-reward env-reward
-                                          :feedback (double (:feedback agent 0.0))})
+                                          :feedback feedback-total})
         ;; next-state value uses the same encoding policy without cycling
         ;; attention again this step
         phi2 (encode-phi attn-agent obs2 focus)
         delta (value/learn! (:critic agent) phi reward phi2 done?)
-        pol'' (policy/update! pol' delta)
+        pol'' (-> (policy/update! pol' delta)
+                  (cond-> done? policy/clear-traces))
         drive-sum (reduce + 0.0 (map double (vals drives)))
         max-drive (reduce max 0.0 (map double (vals drives)))
         active-motives (count (filter #(pos? (double %)) (vals drives)))

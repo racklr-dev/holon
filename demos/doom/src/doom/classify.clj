@@ -143,11 +143,17 @@
         counts (frequencies (map :category entities))
         object-enemies (count (filter #(= :enemy (:category (entity-info (:name %) config)))
                                       (:objects raw [])))
-        enemies (sort-by (fn [e] [({"near" 0 "mid" 1 "far" 2} (name (:distance e)) 3)
-                                   (- (Math/abs (double (:bearing e))))])
-                         (filter #(= :enemy (:category %)) entities))
+        order-near-far (fn [entities]
+                         (sort-by (fn [e]
+                                    [({"near" 0 "mid" 1 "far" 2}
+                                      (name (:distance e)) 3)
+                                     (Math/abs (double (:bearing e)))])
+                                  entities))
+        enemies (order-near-far (filter #(= :enemy (:category %)) entities))
         nearest-enemy (first enemies)
-        nearest-by (fn [cat] (first (filter #(= cat (:category %)) entities)))]
+        nearest-by (fn [cat]
+                     (first (order-near-far
+                             (filter #(= cat (:category %)) entities))))]
     {:entities entities
      :counts counts
      :object-enemies object-enemies

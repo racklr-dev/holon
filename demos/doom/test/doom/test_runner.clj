@@ -5,13 +5,19 @@
             [clojure.test :as t]
             [doom.actions-test]
             [doom.agent-test]
+            [doom.attention-eval-test]
+            [doom.baselines-test]
             [doom.classify-test]
-            [doom.pixels-test]))
+            [doom.pixels-test]
+            [doom.scenarios-test]))
 
 (def unit-namespaces
   '[doom.classify-test
     doom.actions-test
     doom.pixels-test
+    doom.scenarios-test
+    doom.baselines-test
+    doom.attention-eval-test
     doom.agent-test])
 
 (defn sidecar-configured? []

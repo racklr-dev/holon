@@ -68,6 +68,50 @@
                     {:labels [{:name "Medikit" :x 10 :y 10 :w w :h h}]} cfg)]
           (is (= dist (:distance (first (:entities proj))))))))))
 
+(deftest nearest-health-and-ammo-by-distance-then-bearing
+  (let [cfg (assoc (sc/load-scenario :basic)
+                   :screen-width 160.0 :screen-height 120.0
+                   :distance-thresholds [15.0 8.0])
+        lbl (fn [name x y w h] {:name name :x x :y y :w w :h h})
+        raw {:labels [(lbl "Medikit" 100 10 6 6)       ; far, bearing +0.3
+                      (lbl "Stimpack" 30 50 20 20)     ; near, bearing -0.5
+                      (lbl "Clip" 130 10 6 6)          ; far, bearing +0.7
+                      (lbl "Shell" 105 70 20 20)]      ; near, bearing +0.4375
+             :objects []}
+        proj (c/project-state raw cfg)
+        nh (:nearest-health proj)
+        na (:nearest-ammo proj)]
+    (is (= "Stimpack" (:name nh)))
+    (is (= :health (:category nh)))
+    (is (= :near (:distance nh)))
+    (is (< (Math/abs (- (double (:bearing nh)) -0.5)) 1e-9))
+    (is (= "Shell" (:name na)))
+    (is (= :ammo (:category na)))
+    (is (= :near (:distance na)))
+    (is (< (Math/abs (- (double (:bearing na)) 0.4375)) 1e-9))
+    (testing "same distance bucket breaks ties by absolute bearing"
+      (let [raw2 {:labels [(lbl "Medikit" 130 10 20 20)   ; near, bearing +0.75
+                           (lbl "Medikit" 10 50 20 20)    ; near, bearing -0.75
+                           (lbl "ClipBox" 130 90 20 20)   ; near, bearing +0.75
+                           (lbl "Shell" 10 90 20 20)]     ; near, bearing -0.75
+                   :objects []}
+            nh2 (:nearest-health (c/project-state raw2 cfg))
+            na2 (:nearest-ammo (c/project-state raw2 cfg))]
+        (is (= "Medikit" (:name nh2)))
+        (is (< (Math/abs (- (double (:bearing nh2)) 0.75)) 1e-9)
+            "closer to center (abs 0.75) wins the tie (stable by label order)")
+        (is (= "ClipBox" (:name na2)))
+        (is (< (Math/abs (- (double (:bearing na2)) 0.75)) 1e-9))
+        (is (= :ammo (:category na2))
+            "health entities are not ammo candidates")))
+    (testing "enemy ordering uses the same distance-then-abs-bearing helper"
+      (let [raw3 {:labels [(lbl "Imp" 130 10 20 20)    ; near, +0.75
+                           (lbl "Demon" 40 80 20 20)] ; near, -0.375
+                   :objects []}
+            ne (:nearest-enemy (c/project-state raw3 cfg))]
+        (is (= "Demon" (:name ne)))
+        (is (< (Math/abs (- (double (:bearing ne)) -0.375)) 1e-9))))))
+
 (deftest recorded-basic-states
   (let [states (tu/fixture-states "basic_states.jsonl")
         cfg (sc/load-scenario :basic)

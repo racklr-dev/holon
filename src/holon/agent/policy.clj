@@ -182,6 +182,14 @@
       :trace-cap (long trace-cap)
       :trace-prune (double trace-prune)})))
 
+(defn clear-traces
+  "Return `policy` with every group's eligibility trace table emptied.
+  Weights and `:step` are left untouched; used at episode boundaries so
+  terminal reward updates cannot leak into the next episode's updates."
+  [policy]
+  (assoc policy :traces
+         (into {} (for [g (:groups policy)] [(:id g) {}]))))
+
 (defn- argmax ^long [^doubles probs]
   (let [n (alength probs)]
     (loop [i 1 bi 0 bv (aget probs 0)]

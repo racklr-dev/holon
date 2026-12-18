@@ -8,6 +8,7 @@
   random K-subset of the present items (exact expected hit probability)."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
+            [clojure.set :as set]
             [clojure.string :as str]))
 
 (def need->category
@@ -83,10 +84,40 @@
      :chance-hit-rate (if (pos? n) (/ (reduce + 0.0 (map :chance ms)) (double n)) 0.0)
      :mean-focus-fraction (if (pos? n) (/ (reduce + 0.0 (map :focus-fraction ms)) (double n)) 0.0)}))
 
+(defn selection-diff-row
+  "Selection coverage for one trace row regardless of drive: did the actual
+  encoded selection differ from the set of present items?"
+  [row]
+  (let [items (vec (or (:items row) []))
+        present (set items)
+        selected (vec (or (:selected row) (:focus row) []))
+        selected-set (set selected)
+        diff? (or (not= selected-set present)
+                  (not= (count selected) (count items)))
+        missing (count (set/difference present selected-set))]
+    {:diff (if diff? 1 0)
+     :present (count items)
+     :selected (count selected)
+     :missing missing}))
+
+(defn selection-diff-stats [rows]
+  (let [rs (mapv selection-diff-row rows)
+        n (count rs)
+        diffs (reduce + 0 (map :diff rs))
+        max-present (reduce max 0 (map :present rs))
+        max-missing (reduce max 0 (map :missing rs))]
+    {:n n
+     :diff diffs
+     :diff-rate (if (pos? n) (/ (double diffs) (double n)) 0.0)
+     :max-present max-present
+     :max-missing max-missing}))
+
 (defn summarize-rows [rows budget]
   (let [ms (vec (keep #(row-metrics % budget) rows))
         selective (filter :selective? ms)]
-    (assoc (stats ms) :selective (stats selective))))
+    (assoc (stats ms)
+           :selective (stats selective)
+           :selection-diff (selection-diff-stats rows))))
 
 (defn read-jsonl [path]
   (with-open [r (io/reader path)]
@@ -117,4 +148,10 @@
                          (long (:n s))
                          (double (:hit-rate s)) (double (:saliency-hit-rate s))
                          (double (:chance-hit-rate s))
-                         (double (:mean-focus-fraction s))))))))
+                         (double (:mean-focus-fraction s)))))
+      (when-let [sd (:selection-diff m)]
+        (println (format "  selection-diff (all rows) n %d diff %d (%.3f) max-present %d max-missing %d"
+                         (long (:n sd)) (long (:diff sd))
+                         (double (:diff-rate sd))
+                         (long (:max-present sd))
+                         (long (:max-missing sd))))))))

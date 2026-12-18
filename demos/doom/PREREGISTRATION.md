@@ -14,10 +14,10 @@ with headless rendering options off, synchronous PLAYER mode for training.
 
 | Scenario | Config hash | Actions | Max steps/ep | Pre-registered episode threshold |
 |---|---|---|---|---|
-| `basic` | `fnv1a32-5b25066f` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
+| `basic` | `fnv1a32-527f6b86` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
 | `health_gathering` | `fnv1a32-e3db6126` | turn {left,still,right}, move {still,forward} | 160 | mean episode reward >= 450.0 |
 | `defend_the_center` | `fnv1a32-42f1f773` | turn {left,still,right}, fire {off,on} | 160 | mean episode reward >= 2.0 |
-| `basic_pixels` (D4) | `fnv1a32-f5a3d495` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
+| `basic_pixels` (D4) | `fnv1a32-a6d061c0` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
 
 "Mean episode reward" in the threshold column is the threshold applied to
 each individual episode's raw simulator reward (`reward` field in JSONL) to
@@ -98,3 +98,48 @@ Baselines:
 No seed or arm will be dropped from the report; adoption of optional layers
 follows the paired-comparison rule (improvement on target with no meaningful
 cost regression; neutral optional; harmful dropped).
+
+
+## Post-hoc bug-fix amendment (2026-12-18)
+
+A Phase 6 audit found seven correctness issues after the official runs.
+These are bug fixes only: no tuning was performed. Paired seeds (1-5), 12
+episodes/seed, per-episode thresholds (basic >= 0, health_gathering >= 450,
+defend_the_center >= 2, basic_pixels >= 0), scenario needs, event-shaping
+weights, policy/critic/credit learning rates, and baseline hyperparameters
+are unchanged. The original official results (scenario hashes
+`fnv1a32-5b25066f` for basic and `fnv1a32-f5a3d495` for basic_pixels) are
+superseded by the rerun under the amended configuration.
+
+Fixes included in the rerun:
+
+1. Engine eligibility traces are cleared at episode boundaries
+   (`holon.agent.policy/clear-traces`): on the terminal env step in
+   `holon.agent.loop/step!` and on the adapter's step-cap manual reset.
+2. Teacher feedback is consumed through the env step result `:feedback` in
+   the same transition (summed with any pending `loop/reinforce!` valence),
+   not injected post-hoc into the next episode; the adapter returns kill
+   feedback from `step-env` when `:teacher?` is set.
+3. Nearest health/ammo candidates are ordered by distance bucket then
+   absolute bearing (shared helper with enemy ordering), not label order.
+4. `doom.baselines/linear-q-update` applies the Q(lambda) update to every
+   nonzero trace entry across all actions/features after decaying traces and
+   adding current active features.
+5. `basic` and `basic_pixels` no longer set `:reward-mode :shaped-only`; the
+   agent's internal learning reward is raw simulator reward + event shaping
+   (same channel as health/defend). All other scenario fields are identical.
+6. Attention evaluation reports selection-diff coverage over all trace rows
+   separately from positive-drive applicable rows; docs no longer claim
+   blanket attention neutrality.
+7. TM context SDR includes quantized target bearing buckets for enemy,
+   health and ammo targets (columns 45-59, disjoint from legacy columns
+   0-44; constants at 60-63); feature width remains 627 and TM cells 256.
+
+Content hashes after the amendment:
+
+| Scenario | New config hash | Superseded hash |
+|---|---|---|
+| `basic` | `fnv1a32-527f6b86` | `fnv1a32-5b25066f` |
+| `health_gathering` | `fnv1a32-e3db6126` | unchanged |
+| `defend_the_center` | `fnv1a32-42f1f773` | unchanged |
+| `basic_pixels` (D4) | `fnv1a32-a6d061c0` | `fnv1a32-f5a3d495` |

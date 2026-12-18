@@ -70,6 +70,33 @@
     (catch Exception _ nil))
   nil)
 
+(defn shaping-for
+  "Sum of scenario event shaping rewards for classified `events`."
+  [config events]
+  (let [er (:event-rewards config {})]
+    (reduce + 0.0
+            (for [ev [:hit :kill :damage-dealt :damage-taken
+                      :health-pickup :ammo-pickup]
+                  :when (contains? (set events) ev)]
+              (double (get er ev 0.0))))))
+
+(defn reward-for
+  "Internal learning reward: raw simulator reward plus event shaping, or
+  shaping only when a scenario explicitly opts into :reward-mode :shaped-only."
+  [config raw-reward events]
+  (let [shaping (shaping-for config events)]
+    (if (= :shaped-only (:reward-mode config))
+      shaping
+      (+ (double raw-reward) shaping))))
+
+(defn feedback-for
+  "Teacher feedback valence carried by the env step result: kill signal when
+  the scenario runs with :teacher? true."
+  [config events]
+  (if (and (:teacher? config) (contains? (set events) :kill))
+    1.0
+    0.0))
+
 (defrecord SidecarEnv [p config groups prev latest-raw]
   env/Env
   (reset-env [_]
@@ -95,21 +122,15 @@
           raw-reward (double (:reward raw 0.0))
           done? (boolean (:done raw false))
           obs (classify/observe raw config @prev)
-          er (:event-rewards config {})
           events (:events obs #{})
-          shaping (reduce + 0.0
-                          (for [ev [:hit :kill :damage-dealt :damage-taken
-                                    :health-pickup :ammo-pickup]
-                                :when (contains? events ev)]
-                            (double (get er ev 0.0))))
-          reward (if (= :shaped-only (:reward-mode config))
-                   shaping
-                   (+ raw-reward shaping))]
+          shaping (shaping-for config events)
+          reward (reward-for config raw-reward events)]
       (reset! latest-raw raw)
       (reset! prev (classify/record-observation obs))
       {:observation obs
        :reward reward
        :done? done?
+       :feedback (feedback-for config events)
        :info {:raw-reward raw-reward
               :shaping shaping
               :events events
