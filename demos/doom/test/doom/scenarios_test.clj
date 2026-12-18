@@ -61,6 +61,17 @@
                  :feedback 0.0
                  :info {:raw-reward raw :events evs}))))))
 
+(deftest run-agent-without-tracker-options-keeps-default-width
+  (let [basic (sc/load-scenario :basic)
+        e (fake-raw-env basic [-4.0 100.0] [#{} #{:hit :kill}])]
+    (with-redefs [denv/sidecar-env (fn [_] e)]
+      (let [r (run/run-agent basic {:seed 1 :episodes 1 :max-steps 2
+                                    :attention? false :tm? false})
+            ep (first (:episodes r))]
+        (is (= 2 (:steps ep)))
+        (is (= 627 (:feature-width ep))
+            "default Doom path without tracker options stays on 627-bit input")))))
+
 (deftest raw-reward-remains-evaluation-target-in-env-info-and-episode-threshold
   (let [basic (sc/load-scenario :basic)]
     (testing "wandering then kill: learning rewards shaped-only, episode reward raw"

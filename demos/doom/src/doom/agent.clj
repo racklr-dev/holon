@@ -229,7 +229,7 @@
                         (long-array (vec (sort (distinct (concat (vec base)
                                                                  (map #(+ (:n space) (long %)) extra))))))))
                     base-ffn)
-         width (+ (:n space) (long extra-width))
+         width (+ (:n space) (long (or extra-width 0)))
          agent (loop/make-agent
                 env
                 (cond-> {:groups groups

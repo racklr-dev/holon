@@ -113,7 +113,7 @@
                                        :advantage-scale advantage-scale
                                        :reward-centering reward-centering
                                        :extra-fn extra-fn
-                                       :extra-width extra-width})]
+                                       :extra-width (long (or extra-width 0))})]
     (try
       (loop [agent agent
              ep 0
