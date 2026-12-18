@@ -9,7 +9,10 @@
 
 (defn make-credit
   "Create credit state. Optional :reward-centering {:clip 3.0} enables R2
-  clipped warm-start EMA reward centering (default off).
+  clipped warm-start EMA reward centering (default off). Optional
+  :channel-normalize true enables A5 independent per-channel abs-EMA
+  normalization before weighting (default off, bit-identical, no channel
+  state added).
 
   R2 caveat: centering drives a constant task reward to zero after warm start
   (e.g. a constant health-survival bonus or basic's constant negative living
@@ -17,12 +20,16 @@
   G' = G + c * sum_t gamma^t, R2 changes the task whenever actions affect
   episode length. It is diagnostic-only and not a general fix."
   ([] (make-credit {}))
-  ([{:keys [w-drive w-env w-feedback scale-rate scale-floor reward-centering]
+  ([{:keys [w-drive w-env w-feedback scale-rate scale-floor reward-centering
+            channel-normalize]
      :or {w-drive 1.0 w-env 1.0 w-feedback 1.0
           scale-rate 0.05 scale-floor 1.0}}]
    (when (and reward-centering (not (map? reward-centering)))
      (throw (ex-info "reward-centering must be a map or nil/false"
                      {:reward-centering reward-centering})))
+   (when (and channel-normalize reward-centering)
+     (throw (ex-info "channel-normalize and reward-centering are mutually exclusive"
+                     {:channel-normalize channel-normalize})))
    (let [rc (when reward-centering
               (let [clip (double (or (:clip reward-centering) 3.0))]
                 (when-not (pos? clip)
@@ -38,7 +45,9 @@
               :ema 0.0
               :scale (double scale-floor)
               :last-raw 0.0}
-       rc (assoc :reward-centering rc)))))
+       rc (assoc :reward-centering rc)
+       channel-normalize (assoc :channel-ema
+                                {:drive 0.0 :env 0.0 :feedback 0.0})))))
 
 (defn raw-reward
   "Weighted sum of {:drive-reduction :env-reward :feedback} signals."
@@ -60,42 +69,78 @@
   |dev| is applied). Constant raw reward becomes ~0 after warm start. This
   shifts the objective by -c*sum_t gamma^t on constant task reward c, so R2
   changes the task when actions affect episode length; it is diagnostic-only,
-  not a general fix. Option off leaves state/output identical."
+  not a general fix. Option off leaves state/output identical.
+
+  With A5 :channel-normalize true, each unweighted signal channel is
+  independently abs-EMA scaled (floor :scale-floor, rate :scale-rate), signs
+  preserved and no centering: n_c = s_c / max(floor, ema_c'). The weighted
+  normalized sum raw_norm = sum_c w_c*n_c then goes through the existing
+  outer abs-EMA scaling and is recorded as :last-raw; channel EMAs are kept
+  under :channel-ema."
   [credit signals]
-  (let [raw (raw-reward credit signals)
-        rate (double (:scale-rate credit))
+  (let [rate (double (:scale-rate credit))
         floor (double (:scale-floor credit))
+        cn (:channel-ema credit)
         rc (:reward-centering credit)]
-    (if-not rc
-      (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))
-                   (* rate (Math/abs raw)))
+    (if cn
+      (let [w-d (double (:w-drive credit))
+            w-e (double (:w-env credit))
+            w-f (double (:w-feedback credit))
+            s-d (double (:drive-reduction signals 0.0))
+            s-e (double (:env-reward signals 0.0))
+            s-f (double (:feedback signals 0.0))
+            old-d (double (:drive cn 0.0))
+            old-e (double (:env cn 0.0))
+            old-f (double (:feedback cn 0.0))
+            ema-d (+ (* (- 1.0 rate) old-d) (* rate (Math/abs s-d)))
+            ema-e (+ (* (- 1.0 rate) old-e) (* rate (Math/abs s-e)))
+            ema-f (+ (* (- 1.0 rate) old-f) (* rate (Math/abs s-f)))
+            scale-d (max floor ema-d)
+            scale-e (max floor ema-e)
+            scale-f (max floor ema-f)
+            n-d (if (pos? scale-d) (/ s-d scale-d) 0.0)
+            n-e (if (pos? scale-e) (/ s-e scale-e) 0.0)
+            n-f (if (pos? scale-f) (/ s-f scale-f) 0.0)
+            raw-norm (+ (* w-d n-d) (* w-e n-e) (* w-f n-f))
+            ema (+ (* (- 1.0 rate) (double (:ema credit)))
+                   (* rate (Math/abs raw-norm)))
             scale (max floor ema)
-            scaled (if (pos? scale) (/ raw scale) 0.0)]
-        [(assoc credit :ema ema :scale scale :last-raw raw) scaled])
-      (let [clip (double (:clip rc))
-            old-loc (:loc rc)
-            first? (nil? old-loc)
-            old-ema (double (:ema credit))
-            robust (max floor old-ema)
-            clipped (if first?
+            scaled (if (pos? scale) (/ raw-norm scale) 0.0)
+            cn' {:drive ema-d :env ema-e :feedback ema-f}]
+        [(assoc credit :ema ema :scale scale :last-raw raw-norm
+                :channel-ema cn')
+         scaled])
+      (let [raw (raw-reward credit signals)]
+        (if-not rc
+          (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))
+                       (* rate (Math/abs raw)))
+                scale (max floor ema)
+                scaled (if (pos? scale) (/ raw scale) 0.0)]
+            [(assoc credit :ema ema :scale scale :last-raw raw) scaled])
+          (let [clip (double (:clip rc))
+                old-loc (:loc rc)
+                first? (nil? old-loc)
+                old-ema (double (:ema credit))
+                robust (max floor old-ema)
+                clipped (if first?
+                          raw
+                          (Math/max (- (double old-loc) (* clip robust))
+                                    (Math/min (+ (double old-loc) (* clip robust))
+                                              raw)))
+                loc (if first?
                       raw
-                      (Math/max (- (double old-loc) (* clip robust))
-                                (Math/min (+ (double old-loc) (* clip robust))
-                                          raw)))
-            loc (if first?
-                  raw
-                  (+ (double old-loc) (* rate (- (double clipped)
-                                                 (double old-loc)))))
-            dev (- raw loc)
-            ema (+ (* (- 1.0 rate) old-ema) (* rate (Math/abs dev)))
-            scale (max floor ema)
-            scaled (if (pos? scale) (/ dev scale) 0.0)
-            rc' (assoc rc
-                       :loc loc
-                       :samples (inc (long (:samples rc)))
-                       :last-clipped clipped
-                       :last-dev dev
-                       :last-scaled scaled)]
-        [(assoc credit :ema ema :scale scale :last-raw raw
-                :reward-centering rc')
-         scaled]))))
+                      (+ (double old-loc) (* rate (- (double clipped)
+                                                     (double old-loc)))))
+                dev (- raw loc)
+                ema (+ (* (- 1.0 rate) old-ema) (* rate (Math/abs dev)))
+                scale (max floor ema)
+                scaled (if (pos? scale) (/ dev scale) 0.0)
+                rc' (assoc rc
+                           :loc loc
+                           :samples (inc (long (:samples rc)))
+                           :last-clipped clipped
+                           :last-dev dev
+                           :last-scaled scaled)]
+            [(assoc credit :ema ema :scale scale :last-raw raw
+                    :reward-centering rc')
+             scaled]))))))

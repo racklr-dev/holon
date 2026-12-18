@@ -1,0 +1,1 @@
+{:arm "a0-control", :label "A0 control raw+shaping", :health_gathering {:n 60, :mean-reward 484.73333333333335, :sd-reward 153.90156073113818, :mean-steps 134.93333333333334, :reached 32, :fire-on 0.8108511697361872}, :defend_the_center {:n 60, :mean-reward 2.216666666666667, :sd-reward 1.508076186838959, :mean-steps 108.1, :reached 40, :fire-on 0.8029878618113913}}

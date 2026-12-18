@@ -20,7 +20,8 @@
             [holon.agent.env :as env]
             [holon.agent.goals :as goals]
             [holon.agent.loop :as loop]
-            [holon.agent.policy :as policy]))
+            [holon.agent.policy :as policy]
+            [holon.agent.value :as value]))
 
 (set! *unchecked-math* true)
 
@@ -77,7 +78,8 @@
                :last-reward 0.0
                :last-outcome-goals {}
                :episode-reward 0.0)
-        (update :policy policy/clear-traces))))
+        (update :policy policy/clear-traces)
+        (update :critic value/clear-traces))))
 
 (defn- drives-for [agent obs]
   (let [needs (:needs agent)]
@@ -87,10 +89,12 @@
 
 (defn run-agent
   "Run agent episodes for one scenario/seed. Options: :episodes :max-steps
-  :attention? :tm? :credit :teacher? :modulators :seed :trace-every :trace-atom
-  :advantage-baseline (R1 opt-in map) :reward-centering (R2 opt-in map)."
-  [scenario {:keys [seed episodes max-steps attention? tm? credit teacher? modulators
-                    advantage-baseline reward-centering trace-every trace-atom]
+  :attention? :tm? :credit :critic :teacher? :modulators :seed :trace-every
+  :trace-atom :advantage-baseline (R1/R3) :advantage-scale (R3)
+  :reward-centering (R2)."
+  [scenario {:keys [seed episodes max-steps attention? tm? credit critic teacher? modulators
+                    advantage-baseline advantage-scale reward-centering
+                    trace-every trace-atom]
              :or {seed 1 episodes 1 max-steps 200 attention? true tm? true}}]
   (let [config (assoc scenario :seed seed :teacher? (boolean teacher?))
         scenario (cond-> scenario
@@ -103,7 +107,9 @@
                                        :attention? attention?
                                        :tm? tm?
                                        :modulators modulators
+                                       :critic critic
                                        :advantage-baseline advantage-baseline
+                                       :advantage-scale advantage-scale
                                        :reward-centering reward-centering})]
     (try
       (loop [agent agent
@@ -305,8 +311,9 @@
 
 (defn measure-latency
   "Measure end-to-end agent decision latency and the sidecar/classify/
-  action-encode/agent-compute breakdown for one scenario and frame-skip."
-  [scenario {:keys [steps seed frame-skip]
+  action-encode/agent-compute breakdown for one scenario and frame-skip.
+  Optional :agent-opts are merged into agent/make-agent options."
+  [scenario {:keys [steps seed frame-skip agent-opts]
              :or {steps 400 seed 1}}]
   (let [steps (long steps)
         scenario (cond-> scenario frame-skip (assoc :frame-skip (long frame-skip)))
@@ -326,7 +333,8 @@
                           r (env/step-env base a)]
                       (swap! metrics update :env-ns + (- (System/nanoTime) t0))
                       r)))
-        {:keys [agent space]} (agent/make-agent wrapped config {:seed seed})
+        {:keys [agent space]} (agent/make-agent wrapped config
+                                                 (merge {:seed seed} agent-opts))
         total-v (atom [])
         env-v (atom [])
         reset-v (atom [])]

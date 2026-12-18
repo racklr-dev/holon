@@ -1,0 +1,1 @@
+{:arm "a4-best-critic+r3", :label "A4 C1 + R3", :health_gathering {:n 60, :mean-reward 401.46666666666664, :sd-reward 126.37306442604523, :mean-steps 121.2, :reached 17, :fire-on 0.4391292290626733}, :defend_the_center {:n 60, :mean-reward 2.5166666666666666, :sd-reward 1.431979389429685, :mean-steps 110.21666666666667, :reached 47, :fire-on 0.8103158858538074}}

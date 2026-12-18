@@ -1,0 +1,1 @@
+{:arm "a1-r3", :label "A1 R3 (R1 baseline + R3 scale/clip)", :health_gathering {:n 60, :mean-reward 380.6, :sd-reward 126.91879159926225, :mean-steps 116.4, :reached 14, :fire-on 0.2785961871750433}, :defend_the_center {:n 60, :mean-reward 2.8666666666666667, :sd-reward 1.5994349284655134, :mean-steps 111.86666666666666, :reached 49, :fire-on 0.7850270595309682}}

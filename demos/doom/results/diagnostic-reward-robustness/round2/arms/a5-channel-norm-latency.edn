@@ -1,0 +1,1 @@
+{:arm "a5-channel-norm", :label "A5 independent channel normalization", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 1.017, :p99-ms 2.181, :mean-ms 1.069181512605043, :agent-median-ms 0.6639999999999999, :agent-p99-ms 1.084, :decisions 1190, :resets 10}

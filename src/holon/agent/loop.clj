@@ -61,7 +61,8 @@
     :seed          RNG seed for policy sampling
     :values        initial homeostatic values map."
   [env-instance {:keys [groups n-inputs policy critic credit needs goal-exponent
-                        attention advantage-baseline feature-fn modulators seed values]
+                        attention advantage-baseline advantage-scale feature-fn
+                        modulators seed values]
                  :or {groups [{:id :act :actions 3}]
                       n-inputs 64
                       policy {}
@@ -74,7 +75,9 @@
   (let [policy-opts (cond-> (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
                                    policy)
                      (some? advantage-baseline)
-                     (assoc :advantage-baseline advantage-baseline))
+                     (assoc :advantage-baseline advantage-baseline)
+                     (some? advantage-scale)
+                     (assoc :advantage-scale advantage-scale))
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
         obs (env/reset-env env-instance)
         attn (when attention (attention/make-attention [] attention))]
@@ -181,12 +184,18 @@
         v-s (when diagnostics? (value/estimate (:critic agent) phi))
         v-s2 (when diagnostics?
                (if done? 0.0 (value/estimate (:critic agent) phi2)))
-        delta (value/learn! (:critic agent) phi reward phi2 done?)
+        [critic-updated delta critic-stats]
+        (value/learn-with-stats! (:critic agent) phi reward phi2 done?)
+        critic'' (if done? (value/clear-traces critic-updated) critic-updated)
         [pol-updated update-stats] (if diagnostics?
                                      (policy/update-with-stats! pol' delta)
                                      [(policy/update! pol' delta) nil])
         pol'' (cond-> pol-updated done? policy/clear-traces)
         advantage (when diagnostics? (double (:advantage update-stats)))
+        update-signal (when diagnostics? (double (:update-signal update-stats)))
+        advantage-scale-state (when diagnostics? (:advantage-scale-state update-stats))
+        critic-trace-norm (when diagnostics? (double (:trace-norm critic-stats 0.0)))
+        critic-alpha-stats (when diagnostics? (:alpha-stats critic-stats))
         credit-state (when diagnostics?
                        (cond-> {:raw (double (:last-raw credit' 0.0))
                                 :ema (double (:ema credit' 0.0))
@@ -223,6 +232,7 @@
     [(-> attn-agent
          (assoc :obs obs-next
                 :policy pol''
+                :critic critic''
                 :credit credit'
                 :values values-next
                 :mods mods'
@@ -241,6 +251,10 @@
        (if diagnostics?
          (assoc base
                 :delta delta :v-s v-s :v-s2 v-s2 :advantage advantage
+                :update-signal update-signal
+                :advantage-scale-state advantage-scale-state
+                :critic-trace-norm critic-trace-norm
+                :critic-alpha-stats critic-alpha-stats
                 :credit-state credit-state
                 :group-stats (:groups update-stats))
          base))])))

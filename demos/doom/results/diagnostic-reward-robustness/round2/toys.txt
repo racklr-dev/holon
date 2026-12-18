@@ -1,0 +1,72 @@
+ARM A0 control
+ T1 min-best 0.9985 max-worst 0.0006 pass=true
+ T2 traced-P0 0.9976 lambda0-P0 0.5000 pass=true
+ T3 health-P0 0.9992 ammo-P1 0.9996 pass=true health-probs=[0.9992 8.0E-4] ammo-probs=[4.0E-4 0.9996]
+ T4 before-P0 0.9967 after-P1 0.9957 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9239 P-other 0.0761 abs-last-reward 0.0000 pass=true
+ T6 off-score 1.0000 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9986 P-worst 0.0014 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS true
+
+ARM A1 R3
+ T1 min-best 0.9953 max-worst 0.0008 pass=true
+ T2 traced-P0 0.9924 lambda0-P0 0.5000 pass=true
+ T3 health-P0 0.9954 ammo-P1 0.9963 pass=true health-probs=[0.9954 0.0046] ammo-probs=[0.0037 0.9963]
+ T4 before-P0 0.9943 after-P1 0.9987 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9196 P-other 0.0804 abs-last-reward 0.0000 pass=true
+ T6 off-score 1.0000 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9988 P-worst 0.0012 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS true
+
+ARM A2 C1
+ T1 min-best 0.9985 max-worst 0.0006 pass=true
+ T2 traced-P0 0.9976 lambda0-P0 0.5000 pass=true
+ T3 health-P0 0.9992 ammo-P1 0.9996 pass=true health-probs=[0.9992 8.0E-4] ammo-probs=[4.0E-4 0.9996]
+ T4 before-P0 0.9967 after-P1 0.9957 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9239 P-other 0.0761 abs-last-reward 0.0000 pass=true
+ T6 off-score 1.0000 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9986 P-worst 0.0014 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS true
+
+ARM A3 C2
+ T1 min-best 0.9985 max-worst 0.0006 pass=true
+ T2 traced-P0 0.9976 lambda0-P0 0.5000 pass=true
+ T3 health-P0 1.0000 ammo-P1 0.0000 pass=false health-probs=[1.0 0.0] ammo-probs=[1.0 0.0]
+ T4 before-P0 0.9967 after-P1 0.9957 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9211 P-other 0.0789 abs-last-reward 0.0000 pass=true
+ T6 off-score 0.6667 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9986 P-worst 0.0014 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS false
+
+ARM A4 C1+R3
+ T1 min-best 0.9953 max-worst 0.0008 pass=true
+ T2 traced-P0 0.9924 lambda0-P0 0.5000 pass=true
+ T3 health-P0 0.9954 ammo-P1 0.9963 pass=true health-probs=[0.9954 0.0046] ammo-probs=[0.0037 0.9963]
+ T4 before-P0 0.9943 after-P1 0.9987 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9196 P-other 0.0804 abs-last-reward 0.0000 pass=true
+ T6 off-score 1.0000 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9988 P-worst 0.0012 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS true
+
+ARM A5 channel-norm
+ T1 min-best 0.9985 max-worst 0.0006 pass=true
+ T2 traced-P0 0.9976 lambda0-P0 0.5000 pass=true
+ T3 health-P0 0.9994 ammo-P1 0.9998 pass=true health-probs=[0.9994 6.0E-4] ammo-probs=[2.0E-4 0.9998]
+ T4 before-P0 0.9967 after-P1 0.9957 pass=true
+ T5 final-unc 0.0000 P-reduce 0.9239 P-other 0.0761 abs-last-reward 0.0000 pass=true
+ T6 off-score 1.0000 on-score 1.0000 pass=true
+ T6b off-score 0.3333 on-score 1.0000 pass=true
+ T7 P-best 0.9986 P-worst 0.0014 pass=true
+ T8 accuracy 1.0000 pass=true
+ ALL-PASS true
+

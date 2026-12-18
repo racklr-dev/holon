@@ -1,0 +1,1 @@
+{:arm "a2-c1", :label "A2 C1 critic TD(lambda)", :health_gathering {:n 60, :mean-reward 427.0, :sd-reward 144.96592235442023, :mean-steps 124.66666666666667, :reached 21, :fire-on 0.6377358490566037}, :defend_the_center {:n 60, :mean-reward 3.0, :sd-reward 1.7074115606051563, :mean-steps 116.11666666666666, :reached 51, :fire-on 0.7304184160996091}}

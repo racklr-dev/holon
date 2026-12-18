@@ -194,11 +194,14 @@
   "Build a Holon loop agent with the Doom adapter feature space/actions and
   scenario needs/modulator/policy config. Options: :attention? (default
   true), :tm? (default true), :modulators override, :seed,
-  :advantage-baseline {:window 101} (R1 opt-in), :reward-centering
-  {:clip 3.0} (R2 opt-in)."
+  :advantage-baseline {:window 101} (R1 opt-in), :advantage-scale
+  {:rate 0.05 :inner-clip 3.0 :floor 1.0 :clip 5.0} (R3 opt-in),
+  :reward-centering {:clip 3.0} (R2 opt-in), :critic map (merged into critic
+  opts, e.g. {:lambda 0.8} C1 or {:visit-kappa 50} C2)."
   ([env scenario] (make-agent env scenario {}))
   ([env scenario {:keys [seed attention? tm? modulators
-                         advantage-baseline reward-centering]
+                         advantage-baseline advantage-scale reward-centering
+                         critic]
                   :or {attention? true tm? true}}]
    (let [space (make-space)
          groups (actions/make-groups (:action-groups scenario))
@@ -212,15 +215,20 @@
                                      :scale-rate 0.05 :scale-floor 1.0}
                                     (:credit scenario))
                        reward-centering (assoc :reward-centering reward-centering))
+         policy-opts (cond-> (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
+                                    (:policy scenario))
+                       advantage-baseline (assoc :advantage-baseline advantage-baseline)
+                       advantage-scale (assoc :advantage-scale advantage-scale))
+         critic-opts (merge {:alpha 0.1 :gamma 0.95}
+                            (:critic scenario) critic)
          agent (loop/make-agent
                 env
                 (cond-> {:groups groups
                          :n-inputs (:n space)
                          :needs (vec (:needs scenario))
                          :goal-exponent (double (or (:goal-exponent scenario) 2.0))
-                         :policy (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0}
-                                        (:policy scenario))
-                         :critic (merge {:alpha 0.1 :gamma 0.95} (:critic scenario))
+                         :policy policy-opts
+                         :critic critic-opts
                          :credit credit-opts
                          :attention attn-opts
                          :modulators modulators

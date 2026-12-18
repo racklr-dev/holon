@@ -1,0 +1,1 @@
+{:arm "a0-control", :label "A0 control raw+shaping", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 0.969, :p99-ms 1.773, :mean-ms 1.0326848739495802, :agent-median-ms 0.638, :agent-p99-ms 1.116, :decisions 1190, :resets 10}

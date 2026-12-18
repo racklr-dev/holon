@@ -1,0 +1,1 @@
+{:arm "a3-c2", :label "A3 C2 visit-scaled critic step", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 0.972, :p99-ms 1.356, :mean-ms 0.9963361344537828, :agent-median-ms 0.653, :agent-p99-ms 1.039, :decisions 1190, :resets 10}

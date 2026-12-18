@@ -168,14 +168,48 @@
       (is (= 2 (long (get-in a2b [:credit :reward-centering :samples]))))
       (is (number? (get-in a2b [:credit :reward-centering :loc]))))))
 
+(deftest round2-options-pass-through
+  (let [scenario (sc/load-scenario :basic)
+        e3 (denv/toy-env (assoc scenario :seed 5))
+        a3 (:agent (da/make-agent e3 (assoc scenario :seed 5)
+                                   {:seed 5
+                                    :critic {:lambda 0.8 :visit-kappa 50}}))
+        e4 (denv/toy-env (assoc scenario :seed 5))
+        a4 (:agent (da/make-agent e4 (assoc scenario :seed 5)
+                                   {:seed 5
+                                    :advantage-baseline {:window 101}
+                                    :advantage-scale {:rate 0.05 :inner-clip 3.0
+                                                      :floor 1.0 :clip 5.0}}))
+        e5 (denv/toy-env (assoc scenario :seed 5))
+        a5 (:agent (da/make-agent e5
+                                   (update (assoc scenario :seed 5) :credit
+                                           merge {:channel-normalize true})
+                                   {:seed 5}))]
+    (is (= 0.8 (double (:lambda (:critic a3)))))
+    (is (= 50.0 (double (:visit-kappa (:critic a3)))))
+    (is (= 101 (get-in a4 [:policy :advantage-baseline :window])))
+    (is (= 5.0 (get-in a4 [:policy :advantage-scale :clip])))
+    (is (contains? (:credit a5) :channel-ema))
+    (let [[a3a _] (loop/step! (first (loop/step! a3)))
+          [a4a _] (loop/step! (first (loop/step! a4)))
+          [a5a _] (loop/step! (first (loop/step! a5)))]
+      (is (seq (:traces (:critic a3a))))
+      (is (some #(pos? (long %)) (:visits (:critic a3a))))
+      (is (= 2 (long (get-in a4a [:policy :advantage-scale :samples]))))
+      (is (some pos? (vals (:channel-ema (:credit a5a))))))))
+
 (deftest adapter-manual-episode-reset-clears-traces
   (let [scenario (assoc (sc/load-scenario :basic) :seed 11)
         e (denv/toy-env scenario)
-        {:keys [agent]} (da/make-agent e scenario {:seed 11 :tm? false})
+        {:keys [agent]} (da/make-agent e scenario
+                                       {:seed 11 :tm? false
+                                        :critic {:lambda 0.8}})
         [a _] (run-agent agent 3)]
     (is (some seq (vals (:traces (:policy a)))))
+    (is (seq (:traces (:critic a))))
     (let [r (run/reset-agent-episode a e)]
       (is (every? empty? (vals (:traces (:policy r)))))
+      (is (empty? (:traces (:critic r))))
       (is (contains? (set (get-in r [:obs :events])) :episode-start))
       (is (= 0.0 (double (:feedback r)))))))
 

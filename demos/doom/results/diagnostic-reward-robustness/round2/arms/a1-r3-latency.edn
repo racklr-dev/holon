@@ -1,0 +1,1 @@
+{:arm "a1-r3", :label "A1 R3 (R1 baseline + R3 scale/clip)", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 0.983, :p99-ms 1.867, :mean-ms 1.0262571428571439, :agent-median-ms 0.6619999999999999, :agent-p99-ms 1.0110000000000001, :decisions 1190, :resets 10}

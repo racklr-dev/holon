@@ -15,12 +15,26 @@
 (defn- with-robustness-policy [opts robustness]
   (cond-> opts
     (:advantage-baseline robustness)
-    (assoc :advantage-baseline (:advantage-baseline robustness))))
+    (assoc :advantage-baseline (:advantage-baseline robustness))
+
+    (:advantage-scale robustness)
+    (assoc :advantage-scale (:advantage-scale robustness))))
 
 (defn- with-robustness-credit [opts robustness]
   (cond-> opts
     (:reward-centering robustness)
-    (assoc :reward-centering (:reward-centering robustness))))
+    (assoc :reward-centering (:reward-centering robustness))
+
+    (:channel-normalize robustness)
+    (assoc :channel-normalize (:channel-normalize robustness))))
+
+(defn- with-robustness-critic [opts policy-opts robustness]
+  (cond-> opts
+    (:critic robustness)
+    (merge (:critic robustness))
+
+    (:critic-lambda-from-policy? robustness)
+    (assoc :lambda (:lambda policy-opts))))
 
 (def t1-n-inputs 48)
 (def t1-decoration 3)
@@ -229,18 +243,20 @@
          ammo {:id :ammo :kind :supply :setpoint 100.0
                :range [95.0 100.0] :weight ammo-weight :exponent 2.0}
          credit (with-robustness-credit
-                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)
+         policy-opts (with-robustness-policy
+                       {:eta 0.1 :lambda 0.7 :gamma 0.95 :tau 1.0} robustness)
+         critic-opts (with-robustness-critic
+                       {:gamma 0.0 :alpha 0.2} policy-opts robustness)]
      (loop/make-agent
       (need-bandit-env)
-      (cond-> {:groups [{:id :act :actions 2}]
-               :n-inputs 1
-               :needs [health ammo]
-               :critic {:gamma 0.0 :alpha 0.2}
-               :policy {:eta 0.1 :lambda 0.7 :gamma 0.95 :tau 1.0}
-               :credit credit
-               :seed seed}
-        (:advantage-baseline robustness)
-        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
+      {:groups [{:id :act :actions 2}]
+       :n-inputs 1
+       :needs [health ammo]
+       :critic critic-opts
+       :policy policy-opts
+       :credit credit
+       :seed seed}))))
 
 (defn t3-train
   ([health-weight ammo-weight steps]
@@ -280,18 +296,20 @@
    (let [uncertainty {:id :uncertainty :setpoint 0.0 :range [0.0 0.0]
                       :weight 50.0 :exponent 2.0}
          credit (with-robustness-credit
-                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)
+         policy-opts (with-robustness-policy
+                       {:eta 0.3 :lambda 0.7 :gamma 0.95 :tau 1.0} robustness)
+         critic-opts (with-robustness-critic
+                       {:gamma 0.0 :alpha 0.05} policy-opts robustness)]
      (loop/make-agent
       (intrinsic-uncertainty-env)
-      (cond-> {:groups [{:id :act :actions 2}]
-               :n-inputs 1
-               :needs [uncertainty]
-               :critic {:gamma 0.0 :alpha 0.05}
-               :policy {:eta 0.3 :lambda 0.7 :gamma 0.95 :tau 1.0}
-               :credit credit
-               :seed seed}
-        (:advantage-baseline robustness)
-        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
+      {:groups [{:id :act :actions 2}]
+       :n-inputs 1
+       :needs [uncertainty]
+       :critic critic-opts
+       :policy policy-opts
+       :credit credit
+       :seed seed}))))
 
 (defn t5-run
   ([steps] (t5-run steps nil))
@@ -350,23 +368,25 @@
   ([attention? seed] (t6-agent attention? seed nil))
   ([attention? seed robustness]
    (let [credit (with-robustness-credit
-                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)
+         policy-opts (with-robustness-policy
+                       {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0} robustness)
+         critic-opts (with-robustness-critic
+                       {:gamma 0.0 :alpha 0.02} policy-opts robustness)]
      (loop/make-agent
       (t6-env)
-      (cond-> {:groups [{:id :act :actions 3}]
-               :n-inputs 64
-               :attention (when attention?
-                            {:budget 1 :fund 100.0
-                             :bottom-up-rate 0.5
-                             :wage-rate 0.2
-                             :rent-rate 0.01
-                             :lti-floor 0.0})
-               :critic {:gamma 0.0 :alpha 0.02}
-               :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
-               :credit credit
-               :seed seed}
-        (:advantage-baseline robustness)
-        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
+      {:groups [{:id :act :actions 3}]
+       :n-inputs 64
+       :attention (when attention?
+                    {:budget 1 :fund 100.0
+                     :bottom-up-rate 0.5
+                     :wage-rate 0.2
+                     :rent-rate 0.01
+                     :lti-floor 0.0})
+       :critic critic-opts
+       :policy policy-opts
+       :credit credit
+       :seed seed}))))
 
 (defn t6-score
   "Fraction of contexts whose greedy action is best."
@@ -429,23 +449,25 @@
   ([attention? seed] (t6b-agent attention? seed nil))
   ([attention? seed robustness]
    (let [credit (with-robustness-credit
-                  {:scale-rate 0.05 :scale-floor 1.0} robustness)]
+                  {:scale-rate 0.05 :scale-floor 1.0} robustness)
+         policy-opts (with-robustness-policy
+                       {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0} robustness)
+         critic-opts (with-robustness-critic
+                       {:gamma 0.0 :alpha 0.02} policy-opts robustness)]
      (loop/make-agent
       (t6b-env)
-      (cond-> {:groups [{:id :act :actions 3}]
-               :n-inputs 64
-               :attention (when attention?
-                            {:budget 1 :fund 100.0
-                             :bottom-up-rate 0.5
-                             :wage-rate 0.2
-                             :rent-rate 0.01
-                             :lti-floor 0.0})
-               :critic {:gamma 0.0 :alpha 0.02}
-               :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
-               :credit credit
-               :seed seed}
-        (:advantage-baseline robustness)
-        (assoc :advantage-baseline (:advantage-baseline robustness)))))))
+      {:groups [{:id :act :actions 3}]
+       :n-inputs 64
+       :attention (when attention?
+                    {:budget 1 :fund 100.0
+                     :bottom-up-rate 0.5
+                     :wage-rate 0.2
+                     :rent-rate 0.01
+                     :lti-floor 0.0})
+       :critic critic-opts
+       :policy policy-opts
+       :credit credit
+       :seed seed}))))
 
 (defn t6b-score
   "Fraction of contexts whose greedy action is best (same scoring rule as T6)."

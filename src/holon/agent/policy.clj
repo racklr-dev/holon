@@ -188,6 +188,58 @@
       :last-advantage advantage}
      advantage]))
 
+(defn make-advantage-scale
+  "R3 advantage scale/clip state; fixed option keys :rate, :inner-clip,
+  :floor, :clip (defaults 0.05, 3.0, 1.0, 5.0). Requires R1 baseline at
+  make-policy."
+  [opts]
+  (when-not (map? opts)
+    (throw (ex-info "advantage-scale must be a map" {:advantage-scale opts})))
+  (let [rate (double (or (:rate opts) 0.05))
+        inner-clip (double (or (:inner-clip opts) 3.0))
+        floor (double (or (:floor opts) 1.0))
+        clip (double (or (:clip opts) 5.0))]
+    (when-not (and (pos? rate) (<= rate 1.0))
+      (throw (ex-info "advantage-scale :rate must be in (0,1]" {:rate rate})))
+    (when-not (and (pos? inner-clip) (pos? floor) (pos? clip))
+      (throw (ex-info "advantage-scale clip/floor must be positive"
+                      {:inner-clip inner-clip :floor floor :clip clip})))
+    {:rate rate :inner-clip inner-clip :floor floor :clip clip
+     :loc nil :s nil :samples 0 :last-advantage nil
+     :last-scaled nil :last-clamped nil}))
+
+(defn update-advantage-scale
+  "Update R3 state with centered advantage `a`; returns [state' scaled] where
+  scaled is clamped to [-clip, clip]. First sample warm-starts loc=a, s=|a|;
+  later samples clip a to loc +/- inner-clip*max(floor,s), move loc toward
+  clamped at :rate, EMA s toward |clamped| at :rate, then scaled =
+  clamp(a / max(floor, s'), -clip, clip)."
+  [state ^double a]
+  (let [rate (double (:rate state))
+        inner-clip (double (:inner-clip state))
+        floor (double (:floor state))
+        clip (double (:clip state))
+        first? (nil? (:loc state))
+        old-loc (double (or (:loc state) 0.0))
+        old-s (double (or (:s state) 0.0))
+        clamped (if first?
+                  a
+                  (let [robust (Math/max floor old-s)]
+                    (Math/max (- old-loc (* inner-clip robust))
+                              (Math/min (+ old-loc (* inner-clip robust)) a))))
+        loc (if first? a (+ old-loc (* rate (- clamped old-loc))))
+        s (if first? (Math/abs a)
+              (+ (* (- 1.0 rate) old-s) (* rate (Math/abs clamped))))
+        denom (Math/max floor s)
+        scaled (Math/max (- clip) (Math/min clip (/ a denom)))]
+    [(assoc state
+            :loc loc :s s
+            :samples (inc (long (or (:samples state) 0)))
+            :last-advantage a
+            :last-scaled scaled
+            :last-clamped clamped)
+     scaled]))
+
 (defn make-policy
   "Create a policy over `groups` (action counts or {:id :actions maps}) and
   a sparse feature space of `n-inputs` bits. Options: :eta (learning rate),
@@ -195,10 +247,12 @@
   temperature), :trace-cap (max sparse trace entries per group),
   :trace-prune (drop entries whose max |trace| is below this after update),
   :advantage-baseline optional {:window w} R1 median TD-error baseline
-  subtracted from the policy update only (default off)."
+  subtracted from the policy update only (default off),
+  :advantage-scale optional R3 map {:rate :inner-clip :floor :clip}
+  (requires :advantage-baseline; default off)."
   ([groups n-inputs] (make-policy groups n-inputs {}))
   ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune
-                            advantage-baseline]
+                            advantage-baseline advantage-scale]
                      :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
                           trace-cap 4096 trace-prune 1e-5}}]
    (let [n (long n-inputs)
@@ -207,8 +261,15 @@
          _ (when (and advantage-baseline (not (map? advantage-baseline)))
              (throw (ex-info "advantage-baseline must be a map or nil/false"
                              {:advantage-baseline advantage-baseline})))
+         _ (when (and advantage-scale (not (map? advantage-scale)))
+             (throw (ex-info "advantage-scale must be a map or nil/false"
+                             {:advantage-scale advantage-scale})))
+         _ (when (and advantage-scale (not advantage-baseline))
+             (throw (ex-info "advantage-scale requires advantage-baseline"
+                             {:advantage-scale advantage-scale})))
          ab (when advantage-baseline
               (make-advantage-baseline (or (:window advantage-baseline) 101)))
+         as (when advantage-scale (make-advantage-scale advantage-scale))
          gs (vec (map-indexed
                   (fn [i g]
                     (let [m (if (map? g) g {:actions g})
@@ -231,7 +292,8 @@
               :tau (double tau)
               :trace-cap (long trace-cap)
               :trace-prune (double trace-prune)}
-       ab (assoc :advantage-baseline ab)))))
+       ab (assoc :advantage-baseline ab)
+       as (assoc :advantage-scale as)))))
 
 (defn clear-traces
   "Return `policy` with every group's eligibility trace table emptied.
@@ -360,18 +422,24 @@
   eta*|advantage|*trace-norm (exact L2 norm of delta W for the group)."
   [policy ^double delta]
   (let [ab-state (:advantage-baseline policy)
-        [policy delta]
+        [policy advantage]
         (if ab-state
           (let [[ab' adv] (update-advantage-baseline ab-state delta)]
             [(assoc policy :advantage-baseline ab') adv])
           [policy delta])
+        as-state (:advantage-scale policy)
+        [policy signal scale-state]
+        (if as-state
+          (let [[as' scaled] (update-advantage-scale as-state advantage)]
+            [(assoc policy :advantage-scale as') scaled as'])
+          [policy advantage nil])
         t (long (:step policy))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
         eta (double (:eta policy))
         n (long (:n-inputs policy))
         prune (double (:trace-prune policy))
         cap (long (:trace-cap policy))
-        step-scale (Math/abs (* eta delta))]
+        step-scale (Math/abs (* eta signal))]
     (let [[traces group-stats]
           (loop [gs (:groups policy)
                  traces (:traces policy)
@@ -409,8 +477,8 @@
                                      s))
                         trace-norm (Math/sqrt trace-sq)
                         update-norm (* (double step-scale) trace-norm)]
-                    (when (not= delta 0.0)
-                      (weight-update! weights active flat n na eta delta))
+                    (when (not= signal 0.0)
+                      (weight-update! weights active flat n na eta signal))
                     (let [kept (filterv (fn [[_ _ mx]] (>= (double mx) prune)) infos)
                           kept (if (> (count kept) cap)
                                  (vec (take cap (sort-by (fn [[f _ mx]]
@@ -423,7 +491,10 @@
                                               :update-norm update-norm}))))))
               [traces stats]))]
       [(assoc policy :traces traces)
-       {:advantage (double delta) :groups group-stats}])))
+       {:advantage (double advantage)
+        :update-signal (double signal)
+        :advantage-scale-state scale-state
+        :groups group-stats}])))
 
 (defn update!
   "Apply reward/TD `delta` (or its R1 advantage when :advantage-baseline is

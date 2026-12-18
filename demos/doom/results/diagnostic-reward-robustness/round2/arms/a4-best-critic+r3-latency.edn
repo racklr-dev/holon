@@ -1,0 +1,1 @@
+{:arm "a4-best-critic+r3", :label "A4 C1 + R3", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 1.177, :p99-ms 1.782, :mean-ms 1.2310705882352946, :agent-median-ms 0.81, :agent-p99-ms 1.248, :decisions 1190, :resets 10}

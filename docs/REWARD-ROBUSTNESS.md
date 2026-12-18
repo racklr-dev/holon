@@ -584,3 +584,229 @@ Failing-first: before implementation `:lambda` is ignored so the ratio is 1.0
 and assertion 1 fails. The toy demonstrates relative propagation speedup
 only; whether that is enough in Doom is decided by the quick-kill aligned V-G
 bias gate on the real arms, not by this toy.
+
+### Round 2 results (2026-12-18, after pre-registration + test-design amendment)
+
+Status: **no mechanism adopted**. Every Round 2 mechanism (C1, C2, R3, A5
+channel normalization) remains opt-in/off by default; official scenario
+files, defaults and artifacts are untouched; no PREREG amendment #3 and no
+official rerun (no arm passed all five adoption gates). A6 was skipped by the
+pre-registered condition (see below). D1 ran only as the no-TM diagnostic.
+
+Implementation/tests first:
+- C1 TD(lambda) in `holon.agent.value` (`:lambda` default 0, TD(0)
+  bit-identical, no trace state), sparse traces cap 4096/prune 1e-5, lazy
+  `(gamma*lambda)^gap` decay, active=1, terminal clear in
+  `holon.agent.loop/step!`, adapter manual reset clear in
+  `doom.run/reset-agent-episode`, terminal no-bootstrap, state persistence.
+- C2 visit-scaled step (`:visit-kappa` default nil; kappa 50;
+  `alpha_f=alpha0*(1+kappa/(1+k_f))` before incrementing visits; `:visits`
+  long array mutated in place; off bit-identical).
+- R3 actor advantage scale/clip (`:advantage-scale` requires
+  `:advantage-baseline`, fixed `{:rate 0.05 :inner-clip 3.0 :floor 1.0
+  :clip 5.0}`, bounded `|scaled|<=5.0`, critic still raw TD error).
+- A5 independent per-channel abs-EMA normalization in
+  `holon.agent.credit/compose` (`:channel-normalize true`; off/no-channel
+  state bit-identical; signs preserved, no centering; `:last-raw` records
+  weighted normalized raw; state under `:channel-ema`).
+- Loop diagnostics expose `:critic-trace-norm`, `:critic-alpha-stats`,
+  `:update-signal`, `:advantage-scale-state` in addition to existing keys;
+  `diagnostics=false` remains info-only and bit-identical.
+- Minimal reproduction (documented, alpha-bound): two-state chain, alpha
+  0.002, gamma 0.95, 50 episodes: TD(0) early V 0.98665 / kill 1.85332;
+  C1 lambda=0.8 early 1.61015 / kill 1.82179 (1.63x relative). Pre-registered
+  3-state chain (200 eps): TD(0) early 3.23650 vs lambda=0.8 4.56113 =
+  **1.409x** (>=1.25x required); lambda=0 bit-identical to TD(0).
+- C2 documented pre-registered gate failure: T3 ammo spec collapses to
+  action 0 (P(ammo)=5.5e-19); with kappa=50 fixed kappa is not tuned and C2
+  stays opt-in.
+
+#### Arm table (basic raw+shaping seeds 1-5 x 12; health/defend with mechanism on)
+
+| Arm | basic mean | reached | steps | fire-on | health mean / reached | defend mean / reached | quick-kill bias all-12 (n) | final-third bias (n) | kill-drift range | toys/T6b | latency e2e median / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| A0 control raw+shaping | -234.383 | 13/60 | 59.08 | 0.2062 | 484.733 / 32 | 2.217 / 40 | -12.842 (46) | -12.126 (10) | 6.810 | pass (ref) | 0.969 / 1.773 |
+| shaped-only (ref) | -62.633 | 30/60 | 30.03 | 0.6637 | n/a | n/a | -2.375 (150) | -1.132 (56) | 3.688 | n/a | 1.016 / 1.537 |
+| A1 = R3 (R1+R3) | -196.917 | 17/60 | 53.65 | 0.2383 | 380.600 / 14 | 2.867 / 49 | -15.836 (86) | -13.146 (36) | 9.339 | pass | 0.983 / 1.867 |
+| A2 = C1 TD(lambda) | -220.200 | 13/60 | 57.18 | 0.2180 | 427.000 / 21 | 3.000 / 51 | -14.139 (53) | -18.475 (6) | 6.413 | pass | 1.079 / 1.529 |
+| A3 = C2 visit-scaled | -237.183 | 18/60 | 54.35 | 0.5808 | 461.067 / 29 | 2.917 / 54 | -15.690 (52) | -12.000 (21) | 7.086 | **FAIL** (T3 ammo 0.0) | 0.972 / 1.356 |
+| A4 = A2(C1)+R3 | -219.683 | 12/60 | 58.67 | 0.1886 | 401.467 / 17 | 2.517 / 47 | -17.096 (69) | -16.142 (31) | 5.805 | pass | 1.177 / 1.782 |
+| A5 = channel-norm only | -110.317 | 27/60 | 39.37 | 0.1825 | 392.400 / 16 | 2.633 / 48 | -7.253 (114) | -7.276 (41) | 2.979 | pass | 1.017 / 2.181 |
+| A6 = A4+channel-norm | skipped | - | - | - | - | - | - | - | - | skipped | - |
+| D1 = no-TM diagnostic | -246.717 | 13/60 | 59.02 | 0.3519 | n/a | n/a | -15.482 (51) | -20.589 (7) | 2.456 | (diag) | 0.691 / 2.080 |
+
+Latency gate 5 (defend_the_center, frame-skip 4, 1200 steps, 627 width,
+mechanism options on): all pass median <= 2 ms and p99 <= 5 ms. Agent-compute
+median/p99: A0 0.638/1.116, shaped-only 0.671/1.066, A1 0.662/1.011, A2
+0.752/1.134, A3 0.653/1.039, A4 0.810/1.248, A5 0.664/1.084, D1 0.345/0.597.
+
+#### Adoption gates and A4/A6 decisions
+
+- **A4 selection arithmetic** (pre-registered: smaller |quick-kill aligned
+  V-G bias| over all 12 episodes; tie -> higher basic mean): A2 C1
+  -14.139248 (n=53) vs A3 C2 -15.689947 (n=52); |bias| difference 1.550700
+  -> A2 C1 chosen. A4 = C1 + R3 with the same fixed R1/R3 values as A1.
+- **A6 conditional**: A5 scaled-kill range 2.9794 <= 3.0 PASS; A5 toys/T6b
+  gate PASS; A5 defend 2.633/48 PASS; **A5 basic -110.317/27 FAILS gate 1**
+  (mean < -72.63) and **A5 health 392.400/16 FAILS gate 2**. Required all
+  gates did not hold -> **A6 skipped** (A5 basic gate 1 + health gate 2).
+- **Gate verdicts A1-A5** (all stay opt-in; no adoption):
+  - Gate 1 basic mean >= -72.63 & reached >= 27: all FAIL (closest A5 reached
+    27 but mean -110.317; A1 -196.917/17; A2 -220.200/13; A3 -237.183/18;
+    A4 -219.683/12).
+  - Gate 2 health mean >= 469.73 & reached >= 29, defend mean >= 1.92 &
+    reached >= 37: all FAIL on health (A3 reached 29 but mean 461.067; A1
+    380.600/14; A2 427.000/21; A4 401.467/17; A5 392.400/16); defend passes
+    for all (2.517-3.000, 47-54/60).
+  - Gate 3 toys T1-T8/T6b: A1/A2/A4/A5 pass; **A3 fails T3 ammo** (also T6
+    off-score drops to 0.6667, but T6 criterion on>=0.9 & on>=off still
+    passes).
+  - Gate 4 quick-kill aligned |V-G bias| <= 3.0 final third: all FAIL (A5
+    -7.276 closest; A3 -12.000; A1 -13.146; A4 -16.142; A2 -18.475).
+  - Gate 5 latency: all PASS.
+- **Root cause supported**: critic backup starvation under TD(0) persists in
+  all arms; neither C1/C2 critic changes nor R3/actor scaling moved quick-kill
+  V-G bias near the <= 3.0 final-third target. A5 reduced the drift range
+  (6.810 -> 2.979) and improved basic mean (-234.383 -> -110.317, reached
+  27/60) and quick-kill all-12 bias (-12.842 -> -7.253, n114), but still
+  missed basic mean, health, and quick-kill final-third gates.
+
+#### Paired-seed bootstrap vs raw control and shaped-only
+
+5 seed clusters, 10,000 resamples seed 20261217, percentile 95% CI;
+per-seed diffs seeds 1..5 (basic raw+shaping mean reward):
+
+| Contrast | mean | 95% CI | per-seed diffs (seeds 1..5) |
+|---|---:|---:|---|
+| A1 R3 - raw control | +37.467 | [-22.933, +97.867] | +102.17, +15.67, -30.92, -34.25, +134.67 |
+| A1 R3 - shaped-only | -134.283 | [-195.217, -85.100] | -120.67, -244.92, -97.42, -59.83, -148.58 |
+| A2 C1 - raw control | +14.183 | [-29.517, +59.383] | -0.42, -0.42, -70.75, +65.08, +77.42 |
+| A2 C1 - shaped-only | -157.567 | [-234.867, -55.950] | -223.25, -261.00, -137.25, +39.50, -205.83 |
+| A3 C2 - raw control | -2.800 | [-71.167, +91.017] | +6.42, +174.92, -96.92, -63.58, -34.83 |
+| A3 C2 - shaped-only | -174.550 | [-251.967, -102.617] | -216.42, -85.67, -163.42, -89.17, -318.08 |
+| A4 C1+R3 - raw control | +14.700 | [-34.033, +61.350] | +79.08, +34.92, -32.50, -64.83, +56.83 |
+| A4 C1+R3 - shaped-only | -157.050 | [-209.583, -104.517] | -143.75, -225.67, -99.00, -90.42, -226.42 |
+| A5 channel-norm - raw control | +124.067 | [-5.783, +253.917] | +256.58, -0.42, -59.00, +89.92, +333.25 |
+| A5 channel-norm - shaped-only | -47.683 | [-171.700, +52.483] | +33.75, -261.00, -125.50, +64.33, +50.00 |
+| D1 no-TM - raw control | -12.333 | [-68.350, +34.900] | -17.50, +31.25, -116.42, +64.75, -23.75 |
+| D1 no-TM - shaped-only | -184.083 | [-268.850, -68.233] | -240.33, -229.33, -182.92, +39.17, -307.00 |
+
+#### V-vs-G and time-to-kill tables (all 12 episodes; V / G / V-G)
+
+| Arm | overall n / V / G / V-G / corr | kill-now n / V / G / V-G | ttk 1-3 | ttk 4-8 | no-kill |
+|---|---:|---:|---:|---:|---:|
+| A0 control | 3545 / -11.29 / -14.09 / +2.80 / +0.00 | 15 / -4.59 / +9.49 / -14.08 | 39 / -4.65 / +7.54 / -12.19 | 42 / -5.80 / +4.44 / -10.24 | 3375 / -11.56 / -14.81 / +3.26 |
+| shaped-only | 1802 / +2.48 / +5.04 / -2.55 / +0.02 | 52 / +3.99 / +6.54 / -2.55 | 142 / +3.77 / +7.63 / -3.86 | 185 / +3.30 / +10.32 / -7.03 | 603 / +1.28 / +0.20 / +1.08 |
+| A1 R3 | 3219 / -10.08 / -12.41 / +2.33 / -0.01 | 26 / -7.38 / +9.86 / -17.25 | 70 / -7.62 / +7.86 / -15.49 | 104 / -8.12 / +3.78 / -11.90 | 2551 / -10.57 / -14.57 / +3.99 |
+| A2 C1 | 3431 / -10.48 / -13.36 / +2.87 / +0.11 | 19 / -5.71 / +9.96 / -15.67 | 49 / -5.71 / +8.11 / -13.82 | 63 / -6.52 / +4.26 / -10.78 | 3075 / -11.06 / -14.54 / +3.48 |
+| A3 C2 | 3261 / -12.56 / -13.75 / +1.18 / +0.11 | 19 / -4.11 / +10.33 / -14.44 | 45 / -8.51 / +8.08 / -16.60 | 47 / -8.44 / +3.12 / -11.57 | 3075 / -12.67 / -14.52 / +1.85 |
+| A4 C1+R3 | 3520 / -10.62 / -12.98 / +2.36 / -0.10 | 22 / -8.29 / +10.07 / -18.35 | 58 / -8.55 / +7.91 / -16.46 | 86 / -9.30 / +3.67 / -12.97 | 2850 / -10.74 / -14.60 / +3.86 |
+| A5 channel-norm | 2362 / -7.04 / -8.40 / +1.36 / +0.36 | 37 / -1.67 / +6.03 / -7.70 | 107 / -1.90 / +5.44 / -7.34 | 139 / -3.01 / +4.71 / -7.72 | 1728 / -8.26 / -11.80 / +3.54 |
+| D1 no-TM | 3541 / -10.26 / -13.53 / +3.28 / -0.05 | 18 / -7.00 / +9.95 / -16.96 | 50 / -6.87 / +7.90 / -14.77 | 71 / -7.26 / +4.29 / -11.54 | 3154 / -10.63 / -14.62 / +3.99 |
+
+Quick-kill aligned (enemy visible, |bearing| <= 0.12, ttk <= 3): all-12 and
+final-third (eps 8-11) bias+n are in the arm table. All-12 bias/n by arm:
+A0 -12.842/46, shaped -2.375/150, A1 -15.836/86, A2 -14.139/53, A3
+-15.690/52, A4 -17.096/69, A5 -7.253/114, D1 -15.482/51.
+
+#### Kill-target drift table (pooled kill decisions per checkpoint episode)
+
+| Arm | ep 0: n / scale / scaled / env-raw / composed | ep 1 | ep 5 | ep 11 | scaled-kill range |
+|---|---:|---:|---:|---:|---:|
+| A0 control | 1 / 7.674 / 14.203 / +99.00 / +109.00 | 2 / 9.343 / 11.711 / +99.00 / +109.00 | 2 / 12.468 / 9.321 / +98.00 / +108.00 | 1 / 14.473 / 7.393 / +97.00 / +107.00 | 6.810 |
+| shaped-only | 5 / 1.138 / 8.880 / +98.20 / +10.00 | 4 / 1.715 / 6.135 / +97.00 / +10.00 | 4 / 1.986 / 5.192 / +98.00 / +10.00 | 5 / 1.808 / 6.333 / +98.20 / +10.00 | 3.688 |
+| A1 R3 | 1 / 7.574 / 14.127 / +97.00 / +107.00 | 2 / 9.643 / 11.207 / +98.00 / +108.00 | 1 / 10.371 / 10.318 / +97.00 / +107.00 | 1 / 22.765 / 4.788 / +99.00 / +109.00 | 9.339 |
+| A2 C1 | 2 / 8.195 / 13.355 / +99.00 / +109.00 | 2 / 9.326 / 11.730 / +99.00 / +109.00 | 1 / 15.413 / 6.942 / +97.00 / +107.00 | 1 / 8.977 / 12.143 / +99.00 / +109.00 | 6.413 |
+| A3 C2 | 3 / 7.766 / 14.246 / +99.00 / +109.00 | 1 / 9.274 / 11.753 / +99.00 / +109.00 | 2 / 10.283 / 10.512 / +98.00 / +108.00 | 2 / 14.957 / 7.160 / +97.00 / +107.00 | 7.086 |
+| A4 C1+R3 | 1 / 7.574 / 14.127 / +97.00 / +107.00 | 1 / 9.930 / 10.977 / +99.00 / +109.00 | 3 / 9.769 / 11.324 / +98.33 / +110.08 | 2 / 15.714 / 8.322 / +99.00 / +109.00 | 5.805 |
+| A5 channel-norm | 2 / 2.304 / 6.782 / +99.00 / +15.64 | 3 / 1.963 / 7.413 / +99.00 / +14.49 | 3 / 2.171 / 4.434 / +98.00 / +9.31 | 4 / 1.734 / 6.641 / +98.00 / +11.36 | 2.979 |
+| D1 no-TM | 1 / 9.222 / 11.820 / +99.00 / +109.00 | 3 / 9.644 / 11.327 / +99.00 / +109.00 | 2 / 11.880 / 9.364 / +97.00 / +107.00 | 1 / 9.059 / 11.812 / +97.00 / +107.00 | 2.456 |
+
+#### Group norms, post-spike windows, critic traces and alpha stats
+
+| Arm | aligned turn/fire update norm | spikes n / mean scaled / max scaled | post-kill n / adv / update-sig / norm / aligned fraction |
+|---|---:|---:|---:|
+| A0 control | 0.01383 / 0.01057 | 15 / 9.486 / 14.203 | 41 / -0.113 / -0.113 / 0.00267 / 0.268 |
+| shaped-only | 0.01541 / 0.00988 | 52 / 6.539 / 10.000 | 134 / -0.133 / -0.133 / 0.00546 / 0.209 |
+| A1 R3 | 0.01059 / 0.00613 | 26 / 9.867 / 14.127 | 72 / +0.632 / +0.478 / 0.00504 / 0.194 |
+| A2 C1 | 0.01620 / 0.01490 | 19 / 9.958 / 14.203 | 51 / +0.441 / +0.441 / 0.00571 / 0.235 |
+| A3 C2 | 0.02532 / 0.01527 | 19 / 10.327 / 16.158 | 48 / +1.386 / +1.386 / 0.00860 / 0.188 |
+| A4 C1+R3 | 0.00888 / 0.00459 | 22 / 10.065 / 14.127 | 57 / +0.783 / +0.583 / 0.00437 / 0.316 |
+| A5 channel-norm | 0.01370 / 0.00902 | 37 / 6.034 / 9.113 | 97 / +0.177 / +0.177 / 0.00666 / 0.186 |
+| D1 no-TM | 0.02214 / 0.02047 | 18 / 9.971 / 12.088 | 51 / -0.222 / -0.222 / 0.00209 / 0.196 |
+
+| Arm | critic trace norm mean / max / nonzero rows | per-feature alpha mean / [min,max] | active features mean / tm-active mean / tm-share mean |
+|---|---:|---:|---:|
+| A0 control | 0.000 / 0.000 / 0 | 0.0020 / [0.0020,0.0020] | 72.5 / 35.4 / 0.468 |
+| shaped-only | 0.000 / 0.000 / 0 | 0.0020 / [0.0020,0.0020] | 78.1 / 40.9 / 0.497 |
+| A1 R3 | 0.000 / 0.000 / 0 | 0.0020 / [0.0020,0.0020] | 73.3 / 36.2 / 0.473 |
+| A2 C1 | 8.606 / 11.600 / 3431 | 0.0020 / [0.0020,0.0020] | 71.8 / 34.7 / 0.462 |
+| A3 C2 | 0.000 / 0.000 / 0 | 0.0038 / [0.0021,0.1020] | 73.0 / 35.8 / 0.471 |
+| A4 C1+R3 | 8.697 / 11.734 / 3520 | 0.0020 / [0.0020,0.0020] | 73.0 / 35.9 / 0.472 |
+| A5 channel-norm | 0.000 / 0.000 / 0 | 0.0020 / [0.0020,0.0020] | 74.7 / 37.6 / 0.477 |
+| D1 no-TM | 0.000 / 0.000 / 0 | 0.0020 / [0.0020,0.0020] | 37.2 / 0.0 / 0.000 |
+
+Advantage-scale state (in trace JSONL `:advantage-scale-state`): A1 max
+|update-signal| = 5.0 (raw |advantage| max 19.9204, recorded state samples up
+to 892); A4 max |update-signal| = 5.0 (raw |advantage| max 26.5165). Without
+R3: A2 max |update-signal| 21.7438, A3 38.8434, A5 18.542. Critic traces,
+alpha stats, active/TM share and channel EMAs are recorded for every
+checkpoint decision (episodes 0,1,5,11) in the per-arm JSONL trace files.
+
+#### D1 no-TM diagnostic
+
+Removing TM (`:tm? false`, attention on) cuts mean active features from 72.5
+to 37.2 (TM share 0.468 -> 0.000) and lowers kill-target drift range from
+6.810 to 2.456, but does **not** fix quick-kill underestimation: quick-kill
+aligned all-12 bias -15.482 (n=51) and final-third -20.589 (n=7) vs default
+A0 -12.842 (n=46) / -12.126 (n=10); kill-now V-G -16.96 (n=18) vs -14.08,
+ttk 1-3 -14.77 vs -12.19, no-kill +3.99 vs +3.26; basic mean -246.717/13 vs
+-234.383/13. So high-turnover TM features are not the sole cause of the
+quick-kill value gap; critic backup starvation under TD(0) remains without
+TM (consistent with sparse terminal evidence, shared-feature interference and
+alpha-bound propagation).
+
+#### Toys T1-T8/T6b with Round 2 mechanisms on
+
+| Arm | T1 min-best/max-worst | T2 traced/lambda0 | T3 health/ammo | T4 before/after | T5 P-reduce/P-other | T6 off/on | T6b off/on | T7 best/worst | T8 acc | Gate 3 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| A0 control | 0.9985/0.0006 | 0.9976/0.5000 | 0.9992/0.9996 | 0.9967/0.9957 | 0.9239/0.0761 | 1.0000/1.0000 | 0.3333/1.0000 | 0.9986/0.0014 | 1.0000 | pass |
+| A1 R3 | 0.9953/0.0008 | 0.9924/0.5000 | 0.9954/0.9963 | 0.9943/0.9987 | 0.9196/0.0804 | 1.0000/1.0000 | 0.3333/1.0000 | 0.9988/0.0012 | 1.0000 | pass |
+| A2 C1 | 0.9985/0.0006 | 0.9976/0.5000 | 0.9992/0.9996 | 0.9967/0.9957 | 0.9239/0.0761 | 1.0000/1.0000 | 0.3333/1.0000 | 0.9986/0.0014 | 1.0000 | pass |
+| A3 C2 | 0.9985/0.0006 | 0.9976/0.5000 | 0.99999/0.0000 | 0.9967/0.9957 | 0.9211/0.0789 | 0.6667/1.0000 | 0.3333/1.0000 | 0.9986/0.0014 | 1.0000 | **FAIL (T3 ammo)** |
+| A4 C1+R3 | 0.9953/0.0008 | 0.9924/0.5000 | 0.9954/0.9963 | 0.9943/0.9987 | 0.9196/0.0804 | 1.0000/1.0000 | 0.3333/1.0000 | 0.9988/0.0012 | 1.0000 | pass |
+| A5 channel-norm | 0.9985/0.0006 | 0.9976/0.5000 | 0.9994/0.9998 | 0.9967/0.9957 | 0.9239/0.0761 | 1.0000/1.0000 | 0.3333/1.0000 | 0.9986/0.0014 | 1.0000 | pass |
+
+T5 final uncertainty 0.0 and |last reward| <= 0.0004 for all rows. T6b
+attention-on 1.0000 >= 0.9 and on >= off for all rows. A6 skipped. C1 has no
+effect on policy-only toys T1/T2/T4/T7/T8 (no critic), and on T3/T5/T6/T6b
+the critic gamma is 0 (T6/T6b policy lambda is also 0), so TD(lambda) decays
+traces to zero across steps and its toy numbers match A0; A4 C1+R3 matches
+A1 for the same reason. C2's T6 off-score drop to 0.6667 still meets the T6
+criterion (on 1.0 >= 0.9 and on >= off), but T3 ammo fails the pre-registered
+T3 threshold.
+
+#### Artifacts, tests and reproduction
+
+Artifacts: `demos/doom/results/diagnostic-reward-robustness/round2/`
+contains `report.txt`, `summary.edn`, `toys.txt`, `toys.edn`,
+`<arm>-health_gathering.jsonl`, `<arm>-defend_the_center.jsonl`,
+`arms/<arm>-basic.edn`, `arms/<arm>-envs.edn`,
+`arms/<arm>-latency.edn`, and `traces/<arm>-episodes-0-1-5-11.jsonl` for
+A0/shaped-only/A1-A5/D1 (1,164 / 398 / 1,229 / 1,175 / 1,028 / 1,192 / 849 /
+1,187 rows; each JSONL row includes the Round 2 fields). Runner:
+`doom.reward-round2`; toy report: `holon.agent.round2-toys-report`.
+No official scenario files/defaults changed (`git diff` clean on
+`demos/doom/scenarios/`).
+
+Tests green: engine suite 299 tests / 19,562 assertions; demo unit suite 36
+tests / 275 assertions; demo + sidecar integration 43 tests / 303 assertions.
+Added tests cover C1 (lambda 0/off bit-identity, manual TD(0), prune/cap,
+two-state reproduction, 3-state >=1.25x relative chain, terminal clear and no
+bootstrap, adapter manual reset clear, state round-trip with traces/visits/
+advantage-scale/channel EMA), C2 (first visit alpha0*(1+kappa), decay,
+visits count, off identity, documented T3 gate failure), R3 (requires
+baseline, bound <=5.0, spike-robust scale, off identity), A5 (formula,
+off/no-channel-state identity, signs/no centering, state persistence), loop
+diagnostics info-only bit-identity, and toys T1-T8/T6b with Round 2
+mechanism wrappers. No mechanism adopted; all remain opt-in.

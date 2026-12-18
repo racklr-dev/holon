@@ -1,0 +1,1 @@
+{:arm "a2-c1", :label "A2 C1 critic TD(lambda)", :scenario :defend_the_center, :frame-skip 4, :steps 1200, :feature-width 627, :median-ms 1.079, :p99-ms 1.529, :mean-ms 1.1057117647058823, :agent-median-ms 0.752, :agent-p99-ms 1.134, :decisions 1190, :resets 10}
