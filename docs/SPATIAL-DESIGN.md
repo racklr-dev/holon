@@ -622,3 +622,82 @@ separate S1b amendment, not now.
    learned displacement/path integration (movement as experience) building on
    the online map and the Doom tracker; S3 unchanged behind the
    outcome-independent critic evaluation.
+
+### S1 learner/benchmark amendment (before second corrected E1/E2 run)
+
+The corrected E1/E2 run at `4f13aae` is accepted as a valid negative for the
+frozen diffusion+SOM learner and old benchmarks, not as evidence that spatial
+context is useless. Reviewer probes identified three separate causes:
+global topology loss when n << M even with oracle full-ring hints; E1
+uninformative under edge removal/no-structure temporal stream/index-arithmetic
+negatives; and E2's capped seen-count readout making unseen successors
+unselectable by construction. This amendment changes the learner and the E1/
+E2 benchmark/harness before any rerun; engine/adoption gates and P1/k0 primary
+remain otherwise unchanged.
+
+1. **Primary deterministic learner: spectral eigenmap placement.** The
+   primary trained layout is no longer diffusion+SOM. Compute the top three
+   non-trivial right eigenvectors of the row-normalized combined affinity
+   `Ahat = D^-1 A` (zero rows stay zero; diagonal preserved), using the
+   symmetric normalized adjacency `S = D^-1/2 A D^-1/2` and mapping
+   eigenvectors back by `D^-1/2` (same eigenspaces; deterministic seeded
+   orthogonal power iteration on `(I+S)/2`, seed 20261219, 100 iterations,
+   deflating the trivial eigenvector and prior eigenvectors; starts from the
+   seeded RNG stream). For each feature normalize its three eigenvector
+   components to a unit 3-vector `[x y z]` (zero norm -> `[1 0 0]`), map
+   `lon = atan2(y,x)*180/pi`, `lat = asin(clamp(z,-1,1))*180/pi`, convert
+   with `lon-lat->cell` at the occupancy resolution `L`, then apply the
+   existing unique-address rule in sorted id order (nearest unoccupied cell by
+   hop distance, tie lowest unsigned cell id; report
+   `:collision-displaced`). Cost is `O(nnz(Ahat)*iters + n log M)`; no
+   `M^2` all-cells hop table is built. `:addressing :spectral` is the default
+   trained learner and layout metadata records it. Diffusion+SOM
+   (`:addressing :som`) is retained only as an opt-in diagnostic/refinement
+   candidate until it passes the absolute topology tests below; it is not used
+   by the primary E1/E2 runs.
+2. **Absolute topology tests (replace relative-to-random criteria).** Frozen
+   thresholds against the spectral primary learner, using full hints:
+   - ring n=16: mean hop distance of ring edges `<= 3`, and all-pair mean hop
+     distance `>= 50%` of the random-layout all-pair mean;
+   - 4x4 torus: mean hop distance of torus edges `<= 3`, and all-pair mean
+     `>= 50%` of random;
+   - 15-node binary tree: mean parent-child hop `<= 3`, and all-pair mean
+     `>= 50%` of random;
+   - hinted-coordinate rank correlation `> 0.8` unchanged (rank correlation
+     between layout great-circle/cell distance and coordinate Euclidean
+     distance over all pairs).
+   Clusters remain separated (`within < between - 1` hop).
+3. **E1 redesign.** Ring n=32; full hint graph contains first-neighbour
+   relations `i<->i+1` weight 1.0 plus redundant second-neighbour relations
+   `i<->i+12` weight 0.5, so held-out pairs are inferable via alternative
+   paths. Hold out every 4th first-neighbour edge (8 positive pairs), excluding
+   it from all training affinities and temporal counts; training hints retain
+   all second-neighbour relations and non-held first-neighbour relations.
+   Negatives are 24 unique seeded random non-edge pairs of the full hint graph
+   (`rng` seed `5000+seed`; neither first- nor second-neighbour ring pair).
+   Temporal stream is a deterministic seeded random walk (seed `3000+seed`)
+   of 240 tokens on the training (non-held) graph; held edges are never
+   traversed. Arms remain temporal-only, hints-only, combined, random layout,
+   scrambled hints. Harness ceiling test: a layout trained on FULL hints
+   (held edges included) over the same held positives/negatives must reach
+   AUC `>= 0.95`, otherwise the benchmark/learner is broken.
+4. **E2 zero-shot readout/metric.** Dataset construction, exclusion, arms and
+   controls are unchanged. For each directed held edge `(u,v)` with both
+   endpoints visited, the unseen candidate set is
+   `C(u) = {w in tokens : w != u and c(u,w) = 0}` where `c` is the training
+   transition count (thus `v in C(u)`). The spatial-prior ranking of `w in
+   C(u)` is ascending by `(hop-distance(u,w), -Jaccard(S(u),S(w)),
+   pr-str(w))`; `S` is the arm's where-block support and Jaccard is omitted
+   (0) for arms without a where-block. Report per-arm/per-family zero-shot
+   top-1 accuracy and MRR (`mean 1/rank`) from this spatial prior, alongside
+   the old seen-count predictor's zero-shot edge accuracy. The primary E2
+   gate uses spatial-prior zero-shot top-1 for P1/k0 versus hybrid-only
+   (paired bootstrap CI lower > 0) and seen-edge regression `<= 1 pp`; P1/k0
+   remains the only gated arm, P1/k1 and P2/k0 remain secondary diagnostics,
+   no best-of-three. Harness ceiling test: an oracle layout built with held
+   edges included in its hints (full graph relations) must reach spatial-prior
+   zero-shot top-1 `>= 0.9` over the four families (seed 1 aggregate).
+5. **Sequence.** Commit order: (A) default demo regression fix + test ->
+   (B) this amendment text -> (C) failing harness/learner tests -> (D)
+   spectral learner and benchmark fixes -> (E) rerun E1/E2 -> (F) report.
+   E3-E5 remain gated on valid E1/E2 review; S1b/S2/S3 remain separate paths.
