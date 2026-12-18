@@ -860,3 +860,42 @@ touched), and E3-E5 remain gated.
    distances exactly 2, dropped tree/no groups, no-information control near
    chance, oracle ceiling on MRR/hit@3, like-for-like seen predictor) ->
    harness fixes -> rerun E2 only (E1 artifacts unchanged) -> report.
+
+### Deferred integration backlog (after S1b/S1c infrastructure)
+
+Design only; no implementation now. Each item requires its own
+pre-registration amendment before code, and none may start while S1's E2
+validation is open. Implementation waits until S1b/S1c infrastructure exists
+and the item's amendment is reviewed. Current priority stays: E2 redesign
+amendment/tests/rerun for valid S1 evaluation.
+
+1. **Uncertainty-aware where.** Replace binary where-bits with a lattice
+   posterior over coarse cells (per-cell Gamma/Beta rate posteriors updated
+   from observations, or the lattice node's predictive distribution over
+   location bins); the where input becomes posterior weights/confidence
+   instead of presence bits. Prerequisites: S1c region/local-model
+   infrastructure + lattice nodes. Stage: S1c. Evaluation: calibration of the
+   location posterior (Brier/PIT), downstream E1/E2/D2 comparisons vs binary
+   where-block.
+2. **Spatial adjacency as lattice prior structure.** Dodeca adjacency (parent
+   chain + neighbour deltas) defines the candidate `:neighbor`/`:parent`
+   source sets for lattice links and the bottom-up pooling order
+   (res L -> L-1 -> ...), instead of/alongside the ontology levels.
+   Prerequisites: online map (S1b) + lattice model. Stage: S1c. Evaluation:
+   link-recovery quality and locality (candidate count, wall time) vs
+   ontology-only structure; no regression on parity scenarios.
+3. **Bayesian track association in the Doom spatial tracker.** Replace the
+   nearest-position radius with a posterior over track identities (Gamma/Beta
+   or Gaussian-Gamma over position/confidence; association probability =
+   posterior odds vs new track), so occlusion/reappearance decisions carry
+   confidence. Prerequisites: S1 tracker + S2 translation for accurate
+   predictions. Stage: S2/tracker v2. Evaluation: identity-persistence rate
+   and path-integration error vs the current heuristic, paired over seeds; no
+   regression on defend/basic.
+4. **Event-driven online map.** Implement S1b's experience-driven
+   attraction/repulsion as an event-driven/native kernel in the same form as
+   `holon.spiking/spike-accumulate` (integer/3-vector pair updates,
+   bitwise/sparse-friendly), with an interpreted reference and equality tests.
+   Prerequisites: validated S1b online rule (pre-registration values frozen
+   first). Stage: S1b implementation. Evaluation: latency/memory budget with
+   native vs interpreted; exact numeric equality.
