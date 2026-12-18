@@ -182,15 +182,18 @@
         v-s2 (when diagnostics?
                (if done? 0.0 (value/estimate (:critic agent) phi2)))
         delta (value/learn! (:critic agent) phi reward phi2 done?)
-        [pol-updated update-stats] (policy/update-with-stats! pol' delta)
+        [pol-updated update-stats] (if diagnostics?
+                                     (policy/update-with-stats! pol' delta)
+                                     [(policy/update! pol' delta) nil])
         pol'' (cond-> pol-updated done? policy/clear-traces)
-        advantage (double (:advantage update-stats))
-        credit-state (cond-> {:raw (double (:last-raw credit' 0.0))
-                              :ema (double (:ema credit' 0.0))
-                              :scale (double (:scale credit' 0.0))}
-                       (:reward-centering credit')
-                       (assoc :loc (double (get-in credit' [:reward-centering :loc]))
-                              :dev (double (get-in credit' [:reward-centering :last-dev]))))
+        advantage (when diagnostics? (double (:advantage update-stats)))
+        credit-state (when diagnostics?
+                       (cond-> {:raw (double (:last-raw credit' 0.0))
+                                :ema (double (:ema credit' 0.0))
+                                :scale (double (:scale credit' 0.0))}
+                         (:reward-centering credit')
+                         (assoc :loc (double (get-in credit' [:reward-centering :loc]))
+                                :dev (double (get-in credit' [:reward-centering :last-dev])))))
         drive-sum (reduce + 0.0 (map double (vals drives)))
         max-drive (reduce max 0.0 (map double (vals drives)))
         active-motives (count (filter #(pos? (double %)) (vals drives)))

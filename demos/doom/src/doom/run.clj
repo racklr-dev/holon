@@ -123,7 +123,7 @@
              :summary (summarize-episodes scenario :agent seed episodes-out)}
             (let [obs (:obs agent)
                   drives (drives-for agent obs)
-                  [agent' info] (loop/step! agent)
+                  [agent' info] (loop/step! agent false)
                   shaped (double (:env-reward info 0.0))
                   reward (double (or (get-in info [:env-info :raw-reward]) shaped))
                   composed (double (:reward info 0.0))
@@ -333,14 +333,14 @@
     (try
       (let [agent (loop [agent agent i 0]
                     (if (< i 8)
-                      (recur (first (loop/step! agent)) (inc i))
+                      (recur (first (loop/step! agent false)) (inc i))
                       agent))]
         (loop [agent agent i 0]
           (when (< i steps)
             (let [before (+ (long (:env-ns @metrics)) (long (:reset-ns @metrics)))
                   rc0 (long (:reset-count @metrics))
                   t0 (System/nanoTime)
-                  [agent' _] (loop/step! agent)
+                  [agent' _] (loop/step! agent false)
                   t1 (System/nanoTime)
                   after (+ (long (:env-ns @metrics)) (long (:reset-ns @metrics)))
                   rc1 (long (:reset-count @metrics))
