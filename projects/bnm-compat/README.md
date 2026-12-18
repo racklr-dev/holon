@@ -30,6 +30,7 @@ jolt -M:test
 BNM_DIR=/path/to/bayesian-news-model ./oracle/run.sh synthetic
 BNM_DIR=/path/to/bayesian-news-model ./oracle/run.sh slice
 BNM_DIR=/path/to/bayesian-news-model ./oracle/run.sh snapshot
+# snapshot accepts explicit outputs: ./oracle/run.sh snapshot seed.bnm expected.edn
 ```
 
 The project's `src` precedes the bnm dependency on Jolt's classpath, so

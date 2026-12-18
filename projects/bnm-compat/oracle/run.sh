@@ -42,14 +42,18 @@ case "$MODE" in
     jolt -m bnm-oracle.runner slice "$OUT"
     ;;
   snapshot)
-    OUT="${OUT:-$PROJECT/fixtures/synthetic-seed.bnm}"
-    OUT2="${2:-$PROJECT/fixtures/synthetic-seed-expected.edn}"
+    OUT="${2:-$PROJECT/fixtures/synthetic-seed.bnm}"
+    OUT2="${3:-$PROJECT/fixtures/synthetic-seed-expected.edn}"
     OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
     OUT2="$(cd "$(dirname "$OUT2")" && pwd)/$(basename "$OUT2")"
+    if [ "$OUT" = "$OUT2" ]; then
+      echo "snapshot needs distinct seed (.bnm) and expected (.edn) output paths" >&2
+      exit 2
+    fi
     jolt -m bnm-oracle.runner snapshot "$OUT" "$OUT2"
     ;;
   *)
-    echo "usage: $0 {synthetic|slice|snapshot} [out.edn]" >&2
+    echo "usage: $0 {synthetic|slice} [out.edn] | snapshot [out.bnm expected.edn]" >&2
     exit 2
     ;;
 esac
