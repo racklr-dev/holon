@@ -521,3 +521,90 @@ If an arm is adopted, the mechanism is committed as the new Doom default
 via a PREREGISTRATION amendment, official 12-episode and long-horizon
 artifacts are rerun under it, and before/after are recorded in
 `docs/DOOM-RESULTS.md`. Artifacts: `demos/doom/results/effectiveness-v3/`.
+
+## Doom effectiveness round v4: defend collapse diagnosis + tau annealing + Q-actor (pre-registered 2026-12-18)
+
+Status: pre-registered before v4 engine options/tests/code or runs. Official
+scenarios, official 12-episode reference, and engine/agent defaults remain
+unchanged when options are off. V2/V3 accepted artifacts are the controls and
+baselines; strongest equal-budget baseline per scenario remains fixed from
+v2-A: basic scripted 57.0267, health linear-Q 516.2667, defend linear-Q
+5.8733.
+
+### V4-A passive diagnosis of defend_the_center agent seed-3 200-episode collapse
+
+Run official `defend_the_center` agent, seed 3, 200 episodes (max-steps 160,
+frame-skip 4) with per-episode action counts and per-decision policy
+probabilities / entropy (natural log over both official action groups, summed
+or averaged over groups; report both mean group entropy and per-group action
+marginals). Compare episode rewards/reached/action counts to the accepted v3
+200-episode shard (`curve-defend_the_center-agent-3.edn`; must reproduce
+60/60-style deterministic episodes) and report collapse onset, dominant
+actions, entropy trajectory, and phase/need/feature diagnostics for the
+collapse episodes. If the diagnosis identifies a code/design bug, add a
+regression test and fix it before evaluating v4 arms (and note the fix as an
+amendment before rerunning any arm); otherwise report passive findings.
+Artifacts: `demos/doom/results/effectiveness-v4/diagnose-seed3/`.
+
+### V4-B generic opt-in engine options (tests-first; off bit-identical)
+
+1. **Policy tau schedule** (`holon.agent.policy` opt-in):
+   `:tau-schedule {:start 1.0 :end 0.4 :decisions 6000}` linear annealing in
+   decision count. For 1-based policy decision n:
+   `tau(n) = max(end, start - (start-end) * min(1, (n-1)/decisions))`; first
+   decision uses start; after `decisions` decisions uses end. No schedule key
+   = existing fixed `:tau` path bit-identical. `probabilities`, `act!` and
+   loop diagnostics use the scheduled tau. Tests cover exact tau sequence,
+   default bit-identity, probability/sampling response.
+2. **Q-actor option** (`holon.agent` policy opt-in, generic, reusing the
+   fixed full Q(lambda) learning rule): `:policy {:q-actor true ...}` uses
+   per-group linear Q weights over the same sparse features with dense
+   eligibility traces and full Q(lambda) update, Q targets from the composed
+   learning reward (credit output) so needs/event shaping/credit still apply,
+   epsilon-greedy argmax action selection (ties lowest action index), epsilon
+   decay per decision, traces cleared at episode boundaries. Generic options
+   read from the policy map when `:q-actor true`: `:eta 0.01`,
+   `:lambda 0.8`, `:gamma 0.95`, `:epsilon 0.1`, `:epsilon-min 0.02`,
+   `:epsilon-decay 0.9995`, `:rng-seed 17` (same values as the frozen linear-Q
+   baseline); defaults if omitted are the same fixed values. Tests: Q actor
+   update/action sequence equals the Doom linear-Q baseline on a toy with
+   equivalent settings (weights, traces, actions, epsilon schedule); epsilon
+   mixing; trace decay/reset; composed-reward credit; default (q-actor off)
+   bit-identical.
+
+### V4-C arms (60-episode budget, all three gated scenarios, seeds 1-5)
+
+Scenario copies only; official files untouched. All arms run on basic,
+health_gathering, defend_the_center at 60 episodes x 5 seeds (all reported;
+controls/default/baselines reused from accepted v2 artifacts):
+
+| arm | fixed adapter policy/action option |
+|---|---|
+| `tau-anneal` | scenario policy `:tau-schedule {:start 1.0 :end 0.4 :decisions 6000}` |
+| `tau-anneal+joint` | tau schedule above + single 6-way compound action group (joint adapter group as v3) |
+| `tau-anneal+eps0.1` | tau schedule above + policy `:epsilon 0.1` |
+| `q-actor` | scenario policy `:q-actor true :eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1 :epsilon-min 0.02 :epsilon-decay 0.9995 :rng-seed 17` with official action groups |
+| `q-actor+joint` | Q-actor policy above + single 6-way compound action group (joint adapter group as v3) |
+
+### V4-D evaluation and adoption rule
+
+Same pre-registered adoption rule as v3, no gate relaxation:
+- Strongest equal-budget baseline per scenario fixed from v2-A as above,
+  paired-seed bootstrap 10,000 resamples seed 20261217; deltas
+  `delta_basic=15.0`, `delta_health=15.0`, `delta_defend=0.3`.
+- Non-inferiority: CI lower bound (arm - strongest baseline) > -delta on every
+  scenario. Superiority: CI lower bound > 0 on >=1 scenario.
+- Absolute floors: basic mean >= 0 and reached >= 240/300; defend mean >=4.0;
+  health mean >=500 and reached >=180/300.
+- Adopt iff Branch A (NI all + floors all) or Branch B (SUP any + NI all);
+  if multiple, highest health mean, tie defend mean, tie lexicographic arm;
+  report all arms/controls/failures; if none pass root-cause again.
+- 200-episode curves: for any adopted arm (full official rerun of 12-episode
+  and long-horizon artifacts required) and, if none adopted, the v4 arm with
+  highest 60-episode defend mean (tie health mean, tie lex arm) for
+  defend_the_center 200 episodes seeds 1-5 (20-episode blocks), compared to
+  accepted v3 200-ep curves (agent 4.48, linear-Q 7.27). If an arm is adopted,
+  commit mechanism as new Doom default via PREREGISTRATION amendment and
+  record before/after in DOOM-RESULTS.md.
+
+Artifacts: `demos/doom/results/effectiveness-v4/`.
