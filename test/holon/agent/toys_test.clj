@@ -1,0 +1,38 @@
+(ns holon.agent.toys-test
+  (:require [clojure.test :refer [deftest is]]
+            [holon.agent.policy :as p]
+            [holon.agent.toys :as toys]
+            [holon.rng :as rng]))
+
+(deftest t1-contextual-seek-avoid-with-delayed-reward
+  (let [pol (toys/t1-train {})
+        pr (toys/t1-probs pol)]
+    (doseq [c (range 3)]
+      (let [best (mod c 3)
+            worst (mod (inc c) 3)
+            probs (get pr c)]
+        (is (> (nth probs best) 0.9)
+            (str "context " c " best " best " probs " probs))
+        (is (< (nth probs worst) 0.1)
+            (str "context " c " worst " worst " probs " probs))))))
+
+(deftest t2-delayed-credit-needs-traces
+  (let [no-trace (toys/t2-start-probs (toys/t2-train {:lambda 0.0}))
+        traced (toys/t2-start-probs (toys/t2-train {:lambda 0.9}))]
+    (is (> (nth traced 0) 0.85) (str "lambda>0 " traced))
+    (is (< (nth no-trace 0) 0.7) (str "lambda=0 " no-trace))))
+
+(deftest t4-contingency-flip-relearns
+  (let [{:keys [before after]} (toys/t4-flip {})]
+    (is (> (nth before 0) 0.9) (str "before " before))
+    (is (> (nth after 1) 0.9) (str "after " after))))
+
+(deftest t7-teacher-feedback-only-learns
+  (let [probs (toys/t7-probs (toys/t7-train {}))]
+    (is (> (nth probs 0) 0.9) (str probs))
+    (is (< (nth probs 1) 0.1) (str probs))))
+
+(deftest t8-cue-dependent-context-with-tm-memory
+  (let [model (toys/t8-train {})
+        acc (toys/t8-eval model 30)]
+    (is (> acc 0.85) (str "accuracy " acc))))

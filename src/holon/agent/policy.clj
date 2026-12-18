@@ -1,0 +1,343 @@
+(ns holon.agent.policy
+  "Per-group softmax actor over sparse features with eligibility traces and
+  reward-modulated updates.
+
+  For each action group g:
+      logits_g[a] = sum_{i in phi} W_g[a, i]
+      pi_g = softmax(logits_g / tau)
+      trace_g[i, a] <- decay^gap * trace_g[i, a] + 1[a = a*_g] - pi_g[a]
+      W_g[a, i] += eta * delta * trace_g[i, a]
+
+  Traces live in a bounded sparse table keyed by (group, feature) with one
+  action-sized vector and a timestamp, decayed lazily by gamma*lambda per
+  step. `act!` selects one action per group and updates traces; `update!`
+  applies a scalar reward/TD delta to every trace entry's weights and prunes
+  tiny or excess entries. Native kernels match the `*-pure!` references
+  bit-for-bit."
+  (:refer-clojure :exclude [update])
+  (:require [holon.rng :as rng]
+            [jolt.native :refer [native]]))
+
+(set! *unchecked-math* true)
+
+;; --- native kernels with pure references -----------------------------------------------
+
+(defn logits-pure!
+  [^doubles out ^doubles weights ^longs phi ^long n-inputs]
+  (let [na (alength out)
+        m (alength phi)]
+    (dotimes [a na]
+      (let [off (* (long a) n-inputs)]
+        (loop [i 0 acc 0.0]
+          (if (< i m)
+            (recur (inc i) (+ acc (aget weights (+ off (aget phi i)))))
+            (aset out a acc))))))
+  nil)
+
+(defn logits!
+  [^doubles out ^doubles weights ^longs phi ^long n-inputs]
+  (native [^doubles out ^doubles weights ^longs phi ^long n-inputs]
+    (let [na (alength out)
+          m (alength phi)]
+      (dotimes [a na]
+        (let [off (* a n-inputs)]
+          (loop [i 0 acc 0.0]
+            (if (< i m)
+              (recur (inc i) (+ acc (aget weights (+ off (aget phi i)))))
+              (aset out a acc))))))
+    nil))
+
+(defn softmax-pure!
+  [^doubles out ^doubles logits ^double tau]
+  (let [n (alength logits)
+        mx (loop [i 0 m -1.7976931348623157E308]
+             (if (< i n)
+               (let [v (aget logits i)]
+                 (recur (inc i) (if (> v m) v m)))
+               m))
+        total (loop [i 0 s 0.0]
+                (if (< i n)
+                  (let [e (Math/exp (/ (- (aget logits i) mx) tau))]
+                    (aset out i e)
+                    (recur (inc i) (+ s e)))
+                  s))]
+    (dotimes [i n]
+      (aset out i (/ (aget out i) total))))
+  nil)
+
+(defn softmax!
+  [^doubles out ^doubles logits ^double tau]
+  (native [^doubles out ^doubles logits ^double tau]
+    (let [n (alength logits)
+          mx (loop [i 0 m -1.7976931348623157E308]
+               (if (< i n)
+                 (let [v (aget logits i)]
+                   (recur (inc i) (if (> v m) v m)))
+                 m))
+          total (loop [i 0 s 0.0]
+                  (if (< i n)
+                    (let [e (Math/exp (/ (- (aget logits i) mx) tau))]
+                      (aset out i e)
+                      (recur (inc i) (+ s e)))
+                    s))]
+      (dotimes [i n]
+        (aset out i (/ (aget out i) total))))
+    nil))
+
+(defn trace-step-pure!
+  "Update `m` rows of action traces: row i <- factors[i] * row + (e_a* - probs)."
+  [^doubles traces ^doubles factors ^doubles probs ^longs chosen ^long m ^long na]
+  (let [a* (aget chosen 0)]
+    (dotimes [i m]
+      (let [f (aget factors i)
+            off (* (long i) na)]
+        (dotimes [a na]
+          (let [idx (+ off a)
+                g (if (= a a*) 1.0 0.0)]
+            (aset traces idx
+                  (+ (* f (aget traces idx)) (- g (aget probs a)))))))))
+  nil)
+
+(defn trace-step!
+  [^doubles traces ^doubles factors ^doubles probs ^longs chosen ^long m ^long na]
+  (native [^doubles traces ^doubles factors ^doubles probs ^longs chosen
+           ^long m ^long na]
+    (let [a* (aget chosen 0)]
+      (dotimes [i m]
+        (let [f (aget factors i)
+              off (* i na)]
+          (dotimes [a na]
+            (let [idx (+ off a)
+                  g (if (= a a*) 1.0 0.0)]
+              (aset traces idx
+                    (+ (* f (aget traces idx)) (- g (aget probs a)))))))))
+    nil))
+
+(defn weight-update-pure!
+  "weights[a * n-inputs + feature] += eta * delta * trace[slot, a]."
+  [^doubles weights ^longs active ^doubles traces ^long n-inputs ^long na
+   ^double eta ^double delta]
+  (let [m (alength active)
+        ed (* eta delta)]
+    (dotimes [i m]
+      (let [f (aget active i)
+            off (* (long i) na)]
+        (dotimes [a na]
+          (let [idx (+ (* (long a) n-inputs) f)]
+            (aset weights idx (+ (aget weights idx) (* ed (aget traces (+ off a))))))))))
+  nil)
+
+(defn weight-update!
+  [^doubles weights ^longs active ^doubles traces ^long n-inputs ^long na
+   ^double eta ^double delta]
+  (native [^doubles weights ^longs active ^doubles traces ^long n-inputs
+           ^long na ^double eta ^double delta]
+    (let [m (alength active)
+          ed (* eta delta)]
+      (dotimes [i m]
+        (let [f (aget active i)
+              off (* i na)]
+          (dotimes [a na]
+            (let [idx (+ (* a n-inputs) f)]
+              (aset weights idx
+                    (+ (aget weights idx) (* ed (aget traces (+ off a))))))))))
+    nil))
+
+;; --- policy state --------------------------------------------------------------------
+
+(defn make-policy
+  "Create a policy over `groups` (action counts or {:id :actions maps}) and
+  a sparse feature space of `n-inputs` bits. Options: :eta (learning rate),
+  :lambda (trace decay), :gamma (discount for trace decay), :tau (softmax
+  temperature), :trace-cap (max sparse trace entries per group),
+  :trace-prune (drop entries whose max |trace| is below this after update)."
+  ([groups n-inputs] (make-policy groups n-inputs {}))
+  ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune]
+                     :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
+                          trace-cap 4096 trace-prune 1e-5}}]
+   (let [n (long n-inputs)
+         _ (when-not (pos? n)
+             (throw (ex-info "policy n-inputs must be positive" {:n-inputs n})))
+         gs (vec (map-indexed
+                  (fn [i g]
+                    (let [m (if (map? g) g {:actions g})
+                          id (or (:id m) (keyword (str "group" (long i))))
+                          na (long (:actions m))]
+                      (when-not (pos? na)
+                        (throw (ex-info "policy group needs positive :actions"
+                                        {:group g})))
+                      {:id id :actions na :weights (double-array (* na n))}))
+                  groups))]
+     (when-not (= (count gs) (count (distinct (map :id gs))))
+       (throw (ex-info "duplicate policy group ids" {:ids (mapv :id gs)})))
+     {:n-inputs n
+      :groups gs
+      :traces (into {} (for [g gs] [(:id g) {}]))
+      :step 0
+      :eta (double eta)
+      :lambda (double lambda)
+      :gamma (double gamma)
+      :tau (double tau)
+      :trace-cap (long trace-cap)
+      :trace-prune (double trace-prune)})))
+
+(defn- argmax ^long [^doubles probs]
+  (let [n (alength probs)]
+    (loop [i 1 bi 0 bv (aget probs 0)]
+      (if (< i n)
+        (let [v (aget probs i)]
+          (recur (inc i) (if (> v bv) i bi) (if (> v bv) v bv)))
+        bi))))
+
+(defn- sample-action ^long [^doubles probs ^longs r]
+  (let [n (alength probs)
+        u (rng/next-double! r)]
+    (loop [i 0 acc 0.0]
+      (let [acc2 (+ acc (aget probs i))]
+        (if (or (= i (dec n)) (< u acc2))
+          i
+          (recur (inc i) acc2))))))
+
+(defn probabilities
+  "Greedy-evaluation probabilities for each group at sparse features `phi`
+  without updating traces or sampling. Returns a vector of double-arrays."
+  [policy ^longs phi]
+  (let [n (long (:n-inputs policy))
+        tau (double (:tau policy))
+        soft? (> tau 0.0)]
+    (mapv (fn [{:keys [actions weights]}]
+            (let [na (long actions)
+                  logits (double-array na)
+                  probs (double-array na)
+                  _ (logits! logits ^doubles weights phi n)]
+              (if soft?
+                (softmax! probs logits tau)
+                (aset probs (argmax logits) 1.0))
+              probs))
+          (:groups policy))))
+
+(defn act!
+  "Select one action per group for sparse features `phi`. `rng` may be nil
+  for greedy argmax; otherwise actions are sampled from softmax logits/tau.
+  Updates eligibility traces for the active features and returns
+  [policy' {:actions [..] :probs [double-array ..] :logits [double-array ..]}]."
+  [policy ^longs phi rng]
+  (let [t (inc (long (:step policy)))
+        n (long (:n-inputs policy))
+        tau (double (:tau policy))
+        decay (* (double (:lambda policy)) (double (:gamma policy)))
+        _ (when-not (and (>= decay 0.0) (<= decay 1.0))
+            (throw (ex-info "lambda*gamma must be in [0,1]"
+                            {:lambda (:lambda policy) :gamma (:gamma policy)})))
+        m (alength phi)
+        soft? (> tau 0.0)]
+    (loop [gs (:groups policy)
+           traces (:traces policy)
+           actions-out []
+           probs-out []
+           logits-out []]
+      (if (seq gs)
+        (let [{:keys [id weights] gactions :actions} (first gs)
+              na (long gactions)
+              ^doubles w weights
+              logits (double-array na)
+              _ (logits! logits w phi n)
+              probs (double-array na)
+              _ (if soft?
+                  (softmax! probs logits tau)
+                  (let [a* (argmax logits)]
+                    (aset probs a* 1.0)))
+              a* (if rng (sample-action probs rng) (argmax probs))
+              chosen (long-array [a*])
+              old-map (get traces id {})
+              new-map (if (pos? m)
+                        (let [trbuf (double-array (* (long m) na))
+                              factors (double-array m)]
+                          (dotimes [i m]
+                            (let [f (aget phi i)
+                                  entry (get old-map f)]
+                              (if entry
+                                (let [^doubles arr (:v entry)
+                                      gap (- t (long (:step entry)))
+                                      factor (Math/pow decay (double gap))]
+                                  (aset factors i factor)
+                                  (System/arraycopy arr 0 trbuf (* (long i) na) na))
+                                (aset factors i 1.0))))
+                          (trace-step! trbuf factors probs chosen m na)
+                          (loop [i 0 nm old-map]
+                            (if (< i m)
+                              (let [f (aget phi i)
+                                    entry (get old-map f)
+                                    ^doubles arr (if entry (:v entry)
+                                                     (double-array na))]
+                                (System/arraycopy trbuf (* (long i) na) arr 0 na)
+                                (recur (inc i) (assoc nm f {:step t :v arr})))
+                              nm)))
+                        old-map)]
+          (recur (next gs)
+                 (assoc traces id new-map)
+                 (conj actions-out a*)
+                 (conj probs-out probs)
+                 (conj logits-out logits)))
+        [(assoc policy :step t :traces traces)
+         {:actions actions-out :probs probs-out :logits logits-out}]))))
+
+(defn- max-abs ^double [^doubles a]
+  (let [n (alength a)]
+    (loop [i 0 mx 0.0]
+      (if (< i n)
+        (let [v (Math/abs (aget a i))]
+          (recur (inc i) (if (> v mx) v mx)))
+        mx))))
+
+(defn update!
+  "Apply reward/TD `delta` to all trace entries: W += eta * delta * trace.
+  Decays traces lazily to the current step, prunes entries below
+  :trace-prune, and caps each group's sparse table at :trace-cap entries
+  (dropping the smallest max-|trace| entries). Weights are updated in
+  place; returns policy' with updated traces."
+  [policy ^double delta]
+  (let [t (long (:step policy))
+        decay (* (double (:lambda policy)) (double (:gamma policy)))
+        eta (double (:eta policy))
+        n (long (:n-inputs policy))
+        prune (double (:trace-prune policy))
+        cap (long (:trace-cap policy))]
+    (loop [gs (:groups policy)
+           traces (:traces policy)]
+      (if (seq gs)
+        (let [{:keys [id weights] gactions :actions} (first gs)
+              na (long gactions)
+              gtraces (get traces id {})
+              feats (vec (sort (keys gtraces)))
+              m (count feats)]
+          (if (zero? m)
+            (recur (next gs) traces)
+            (let [active (long-array m)
+                  flat (double-array (* (long m) na))
+                  infos (loop [i 0 infos []]
+                          (if (< i m)
+                            (let [f (long (nth feats i))
+                                  entry (get gtraces f)
+                                  ^doubles arr (:v entry)
+                                  gap (- t (long (:step entry)))
+                                  factor (Math/pow decay (double gap))]
+                              (when (not= factor 1.0)
+                                (dotimes [a na]
+                                  (aset arr a (* factor (aget arr a)))))
+                              (System/arraycopy arr 0 flat (* (long i) na) na)
+                              (aset active i f)
+                              (recur (inc i)
+                                     (conj infos [f {:step t :v arr} (max-abs arr)])))
+                            infos))]
+              (when (not= delta 0.0)
+                (weight-update! weights active flat n na eta delta))
+              (let [kept (filterv (fn [[_ _ mx]] (>= (double mx) prune)) infos)
+                    kept (if (> (count kept) cap)
+                           (vec (take cap (sort-by (fn [[f _ mx]]
+                                                     [(- (double mx)) (long f)])
+                                                   kept)))
+                           kept)
+                    nm (into {} (map (fn [[f e _]] [f e])) kept)]
+                (recur (next gs) (assoc traces id nm))))))
+        policy))))
