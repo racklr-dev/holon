@@ -94,6 +94,7 @@
   :reward-centering (R2)."
   [scenario {:keys [seed episodes max-steps attention? tm? credit critic teacher? modulators
                     advantage-baseline advantage-scale reward-centering
+                    extra-fn extra-width
                     trace-every trace-atom]
              :or {seed 1 episodes 1 max-steps 200 attention? true tm? true}}]
   (let [config (assoc scenario :seed seed :teacher? (boolean teacher?))
@@ -110,7 +111,9 @@
                                        :critic critic
                                        :advantage-baseline advantage-baseline
                                        :advantage-scale advantage-scale
-                                       :reward-centering reward-centering})]
+                                       :reward-centering reward-centering
+                                       :extra-fn extra-fn
+                                       :extra-width extra-width})]
     (try
       (loop [agent agent
              ep 0

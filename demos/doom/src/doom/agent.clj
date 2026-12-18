@@ -201,8 +201,8 @@
   ([env scenario] (make-agent env scenario {}))
   ([env scenario {:keys [seed attention? tm? modulators
                          advantage-baseline advantage-scale reward-centering
-                         critic]
-                  :or {attention? true tm? true}}]
+                         critic extra-fn extra-width]
+                  :or {attention? true tm? true extra-width 0}}]
    (let [space (make-space)
          groups (actions/make-groups (:action-groups scenario))
          seed (or seed (:seed scenario) 42)
@@ -221,10 +221,19 @@
                        advantage-scale (assoc :advantage-scale advantage-scale))
          critic-opts (merge {:alpha 0.1 :gamma 0.95}
                             (:critic scenario) critic)
+         base-ffn (make-feature-fn space tm?)
+         full-ffn (if extra-fn
+                    (fn [agent obs]
+                      (let [base (base-ffn agent obs)
+                            extra (extra-fn agent obs)]
+                        (long-array (vec (sort (distinct (concat (vec base)
+                                                                 (map #(+ (:n space) (long %)) extra))))))))
+                    base-ffn)
+         width (+ (:n space) (long extra-width))
          agent (loop/make-agent
                 env
                 (cond-> {:groups groups
-                         :n-inputs (:n space)
+                         :n-inputs width
                          :needs (vec (:needs scenario))
                          :goal-exponent (double (or (:goal-exponent scenario) 2.0))
                          :policy policy-opts
@@ -232,7 +241,7 @@
                          :credit credit-opts
                          :attention attn-opts
                          :modulators modulators
-                         :feature-fn (make-feature-fn space tm?)
+                         :feature-fn full-ffn
                          :seed seed}
                   advantage-baseline
                   (assoc :advantage-baseline advantage-baseline)))]

@@ -271,6 +271,22 @@
                      [(long j) (max 0.0 (min 1.0 (/ (double v) mx)))]))
              {i 1.0})))))
 
+(defn exclude-affinity-pairs
+  "Return a copy of affinity A with the given canonical unordered pair set
+  zeroed (off-diagonal), renormalized by off-diagonal max, diagonal 1."
+  [A pairs]
+  (let [n (long (:n A))
+        excluded? (fn [i j]
+                    (let [a (long i) b (long j)]
+                      (contains? pairs [(min a b) (max a b)])))
+        rows0 (vec (for [i (range n)]
+                     (into {}
+                           (for [[j v] (get (:rows A) i)
+                                 :when (and (not= i j)
+                                            (not (excluded? i j)))]
+                             [j v]))))]
+    (make-affinity (normalize-offdiag rows0))))
+
 (defn- add-sym-edge [rows i j w]
   (let [i (long i) j (long j) w (double w)]
     (if (= i j)
@@ -1047,11 +1063,12 @@
 
 (defn- layout-from-som
   [ids channels opts]
-  (let [{:keys [hints temporal-steps weights]} channels
+  (let [{:keys [hints temporal-steps weights sources]} channels
         h (parse-hints hints)
-        hsrc (hint-affinities ids h)
-        srcs (cond-> hsrc
-               temporal-steps (assoc :temporal (temporal-affinity ids temporal-steps)))
+        srcs (or sources
+                 (let [hsrc (hint-affinities ids h)]
+                   (cond-> hsrc
+                     temporal-steps (assoc :temporal (temporal-affinity ids temporal-steps)))))
         comb (combine-affinities ids srcs (or weights source-weights))
         res (choose-resolution (count ids))
         L (:L res)
