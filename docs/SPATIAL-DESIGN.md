@@ -712,77 +712,171 @@ remain otherwise unchanged.
 
 ### S1c: emergent regions (design only; pre-registration values deferred to the S1c amendment; no implementation)
 
-**Motivation (cortical principle).** The neocortex is a uniform substrate
-that partitions into communicating regions according to what inputs/outputs
-they are connected to (eyes -> vision, ears -> hearing, region-to-region ->
-higher cognition). Regions create locality (less global computation) and
-abstraction (a group of cells models one input signal and produces a signal
-other regions consume; higher regions receive signals from lower ones). The
-goal is the same principle in Holon: the network should organize and
-specialize from its inputs, not from hand-written adapters or ontologies.
+**Motivation (cortical principle).** The neocortex is a uniform substrate that
+partitions into communicating regions according to what inputs/outputs they
+are connected to (eyes -> vision, ears -> hearing, region-to-region -> higher
+cognition). Regions create locality (less global computation) and abstraction
+(a group of cells models one input signal and produces a signal other regions
+consume; higher regions receive signals from lower ones). Sensor grounding and
+evaluation labels are supplied; internal boundaries, local models, outputs,
+and inter-region hierarchy are learned. The goal is the same principle in
+Holon, not from hand-written adapters or ontologies.
 
 **What exists today (honest state).** Holon has generic learning elements
 (SP columns, TM cells, readouts, lattice nodes, experts); micro-scale
-partitioning via SP topology/local inhibition; context-based partitioning
-via unified scopes and controller active-set routing; and a lattice
-hierarchy hand-built by ontology. Missing are regions that form from
-connectivity, run local models, and publish consumable signals; all features
-are flattened into one vector for a single policy/critic, and the Doom
-adapter hand-codes the per-modality front-end.
+partitioning via SP topology/local inhibition; context-based partitioning via
+unified scopes and controller active-set routing; and a lattice hierarchy
+hand-built by ontology. Missing are regions that form from connectivity, run
+local models, and publish consumable signals; all features are flattened into
+one vector for a single policy/critic, and the Doom adapter hand-codes the
+per-modality front-end.
 
 **Mechanism (on top of the S1b experience-driven map).**
 1. **Input channels attach at places.** A modality's bits enter through
    anchored positions supplied via the existing `:coordinates`/`:groups` hint
-   channels.
+   channels. Anchors are optional scaffolding for normal runs; mixed-input
+   runs withhold channel identities and modality-aligned anchors so region
+   formation must discover structure from input statistics alone.
 2. **Regions form as contiguous clusters on the layout.** Coarse dodeca cells
    with high internal and low external affinity are found by clustering the
    layout and revised online as experience accumulates; there is no hand
-   assignment.
+   assignment. Region discovery may not use channel names, modality identity,
+   or pre-placed Doom regions as construction rules.
 3. **Each region runs a local model.** TM/hybrid/lattice node over only its
    features, so compute and learning scale with region size.
-4. **Regions publish outputs.** Predictive cells, burst/surprise and readout
-   are packaged as a sparse region-output signal that is itself a feature on
-   the map placed at the region's centroid. Regions whose inputs are mostly
-   region-outputs are the higher areas; hierarchy grows from provenance
-   instead of being declared.
+4. **Regions publish outputs and provenance.** Predictive cells, burst/
+   surprise and readout are packaged as a sparse region-output signal that is
+   itself a feature on the map placed at the region's centroid; provenance
+   records which raw inputs/lower outputs fed each region. Hierarchy follows
+   the explicit rule below, not a heuristic "mostly outputs" label.
 5. **The learning rule is modality-agnostic.** Specialization is a property
-   of the input, not the region.
+   of the input, not the region; any region can learn whichever input signal
+   it is connected to.
 6. **The policy/critic consume region outputs** (abstract, compact) instead
    of the raw flat vector; controller routing remains the inter-region
    communication mechanism.
 
-**Doom mapping.** A heading region learns path integration from turn actions
-(the S1 hand-coded tracker becomes the reference the learned heading region
-must match), a vision region models entity appearance/motion, a homeostatic
-region models health/ammo, and a task region consumes their outputs to drive
-the policy.
+**Explicit hierarchy rule.** Raw-input regions are level 0. A level `r+1`
+region consumes lower-level outputs with at least one input from level `r`.
+Hierarchy level is derived from provenance DAG depth, not from the fraction of
+inputs that are region outputs. Provenance cycles are represented explicitly
+as recurrent groups (same-level/feedback edges), NOT labeled as hierarchical
+growth. Recurrent communication is kept distinct from the hierarchy metric
+(e.g. hierarchy depth/level is computed on the acyclic provenance edges only;
+cycle membership and recurrent message counts are reported separately).
+
+**Region identity and output contract (mandatory prerequisite).** The S1c
+amendment is blocked until this contract exists in a reviewed amendment and
+tests cover every rule below; downstream stability is the main prerequisite,
+not a detail. The contract must define:
+- **Stable region IDs across address changes.** Region IDs are stable,
+  never-reused identifiers allocated at birth (monotonic counter). A region
+  keeps its ID when its centroid/address moves, its member features re-address
+  under layout churn, or its local model trains. ID -> region-record mapping is
+  versioned and checkpointed.
+- **Split/merge/birth/death semantics.** Explicit deterministic rules and
+  hysteresis thresholds for: birth (new contiguous cluster/persistent novelty),
+  death (region with no active features/inputs for a frozen age), split
+  (which child inherits the parent ID and which gets a new ID), and merge
+  (which ID survives and what happens to the retired ID). Temporary
+  threshold-crossing events may not churn IDs without hysteresis.
+- **Output weights across split/merge.** State whether published-region output
+  weights/readout heads survive split/merge and exactly how they transfer: no
+  silent loss or mutation; e.g. surviving region retains weights, new child
+  receives a defined copy/reset, merge combines only by a documented rule
+  (sum/normalize or retain survivor) with retired ID's weights archived; all
+  transfers emit explicit remap events.
+- **Region-output code-space ownership and collision handling.** Each region
+  owns a defined slice of the region-output code space; allocation,
+  reallocation, retirement and collision handling are versioned. A collision
+  or reallocation bumps the output epoch and cannot silently overwrite another
+  region's code-space.
+- **Downstream consumer update policy.** Policy/critic/downstream regions may
+  update only at committed region-map epochs (after birth/split/merge/death
+  and code-space remaps freeze), never mid-repartition or during an in-flight
+  address move; their update bounds/gating and remap-aware optimizer state are
+  specified.
+- **Version/epoch behavior and checkpoint restoration.** Region-map version,
+  output epoch and per-region versions are defined; checkpoints include
+  region records, IDs, code-space allocator, provenance links, remap history
+  and consumer state. Restoration must either reproduce the exact epoch or
+  apply an explicit versioned remap; silent checkpoint/epoch mismatch is an
+  error.
+- **Centroid placement of region outputs.** Output features are placed at the
+  normalized affinity-weighted centroid of active member positions (coarse
+  cell at current resolution); dispersed regions whose centroid norm is near
+  zero use the deterministic medoid member cell (tie lowest unsigned cell id);
+  occupied addresses use the unique-address rule with deterministic region-ID
+  tie-break; collisions and displacements are recorded. Placement updates are
+  committed only at region-map epochs.
+
+**Doom mapping (evaluation references only).** The names heading region,
+vision region, homeostatic region and task region are EVALUATION REFERENCES
+ONLY, not construction rules or hand-assigned regions. In S1c core, a heading
+region is evaluated from observed bearings without path integration; learned
+heading/path integration belongs to S2 and is evaluated after S2 against the
+calibrated tracker only as a reference, never as a supervised training target
+(the learned region must not imitate the hand-written adapter). A vision
+region models entity appearance/motion, a homeostatic region models
+health/ammo, and a task region consumes their outputs to drive the policy.
 
 **Evaluation (to pre-register in the S1c amendment).**
-(a) **Re-wiring test**: the same uniform network under different
-channel->region assignments (and a shuffled-assignment control) shows any
-region learns whichever modality it is connected to;
-(b) **locality**: per-decision compute, wiring and weight updates scale with
-active regions (report vs flat baseline);
-(c) **abstraction**: higher-region outputs decode task variables (enemy
-bearing, heading) better than raw features and the policy on region outputs
-matches or beats the flat baseline at lower cost (paired seeds, same gates as
-earlier Doom rounds);
-(d) **continual adaptation**: regions re-partition when inputs change;
-(e) **latency/memory budgets unchanged** (`<= 2 ms / 5 ms` with regions on).
+(a) **Region formation and selectivity**: report a region x modality
+selectivity matrix across several channel->region assignments showing
+simultaneous specialization (not merely that one region can learn one
+modality); controls: shuffled anchors, random anchors, frozen regions, random
+layout, mixed-channel inputs (no channel identities or modality-aligned
+anchors), and a stationary-input false-repartition control. The same uniform
+network under different assignments and a shuffled-assignment control must
+show any region learns whichever input it is connected to, and mixed-input
+runs must discover structure without channel identities.
+(b) **Abstraction**: matched conditions — same trajectories and held-out
+split, same decoder class/capacity, no supervised use of heading/bearing to
+train region representations; held-out linear probes for region outputs and
+raw features; higher-region outputs decode task variables (enemy bearing,
+heading) better than raw features and the policy on region outputs matches or
+beats the flat baseline at lower cost (paired seeds, same gates as earlier
+Doom rounds).
+(c) **Locality**: compare against a flat baseline with matched total
+features, parameters and capacity; report active local models, weight-update
+count, wiring/message count, peak memory, and median/p99 latency (a task
+region consuming every output can still centralize compute — measure it).
+(d) **Adaptation**: distinguish useful rewiring from instability — false
+splits/merges under stationary input, events-to-recovery after a defined
+change, region identity persistence, downstream prediction accuracy across
+re-partitioning.
+(e) **Direct affinity-community reference implementation**: cluster the
+input/provenance affinity graph directly, run the same generic local model in
+every region, and publish the same region-output schema; compare direct
+clustering with clustering the S1b spatial map. This separates the value of
+emergent regions from any extra value of the spatial embedding and gives a
+simpler oracle for debugging identity, routing and downstream stability.
+(f) **Latency/memory budgets unchanged** (`<= 2 ms / 5 ms` with regions on).
 
 **Tests first (S1c).** Region formation determinism and stability under layout
-churn; channel anchoring; region-local model isolation (updates touch only
-region features); region-output placement and provenance; hierarchy
-detection; shuffled-assignment control; off path bit-identical.
+churn; every rule of the region-identity/output contract (ID persistence,
+split/merge/birth/death, weight transfer, code-space ownership/collisions,
+consumer update epochs, version/checkpoint restoration, centroid/dispersed/
+occupied placement); channel anchoring and mixed-input discovery; shuffled/
+random-anchor and shuffled-assignment controls; region-local model isolation
+(updates touch only region features); region-output placement and provenance;
+explicit hierarchy/recurrent-cycle rule; direct affinity-community reference
+parity; stationary false-repartition control; matched-capacity locality and
+probe controls; off-path bit-identical.
 
-**Staging.** S1 (current) -> S1b online experience-driven map -> S1c emergent
-regions (requires the online map, since regions are clusters on it) -> S2
-learned displacement/path integration -> S3 unchanged.
+**Staging.** (1) complete and review valid S1/E1/E2 results; (2) implement S1b
+and establish layout stability under E6; (3) pre-register S1c core with the
+direct-community reference; (4) prove region identity, locality, rewiring and
+stable downstream consumption; (5) run S2 path integration; (6) evaluate S1c
+learned Doom regions against the tracker reference; (7) S3 unchanged behind
+outcome-independent critic evaluation.
 
-**Open questions to settle in the S1c amendment.** Region count/size control,
-region-output code-space allocation, routing policy between regions, stability
-of downstream consumers under re-partitioning.
-
+**Open questions to settle in the S1c amendment.** Region count/size control
+and clustering thresholds/hysteresis, concrete region-output code-space
+capacity/allocator parameters and weight-transfer normalization, routing
+policy between regions, and direct affinity-community clustering method/
+parameters. **Bottom line: the S1c amendment is not ready until the
+region-identity/output contract and the direct-clustering control exist.**
 ### S1 E2 redesign amendment (before second E2 rerun; E1 unchanged)
 
 The spectral-learner run at `aa5134c`/`3891688` is accepted: E1 passes both
