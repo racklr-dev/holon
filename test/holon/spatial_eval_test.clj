@@ -502,3 +502,75 @@
                  s "/" f " got " accs))))
     (is (contains? (:gates r) :primary-zero-shot-mrr-beats-hybrid))
     (is (contains? (:gates r) :seen-edge-regression-le-1pp))))
+
+(deftest e2-joint-score-equal-hop-and-one-hop-vacuity
+  (let [sort-joint (fn [cands]
+                     (sort-by (fn [{:keys [id hop j]}]
+                                [(- (ev/e2-joint-score hop j)) (pr-str id)])
+                              cands))
+        sort-hop-first (fn [cands]
+                         (sort-by (fn [{:keys [id hop]}]
+                                    [(double hop) (pr-str id)])
+                                  cands))]
+    (testing "equal-hop: where-sharing candidate outranks non-sharing under joint score, not old hop-first key"
+      (let [cands [{:id :a :hop 2 :j 0.0}
+                   {:id :z :hop 2 :j 1.0}]]
+        (is (= [:z :a] (mapv :id (sort-joint cands))))
+        (is (= [:a :z] (mapv :id (sort-hop-first cands))))))
+    (testing "one-hop-farther where-sharing candidate beats closer non-sharing under joint score, loses under hop-first"
+      (let [cands [{:id :a :hop 2 :j 0.0}
+                   {:id :z :hop 3 :j 1.0}]]
+        (is (= [:z :a] (mapv :id (sort-joint cands))))
+        (is (= [:a :z] (mapv :id (sort-hop-first cands))))))))
+
+(deftest e2-joint-score-real-dataset-nondegenerate
+  (let [ds (ev/e2-dataset 2 :clusters)
+        layout (ev/eval-layout (:ids ds)
+                               {:hints (:hints ds)
+                                :temporal-steps (:steps ds)}
+                               (:held ds) :combined {})
+        ws (ev/where-support layout (:ids ds) [1 0])
+        edges [[:t9 :t7]]
+        p1 (ev/e2-spatial-prior-metrics ds layout ws edges)
+        hybrid (ev/e2-spatial-prior-metrics ds layout nil edges)]
+    (is (not= (:mrr p1) (:mrr hybrid))
+        "p1-k0 ranking/MRR must differ from hybrid-only when a same-coarse candidate changes rank")
+    (is (not= 0.0 (- (double (:mrr p1)) (double (:mrr hybrid)))))
+    (is (= (:hop-first p1) (:hop-first hybrid))
+        "old hop-first diagnostic ignores where and is identical")))
+
+(deftest e2-joint-score-oracle-ceiling-mrr-hit3
+  (let [metrics
+        (for [fam ev/e2-families
+              :let [ds (ev/e2-dataset 1 fam)
+                    layout (ev/e2-oracle-layout ds)]]
+          (ev/e2-spatial-prior-metrics ds layout nil))
+        mrr (weighted-metric metrics :mrr)
+        hit3 (weighted-metric metrics :hit3)
+        mmrr (weighted-submetric metrics :matched :mrr)]
+    (is (>= mrr 0.9) (str "joint oracle MRR " mrr))
+    (is (>= hit3 0.9) (str "joint oracle hit@3 " hit3))
+    (is (>= mmrr 0.9) (str "joint oracle matched MRR " mmrr))))
+
+(deftest e2-joint-score-no-info-near-chance
+  (let [metrics
+        (vec
+         (for [seed [1 2 3 4 5]
+               fam ev/e2-families
+               :let [ds (ev/e2-dataset seed fam)
+                     layout (spatial/make-layout
+                             (:ids ds)
+                             {:hints (:no-info-hints ds)
+                              :temporal-steps (:steps ds)}
+                             {})
+                     ws (ev/where-support layout (:ids ds) [1 0])]]
+           (ev/e2-spatial-prior-metrics ds layout ws)))
+        mrr (weighted-metric metrics :mrr)
+        hit3 (weighted-metric metrics :hit3)
+        chance-mrr (weighted-metric metrics :chance-mrr)
+        chance-hit3 (weighted-metric metrics :chance-hit3)
+        mmrr (weighted-submetric metrics :matched :mrr)
+        mchance (weighted-submetric metrics :matched :chance-mrr)]
+    (is (<= mrr (+ chance-mrr 0.10)) (str "joint no-info MRR " mrr " vs chance " chance-mrr))
+    (is (<= hit3 (+ chance-hit3 0.10)) (str "joint no-info hit3 " hit3 " vs chance " chance-hit3))
+    (is (<= mmrr (+ mchance 0.10)) (str "joint no-info matched MRR " mmrr " vs chance " mchance))))
