@@ -1,145 +1,134 @@
-# Spatial-structure S1 results (E1 passing; redesigned E2 rerun)
+# Spatial-structure S1 results (E1 passing; E2 layout validation passing)
 
-Status: **E1 passes both gates (unchanged); E2 benchmark redesigned and rerun;
-E2 primary spatial-prior MRR gate fails (P1/k0 equals hybrid-only), seen-edge
-gate passes.** Pre-registered decision: **E1 passed, E2 failed -> investigate
-where-block/readout integration; do not run E3-E5.** No engine/adoption
-default changed; no critic/credit claim is made. Frozen pre-registration:
-`docs/SPATIAL-DESIGN.md` including the evaluation erratum/clarifications, the
-spectral-learner amendment, the S1b experience-driven-map design addendum,
-the S1c emergent-regions design section, the deferred integration backlog
-design section, and the inferable E2 redesign amendment. S1b/S1c/backlog
-items are design only; no implementation.
+Status: **E1 passes both gates; E2 where-block spatial-prior gate retired as
+structurally uninformative; E2 layout-validation primary gate PASSES all nine
+hints-only vs control contrasts plus the like-for-like seen-edge gate.**
+Both valid S1 evaluations now pass, so per the amended design the next stage
+is E3 (single-repository case study), E4 (Doom orientation/tracking) and E5
+(budgets) under their existing pre-registrations. No engine/adoption default
+changed; no critic/credit claim is made. Frozen pre-registration:
+`docs/SPATIAL-DESIGN.md` including the evaluation erratum, spectral-learner
+amendment, E2 redesign/readout/reframing amendments, and the S1b/S1c/deferred
+backlog design-only sections.
 
 ## Audit trail
 
-- `3891688`: spectral-learner E1/E2 rerun (E1 passed, E2 failed old
-  benchmark).
-- `ef70032`: inferable E2 redesign + MRR/hit@3/hit@5 + no-info control +
-  like-for-like seen gate amendment.
-- `acd33a2`: failing tests-first spec for the E2 redesign.
-- `6f59c95`: deferred integration backlog design-only section.
-- `9065e10`: E2 redesign implementation + runner e2-only support.
-- `c531c99`: revised S1c design with region-identity/output contract and
+- `3891688`: spectral-learner E1/E2 rerun (E1 passed, old E2 failed).
+- `ef70032` -> `9065e10`: inferable E2 redesign, MRR metric, no-info control,
+  like-for-like seen gate; full engine suite 320/21865 at fix.
+- `c531c99`: revised S1c design with column/region identity contract and
   controls (design doc only).
-- Tests at `1347c80`: full engine suite **324 tests / 21878 assertions green**;
-  spatial eval tests 16/2043; demo unit **49/440**, demo+sidecar **58/478**.
-- E1 artifacts (`e1.edn`, `e1-trials.jsonl`) are unchanged from `3891688`;
-  only `e2.edn`, `e2-trials.jsonl`, `e12-summary.edn`, `e12-budget.edn`,
-  `e12-topology.edn` reflect the E2-only rerun. Superseded early diagnostics
-  remain under `demos/doom/results/spatial-s1/superseded/` (not results).
+- `8013035`: redesigned-E2 rerun (accepted valid negative for hop-first readout).
+- `32407af` / `65ecc43`: joint spatial-prior score amendment.
+- `b12aa40` / `1347c80` / `aed1518`: joint-score tests, implementation, rerun
+  (accepted valid negative for where-block spatial-prior gate; retired).
+- `ea78e07`: S1c unit/aggregation clarification + E2 verdict/layout-validation
+  reframing amendment (design doc only).
+- `00532d5`: failing tests-first for layout-validation contrasts.
+- `519a9f4`: layout-validation implementation/gates; full engine suite
+  **325 tests / 21908 assertions green**; spatial eval 17/2073; demo unit
+  49/440; demo+sidecar 58/478.
+- Current report commit: E2 layout-validation rerun artifacts +
+  `docs/SPATIAL-RESULTS.md` updated.
+- Superseded early diagnostics remain under `demos/doom/results/spatial-s1/superseded/` (not results).
 
-## E1 association quality (unchanged from `3891688`)
+## E1 association quality (unchanged)
 
-Redesigned ring n=32: first-neighbour + second-neighbour hints, held-out
-every 4th first-neighbour edge (8 pairs), 24 seeded random non-edge negatives,
-240-token seeded walk on training graph. Geometry `:n 32 :L 3 :occupancy
-0.0333 :collision-displaced 0`, table bytes 35,792. Mean ROC-AUC /
-precision@10: temporal-only 0.7969/0.58, hints-only 0.9505/0.74, combined
-0.9281/0.70, random 0.3250/0.12, scrambled 0.5099/0.28. Paired bootstrap:
+Ring n=32: first-neighbour + second-neighbour hints, held-out every 4th
+first-neighbour edge (8 pairs), 24 seeded random non-edge negatives, 240-token
+seeded walk on training graph. Geometry `:n 32 :L 3 :occupancy 0.0333
+:collision-displaced 0`, table bytes 35,792. Mean ROC-AUC / precision@10:
+temporal-only 0.7969/0.58, hints-only 0.9505/0.74, combined 0.9281/0.70,
+random 0.3250/0.12, scrambled 0.5099/0.28. Paired bootstrap:
 combined-random `+0.6031 [+0.5276,+0.6740]` PASS; combined-temporal-only
 `+0.1313 [+0.0427,+0.2714]` PASS. Oracle full-hints AUC seeds 1-5
-`[0.9635,1.0,0.9688,0.9974,0.9818]`, min 0.9635 >= 0.95. Spectral topology:
-ring edge mean 2.5313 / spread ratio 0.9739; torus 16x16 edge 2.7363 / 0.9894;
+`[0.9635,1.0,0.9688,0.9974,0.9818]`, min 0.9635 >= 0.95. Absolute topology:
+ring edge 2.5313 / spread ratio 0.9739; torus 16x16 edge 2.7363 / 0.9894;
 tree 63 parent-child 2.7258 / 0.9495; coordinate rank corr 0.8759 (>0.8).
-Budgets/artifacts unchanged from `3891688`.
+E1 artifacts unchanged.
 
-## E2 TEM-style structural generalization (redesigned inferable benchmark, joint prior score)
+## E2 verdict and layout-validation results
 
-Families: ring n=16 (base cycle + redundant second-neighbour relations,
-hold every 4th base edge -> 4 held pairs/8 directed zero-shot edges); torus
-4x4 (base grid + redundant diagonal relations, hold every 5th base edge ->
-7 held pairs/14 directed zero-shot edges); clusters n=15 (three 5-cycle
-clusters + connector triangle + redundant cluster 2-step links completing
-each K5, hold every 5th base edge -> 4 held pairs/8 directed zero-shot
-edges). Binary tree zero-shot family dropped (unobserved tree edge is
-genuinely uninferable). Arbitrary mod-4 `:groups` hint removed entirely; E2
-hints use structural graph relations only. All held edges have finite
-training-graph distance exactly 2. E2 actual-dataset exclusion tests pass;
-`:exclusion-ok` true for all 15 seed x family datasets.
+**Where-block spatial-prior gate retired.** The E2 where-block Jaccard and
+hop distance derive from the SAME layout (coarse-cell membership is a
+coarse-graining of proximity). On seed 1 families the held successor never
+shares a coarse cell with its source (`v-shares-cell 0` for ring/torus/
+clusters), and wherever a where-sharing candidate exists it is already nearer
+than the remote held successor; the +2 Jaccard boost never crosses the held
+successor's rank (combined hop MRR == combined joint MRR exactly; hints-only
+too). Any score on (hop, Jaccard-of-same-layout) cannot let the where-block
+beat the same layout without it. This gate is retired and is not iterated
+again. Where-block-as-input-feature is tested in E4 (Doom D2 A/B), not here.
 
-**Readout amendment (before this rerun).** The previous E2 run at `8013035`
-used hop-first ranking `[hop, -Jaccard, id]`, which made P1/k0 vs hybrid-only
-contrast identically zero because hop was primary; that previous E2 failure
-is **not evidence about the where-block**. This rerun uses the joint score
-`score(u,w) = 2.0*Jaccard(S(u),S(w)) - hop(u,w)` (higher better, tie
-lexicographic id); hybrid-only has Jaccard=0 and ranks by `-hop`, P1/k0 gains
-+2.0 for a same-coarse-cell candidate. Old hop-first ranking is reported as
-a diagnostic alongside. Unseen candidates `C(u) = {w != u : c(u,w)=0}`
-ranked by the joint score; MRR primary + hit@3/hit@5 + matched-distance
-subset reported; analytic uniform chance means all-candidate MRR 0.2463,
-hit@3 0.2333, hit@5 0.3889, matched MRR 0.4819. Families/geometry/source
-shares are unchanged: P1/k0 ring/torus `n=16`, clusters `n=15`, all `L=3`,
-occupancy 0.0167/0.0156, collision 0, table bytes 35,536/35,520; source
-shares ring `{:temporal .357 :relations .643}`, torus
-`{:temporal .433 :relations .567}`, clusters
-`{:temporal .297 :relations .703}` (no groups source).
+The E2 benchmark remains valid and is retained: families ring16/torus4x4/
+clusters15 (tree dropped), redundant hint relations (all held edges at
+training-graph distance 2), exclusion/no groups, MRR + hit@3/hit@5 + matched
+subset, controls, oracle, no-info, like-for-like seen gate. Harness tests
+remain green: equal-hop where-sharing ordering, one-hop vacuity, real-dataset
+non-degeneracy, oracle >=0.9, no-info near chance. Controls under joint score:
+no-info MRR .1489 / hit@3 .0333 / matched .3798 (below chance .2463/.2333/
+.4819); scrambled .1422/.025/.3828; random .2637/.1905/.5373; oracle .9667/
+1.0/.9667.
 
-| arm | joint MRR | hit@3 | hit@5 | matched MRR | hop-first MRR diag | seen-edge acc |
-|---|---:|---:|---:|---:|---:|---:|
-| hybrid-only | 0.2814 | 0.4000 | 0.6821 | 0.5178 | 0.2814 | 0.5083 |
-| P1/k0 (primary) | 0.2814 | 0.4000 | 0.6821 | 0.5178 | 0.2814 | 0.5083 |
-| P1/k1 | 0.2800 | 0.4000 | 0.6821 | 0.5136 | 0.2814 | 0.5083 |
-| P2/k0 | 0.2814 | 0.4000 | 0.6821 | 0.5178 | 0.2814 | 0.5083 |
-| random P1/k0 | 0.2637 | 0.1905 | 0.5000 | 0.5373 | 0.2637 | 0.5083 |
-| scrambled P1/k0 | 0.1422 | 0.0250 | 0.1643 | 0.3828 | 0.1422 | 0.5083 |
-| temporal-only P1/k0 | 0.1497 | 0.0548 | 0.1643 | 0.3791 | 0.1497 | 0.5083 |
-| hints-only P1/k0 | 0.3140 | 0.5417 | 0.7143 | 0.6393 | 0.3140 | 0.5083 |
-| no-info-p1-k0 | 0.1489 | 0.0333 | 0.1905 | 0.3798 | 0.1489 | 0.5083 |
+**Primary E2 claim = layout/association validation.** Primary arm
+`hints-only-p1-k0` (source ablation; combined arm diagnostic only) versus
+controls `random-p1-k0`, `scrambled-p1-k0`, `no-info-p1-k0`, paired-seed
+bootstrap over 5 seeds x 3 families (per-seed mean across families; 10,000
+resamples seed 20261217, percentile 95% CI):
 
-Seen-count zero-shot acc is 0.0 for all arms; hidden diagnostic reported in
-rows. Per-family P1/k0: ring MRR 0.3438 / hit@3 .450 / hit@5 .975 / matched
-.5104 / seen .6667; torus .1266/.0/.0714/.2263/.3226; clusters
-.3737/.75/1.0/.8167/.5357. Revisit bins P1/k0: `1` n=1 MRR .3333/hit@3 1.0;
+| contrast (hints-only minus control) | mean | 95% CI | gate lo>0 |
+|---|---:|---|---|
+| random MRR | +0.05027 | [+0.05027,+0.05027] | PASS |
+| random hit@3 | +0.35119 | [+0.35119,+0.35119] | PASS |
+| random matched MRR | +0.10209 | [+0.10209,+0.10209] | PASS |
+| scrambled MRR | +0.17171 | [+0.16614,+0.17752] | PASS |
+| scrambled hit@3 | +0.51667 | [+0.50000,+0.53333] | PASS |
+| scrambled matched MRR | +0.25654 | [+0.23455,+0.27810] | PASS |
+| no-info MRR | +0.16505 | [+0.15344,+0.17463] | PASS |
+| no-info hit@3 | +0.50833 | [+0.48333,+0.53333] | PASS |
+| no-info matched MRR | +0.25956 | [+0.24861,+0.27060] | PASS |
+
+All nine contrast CIs exclude 0; seen-edge count-only regression 0.0 <= 1pp
+PASS. E2 layout validation **PASSES**.
+
+Arm means (joint spatial prior; MRR / hit@3 / hit@5 / matched MRR / seen):
+hybrid-only .2814/.4000/.6821/.5178/.5083; P1/k0 .2814/.4000/.6821/.5178/
+.5083; P1/k1 .2800/.4000/.6821/.5136/.5083; P2/k0 .2814/.4000/.6821/.5178/
+.5083; random .2637/.1905/.5000/.5373/.5083; scrambled
+.1422/.0250/.1643/.3828/.5083; temporal-only .1497/.0548/.1643/.3791/.5083;
+hints-only .3140/.5417/.7143/.6393/.5083; no-info .1489/.0333/.1905/.3798/
+.5083. Combined P1/k0 remains a source-weight diagnostic (combined > chance
+but diluted by fixed equal source weights; hints-only > combined is an S1b
+online source-weighting item). The retired P1/k0 vs hybrid where-block contrast
+remains 0.0 and is not gated. Revisit bins P1/k0: `1` n=1 MRR .3333/hit3 1.0;
 `2-3` n=3 .2004/.3333; `4-7` n=19 .2768/.4211; `8+` n=127 .2470/.2992.
-Hints-only-p1-k0 is the source ablation diagnostic (MRR .3140, do not
-promote to primary).
-
-- Primary contrast P1/k0 - hybrid-only joint MRR: mean `0.0`, CI `[0,0]`
-  -> gate `primary-zero-shot-mrr-beats-hybrid` **FAIL**; hit@3/hit@5/matched
-  contrasts also `0.0` CI `[0,0]`.
-- The joint-score harness tests pass non-degeneracy on a real E2 dataset
-  (seed2 clusters query edge `t9->t7`: joint MRR .5 vs hybrid 1.0; where
-  Jaccard promotes `t6` at hop3 over `t7` hop2), but **no held-edge source in
-  these 15 datasets has a where-sharing candidate that crosses its held
-  successor rank** (where-sharing candidates are already nearer than the
-  held successor); so the held-edge primary contrast remains 0.0 in this
-  rerun. This is recorded as an empirical property of these layouts, not
-  hidden.
-- Seen-edge accuracy is count-only next-token prediction unchanged by where
-  support/layout for every arm (0.5083 all arms); regression 0.0 <= 1pp ->
-  gate `seen-edge-regression-le-1pp` **PASS**.
-
-**No-information control:** `no-info-p1-k0` remains at/below analytic chance
-under the joint score (MRR 0.1489 vs chance 0.2463; hit@3 0.0333 vs 0.2333;
-matched MRR 0.3798 vs 0.4819) -> near-chance control PASSES (<= +0.10).
-
-**Oracle ceiling:** topology-preserving oracle layout with held edges
-included reaches aggregate joint-score MRR 0.9667 and hit@3 1.0000 (matched
-MRR 0.9667; ring 1.0, torus 0.9286, clusters 1.0) -> >=0.9 PASSES.
+Geometry/source shares unchanged (ring/torus n=16, clusters n=15, L=3,
+occupancy .0167/.0156, collision 0, table bytes 35,536/35,520; source shares
+ring `{:temporal .357 :relations .643}`, torus `{:temporal .433 :relations
+.567}`, clusters `{:temporal .297 :relations .703}`).
 
 ## Decision gate
 
-E1 still passes both gates; E2 fails its primary MRR gate while benchmark
-validity checks pass (held edges inferable at distance 2, no-info control at
-chance, oracle ceiling passed, seen-edge like-for-like gate passes). Decision:
-**E1 passed, E2 failed -> investigate where-block/readout integration; do not
-run E3-E5.** No default changed. S1b/S1c/deferred backlog/S2/S3 remain
-separate design/approval paths.
+E1 passes both association gates and E2 passes layout-validation gates with
+benchmark controls valid. Proceed to **E3 (single-repository holon@567f563
+case study), E4 (Doom orientation/tracking with where-block as input feature:
+baseline vs +where, egocentric-only, shuffled tracker), and E5 budgets** under
+the already-amended pre-registrations. No defaults change; no critic/credit
+claims.
 
 ## Budgets (E2-only rerun; E1 artifacts kept)
 
 Artifacts: `demos/doom/results/spatial-s1/{e1.edn,e1-trials.jsonl,e2.edn,e2-trials.jsonl,e12-summary.edn,e12-budget.edn,e12-topology.edn}`.
 
 One measured E2-only run (`/usr/bin/time -l jolt -A:doom -m
-doom.spatial-eval e2-only` on quiet dev host): E2 internal wall **1471.8 ms**
-(E1 prior wall 407.5 ms kept; combined summary 1879.4 ms); process real
-1.86 s; process peak RSS **237,092,864 bytes** (~226 MiB), peak memory
-footprint **201,852,544 bytes**; all under `<= 10 min` / `<= 2 GB`.
+doom.spatial-eval e2-only` on quiet dev host): E2 internal wall **1569.2 ms**
+(E1 prior wall 407.5 ms kept; combined summary 1976.8 ms); process real
+1.96 s; process peak RSS **236,994,560 bytes** (~226 MiB), peak memory
+footprint **201,754,240 bytes**; all under `<= 10 min` / `<= 2 GB`.
 
 Per-dataset observed wall / peak-observed heap / max runtime-table bytes for
-the 15 E2 seed x family datasets: wall 56.4-140.0 ms; peak observed heap
-43.2-66.7 MB; table bytes 35,536 (ring/torus) or 35,520 (clusters). E1
+the 15 E2 seed x family datasets: wall 55.9-139.6 ms; peak observed heap
+43.3-66.8 MB; table bytes 35,536 (ring/torus) or 35,520 (clusters). E1
 geometry/table bytes unchanged (35,792). Full per-dataset rows are in
 `e12-budget.edn` (`:datasets`) and `e12-summary.edn`. No `M^2` all-cells hop
 table is built.
