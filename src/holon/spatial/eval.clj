@@ -760,6 +760,13 @@
   (let [idx (first (keep-indexed (fn [i w] (when (= w v) i)) ranked))]
     (if idx (inc (long idx)) (max 1 (count ranked)))))
 
+(defn e2-joint-score
+  "Pre-registered joint spatial-prior score: 2.0 * Jaccard(S(u),S(w)) - hop;
+  higher is better, ties broken lexicographically by token id. Hybrid-only
+  has Jaccard 0 and ranks by -hop."
+  [hop jaccard]
+  (- (* 2.0 (double jaccard)) (double hop)))
+
 (defn- spatial-metrics-edges [ds where-support hop-map edges]
   (let [ids (:ids ds)
         counts (:train-counts ds)
@@ -769,32 +776,54 @@
           (let [us (if where-support (get where-support u #{}) #{})
                 dm (get tdist u)
                 dtrue (get dm v)
+                cand-desc (fn [w]
+                            (let [hop (long (get (get hop-map u) w 0))
+                                  j (if where-support
+                                      (jaccard us (get where-support w #{}))
+                                      0.0)]
+                              {:id w :hop hop :j (double j)}))
                 cands (vec (for [w ids
                                  :when (and (not= w u)
                                             (zero? (get counts [u w] 0)))]
-                             w))
-                ranked (sort-by
-                        (fn [w]
-                          (let [hop (long (get (get hop-map u) w 0))
-                                j (if where-support
-                                    (jaccard us (get where-support w #{}))
-                                    0.0)]
-                            [(double hop) (- (double j)) (pr-str w)]))
-                        cands)
-                n-all (max 1 (count ranked))
-                rank-all (rank-of ranked v)
-                matched-cands (if (some? dtrue)
+                             (cand-desc w)))
+                ranked-joint (sort-by (fn [{:keys [id hop j]}]
+                                        [(- (e2-joint-score hop j)) (pr-str id)])
+                                      cands)
+                ranked-hop (sort-by (fn [{:keys [id hop]}]
+                                      [(double hop) (pr-str id)])
+                                    cands)
+                rank-of-desc (fn [ranked]
+                               (let [idx (first (keep-indexed
+                                                 (fn [i d] (when (= (:id d) v) i))
+                                                 ranked))]
+                                 (if idx (inc (long idx)) (max 1 (count ranked)))))
+                matched-joint (if (some? dtrue)
                                 (vec (filter #(= (long dtrue)
-                                                 (long (get dm % 0)))
-                                             ranked))
+                                                 (long (get dm (:id %) 0)))
+                                             ranked-joint))
                                 [])
-                n-m (count matched-cands)]
-            {:all {:rank rank-all :n n-all}
-             :matched (when (pos? n-m)
-                        {:rank (rank-of matched-cands v) :n n-m})}))
-        all-summary (summarize-ranks (map :all per-edge))
-        matched-summary (summarize-ranks (map :matched per-edge))]
-    (assoc all-summary :matched matched-summary)))
+                matched-hop (if (some? dtrue)
+                              (vec (filter #(= (long dtrue)
+                                               (long (get dm (:id %) 0)))
+                                           ranked-hop))
+                              [])]
+            {:all-joint {:rank (rank-of-desc ranked-joint)
+                         :n (max 1 (count ranked-joint))}
+             :all-hop {:rank (rank-of-desc ranked-hop)
+                       :n (max 1 (count ranked-hop))}
+             :matched-joint (when (seq matched-joint)
+                              {:rank (rank-of-desc matched-joint)
+                               :n (count matched-joint)})
+             :matched-hop (when (seq matched-hop)
+                            {:rank (rank-of-desc matched-hop)
+                             :n (count matched-hop)})}))
+        all-summary (summarize-ranks (map :all-joint per-edge))
+        matched-summary (summarize-ranks (map :matched-joint per-edge))
+        hop-all (summarize-ranks (map :all-hop per-edge))
+        hop-matched (summarize-ranks (map :matched-hop per-edge))]
+    (assoc all-summary
+           :matched matched-summary
+           :hop-first (assoc hop-all :matched hop-matched))))
 
 (defn e2-spatial-prior-metrics
   "Zero-shot spatial-prior ranking of true unseen successor among unseen
@@ -992,6 +1021,14 @@
                       (double (:chance-hit5 spatial-metrics))
                       :spatial-matched-chance-mrr
                       (double (get-in spatial-metrics [:matched :chance-mrr] 0.0))
+                      :hop-first-mrr
+                      (double (get-in spatial-metrics [:hop-first :mrr] 0.0))
+                      :hop-first-hit3
+                      (double (get-in spatial-metrics [:hop-first :hit3] 0.0))
+                      :hop-first-hit5
+                      (double (get-in spatial-metrics [:hop-first :hit5] 0.0))
+                      :hop-first-matched-mrr
+                      (double (get-in spatial-metrics [:hop-first :matched :mrr] 0.0))
                       :seen-count-zero-shot-acc (double seen-count-zero-acc)
                       :zero-shot-edge-acc (double seen-count-zero-acc)
                       :n-zero-edges (count (:zero-edges ds))
@@ -1078,6 +1115,18 @@
               [(:name arm-def)
                (mean (for [r rows :when (= (:name arm-def) (:arm r))]
                        (:spatial-prior-matched-mrr r)))]))
+      :arm-hop-first-mrr-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:hop-first-mrr r)))]))
+      :arm-hop-first-matched-mrr-mean
+      (into {}
+            (for [arm-def e2-arms]
+              [(:name arm-def)
+               (mean (for [r rows :when (= (:name arm-def) (:arm r))]
+                       (:hop-first-matched-mrr r)))]))
       :arm-zero-shot-mean
       (into {}
             (for [arm-def e2-arms]
