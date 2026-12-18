@@ -44,6 +44,20 @@ unavailable at decision time. A demonstration that the layout moves remains
 uninterpretable without the temporal-only vs hints-only vs combined vs
 random/scrambled controls.
 
+**Held-out-edge exclusion (explicit).** Every evaluation edge is excluded
+from the temporal statistics and from ALL hint affinities used to train the
+layout. Random and scrambled controls use the same exclusion. Per experiment:
+- E1: held-out positive pairs are removed from `:relations` / `:groups` /
+  `:hierarchy` contributions and from temporal co-activity / transition
+  counts; coordinate-derived proximity is reported separately and is never
+  gated (it encodes distance by construction).
+- E2: zero-shot edges `(u, v)` are removed from the graph hints used for the
+  layout as well as never traversed by the walk.
+- E3: zero-shot call edges are absent from the DFS temporal stream AND from
+  the `:relations` call hints.
+- Random-layout and scrambled-hints controls use the same held-out-edge
+  exclusion.
+
 ## Staged approvals (do not jump stages)
 
 - **S1 (this pre-registration)**: layout on dodeca (learned SOM + direct
@@ -184,6 +198,16 @@ dissimilarity-profile SOM):
      tolerance. Native kernels are offline training only.
 - Hinted coordinates are honored only through the combined affinity
   `A_coord` in this SOM path (no separate coordinate leakage).
+- **Offline budgets and bounded neighborhoods (mandatory).** Layout training
+  wall time ≤ 10 minutes per dataset at L ≤ 5 on the dev machine (quiet
+  host); offline peak memory ≤ 2 GB. Do NOT materialize the all-cells hop
+  table (`M^2` ≈ 236M pairs at L=5): precompute/compute only the required
+  neighborhoods — hop disks up to the maximum SOM neighborhood radius
+  `k <= 6` (~127 cells/cell, ≈1.9M entries at L=5, ≈16 MB) — plus on-demand
+  bounded search for collision resolution. SOM updates use only prototypes
+  within the bounded hop disk (radius `min(6, ceil(3*sigma_e))`; outside is
+  zero neighborhood weight). Report measured wall time, peak memory and
+  runtime/offline table bytes per dataset.
 
 ## Coordinate-driven addressing path, no SOM (A9)
 
@@ -334,31 +358,43 @@ arms.
   proximity (inverse dodeca lattice hop distance / great-circle distance)
   ranking held-out positive hint-only pairs against matched negative pairs
   (ROC-AUC and precision@10). Arms per source: temporal-only, hints-only,
-  combined, random layout, scrambled hints. Gates: combined beats random
-  with CI excluding 0, and combined beats temporal-only on hint-only
-  relations with CI excluding 0. Report topology checks on ring/
-  two-clusters/tree/hinted-coordinate graphs (ring adjacency proximity >
-  0.8, clusters separated, tree parent-child closer than non-tree,
+  combined, random layout, scrambled hints. Held-out positive pairs are
+  excluded from all training affinities (relations/groups/hierarchy and
+  temporal counts); coordinate proximity is reported separately and never
+  gated. Gates: combined beats random with CI excluding 0, and combined beats
+  temporal-only on hint-only relations with CI excluding 0. Report topology
+  checks on ring/two-clusters/tree/hinted-coordinate graphs (ring adjacency
+  proximity > 0.8, clusters separated, tree parent-child closer than non-tree,
   coordinate rank correlation > 0.8; exact checks frozen with tests).
 - **E2 TEM-style structural generalization (A4).** Graph families: ring,
   2D torus, binary tree, clusters -> seeded random walks over tokens. Test:
   (i) seen-edge next-token accuracy, (ii) zero-shot edges = transitions
   (u,v) with both nodes visited but the edge never traversed; report
-  accuracy vs nodes visited (1,2,4,8+ revisits). Arms: hybrid only, +where
-  P1 k0, +where P1 k1, +where P2 k0, random layout (P1 k0), scrambled hints
-  (P1 k0). Gates: a +where arm beats hybrid-only on zero-shot-edge accuracy
-  with CI excluding 0 and seen-edge regression ≤ 1 percentage point.
+  accuracy vs nodes visited (1,2,4,8+ revisits). Zero-shot edges `(u,v)` are
+  removed from the graph hints used for the layout as well as never traversed
+  by the walk (same exclusion for random/scrambled controls). Arms: hybrid
+  only, +where P1 k0, +where P1 k1, +where P2 k0, random layout (P1 k0),
+  scrambled hints (P1 k0). **Primary adoption arm for the zero-shot gate is
+  P1/k0 only**; P1/k1 and P2/k0 are secondary diagnostics (reported, not
+  gated); no best-of-three selection after the run. Gate: primary P1/k0
+  beats hybrid-only on zero-shot-edge accuracy with CI excluding 0 and
+  seen-edge regression ≤ 1 percentage point.
 - **E3 functions in a real repo via tree-sitter-jolt (A5).** Freeze
   `holon` commit `567f563`, files `src/holon/**/*.clj` (fixture snapshot).
   Ids = `defn`/`defn-` symbols; calls = in-snapshot var references; hints
   `:relations` (calls), `:groups` (namespaces), `:hierarchy`
   (namespace -> vars). Temporal stream = deterministic static traversal
   (DFS from sorted entry points = vars with no callers, seeded tie-breaks);
-  dynamic execution traces out of scope for S1. Metrics: next-function
+  dynamic execution traces out of scope for S1. Zero-shot call edges are
+  absent from the DFS temporal stream AND from the `:relations` call hints
+  (same exclusion for random/scrambled controls). Metrics: next-function
   accuracy on seen vs zero-shot call edges, retrieval@10 of callees by
   layout proximity, layout quality (namespace purity, topographic error vs
   graph distance); arms temporal-only / hints-only / combined / random /
-  scrambled, each with and without where-block.
+  scrambled, each with and without where-block. **E3 qualification:** report
+  E3 strictly as a single-repository case study (`holon@567f563`); no claim
+  of generalization to other codebases without additional repositories (a
+  second repo may be added later as replication, not in S1).
 - **E4 Doom orientation/tracking evaluation (A11, rewritten).**
   (a) Tracker/orientation accuracy: predicted-vs-observed bearing/distance
   of a visible object after turn decisions (path-integration error in
@@ -388,9 +424,11 @@ arms.
   state/trajectory; versioned persistence round-trip (EDN + ModelStore);
   latency budgets (where-block ≤ 0.1 ms at 16 items, total overhead
   ≤ 0.3 ms/decision at Doom width; Doom tracker-on defend latency ≤ 2/≤5
-  ms) and runtime table byte sizes ≤ 5 MB on a quiet host; offline runtime
-  bound (layout training on E1/E3 graphs within the pre-registered offline
-  budget, reported wall time); `holon.experts.blend` untouched in S1.
+  ms) and runtime table byte sizes ≤ 5 MB on a quiet host; numeric offline
+  budgets: layout training wall time ≤ 10 minutes per dataset at L ≤ 5 on the
+  quiet dev host, offline peak memory ≤ 2 GB, bounded neighborhoods (k ≤ 6,
+  no M^2 all-cells hop table), with measured wall time, peak memory and
+  table bytes reported per dataset; `holon.experts.blend` untouched in S1.
 
 ## S1 implementation boundary (after this frozen commit)
 
