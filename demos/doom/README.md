@@ -101,7 +101,7 @@ jolt -M:run latency --scenario defend_the_center --steps 1200 \
 jolt -M:run async-smoke --scenario basic --steps 40 --out results/async-smoke.txt
 
 # attention relevance from traces
-jolt -M -m doom.attention-eval results/traces.jsonl
+jolt -m doom.attention-eval --budget=6 results/traces.jsonl
 ```
 
 ## Scenario summary

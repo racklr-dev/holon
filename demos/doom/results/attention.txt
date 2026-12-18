@@ -1,0 +1,6 @@
+basic              n 155 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
+  selective (n>budget) n 0 focus-hit 0.000 saliency-only 0.000 chance 0.000 focus-items 0.00
+defend_the_center  n 323 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
+  selective (n>budget) n 0 focus-hit 0.000 saliency-only 0.000 chance 0.000 focus-items 0.00
+health_gathering   n 386 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
+  selective (n>budget) n 0 focus-hit 0.000 saliency-only 0.000 chance 0.000 focus-items 0.00

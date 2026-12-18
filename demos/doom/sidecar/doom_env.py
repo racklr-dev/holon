@@ -370,26 +370,44 @@ def handle(sc, cmd):
 def main():
     # The sidecar allocates short-lived JSON dicts only; disabling cyclic GC
     # removes occasional multi-ms pauses from the realtime path.
+    import atexit
     import gc
+    import signal
     gc.disable()
     sc = Sidecar()
+    closed = [False]
+
+    def cleanup(*_args):
+        if not closed[0]:
+            closed[0] = True
+            try:
+                sc.close()
+            except Exception:
+                pass
+
+    atexit.register(cleanup)
+    signal.signal(signal.SIGTERM, lambda *a: (cleanup(), sys.exit(0)))
+    signal.signal(signal.SIGINT, lambda *a: (cleanup(), sys.exit(0)))
     close = False
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        cmd = {}
-        try:
-            cmd = json.loads(line)
-            reply = handle(sc, cmd)
-        except Exception as e:  # report errors on the protocol, keep serving
-            reply = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
-        sys.stdout.write(json.dumps(reply, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
-        if isinstance(cmd, dict) and cmd.get("cmd") == "close":
-            close = True
-        if close:
-            break
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            cmd = {}
+            try:
+                cmd = json.loads(line)
+                reply = handle(sc, cmd)
+            except Exception as e:  # report errors on the protocol, keep serving
+                reply = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+            sys.stdout.write(json.dumps(reply, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+            if isinstance(cmd, dict) and cmd.get("cmd") == "close":
+                close = True
+            if close:
+                break
+    finally:
+        cleanup()
 
 
 if __name__ == "__main__":

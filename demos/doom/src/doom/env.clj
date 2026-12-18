@@ -56,7 +56,15 @@
   [env actions-map]
   (send! (:p env) {:cmd "step" :actions actions-map}))
 
-(defn close! [{:keys [proc]}]
+(defn close! [{:keys [proc] :as p}]
+  ;; Ask the sidecar to close ViZDoom cleanly; destroying the Python process
+  ;; without this leaves the native vizdoom child running as an orphan.
+  (try
+    (send! p {:cmd "close"})
+    (try
+      (.waitFor proc)
+      (catch Exception _ nil))
+    (catch Exception _ nil))
   (try
     (.destroy proc)
     (catch Exception _ nil))
