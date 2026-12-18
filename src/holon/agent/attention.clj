@@ -21,6 +21,7 @@
    :hebbian-rate 0.1
    :assoc-rate 0.1
    :salience-rate 0.05
+   :bottom-up-rate 0.1
    :fund 0.0})
 
 (defn make-attention
@@ -226,6 +227,19 @@
                        (let [a (ensure-item a id)]
                          (assoc-in a [:items id :novelty] (double v))))
                      attn (or novelty {}))
+        ;; bottom-up wages from the fund proportional to salience*novelty
+        attn (let [u (into {} (for [[id item] (:items attn)]
+                               [id (max 0.0 (* (double (:salience item))
+                                               (double (:novelty item))))]))
+                   total-u (reduce + 0.0 (vals u))
+                   spend (* (double (:fund attn))
+                            (max 0.0 (min 1.0 (* (double (:bottom-up-rate attn))
+                                                  total-u))))]
+               (if (and (pos? total-u) (pos? spend))
+                 (reduce (fn [a [id v]]
+                           (first (pay! a id (* spend (/ (double v) total-u)))))
+                         attn u)
+                 attn))
         drives (or drives {})
         focused (focus attn drives)
         ;; bottom-up weights for wage split: salience * novelty, at least epsilon

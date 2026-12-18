@@ -1,0 +1,160 @@
+(ns holon.agent.loop
+  "Generic online experience loop wiring an Env to the agent layers:
+  optional ECAN attention focus -> sparse feature vector -> per-group policy
+  -> environment step -> goal drive-reduction + environment reward + teacher
+  feedback through credit -> TD critic delta -> policy/critic update, with
+  needs, modulators and attention state carried between steps. Agent modules
+  are opt-in; defaults leave out attention and goals."
+  (:require [holon.agent.attention :as attention]
+            [holon.agent.credit :as credit]
+            [holon.agent.env :as env]
+            [holon.agent.goals :as goals]
+            [holon.agent.modulators :as modulators]
+            [holon.agent.policy :as policy]
+            [holon.agent.value :as value]
+            [holon.rng :as rng]
+            [holon.sdr :as sdr]))
+
+(set! *unchecked-math* true)
+
+(defn- item-salience [obs]
+  (into {} (for [[id item] (:items obs)]
+             [id (double (:salience item 0.0))])))
+
+(defn- item-novelty [obs]
+  (into {} (for [[id item] (:items obs)]
+             [id (double (:novelty item 1.0))])))
+
+(defn- encode-phi
+  "Sparse feature vector for an observation. With attention enabled and a
+  non-empty focus, only focused item codes are encoded; without attention
+  all item codes (or :features) are encoded."
+  [agent obs focus]
+  (if-let [ffn (:feature-fn agent)]
+    (long-array (or (ffn agent obs) []))
+    (cond
+      (and (:attention agent) focus)
+      (sdr/union-many (vec (keep #(get-in obs [:items % :code]) focus)))
+
+      (seq (:items obs))
+      (sdr/union-many (vec (for [[_ it] (:items obs)] (:code it))))
+
+      :else
+      (long-array (or (:features obs) [])))))
+
+(defn make-agent
+  "Build an agent over `env-instance` (a holon.agent.env/Env).
+  Options:
+    :groups        policy groups (default one :act group with 3 actions)
+    :n-inputs      feature-space width
+    :policy        policy options
+    :critic        critic options (:alpha :gamma; default gamma 0.95)
+    :credit        credit options
+    :needs         vector of need specs (default [])
+    :goal-exponent m in total drive D(H) (default 2)
+    :attention     attention options map or nil (opt-in)
+    :feature-fn    (fn [agent obs] bits) override feature encoding
+    :modulators    initial modulator overrides
+    :seed          RNG seed for policy sampling
+    :values        initial homeostatic values map."
+  [env-instance {:keys [groups n-inputs policy critic credit needs goal-exponent
+                        attention feature-fn modulators seed values]
+                 :or {groups [{:id :act :actions 3}]
+                      n-inputs 64
+                      policy {}
+                      critic {}
+                      credit {}
+                      needs []
+                      goal-exponent 2.0
+                      seed 42
+                      values {}}}]
+  (let [policy-opts (merge {:eta 0.08 :lambda 0.8 :gamma 0.95 :tau 1.0} policy)
+        critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
+        obs (env/reset-env env-instance)]
+    {:env env-instance
+     :obs obs
+     :policy (policy/make-policy groups n-inputs policy-opts)
+     :critic (value/make-critic n-inputs critic-opts)
+     :credit (credit/make-credit credit)
+     :needs (vec needs)
+     :goal-exponent (double goal-exponent)
+     :values (merge values (:need-values obs {}))
+     :mods (modulators/make-modulators (or modulators {}))
+     :attention (when attention (attention/make-attention [] attention))
+     :feature-fn feature-fn
+     :rng (rng/make-rng seed)
+     :step 0
+     :last-reward 0.0
+     :last-outcome-goals {}
+     :feedback 0.0
+     :episode-reward 0.0
+     :total-reward 0.0}))
+
+(defn reinforce!
+  "Inject teacher feedback valence for the next step (three-factor credit)."
+  [agent ^double valence]
+  (assoc agent :feedback valence))
+
+(defn step!
+  "Advance the agent one environment step. Returns [agent' info] where info
+  has :actions :reward :env-reward :goal-reward :done? :focus :phi."
+  [agent]
+  (let [obs (:obs agent)
+        needs (:needs agent)
+        values-before (merge (:values agent) (:need-values obs {}))
+        drives (if (seq needs) (goals/drives needs values-before) {})
+        [attn focus]
+        (if-let [a (:attention agent)]
+          (let [[a' info] (attention/cycle
+                           a {:salience (item-salience obs)
+                              :novelty (item-novelty obs)
+                              :drives drives
+                              :reward (double (:last-reward agent))
+                              :outcome-goals (:last-outcome-goals agent)})]
+            [a' (:focus info)])
+          [nil nil])
+        attn-agent (assoc agent :attention attn)
+        phi (encode-phi attn-agent obs focus)
+        [pol' out] (policy/act! (:policy agent) phi (:rng agent))
+        actions (:actions out)
+        res (env/step-env (:env agent) actions)
+        obs2 (:observation res)
+        done? (boolean (get res :done? false))
+        env-reward (double (:reward res 0.0))
+        values-after (merge (:values agent) (:need-values obs2 {}))
+        goal-reward (if (seq needs)
+                      (goals/goal-reward needs values-before values-after
+                                         (:goal-exponent agent))
+                      0.0)
+        [credit' reward] (credit/compose (:credit agent)
+                                         {:drive-reduction goal-reward
+                                          :env-reward env-reward
+                                          :feedback (double (:feedback agent 0.0))})
+        ;; next-state value uses the same encoding policy without cycling
+        ;; attention again this step
+        phi2 (encode-phi attn-agent obs2 focus)
+        delta (value/learn! (:critic agent) phi reward phi2 done?)
+        pol'' (policy/update! pol' delta)
+        outcome-goals (if (or (seq drives) (seq (:last-outcome-goals agent)))
+                        (into {} (for [g (distinct (concat (keys drives)
+                                                           (keys (:last-outcome-goals agent))))]
+                                   [g reward]))
+                        {})
+        obs-next (if done? (env/reset-env (:env agent)) obs2)
+        episode-reward (if done? 0.0 (+ (double (:episode-reward agent)) reward))
+        values-next (if done? (merge (:values agent)
+                                     (:need-values obs-next {}))
+                      values-after)]
+    [(-> attn-agent
+         (assoc :obs obs-next
+                :policy pol''
+                :credit credit'
+                :values values-next
+                :step (inc (long (:step agent)))
+                :last-reward reward
+                :last-outcome-goals outcome-goals
+                :feedback 0.0
+                :episode-reward episode-reward
+                :total-reward (+ (double (:total-reward agent)) reward)))
+     {:actions actions :reward reward :env-reward env-reward
+      :goal-reward goal-reward :done? done? :focus focus :phi phi}]))

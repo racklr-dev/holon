@@ -3,6 +3,8 @@
   delayed seek/avoid (T1), delayed-credit T-maze (T2), contingency flip (T4),
   teacher feedback (T7) and TM cue-dependent context (T8). No Doom code."
   (:require [holon.agent.credit :as credit]
+            [holon.agent.env :as env]
+            [holon.agent.loop :as loop]
             [holon.agent.policy :as p]
             [holon.columns.temporal-memory :as tm]
             [holon.rng :as rng]
@@ -177,3 +179,154 @@
             want (if a? 0 1)]
         (recur m (inc i) (if (= a want) (inc ok) ok)))
       (/ (double ok) (double n)))))
+
+;; --- T3 goal switch: same environment, different need specs ------------------------------
+
+(defn need-bandit-env
+  "Two-action environment: action 0 moves health to 99, action 1 moves ammo to
+  99; no extrinsic reward. Only the agent's need spec decides which is good."
+  []
+  (reify env/Env
+    (reset-env [_]
+      {:features (long-array [0])
+       :need-values {:health 20.0 :ammo 20.0}})
+    (step-env [_ action]
+      (let [a (first action)
+            vals (if (= a 0)
+                   {:health 99.0 :ammo 20.0}
+                   {:health 20.0 :ammo 99.0})]
+        {:observation {:features (long-array [0]) :need-values vals}
+         :reward 0.0 :done? false}))))
+
+(defn t3-agent [health-weight ammo-weight seed]
+  (let [health {:id :health :kind :physiological :setpoint 100.0
+                :range [95.0 100.0] :weight health-weight :exponent 2.0}
+        ammo {:id :ammo :kind :supply :setpoint 100.0
+              :range [95.0 100.0] :weight ammo-weight :exponent 2.0}]
+    (loop/make-agent (need-bandit-env)
+                     {:groups [{:id :act :actions 2}]
+                      :n-inputs 1
+                      :needs [health ammo]
+                      :critic {:gamma 0.0 :alpha 0.2}
+                      :policy {:eta 0.1 :lambda 0.7 :gamma 0.95 :tau 1.0}
+                      :credit {:scale-rate 0.05 :scale-floor 1.0}
+                      :seed seed})))
+
+(defn t3-train [health-weight ammo-weight steps]
+  (let [a (t3-agent health-weight ammo-weight 31)]
+    (reduce (fn [a _] (first (loop/step! a))) a (range steps))))
+
+(defn t3-probs [agent]
+  (vec (first (p/probabilities (:policy agent) (long-array [0])))))
+
+;; --- T5 intrinsic only: uncertainty-reduction need, no extrinsic reward ------------------
+
+(defn intrinsic-uncertainty-env
+  "Action 0 reduces uncertainty by 0.05 toward 0; action 1 raises it by 0.02
+  toward 1. Observation reports uncertainty as the only need value; there is
+  no extrinsic reward."
+  []
+  (let [u (atom 1.0)]
+    (reify env/Env
+      (reset-env [_]
+        (reset! u 1.0)
+        {:features (long-array [0]) :need-values {:uncertainty @u}})
+      (step-env [_ action]
+        (let [a (first action)]
+          (swap! u (fn [v]
+                     (if (= a 0)
+                       (max 0.0 (- v 0.01))
+                       (min 1.0 (+ v 0.01)))))
+          {:observation {:features (long-array [0])
+                         :need-values {:uncertainty @u}}
+           :reward 0.0 :done? false})))))
+
+(defn t5-agent [seed]
+  (let [uncertainty {:id :uncertainty :setpoint 0.0 :range [0.0 0.0]
+                     :weight 50.0 :exponent 2.0}]
+    (loop/make-agent (intrinsic-uncertainty-env)
+                     {:groups [{:id :act :actions 2}]
+                      :n-inputs 1
+                      :needs [uncertainty]
+                      :critic {:gamma 0.0 :alpha 0.05}
+                      :policy {:eta 0.3 :lambda 0.7 :gamma 0.95 :tau 1.0}
+                      :credit {:scale-rate 0.05 :scale-floor 1.0}
+                      :seed seed})))
+
+(defn t5-run [steps]
+  (let [[a infos] (reduce (fn [[a infos] _]
+                            (let [[a' info] (loop/step! a)]
+                              [a' (conj infos info)]))
+                          [(t5-agent 37) []] (range steps))]
+    {:agent a
+     :final-uncertainty (get-in a [:values :uncertainty])
+     :probs (vec (first (p/probabilities (:policy a) (long-array [0]))))
+     :last-reward (:reward (peek infos))}))
+
+;; --- T6 attention ablation: contextual seek/avoid with many distractors ------------------
+
+(defn- t6-obs [ctx step]
+  (let [items (into {}
+                    (for [i (range 16)]
+                      [(keyword (str "d" i))
+                       {:code (long-array [(+ 16 (mod (+ (* i 7) step 13) 48))])
+                        :salience 0.01 :novelty 1.0}]))
+        items (assoc items
+                     (keyword (str "ctx" ctx))
+                     {:code (long-array [ctx])
+                      :salience 1.0 :novelty 1.0})]
+    {:items items}))
+
+(defn t6-env
+  "Each step picks one of three contexts with fixed best/worst actions; the
+  observation has the context item plus 16 low-salience distractor items."
+  []
+  (let [r (rng/make-rng 23)
+        st (atom 0)
+        reward-for (fn [ctx a]
+                     (cond (= a (mod ctx 3)) 1.0
+                           (= a (mod (inc ctx) 3)) -1.0
+                           :else 0.0))]
+    (reify env/Env
+      (reset-env [_]
+        (reset! st 0)
+        (t6-obs 0 0))
+      (step-env [_ action]
+        (let [i (swap! st inc)
+              ctx (rng/next-int! r 3)
+              a (first action)]
+          {:observation (t6-obs ctx i)
+           :reward (reward-for ctx a)
+           :done? false})))))
+
+(defn t6-agent [attention? seed]
+  (loop/make-agent (t6-env)
+                   {:groups [{:id :act :actions 3}]
+                    :n-inputs 64
+                    :attention (when attention?
+                                 {:budget 1 :fund 100.0
+                                  :bottom-up-rate 0.5
+                                  :wage-rate 0.2
+                                  :rent-rate 0.01
+                                  :lti-floor 0.0})
+                    :critic {:gamma 0.0 :alpha 0.02}
+                    :policy {:eta 0.1 :lambda 0.0 :gamma 0.95 :tau 1.0}
+                    :credit {:scale-rate 0.05 :scale-floor 1.0}
+                    :seed seed}))
+
+(defn t6-score
+  "Fraction of contexts whose greedy action is best."
+  [agent]
+  (let [pol (:policy agent)]
+    (/ (reduce + (for [ctx (range 3)
+                       :let [probs ^doubles (first (p/probabilities pol (long-array [ctx])))
+                             a (if (> (aget probs 1) (aget probs 0))
+                                 (if (> (aget probs 2) (aget probs 1)) 2 1)
+                                 (if (> (aget probs 2) (aget probs 0)) 2 0))]
+                       :when (= a ctx)]
+                       1.0))
+       (double 3))))
+
+(defn t6-train [attention? steps seed]
+  (let [a (t6-agent attention? seed)]
+    (reduce (fn [a _] (first (loop/step! a))) a (range steps))))

@@ -36,3 +36,27 @@
   (let [model (toys/t8-train {})
         acc (toys/t8-eval model 30)]
     (is (> acc 0.85) (str "accuracy " acc))))
+
+(deftest t3-goal-switch-follows-need-spec
+  (let [health-agent (toys/t3-train 10.0 0.1 1200)
+        ammo-agent (toys/t3-train 0.1 10.0 1200)
+        hp (toys/t3-probs health-agent)
+        ap (toys/t3-probs ammo-agent)]
+    (is (> (nth hp 0) 0.9) (str "health spec " hp))
+    (is (> (nth ap 1) 0.9) (str "ammo spec " ap))))
+
+(deftest t5-intrinsic-uncertainty-only-explores-then-stops
+  (let [{:keys [final-uncertainty probs last-reward]} (toys/t5-run 700)]
+    (is (< (double final-uncertainty) 1e-9))
+    (is (> (nth probs 0) 0.9) (str probs))
+    (is (< (nth probs 1) 0.1) (str probs))
+    (is (< (Math/abs (double last-reward)) 0.05))))
+
+(deftest t6-attention-ablation
+  (let [off (toys/t6-train false 1200 3)
+        on (toys/t6-train true 1200 3)
+        off-score (toys/t6-score off)
+        on-score (toys/t6-score on)]
+    ;; attention should reach a higher or equal greedy score; if it is neutral
+    ;; the module stays optional per the plan
+    (is (>= on-score off-score) (str "attention on " on-score " off " off-score))))
