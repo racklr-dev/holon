@@ -22,7 +22,11 @@
   `kill-cells!`) lose their segments and take no part in activation or
   learning. TM and connection values are handles to mutable arrays (single
   owner, not snapshots): after compute/compute-pair/kill-cells! only the
-  returned TM is valid; older TM/connection values must not be reused."
+  returned TM is valid; older TM/connection values must not be reused. A
+  shared generation cell marks a handle stale and a mutating operation on
+  one throws ex-info instead of walking corrupted connection arrays; reset
+  keeps the cell shared, while compute/compute-pair/kill-cells! hand the
+  returned TM a fresh cell."
   (:require [holon.columns.connections :as conn]
             [holon.rng :as rng]
             [jolt.native :refer [native]]))
@@ -82,7 +86,11 @@
              :apical (conn/empty-connections (* cc cpc) (long (or (:apical-input-size p) 0)))
              :dead #{}
              :dead-sorted (long-array 0)
-             :zombie-permutation nil}
+             :zombie-permutation nil
+             ;; generation cell: 1 while this handle shares the current
+             ;; connection arrays, set to 0 when a mutating call allocates a
+             ;; fresh cell for its returned TM. Checked once at entry.
+             :gen-cell (long-array [1])}
             (empty-activity))]
     (if (= mode :sequence)
       (assoc tm
@@ -102,9 +110,30 @@
   ([] (sequence-memory {}))
   ([opts] (init-tm :sequence opts)))
 
-(defn reset
-  "Clear all cell and segment activity (learned connections stay)."
+(defn- check-gen!
+  "One array read: reject a TM handle invalidated by a mutating call."
   [tm]
+  (when-let [^longs c (:gen-cell tm)]
+    (when (zero? (aget c 0))
+      (throw (ex-info "stale TM handle: a previous compute/kill-cells! mutated this model; use the returned TM"
+                      {:stale true}))))
+  tm)
+
+(defn- fresh-gen [tm]
+  (assoc tm :gen-cell (long-array [1])))
+
+(defn- invalidate-gen! [tm]
+  (when-let [^longs c (:gen-cell tm)]
+    (aset c 0 0))
+  tm)
+
+(defn reset
+  "Clear all cell and segment activity (learned connections stay). Keeps the
+  shared generation cell: the old and reset handles stay valid together until
+  a learn call mutates connections and invalidates them in favor of its newly
+  returned handle."
+  [tm]
+  (check-gen! tm)
   (if (= :sequence (get-in tm [:params :mode]))
     (merge tm
            (empty-activity)
@@ -345,6 +374,7 @@
   "Calculate predictions from `basal-input` and `apical-input` (collections or
   sorted long-arrays), as ApicalTiebreakTemporalMemory.depolarizeCells."
   [tm basal-input apical-input learn?]
+  (check-gen! tm)
   (let [basal-in (as-arr basal-input)
         apical-in (as-arr apical-input)
         cpc (long (param tm :cells-per-column))
@@ -572,6 +602,7 @@
   basal/apical reinforce and growth candidates are sorted arrays/collections
   of input bits."
   [tm active-columns basal-reinforce apical-reinforce basal-growth apical-growth learn?]
+  (check-gen! tm)
   (if-not learn?
     (activate-inference tm active-columns)
     (let [active-cols (as-arr active-columns)
@@ -662,11 +693,13 @@
               (update tm' :apical conn/adjust-active-synapses apical-to-punish apical-rein (- apical-dec))
               tm')
         tm' (learn-on-new-segments tm' :basal new-basal-cells basal-growth learn?)
-        tm' (learn-on-new-segments tm' :apical new-apical-cells apical-growth learn?)]
-    (assoc tm'
-           :active-cells new-active
-           :winner-cells learning-cells
-           :predicted-active-cells correct))))
+        tm' (learn-on-new-segments tm' :apical new-apical-cells apical-growth learn?)
+        res (assoc tm'
+                   :active-cells new-active
+                   :winner-cells learning-cells
+                   :predicted-active-cells correct)]
+    (invalidate-gen! tm)
+    (fresh-gen res))))
 
 ;; --- compute --------------------------------------------------------------------------------
 
@@ -676,6 +709,7 @@
   ([tm active-columns basal-input apical-input learn?]
    (compute-pair tm active-columns basal-input apical-input nil nil learn?))
   ([tm active-columns basal-input apical-input basal-growth apical-growth learn?]
+   (check-gen! tm)
    (let [basal-in (as-arr basal-input)
          apical-in (as-arr apical-input)
          basal-growth (if (nil? basal-growth) basal-in (as-arr basal-growth))
@@ -690,6 +724,7 @@
   ([tm active-columns] (compute tm active-columns (long-array 0) nil true))
   ([tm active-columns apical-input] (compute tm active-columns apical-input nil true))
   ([tm active-columns apical-input apical-growth learn?]
+   (check-gen! tm)
    (let [active-cols (as-arr active-columns)
          apical-in (as-arr apical-input)
          apical-growth (if (nil? apical-growth) apical-in (as-arr apical-growth))
@@ -770,6 +805,7 @@
   only the returned TM is valid afterwards (older TM/connection values are
   invalid and unsupported)."
   [tm percent]
+  (check-gen! tm)
   (let [n (number-of-cells tm)
         k (long (Math/round (* (double percent) (double n))))
         rng (:rng tm)
@@ -786,7 +822,9 @@
         tm (assoc tm :zombie-permutation perm :dead dead :dead-sorted dead-sorted)
         ;; destroy segments of every dead cell in both connection matrices
         basal (conn/destroy-segments-for-cells (:basal tm) dead)
-        apical (conn/destroy-segments-for-cells (:apical tm) dead)]
-    (-> tm
-        (assoc :basal basal :apical apical)
-        (filter-activity-for-dead dead))))
+        apical (conn/destroy-segments-for-cells (:apical tm) dead)
+        res (-> tm
+                (assoc :basal basal :apical apical)
+                (filter-activity-for-dead dead))]
+    (invalidate-gen! tm)
+    (fresh-gen res)))

@@ -333,3 +333,12 @@
         (str "trained SP-wired TM loss " (:tm-loss ev1)))
     (is (>= (double (:accuracy ev1)) 0.7)
         (str "SP-wired hybrid accuracy " (:accuracy ev1)))))
+
+(deftest stale-hybrid-handle-fails-fast
+  (let [h (hybrid/make-hybrid {:vocab 6 :seed 61})
+        [h1 _] (hybrid/step-token h nil [] 0 true)]
+    (is (thrown-with-msg? Exception #"stale TM handle"
+                          (hybrid/step-token h 0 [] 1 true))
+        "reusing the old hybrid after a learning step throws instead of hanging")
+    (is (some? (hybrid/step-token h1 0 [] 1 true))
+        "the returned hybrid continues learning")))

@@ -256,20 +256,24 @@ same-session old-vs-new reference measured back to back under the same load.
 
 | Row | Stage 2 D2 baseline | Perf Round 2 | Target | Result |
 |---|---:|---:|---:|---|
-| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | same-session old/new on the 336-node unified model (closure 6): old 88-100, new 38-41 (2.3-2.6x); normalized to the recorded baseline ~14-18 |
+| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | absolute target not met on this host; 2.3-2.6x faster in same-session comparison (old 88-100, new 38-41 on the 336-node unified closure, one-off measurement below); normalized ~14-18; ceiling documented |
 | `lat/forecast` sims=16 `[fine]` | 26-27 | 12-13 | <=16-18 | met (~2.1x) |
 | `lat/predict-rates` ids=`[fine coarse]` | 7-8 | 6-7 | no regression | met |
 | `lat/emergent-features` `[coarse]` | 15-17 | 15-16 | no regression | met |
 | unified step! vocab=256 | 508 min (PERF-6 467-481) | 387 | <=450 min, no regression vs 467 | met |
 | unified step! vocab=6 | 264 | 221 | no regression | met |
 
-\* The recorded baseline was taken on a quieter host. On the same loaded
-host back to back, the old model took 88-100 us and the new one 38-41 us on
-the 336-node unified sparse closure (old dense 335-354 us vs new 132-145 us
-on a synthetic 23-node hierarchy), i.e. the sparse row is ~2.4-3x faster
-relative to its own baseline and the normalized equivalent is below the
-18-20 us target. Work remaining in this row is fixed per-active-node
-dispatch (5 native calls/node) plus closure/pack setup, not kernel math.
+\* The recorded baseline was taken on a quieter host. The same-session
+old-vs-new comparison (old model loaded from `git show 8e89e6a` in a scratch
+script; old 88-100 us vs new 38-41 us on the 336-node unified sparse
+closure, and old dense 335-354 us vs new 132-145 us on a synthetic 23-node
+hierarchy) is a one-off measurement, not a committed repo driver. It shows
+the sparse row is ~2.3-2.6x faster relative to its own baseline, but the
+absolute target (<=18-20 us on this host) is not met in this round: record
+the row as a measured ceiling rather than met. Remaining cost is fixed
+per-active-node dispatch (5 native calls/node) plus closure/pack setup, not
+kernel math; next candidate is batching active-node kernels over packed flat
+arrays or caching per-active closure plans.
 
 ### Scale bench (`holon.bench.lattice`, min / median ms or us)
 
@@ -359,10 +363,24 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
   result EDN hashes (`c2350182...` raw, `1aefe3df...` normalized); Stage 1a
   multiworld with reference matches the committed result hash
   (`38b4eb62...`) — no metric change from Perf Round 2.
-- Probes 14-29: probe 15 gradient check reports 0 mismatches on the
-  unmodified GLA and catches all six mutants; probe 16 lattice link/noise/
-  self-excitation outputs match the recorded probe numbers; probes 18-22,
-  27, 29 exit 0; probes 14 and 23 are long-running background probes (timed
-  out at 60 s under load, not failures).
+- Probes 14-29 rerun log (exact status):
+  - probe14: exit 0 under a 1500 s timeout (6,000-step pair/sequence
+    stress + checkpoint lockstep; "total invariant problems recorded: 0").
+  - probe15: exit 0 under a 900 s timeout; unmodified GLA has 0 gradient
+    mismatches and all six mutants are caught (drop_dot/no_dv/sign_flip 95
+    mismatches, drms_no_inv_r 2, carry_no_rgate/no_carry 65).
+  - probe16: exit 0; planted-link / noise-neighbour / self-excitation
+    outputs match the recorded numbers.
+  - probe17: exit 1 in the review script itself at section K
+    (`No such var: conn/segments-for-cell`, stale probe API); probe17b
+    (the split K/L check) exits 0.
+  - probes 18, 19, 20, 21, 22: exit 0.
+  - probe23: exits 124 on the old review script in section 2 because it
+    reuses a stale hybrid/TM handle after in-place TM mutation; the TM now
+    fails fast on stale handles (test added) and the reviewer rewrote
+    probe23 to thread returned hybrids.
+  - probes 24, 25: exit 0. probe26: original review draft has a reader
+    syntax error (superseded); probe26b exits 0.
+  - probes 27, 28, 29: exit 0.
 - Bench scripts committed: `src/holon/bench/perf.clj`,
   `src/holon/bench/lattice.clj`.

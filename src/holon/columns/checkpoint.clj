@@ -266,7 +266,8 @@
              :basal (:basal conns)
              :apical (:apical conns)
              :dead dead
-             :dead-sorted dead-sorted))))
+             :dead-sorted dead-sorted
+             :gen-cell (long-array [1])))))
 
 (defn save-tm!
   "Save `tm` as row `id` in `store` (a holon.store/ModelStore)."

@@ -825,3 +825,50 @@
     (is (empty? (filter dead active)))
     (is (empty? (filter dead pred-active)))
     (is (empty? (filter dead active-arr)))))
+
+(deftest stale-handle-fails-fast
+  (let [pat (fn [i] (vec (sort (take 8 (range (* i 20) (+ (* i 20) 8))))))
+        p0 (pat 0) p1 (pat 1) p2 (pat 2)
+        tm0 (tm/sequence-memory {:column-count 64 :cells-per-column 4
+                                 :min-threshold 2 :activation-threshold 2
+                                 :reduced-basal-threshold 2 :sample-size 5
+                                 :initial-permanence 0.5 :connected-permanence 0.6
+                                 :seed 3})
+        tm1 (tm/compute tm0 p0 nil nil true)
+        tm2 (tm/compute tm1 p1 nil nil true)]
+    (testing "learning on a stale sequence handle throws immediately"
+      (is (thrown-with-msg? Exception #"stale TM handle" (tm/compute tm0 p1 nil nil true)))
+      (is (thrown-with-msg? Exception #"stale TM handle" (tm/compute tm1 p2 nil nil true))))
+    (testing "the fresh returned handle still learns"
+      (let [tm3 (tm/compute tm2 p2 nil nil true)]
+        (is (some? tm3))
+        (is (pos? (alength ^longs (tm/get-active-cells tm3))))
+        (testing "reset keeps inference safe but a learning reset invalidates both handles"
+          (let [r (tm/reset tm3)
+                r1 (tm/compute r p0 nil nil false)]
+            (is (some? r1))
+            (is (some? (tm/compute tm3 p0 nil nil false))))
+          (let [r1 (tm/reset tm3)
+                r2 (tm/compute r1 p0 nil nil true)]
+            (is (some? r2))
+            (is (thrown-with-msg? Exception #"stale TM handle"
+                                  (tm/compute tm3 p0 nil nil true))))))
+    (testing "pair memory stale handle throws and fresh handle learns"
+      (let [pm0 (tm/pair-memory {:column-count 16 :basal-input-size 32
+                                 :cells-per-column 2 :min-threshold 2
+                                 :activation-threshold 2 :reduced-basal-threshold 2
+                                 :sample-size 4 :seed 5})
+            pm1 (tm/compute-pair pm0 [0 1] (long-array [0 1 2 3]) nil nil nil true)]
+        (is (thrown-with-msg? Exception #"stale TM handle"
+                              (tm/compute-pair pm0 [0 1] (long-array [4 5]) nil nil nil true)))
+        (is (some? (tm/compute-pair pm1 [0 1] (long-array [4 5]) nil nil nil true)))))
+    (testing "kill-cells! invalidates the old handle"
+      (let [base (tm/compute (tm/compute (tm/sequence-memory {:column-count 64 :cells-per-column 4
+                                                               :min-threshold 2 :activation-threshold 2
+                                                               :reduced-basal-threshold 2 :sample-size 5
+                                                               :initial-permanence 0.5 :connected-permanence 0.6
+                                                               :seed 3})
+                                          p0 nil nil true) p1 nil nil true)
+            k (tm/kill-cells! base 0.1)]
+        (is (thrown-with-msg? Exception #"stale TM handle" (tm/compute base p0 nil nil true)))
+        (is (some? (tm/compute k p0 nil nil false))))))))

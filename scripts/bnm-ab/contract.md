@@ -436,6 +436,15 @@ instead of `:calib-pred` (now preserved and tested). Stage 2 D2 live parity,
 D3 eval parity (480 rows/all four spread modes/track), adapter tests,
 Stage 1a multiworld hash, and Stage 1b raw/normalized hashes are unchanged.
 
+Follow-up fixes from reviewer verification: `live.clj` `run-train-stream` is
+now covered by an adapter test that asserts `:initial-year` / `:initial-nodes`
+and a non-empty trained model. TM handles now carry a shared generation cell
+(marked stale on compute/compute-pair/kill-cells!, fresh on checkpoint load)
+so reusing a stale TM after a mutating call throws ex-info immediately instead
+of walking cyclic connection links; reset keeps the shared cell for inference
+copies and a learning reset invalidates both handles. Tests cover stale
+learning rejection and that the fresh handle still learns.
+
 ## Pinned sha256 hashes (current)
 
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
@@ -460,7 +469,7 @@ fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holo
 5c20409ed32fb112035fa80973656b49111fb5b50b27bc09945b1b2e2137e8d4  holon/test/holon/lattice/eval_test.clj
 e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  holon/test/holon/lattice/store_test.clj
 b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  src/bnm_ab/lattice_adapter.clj
-37f71eece16912d37a92aff3fbc6f094ce5dc38e06541e780b78d9f7ebeca980  src/bnm_ab/lattice_adapter_test.clj
+8466ccffff82c318b4e7e41d16cb7604ff6fe29f1c22bcd92df7165b76a38faa  src/bnm_ab/lattice_adapter_test.clj
 678071f70398e0d13675ea7c8186346bb29022c18bce46084d2b87906328ac0b  src/bnm_ab/live.clj
 886e4640ac33ff8bf08ef48d713cbec3a30fbf3f08337b0fd0857acdfdfd96a5  src/bnm_ab/stage2d_live.clj
 e9ebd0cdff5d9f96f02db24032b35f0d58798d0b825da4639b932e40bb743067  src/bnm_ab/stage2d_eval.clj

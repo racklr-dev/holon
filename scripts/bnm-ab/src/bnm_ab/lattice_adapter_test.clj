@@ -2,6 +2,7 @@
   "Concrete bnm adapter checks: bnm.geo kind mapping, explicit :kind
   annotation, wrapper pooling/restructure and bnm share defaults."
   (:require [bnm-ab.lattice-adapter :as la]
+            [bnm-ab.live :as live]
             [bnm.model :as bnm]
             [clojure.test :as t :refer [deftest is testing]]
             [clojure.java.io :as io]
@@ -142,3 +143,25 @@
 (defn -main [& _]
   (let [r (t/run-tests 'bnm-ab.lattice-adapter-test)]
     (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1))))
+
+(deftest run-train-stream-returns-initial-structure-info
+  (let [dir (str (System/getProperty "java.io.tmpdir") "/bnm-ab-live-test-" (System/nanoTime))
+        bins-dir (str dir "/data/bins")
+        f (io/file bins-dir "gdelt.tsv")]
+    (.mkdirs (io/file bins-dir))
+    (try
+      (spit f (apply str (for [b (range 0 6)
+                               [a1 s1 a2 s2 adm c n]
+                               [["USA" "GOV" "FRA" "GOV" "" 0 "1.0"]
+                                ["USA" "GOV" "USA" "OPP" "USA.01" 5 "2.0"]]]
+                           (str b "\t" a1 "\t" s1 "\t" a2 "\t" s2 "\t" adm "\t" c "\t" n "\n"))))
+      (let [res (live/run-train-stream
+                 {:data-dir (str dir "/data/bins") :sources ["gdelt"]
+                  :from 1970 :to 1970 :every nil :bins-observed? true})]
+        (is (= 1970 (:initial-year res)))
+        (is (pos? (long (:initial-nodes res))))
+        (is (= 6 (:bins-observed res)))
+        (is (seq (:nodes (:model res)))))
+      (finally
+        (doseq [file (reverse (file-seq (io/file dir)))]
+          (.delete ^java.io.File file))))))

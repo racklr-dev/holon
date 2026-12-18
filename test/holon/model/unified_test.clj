@@ -66,8 +66,9 @@
                            :scale-split [0.85 0.15] :max-branching 0.95}})
         {:keys [unified stats]} (unified/run u0 seqs 6)
         u (unified/reset-sequence unified)
-        [u info] (unified/step! u 0 true)
-        model (get-in (unified/step! u 1 true) [0 :runtime :model])]
+        [u1 info] (unified/step! u 0 true)
+        [u2 _] (unified/step! u1 1 true)
+        model (get-in u2 [:runtime :model])]
     (testing "controller growth policy allocates fresh scopes on persistent surprise"
       (is (= 1 (:growths stats)))
       (is (= 1 (:controller-growths stats)))
@@ -93,7 +94,7 @@
       (is (<= 1 (:mean-lattice-active stats) 2))
       (is (some #(pos? (aget ^doubles (:ybar %) 1)) (:nodes model))
           "channel 1 receives TM burst-rate observations when channels >= 2")
-      (is (number? (:burst-rate (second (unified/step! u 2 true))))))))
+      (is (number? (:burst-rate (second (unified/step! u2 2 true))))))))
 
 
 (deftest lattice-temperature-state-changes-token-prediction
@@ -161,7 +162,7 @@
     (is (seq (:apical-input ia)) "apical context is active after the prefix")
     (is (= (:apical-input ia) (:apical-input ib))
         "changing the current token does not change the apical cue used at this step")
-    (let [ur (holon.model.unified/reset-sequence ua)
+    (let [ur (holon.model.unified/reset-sequence ua2)
           [_ ir] (holon.model.unified/step! ur 0 true)]
       (is (= [] (vec (:apical-sdr ur))))
       (is (= [] (:apical-input ir)) "reset clears the apical context"))
