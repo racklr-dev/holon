@@ -63,3 +63,34 @@
     (is (= #{"MOVE_RIGHT" "ATTACK"}
            (actions/action-map-for-indices groups [2 1]
                                            ["MOVE_LEFT" "MOVE_RIGHT" "ATTACK"])))))
+
+(deftest compound-action-group-expands-components
+  (let [spec [{:id :compound
+               :components [:turn :fire]
+               :actions [[:left :off] [:left :on]
+                         [:still :off] [:still :on]
+                         [:right :off] [:right :on]]}]
+        groups (actions/make-groups spec)]
+    (testing "one 6-action group with components preserved"
+      (is (= 1 (count groups)))
+      (is (= :compound (:id (first groups))))
+      (is (= 6 (:actions (first groups))))
+      (is (= [:turn :fire] (:components (first groups)))))
+    (testing "index expands to component action map; all 6 pairs distinct"
+      (is (= {:turn :left :fire :off} (actions/actions-map groups [0])))
+      (is (= {:turn :right :fire :on} (actions/actions-map groups [5])))
+      (is (= 6 (count (set (map #(actions/actions-map groups [%]) (range 6))))))
+      (is (= 0 (actions/action-index groups :compound [:left :off])))
+      (is (= 5 (actions/action-index groups :compound [:right :on])))
+      (is (= #{"TURN_RIGHT" "ATTACK"}
+             (actions/buttons-for (actions/actions-map groups [5])
+                                  ["TURN_LEFT" "TURN_RIGHT" "ATTACK"]))))
+    (testing "health turn x move compound"
+      (let [hg (actions/make-groups
+                [{:id :compound :components [:turn :move]
+                  :actions [[:left :still] [:left :forward]
+                            [:still :still] [:still :forward]
+                            [:right :still] [:right :forward]]}])]
+        (is (= {:turn :still :move :forward}
+               (actions/actions-map hg [3])))
+        (is (= 6 (count (set (map #(actions/actions-map hg [%]) (range 6))))))))))

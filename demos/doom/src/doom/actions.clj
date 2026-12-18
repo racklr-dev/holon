@@ -14,23 +14,35 @@
 (defn make-groups
   "Groups from scenario config: vector of group ids or {:id ..} maps.
   Returns policy-compatible groups with action count :actions plus the
-  ordered action values in :values."
+  ordered action values in :values. A group with :components (e.g. an
+  adapter-level joint [:turn :fire] group) keeps :components and its action
+  values are component-value vectors of matching length."
   [spec]
   (mapv (fn [g]
           (let [id (if (map? g) (:id g) g)
-                vals (vec (or (:actions g) (group-actions id)))]
+                vals (vec (or (:actions g) (group-actions id)))
+                comps (when (map? g) (:components g))]
             (when-not (seq vals)
               (throw (ex-info "action group has no actions" {:group g})))
-            {:id id :actions (count vals) :values vals}))
+            (when comps
+              (when-not (= (count comps) (count (first vals)))
+                (throw (ex-info "compound action values must match :components"
+                                {:group g}))))
+            (cond-> {:id id :actions (count vals) :values vals}
+              comps (assoc :components (vec comps)))))
         spec))
 
 (defn actions-map
-  "Action index vector -> {group-id action-keyword}."
+  "Action index vector -> {group-id action-keyword}; a compound group with
+  :components expands its selected vector value into component action keys."
   [groups action-indices]
-  (into {}
-        (map (fn [{:keys [id values]} idx]
-               [id (nth values (long idx))])
-             groups action-indices)))
+  (reduce (fn [m [{:keys [id values components]} idx]]
+            (let [v (nth values (long idx))]
+              (if components
+                (merge m (zipmap components v))
+                (assoc m id v))))
+          {}
+          (map vector groups action-indices)))
 
 (def ^:private button-for
   {[:turn :left] [:TURN_LEFT :MOVE_LEFT]

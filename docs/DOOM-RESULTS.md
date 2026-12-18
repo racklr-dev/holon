@@ -728,3 +728,61 @@ Longer training does not lift the agent's health ceiling above linear-Q; the
 agent remains flat around 467-503 after episode 60 and seeds 1/4 remain weak.
 No Doom official scenario/config/12-episode artifact changed; the 12-episode
 protocol remains the short-horizon reference.
+
+## Doom effectiveness round v3: defend-focused arms + 200-episode ceilings (2026-12-18)
+
+Pre-registered in `demos/doom/PREREGISTRATION.md` (`0a24b3b`, typo fix
+`56e0a73`); artifacts under `demos/doom/results/effectiveness-v3/`
+(`summary.edn` + 90 shards). Official scenario files and engine/agent
+defaults unchanged; no arm adopted. Adapter joint-action support expands one
+6-way product group to the official component action map, with tests-first
+shared-credit tests.
+
+### V3-A 200-episode ceiling curves (5 seeds = 1000 episodes/policy)
+
+Raw reward; 20-episode block means (`0-19,...,180-199`). Health reference
+curves are the accepted v2 200-episode artifacts; `explore-eps0.1` health is
+new in v3.
+
+| Scenario | Policy | Mean | SD | Steps | Reached | Per-seed means/reached | 20-episode blocks |
+|---|---|---:|---:|---:|---:|---|---|
+| basic | agent | +44.26 | 65.4 | 11.3 | 900/1000 | 35.1/175, 45.5/180, 50.1/183, 39.8/175, 50.7/187 | -39.0 / 40.0 / 52.2 / 52.1 / 54.8 / 51.3 / 52.9 / 56.8 / 63.5 / 58.1 |
+| basic | linear-Q | +7.17 | 130.4 | 18.2 | 790/1000 | -95.6/109, 34.7/177, 18.8/163, 39.7/172, 38.3/169 | -131.3 / -47.7 / -37.2 / 9.7 / 5.8 / 30.2 / 59.6 / 64.3 / 61.4 / 57.0 |
+| basic | scripted | +55.51 | 56.6 | 8.9 | 955/1000 | 56.9/194, 59.2/194, 51.1/188, 54.9/188, 55.4/191 | 60.2 / 46.8 / 64.0 / 58.9 / 61.0 / 41.3 / 48.5 / 50.8 / 64.6 / 58.9 |
+| defend_the_center | agent | 4.48 | 3.3 | 121.5 | 770/1000 | 6.4/194, 6.4/186, 0.0/8, 3.2/191, 6.3/191 | 2.1 / 3.4 / 4.0 / 4.7 / 5.0 / 5.0 / 5.0 / 4.9 / 5.1 / 5.5 |
+| defend_the_center | linear-Q | 7.27 | 3.6 | 136.1 | 909/1000 | 7.3/192, 7.3/178, 6.7/179, 7.1/179, 8.0/181 | 4.0 / 6.3 / 7.4 / 7.2 / 8.2 / 8.3 / 7.6 / 8.2 / 7.3 / 8.3 |
+| health_gathering | agent (v2) | 475.56 | 162.7 | 132.0 | 508/1000 | 297.1/1, 509.3/120, 582.5/164, 366.3/33, 622.6/190 | 471.9 / 484.4 / 443.6 / 470.5 / 474.7 / 502.7 / 500.7 / 470.2 / 469.9 / 466.9 |
+| health_gathering | linear-Q (v2) | 547.33 | 138.2 | 145.2 | 740/1000 | 558.8/157, 567.0/157, 518.1/133, 551.0/149, 541.7/144 | 504.1 / 511.5 / 533.2 / 577.2 / 548.1 / 577.0 / 572.1 / 555.2 / 569.8 / 525.0 |
+| health_gathering | explore-eps0.1 | 534.38 | 139.0 | 143.7 | 699/1000 | 508.2/124, 590.9/173, 570.7/164, 556.5/154, 445.6/84 | 493.4 / 509.2 / 539.4 / 527.1 / 570.4 / 558.6 / 541.5 / 534.2 / 534.2 / 535.8 |
+
+Basic agent rises to ~52-63 after episode 40, near scripted (scripted 55.5
+pooled); defend agent rises from 2.1 to ~5.0-5.5 but remains below linear-Q
+(7.27 pooled, 8.3 final block); health `explore-eps0.1` at 200 episodes
+improves on default (534.4 vs 475.6) and approaches but still trails
+linear-Q (547.3).
+
+### V3-B defend-focused arms at 60 episodes (5 seeds x 60 = 300/arm/scenario)
+
+All arms on all three gated scenarios; strongest equal-budget baseline per
+scenario from v2-A: basic scripted 57.03, health linear-Q 516.27, defend
+linear-Q 5.87. Diffs (CI) are paired-seed bootstrap (10,000 resamples seed
+20261217) vs that scenario's strongest baseline; deltas 15/15/0.3.
+
+| Arm | Basic mean / reached [diff, CI] | Health mean / reached [diff, CI] | Defend mean / reached [diff, CI] | Health 12-ep blocks | Defend 12-ep blocks | NI all / SUP any / floors | Adopt? |
+|---|---|---|---|---|---|---|---|
+| `policy-eta-0.01` | -153.23/149 (-210.25 [-282.18,-110.04]) | 368.92/62 (-147.35 [-194.53,-100.16]) | 3.39/289 (-2.48 [-2.84,-2.16]) | 394/381/343/360/367 | 3.2/3.8/3.4/3.3/3.3 | no / no / no | no |
+| `policy-tau-0.5` | -37.15/217 (-94.18 [-175.96,-37.27]) | 444.81/126 (-71.45 [-135.51,-27.07]) | 3.82/274 (-2.06 [-2.47,-1.53]) | 468/478/408/409/461 | 2.9/3.5/4.3/4.1/4.3 | no / no / no | no |
+| `joint-action-group` | 16.66/242 (-40.36 [-49.34,-32.38]) | 395.25/82 (-121.01 [-209.88,-33.91]) | 4.08/256 (-1.80 [-2.97,-0.62]) | 408/432/424/355/358 | 2.3/2.9/4.4/4.9/6.0 | no / no / no | no |
+| `eps-0.1-eta-0.01` | -126.89/134 (-183.91 [-235.99,-120.95]) | 424.97/115 (-91.29 [-153.32,-29.27]) | 1.95/177 (-3.93 [-4.86,-3.12]) | 479/472/385/397/392 | 1.8/2.2/1.9/1.7/2.2 | no / no / no | no |
+
+Controls (v2-A 60-ep): default health 466.65/142, basic 17.72/237, defend
+3.18/216; linear-Q health 516.27/194, defend 5.87/251; scripted basic
+57.03/287. **Adopted arm: none** (no arm satisfies NI on all three or any
+superiority; per the pre-registered rule, root-cause again and do not relax
+gates post hoc). Joint-action-group reaches the defend absolute floor (4.08)
+and lifts defend's late blocks to 6.0, but remains significantly below
+linear-Q and misses basic/health non-inferiority; policy-tau-0.5 is also
+better than default on defend (3.82) but not enough; eta 0.01 hurts all three
+scenarios, and combining epsilon 0.1 with eta 0.01 loses the health gain of
+epsilon 0.1 alone (424.97 vs 514.00 at 60 episodes). No official scenario,
+12-episode reference, or engine/agent default changed.
