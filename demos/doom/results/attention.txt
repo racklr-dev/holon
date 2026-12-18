@@ -1,6 +1,6 @@
-basic              n 324 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
+basic              n 152 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
   selective (n>budget) n 0 focus-hit 0.000 saliency-only 0.000 chance 0.000 focus-items 0.00
-  selection-diff (all rows) n 324 diff 0 (0.000) max-present 1 max-missing 0
+  selection-diff (all rows) n 152 diff 0 (0.000) max-present 1 max-missing 0
 defend_the_center  n 322 focus-hit 1.000 saliency-only 1.000 chance 1.000 focus-items 1.00
   selective (n>budget) n 0 focus-hit 0.000 saliency-only 0.000 chance 0.000 focus-items 0.00
   selection-diff (all rows) n 622 diff 0 (0.000) max-present 3 max-missing 0

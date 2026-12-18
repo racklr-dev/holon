@@ -1,30 +1,41 @@
-# Doom demo results (Phase 6, post-audit rerun)
+# Doom demo results (Phase 6, post-audit rerun + shaped-only amendment #2)
 
 Adapter and experiment code live in `demos/doom/`; the engine under
 `src/holon` stays generic. Generic engine changes behind this demo are the
 `holon.agent.loop/step!` `:env-info`/`:probs` pass-through, env `:feedback`
 consumption in the same transition, and episode-boundary eligibility-trace
 clearing (`holon.agent.policy/clear-traces`), all covered by engine
-`loop_test`. Pre-registration and the dated post-hoc bug-fix amendment are in
-`demos/doom/PREREGISTRATION.md`. Official logs are under
-`demos/doom/results/` with these scenario config hashes:
+`loop_test`. Pre-registration, the post-hoc audit fixes (amendment #1) and
+amendment #2 restoring the original shaped-only learning reward on
+`basic`/`basic_pixels` are in `demos/doom/PREREGISTRATION.md`. Official logs
+are under `demos/doom/results/` with these scenario config hashes (byte-
+identical to the original pre-registration after amendment #2):
 
-- `basic`: `fnv1a32-527f6b86` (pre-audit `fnv1a32-5b25066f`, superseded)
+- `basic`: `fnv1a32-5b25066f` (amendment #1 raw+shaping diagnostic
+  `fnv1a32-527f6b86`, superseded)
 - `health_gathering`: `fnv1a32-e3db6126`
 - `defend_the_center`: `fnv1a32-42f1f773`
-- `basic_pixels` (D4): `fnv1a32-a6d061c0` (pre-audit `fnv1a32-f5a3d495`, superseded)
+- `basic_pixels` (D4): `fnv1a32-f5a3d495` (amendment #1 raw+shaping
+  diagnostic `fnv1a32-a6d061c0`, superseded)
 
 Setup: ViZDoom 1.3.3 (Python 3.11), 160x120 GRAY8 headless rendering, paired
 seeds 1-5, 12 training episodes per seed, frame-skip 4. Reported rewards are
-always the raw simulator episode reward, including for the agent.
+always the raw simulator episode reward, including for the agent. On `basic`
+and `basic_pixels` the internal learning reward is `:reward-mode :shaped-only`
+(needs + event shaping); raw reward remains the reported metric and episode
+threshold. The raw+shaping artifacts from between amendments #1 and #2 are
+retained under `demos/doom/results/diagnostic-raw-shaping/` and summarized in
+the diagnostic subsection below.
 
 ## Post-audit remediation (2026-12-18)
 
 A Phase 6 audit found seven correctness issues. Each was fixed with
 regression tests first; no hyperparameter tuning was done, and seeds,
 episodes, thresholds, needs, event-shaping weights and learning rates are
-unchanged (amendment in `PREREGISTRATION.md`). All official artifacts below
-were regenerated:
+unchanged (amendments #1 and #2 in `PREREGISTRATION.md`). Official
+basic/basic_pixels artifacts below were regenerated after amendment #2
+(shaped-only); health/defend artifacts are unchanged from the amendment #1
+rerun:
 
 1. Eligibility traces are cleared at episode boundaries:
    `holon.agent.policy/clear-traces` is applied on `done?` in
@@ -45,10 +56,15 @@ were regenerated:
    `eta * delta` to every nonzero trace entry across all actions/features.
    Tests cover delayed features, multi-action traces, terminal no-bootstrap
    and trace reset.
-5. `basic` and `basic_pixels` no longer set `:reward-mode :shaped-only`; the
-   agent's internal env reward is raw simulator reward + event shaping (same
-   channel as health/defend). `doom.env/reward-for` is tested on wandering
-   and kill steps.
+5. `basic` and `basic_pixels` were briefly switched to raw simulator reward
+   + event shaping in amendment #1. That experimental configuration is
+   **superseded by amendment #2**: both scenarios are restored byte-for-byte
+   to `:reward-mode :shaped-only`, with raw reward preserved in
+   `:env-info/:raw-reward` and used for episode reward/threshold
+   (`doom.scenarios-test` covers scenario flags, hashes, zero wandering env
+   reward, event-shaping kill reward, raw info pass-through and threshold;
+   sidecar tests cover wandering and kill steps). The raw+shaping diagnostic
+   is retained below and under `results/diagnostic-raw-shaping/`.
 6. `doom.attention-eval` reports selection-diff coverage over **all** trace
    rows separately from positive-drive applicable rows. A synthetic
    7-item zero-drive row test verifies it appears in selection-diff stats and
@@ -62,12 +78,15 @@ were regenerated:
 
 ### Before vs after audit fixes (sample SD, n=60 episodes/policy)
 
+Post-fix official numbers are from amendment #2 (shaped-only learning reward
+on `basic`/D4); raw+shaping diagnostic numbers are in the next subsection.
+
 | Scenario | Policy | Pre-fix mean | Pre-fix reached | Post-fix mean | Post-fix reached |
 |---|---|---:|---:|---:|---:|
 | basic | random | -143.80 | 17/60 | -143.80 | 17/60 |
 | basic | scripted | 57.95 | 59/60 | 57.95 | 59/60 |
-| basic | linear-Q | -201.60 | 13/60 | -108.57 | 27/60 |
-| basic | agent | -58.75 | 33/60 | -234.38 | 13/60 |
+| basic | linear-Q | -201.60 | 13/60 | -181.97 | 15/60 |
+| basic | agent | -58.75 | 33/60 | -62.63 | 30/60 |
 | health_gathering | random | 370.67 | 7/60 | 370.67 | 7/60 |
 | health_gathering | scripted | 453.20 | 19/60 | 453.20 | 19/60 |
 | health_gathering | linear-Q | 551.87 | 44/60 | 523.80 | 39/60 |
@@ -77,18 +96,52 @@ were regenerated:
 | defend_the_center | linear-Q | 3.50 | 46/60 | 3.00 | 40/60 |
 | defend_the_center | agent | 2.33 | 43/60 | 2.22 | 40/60 |
 | basic_pixels | random | -143.80 | 17/60 | -143.80 | 17/60 |
-| basic_pixels | linear-Q | -206.33 | 16/60 | -163.95 | 19/60 |
-| basic_pixels | agent | -203.08 | 19/60 | -226.77 | 14/60 |
+| basic_pixels | linear-Q | -206.33 | 16/60 | -173.73 | 18/60 |
+| basic_pixels | agent | -203.08 | 19/60 | -127.55 | 28/60 |
 
 The pre-fix numbers are from commit `24d7988` (accepted before the audit) and
-are **superseded** by the post-fix rerun. Main changes: basic agent becomes
-worse once raw living cost is part of its reward and trace/teacher/TM fixes
-are in (`-58.75 -> -234.38`; reached `33 -> 13`), while linear-Q improves
-from the full-trace fix (`-201.60 -> -108.57`; reached `13 -> 27`); health
-agent improves (`451.80 -> 484.73`; reached `26 -> 32`) with the TM bearing
-context fix, linear-Q shifts slightly down (`551.87 -> 523.80`); defend is
-nearly unchanged (`2.33 -> 2.22`; linear-Q `3.50 -> 3.00`); D4 agent drops
-(`-203.08 -> -226.77`) and D4 linear-Q improves (`-206.33 -> -163.95`).
+are **superseded** by the post-amendment #2 rerun. Main changes from the
+audit fixes (traces, teacher feedback, nearest ordering, full-trace Q,
+bearing context) plus restored shaped-only reward: basic agent stays close to
+pre-fix (`-58.75 -> -62.63`; reached `33 -> 30`) instead of collapsing under
+raw living cost, while linear-Q improves from the full-trace fix
+(`-201.60 -> -181.97`; reached `13 -> 15`); health agent improves
+(`451.80 -> 484.73`; reached `26 -> 32`) with the TM bearing context fix,
+linear-Q shifts slightly down (`551.87 -> 523.80`); defend is nearly
+unchanged (`2.33 -> 2.22`; linear-Q `3.50 -> 3.00`); D4 agent improves
+(`-203.08 -> -127.55`; reached `19 -> 28`) and D4 linear-Q improves
+(`-206.33 -> -173.73`; reached `16 -> 18`).
+
+### Diagnostic: raw living cost in the learning reward (superseded)
+
+Amendment #1 temporarily put raw living cost into the learning reward on
+`basic`/`basic_pixels`. A reviewer diagnostic on the `aabffbf` code (fixes
+retained; 5 seeds x 12 episodes, same seeds) isolated a critic/reward
+collapse on `basic`:
+
+| basic arm (fixes retained) | mean | reached | mean steps | fire-on |
+|---|---:|---:|---:|---:|
+| default raw+shaping | -234.38 | 13/60 | 59.1 | 20.4% |
+| shaped-only (needs+shaping, no raw) | -62.63 | 30/60 | 30.0 | 66.0% |
+| no-adapt (raw+shaping, scale-rate 0) | -251.92 | 9/60 | 62.1 | 25.6% |
+| cold-start EMA centering (in-process) | -218.50 | 13/60 | 59.4 | 5.7% |
+| warm-start EMA centering (in-process) | -221.78 | 15/60 | 56.3 | 28.5% |
+| needs-only (committed ablation) | -36.12 | 40/60 | 24.6 | 58.2% |
+
+Mechanism: the constant negative living cost with a zero-initialized critic
+makes early TD deltas negative for every sampled action (939/954 composed
+rewards negative in default episode-0 logs), i.e. uniform anti-reinforcement:
+fire-on probability starts at 0.5 and collapses to ~0.0-0.12 within 3-20 steps
+on seeds 1/2/4 before any kill; shaped-only keeps fire-on ~0.5-0.9 and kills
+in 5-16 steps on all seeds. The shared-normalizer dilution hypothesis is
+refuted (no-adapt is slightly worse than default), and simple centering does
+not rescue it (mean lags early; the +100 kill spike poisons the mean
+afterwards). Longer episodes are a consequence, not a cause. Raw+shaping
+official artifacts and the accompanying D4 (`-226.77`, 14/60; linear-Q
+`-163.95`, 19/60) and ablation/attention rows are retained in
+`demos/doom/results/diagnostic-raw-shaping/`; needs-only is an ablation only,
+not an adopted mode. The generic actor-critic limitation is noted in
+`docs/AGENT-RESULTS.md`; no engine code was changed for it.
 
 ## Stages and harness
 
@@ -106,9 +159,10 @@ nearly unchanged (`2.33 -> 2.22`; linear-Q `3.50 -> 3.00`); D4 agent drops
   mid-episode checkpoint round-trip on the toy env, reward sign checks on
   recorded states, and the full-width decision latency budget.
 - **D2 basic** structured observations: items from labels/objects, scalar
-  channels, events, needs (threat + aim) and event shaping; agent turn-and-shoot
-  result after the audit remediation is unstable and below baseline (see
-  below).
+  channels, events, needs (threat + aim) and event shaping; internal learning
+  reward is shaped-only per amendment #2 (raw reward reported/thresholded).
+  Agent reaches 30/60 vs random 17/60, but linear-Q is 15/60 and scripted
+  59/60 (see below).
 - **D3 health_gathering / defend_the_center**: survival/pickup and
   survival/ammo/aim goals over longer horizons.
 - **D4 basic_pixels**: labels and objects off; 160x120 GRAY8 frame
@@ -153,20 +207,20 @@ one item id (multiplicity lost); labels are screen-space bboxes, not 3D
 positions; occlusion/depth are not modelled; aim/supply drives are adapter
 heuristics over classified geometry.
 
-## Official results after audit fixes (raw episode reward, 5 paired seeds x 12 episodes)
+## Official results after audit fixes and amendment #2 (raw episode reward, 5 paired seeds x 12 episodes)
 
 Pre-registered per-episode thresholds: basic >= 0.0, health_gathering >=
 450.0, defend_the_center >= 2.0. `reached` counts episodes meeting the
 threshold. `mean` is pooled over 60 episodes; `sd` is per-episode sample SD
 (n-1). `doom.run/summarize-episodes` emits population SD (n), slightly
-smaller (e.g. basic agent 170.84 vs 172.28 here; D4 agent 179.59 vs 181.11).
+smaller (e.g. basic agent 160.23 vs 161.58 here; D4 agent 211.91 vs 213.70).
 
 | Scenario | Policy | Mean reward | SD | Mean steps | Reached |
 |---|---|---:|---:|---:|---:|
 | basic | random | -143.80 | 182.75 | 42.5 | 17/60 |
 | basic | scripted | 57.95 | 44.17 | 8.6 | 59/60 |
-| basic | linear-Q | -108.57 | 186.35 | 38.1 | 27/60 |
-| basic | agent | -234.38 | 172.28 | 59.1 | 13/60 |
+| basic | linear-Q | -181.97 | 176.77 | 51.3 | 15/60 |
+| basic | agent | -62.63 | 161.58 | 30.0 | 30/60 |
 | health_gathering | random | 370.67 | 95.82 | 116.0 | 7/60 |
 | health_gathering | scripted | 453.20 | 95.56 | 134.1 | 19/60 |
 | health_gathering | linear-Q | 523.80 | 154.08 | 140.5 | 39/60 |
@@ -182,8 +236,8 @@ Per-seed means (seeds 1-5):
 |---|---|---:|---:|---:|---:|---:|
 | basic | random | -123.7 | -88.8 | -71.5 | -224.4 | -210.7 |
 | basic | scripted | 60.2 | 61.8 | 47.5 | 57.0 | 63.3 |
-| basic | linear-Q | -22.8 | -110.8 | -152.8 | -159.7 | -96.9 |
-| basic | agent | -307.5 | -305.8 | -65.3 | -190.9 | -302.3 |
+| basic | linear-Q | -312.1 | -145.0 | -211.1 | -126.5 | -115.2 |
+| basic | agent | -84.7 | -45.2 | 1.2 | -165.3 | -19.1 |
 | health_gathering | random | 353.3 | 380.3 | 364.0 | 361.7 | 394.0 |
 | health_gathering | scripted | 425.7 | 463.7 | 474.3 | 479.7 | 422.7 |
 | health_gathering | linear-Q | 580.7 | 591.3 | 523.7 | 504.7 | 418.7 |
@@ -195,10 +249,10 @@ Per-seed means (seeds 1-5):
 
 Episode learning curves (mean raw reward across 5 seeds, episodes 0-11):
 
-- basic agent: `[-262, -200, -257, -165, -164, -187, -153, -344, -247, -343, -244, -247]`
-  (unstable/worse after raw cost entered the learning reward); scripted
-  `[65, 57, 61, 65, 57, 11, 65, 68, 57, 61, 72, 57]`; linear-Q
-  `[-212, -152, -111, -202, -67, -147, 51, -106, -193, -111, -90, 37]`.
+- basic agent: `[46.4, -38.6, -314.0, -65.4, -78.4, -37.0, -54.2, -42.8, -99.8, -38.0, -35.0, 5.2]`
+  (shaped-only learning reward; one bad episode-to-episode spike to -314);
+  scripted `[65, 57, 61, 65, 57, 11, 65, 68, 57, 61, 72, 57]`; linear-Q
+  `[-164.0, -254.4, -251.0, -206.6, -114.0, -291.0, -114.4, -82.4, -361.0, -116.6, -13.0, -215.2]`.
 - health_gathering agent: `[433, 536, 400, 426, 446, 503, 523, 562, 522, 490, 458, 517]`
   (mostly 430-560; linear-Q `[523, 426, 536, 536, 517, 465, 569, 588, 588, 569, 498, 471]`).
 - defend_the_center agent: `[1, 2, 3, 2, 2, 2, 2, 3, 2, 2, 3, 2]`
@@ -211,8 +265,8 @@ of the first episode meeting the threshold; `never` if none):
 |---|---|---:|---:|---:|---:|---:|
 | basic | random | 328 | 12 | 492 | 2092 | 1276 |
 | basic | scripted | 20 | 48 | 20 | 36 | 20 |
-| basic | linear-Q | 332 | 12 | 1564 | 520 | 900 |
-| basic | agent | never | never | 72 | 336 | never |
+| basic | linear-Q | never | 16 | 2728 | 972 | 28 |
+| basic | agent | 20 | 20 | 64 | 56 | 64 |
 | health_gathering | random | 3456 | 3232 | 4160 | 1024 | 1024 |
 | health_gathering | scripted | 1056 | 2112 | 1600 | 1088 | 1600 |
 | health_gathering | linear-Q | 1408 | 1536 | 640 | 640 | 640 |
@@ -230,8 +284,8 @@ turn {left,still,right}, group 1 = fire {off,on}; health group 1 = move
 |---|---|---|---|
 | basic | random | 34.4 / 32.8 / 32.8% | 48.4 / 51.6% |
 | basic | scripted | 25.8 / 58.3 / 15.9% | 0.0 / 100.0% |
-| basic | linear-Q | 36.4 / 37.3 / 26.3% | 64.9 / 35.1% |
-| basic | agent | 37.5 / 32.7 / 29.8% | 79.6 / 20.4% |
+| basic | linear-Q | 72.1 / 12.7 / 15.2% | 74.9 / 25.1% |
+| basic | agent | 33.6 / 35.7 / 30.7% | 34.0 / 66.0% |
 | health_gathering | random | 33.3 / 33.5 / 33.1% | 48.8 / 51.2% |
 | health_gathering | scripted | 8.4 / 85.8 / 5.8% | 73.6 / 26.4% |
 | health_gathering | linear-Q | 35.1 / 29.0 / 35.8% | 42.9 / 57.1% |
@@ -241,16 +295,16 @@ turn {left,still,right}, group 1 = fire {off,on}; health group 1 = move
 | defend_the_center | linear-Q | 39.1 / 39.1 / 21.8% | 46.0 / 54.0% |
 | defend_the_center | agent | 56.4 / 16.4 / 27.2% | 19.7 / 80.3% |
 
-### Reading the results after the audit fixes
+### Reading the results after the audit fixes and amendment #2
 
-- **basic**: the agent is now clearly negative and unstable: mean -234.38,
-  reached 13/60 vs random 17/60, linear-Q 27/60, scripted 59/60; only seeds
-  3 and 4 reach the threshold (72/336 frames), seeds 1,2,5 never do, and the
-  curve is negative throughout. This is the honest effect of fixing the
-  reward channel (raw living cost + shaping) plus trace/teacher/TM fixes
-  without retuning; the agent is below random on this run. The full-trace
-  linear-Q fix moves linear-Q from -201.60/13 to -108.57/27 (best learner
-  mean, still far below scripted).
+- **basic**: under the restored shaped-only learning reward (raw simulator
+  reward still reported and thresholded), the agent has mean -62.63 and
+  reaches 30/60, above random (-143.80, 17/60) and linear-Q (-181.97, 15/60),
+  but well below scripted (57.95, 59/60). All five seeds reach the threshold
+  (20/20/64/56/64 frames), though the episode curve stays noisy with one
+  -314 episode. Linear-Q now learns from the event-shaping env reward and
+  keeps the full-trace fix (-201.60/13 -> -181.97/15). The amendment #1
+  raw+shaping diagnostic (-234.38/13) is in the diagnostic subsection above.
 - **health_gathering**: the agent (484.73, 32/60 reached) now beats scripted
   (453.20, 19/60) and random (370.67, 7/60), while linear-Q remains higher
   (523.80, 39/60). The TM bearing-context fix corresponds to a substantial
@@ -261,27 +315,32 @@ turn {left,still,right}, group 1 = fire {off,on}; health group 1 = move
   curve stays around 2 kills/episode. Default vs env-only (2.55, 41/60) is
   close; needs-only (0.67) and teacher-only (1.07) are much weaker.
 - The generic needs/event-shaping/credit pipeline works in health and
-  defend; basic remains sensitive to delayed kill credit and the corrected
-  reward channel, and the sparse online learner does not solve it reliably.
+  defend and recovers basic under shaped-only reward; the core limitation
+  exposed by raw living cost is tracked in `docs/AGENT-RESULTS.md` and no
+  engine change was made for it here.
 
 ### Reward decomposition and traces
 
-`demos/doom/results/traces.jsonl` contains 1,744 agent trace rows (every 10
+`demos/doom/results/traces.jsonl` contains 1,572 agent trace rows (every 10
 decisions, all scenarios/seeds, with config hash, action probabilities,
 drives, phase, present items, item saliences, engine focus, adapter selected
-items and raw/env/shaped/composed rewards). After fix 5 the internal env
-reward for basic/basic_pixels is raw + event shaping (e.g. recorded kill:
-raw 97 + shaping hit1+kill5 = 103; wandering raw -4 + 0 = -4), plus drive
-reduction in the composed reward; trace `:reward` remains raw simulator
-reward and `:shaped-reward` is the internal env channel. Recorded basic
+items and raw/env/shaped/composed rewards). Under amendment #2 the internal
+env reward for basic/basic_pixels is event shaping only (`:reward-mode
+:shaped-only`): wandering carries 0 (148 basic trace rows), a recorded kill
+carries hit1+kill5 = +6 (4 trace rows); raw simulator reward remains in
+`:reward` and `:env-info/:raw-reward` (e.g. recorded kill raw 99, wandering
+raw -4), and drive reduction enters the composed reward. Recorded basic
 kill-step decomposition: threat drive drop +4.0, event shaping +6.0; turning
 away raises aim drive (negative goal-reward); killing drops threat to 0.
 Sample trace rows:
 
-- basic seed 1 episode 0 decision 10: drives `{:threat 4.0, :aim 18.25}`,
-  item/selected `enemy-right-near`, actions `[right, fire-off]`, raw reward
-  -4.0, shaped/env reward -4.0, composed -1.632, probs `[0.402,0.157,0.442]`
-  / `[0.919,0.081]`.
+- basic seed 1 episode 2 decision 10: drives `{:threat 4.0, :aim 10.75}`,
+  item/selected `enemy-left-near`, actions `[right, fire-on]`, raw reward
+  -4.0, shaped/env reward 0.0, composed -0.5, probs `[0.068,0.736,0.195]`
+  / `[0.102,0.898]`.
+- basic kill step (seed 1 episode 6 decision 30): actions `[still, fire-on]`,
+  raw reward 99.0, shaped/env reward 6.0, composed 8.003 (threat drive 4.0
+  -> 0), probs `[0.361,0.603,0.036]` / `[0.059,0.941]`.
 - health_gathering seed 1 episode 4 decision 30: `{:health 0.512}`, items
   `[health-left-far, health-right-far]` selected both, actions
   `[still, forward]`, raw/shaped/env reward +4.0, composed 0.805.
@@ -291,10 +350,10 @@ Sample trace rows:
 
 Attention relevance evaluated from the new traces
 (`demos/doom/results/attention.txt`, budget 6):
-basic/defend/health applicable positive-drive rows are 324/322/367, with
+basic/defend/health applicable positive-drive rows are 152/322/367, with
 focus-hit 1.000 equal to top-K saliency-only and exact random-subset chance
 on those rows. Selection-diff over **all** trace rows (fix 6) is the
-important coverage check: basic has 324 rows with 0 diffs (max present 1),
+important coverage check: basic has 152 rows with 0 diffs (max present 1),
 defend 622 rows with 0 diffs (max present 3), health has 798 rows with 7
 diffs (0.9%; all 7 have 7 present items and select 6; max present 7,
 max missing 1; 5 are positive-drive applicable rows, including 5 selective
@@ -305,7 +364,7 @@ results on seeds 4 and 5 only (default - off seed-mean differences +68.33
 and -8.00; pooled default - off +12.07, or attention-off - default -12.07)
 and is identical to attention-off on basic and defend.
 
-## Ablations after audit fixes (same 5 seeds x 12 episodes)
+## Ablations after audit fixes and amendment #2 (same 5 seeds x 12 episodes)
 
 `default` = all channels/layers; `attention-off` disables adapter focus
 (all present items encoded); `tm-off` disables the TM context block;
@@ -315,12 +374,12 @@ transition after fix 2, no drive/env reward).
 
 | Scenario | Arm | Mean reward | SD | Mean steps | Reached | Delta vs default | Pre-fix mean (superseded) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| basic | default | -234.38 | 172.28 | 59.1 | 13/60 | 0.00 | -58.75 |
-| basic | attention-off | -234.38 | 172.28 | 59.1 | 13/60 | 0.00 | -58.75 |
-| basic | tm-off | -246.72 | 177.52 | 59.0 | 13/60 | -12.33 | -48.43 |
-| basic | needs-only | -36.12 | 165.62 | 24.6 | 40/60 | +198.27 | -58.52 |
-| basic | env-only | -196.90 | 180.16 | 53.7 | 18/60 | +37.48 | -145.88 |
-| basic | teacher-only | -159.10 | 201.37 | 43.2 | 20/60 | +75.28 | -130.12 |
+| basic | default | -62.63 | 161.58 | 30.0 | 30/60 | 0.00 | -58.75 |
+| basic | attention-off | -62.63 | 161.58 | 30.0 | 30/60 | 0.00 | -58.75 |
+| basic | tm-off | -67.73 | 180.55 | 29.8 | 34/60 | -5.10 | -48.43 |
+| basic | needs-only | -36.12 | 165.62 | 24.6 | 40/60 | +26.51 | -58.52 |
+| basic | env-only | -129.78 | 215.84 | 37.4 | 30/60 | -67.15 | -145.88 |
+| basic | teacher-only | -159.10 | 201.37 | 43.2 | 20/60 | -96.47 | -130.12 |
 | health_gathering | default | 484.73 | 153.90 | 134.9 | 32/60 | 0.00 | 451.80 |
 | health_gathering | attention-off | 472.67 | 146.95 | 134.0 | 31/60 | -12.07 | 447.60 |
 | health_gathering | tm-off | 437.20 | 148.09 | 126.8 | 24/60 | -47.53 | 447.53 |
@@ -344,22 +403,24 @@ Reading the ablations:
   gives no consistent benefit, so attention stays opt-in and is **not
   adopted** on Doom evidence. The earlier pre-audit claim of a uniform
   no-effect was wrong for health and is corrected here.
-- **TM context**: tm-off lowers basic (-12.33) and health (-47.53) mean
-  reward, with mixed per-seed health effects (default - off: seeds
-  1 -10.7, 2 -21.7, 3 +67.3, 4 +213.3, 5 -10.7), and slightly helps defend
-  mean/ reached (default - off: 1 +0.6, 2 -1.3, 3 -1.3, 4 +0.3, 5 +0.4;
-  tm-off 2.48/49 vs default 2.22/40). The bearing-context fix makes TM
-  context informative for target bearings and the engine toy T8 remains
-  1.0; TM stays optional in the adapter.
-- **Reward channels**: on basic, needs-only (drive reduction only) is much
-  better than the default combined channel (-36.12/40 vs -234.38/13), while
-  env-only (-196.90) and teacher-only (-159.10) are worse; on health,
-  default (484.73) beats needs-only (389.00), env-only (392.00) and
-  teacher-only (375.33; no kills so feedback is absent); on defend, env-only
-  (2.55, 41/60) and default (2.22, 40/60) are close, tm-off slightly higher
-  mean, while needs-only (0.67) and teacher-only (1.07) are weak. The
-  combined channel is not uniformly best, and the pre-fix numbers are shown
-  alongside to make the changes visible.
+- **TM context**: tm-off slightly lowers basic mean (-67.73 vs -62.63,
+  delta -5.10; reached 34/60 vs 30/60) and lowers health (-47.53), with
+  mixed per-seed health effects (default - off: seeds 1 -10.7, 2 -21.7,
+  3 +67.3, 4 +213.3, 5 -10.7), and slightly helps defend mean/reached
+  (default - off: 1 +0.6, 2 -1.3, 3 -1.3, 4 +0.3, 5 +0.4; tm-off 2.48/49 vs
+  default 2.22/40). The bearing-context fix makes TM context informative for
+  target bearings and the engine toy T8 remains 1.0; TM stays optional in
+  the adapter.
+- **Reward channels**: on basic with shaped-only env reward, needs-only
+  (drive reduction only) is better than default (-36.12/40 vs -62.63/30;
+  ablation only, not selected), while env-only (-129.78/30) and
+  teacher-only (-159.10/20) are worse; on health, default (484.73) beats
+  needs-only (389.00), env-only (392.00) and teacher-only (375.33; no kills
+  so feedback is absent); on defend, env-only (2.55, 41/60) and default
+  (2.22, 40/60) are close, tm-off slightly higher mean, while needs-only
+  (0.67) and teacher-only (1.07) are weak. The combined channel is not
+  uniformly best, and the pre-fix numbers are shown alongside to make the
+  changes visible.
 
 ## Realtime latency and async smoke
 
@@ -391,26 +452,27 @@ delta 5 then 4), achieved 35.11 tics/s against the 35 tics/s engine rate,
 elapsed 4.56 s, state live at end; play log included in the JSON file.
 Zero orphan vizdoom processes remained after the batch.
 
-## D4: pixel-only basic (post-audit)
+## D4: pixel-only basic (amendment #2 shaped-only)
 
 `basic_pixels` uses labels/objects off and only 8x6 gray tile items (top-6
-goal-weighted saliency tiles, class bright/dark/motion/edge), with
-raw+shaping internal reward and corrected linear-Q/trace/TM behavior.
+goal-weighted saliency tiles, class bright/dark/motion/edge), with restored
+shaped-only learning reward (amendment #2), raw reward reported/thresholded,
+and corrected linear-Q/trace/TM behavior.
 
 | Policy | Mean reward | SD | Mean steps | Reached |
 |---|---:|---:|---:|---:|
 | random | -143.80 | 182.75 | 42.5 | 17/60 |
-| linear-Q | -163.95 | 196.52 | 45.6 | 19/60 |
-| agent | -226.77 | 181.11 | 56.8 | 14/60 |
+| linear-Q | -173.73 | 182.28 | 49.8 | 18/60 |
+| agent | -127.55 | 213.70 | 37.0 | 28/60 |
 
-Per-seed agent means (seeds 1-5): `[-307.9, -163.4, -238.8, -162.5, -261.2]`;
-frames-to-threshold per seed: `[never, 636, 876, 448, 516]`. Linear-Q per-seed:
-`[-90.3, -120.8, -198.8, -234.7, -175.1]`.
-The agent remains worse than random and slightly below linear-Q; D4 is a
-negative result relative to D2 (post-audit agent -234.38 / 13 reached on
-basic vs -226.77 / 14 reached on pixels; linear-Q -108.57 / 27 basic vs
--163.95 / 19 pixels). Tile items lack persistent entity identity and
-aim-bearing geometry.
+Per-seed agent means (seeds 1-5): `[-28.8, -77.9, -107.9, -245.7, -177.5]`;
+frames-to-threshold per seed: `[20, 20, 852, 1944, 476]`. Linear-Q per-seed:
+`[-312.1, -58.0, -211.1, -186.7, -100.8]`; frames `[never, 16, 2728, 1164, 28]`.
+The agent now beats random (28/60 vs 17/60) and linear-Q (18/60), but D4
+remains a negative result relative to D2 (agent -127.55 / 28 reached on
+pixels vs -62.63 / 30 reached on structured basic; linear-Q -173.73 / 18 vs
+-181.97 / 15). Tile items lack persistent entity identity and aim-bearing
+geometry.
 
 ## Memory
 
@@ -426,14 +488,18 @@ a separate Python process with ViZDoom's own footprint (not included).
 - Engine suite: 278 tests / 19,130 assertions green (includes new
   trace-clear, env-feedback, reinforce! and pass-through loop assertions;
   layout test keeps engine sources free of Doom/domain literals).
-- Demo unit tests (no ViZDoom needed): 33 tests / 241 assertions green
-  (`cd demos/doom && jolt -M:test`), including new tests for fixes 1-7 and
-  the attention selection-diff synthetic row.
-- Demo unit + sidecar integration tests with `DOOM_PYTHON` set: 39 tests / 264 assertions green
-  (seeded pairing, wandering raw reward, teacher kill feedback, scripted
-  basic, async realtime smoke, 1000-step latency budget).
+- Demo unit tests (no ViZDoom needed): 34 tests / 256 assertions green
+  (`cd demos/doom && jolt -M:test`), including the scenario/raw-reward
+  amendment #2 tests, audit fixes 1-7 and the attention selection-diff
+  synthetic row.
+- Demo unit + sidecar integration tests with `DOOM_PYTHON` set: 41 tests / 284
+  assertions green (seeded pairing, shaped-only wandering zero env reward +
+  raw info, kill event shaping, teacher kill feedback, scripted basic, async
+  realtime smoke, 1000-step latency budget).
 - Bench suite 2 tests / 11 assertions; bnm-compat 11 tests / 175 assertions
   green. Engine diff remains generic.
 - Artifacts: `demos/doom/results/{trials.jsonl,summary.edn,d4.jsonl,
   d4_summary.edn,ablations.jsonl,ablations_summary.edn,traces.jsonl,
-  attention.txt,latency.txt,async-smoke.txt}`.
+  attention.txt,latency.txt,async-smoke.txt}`; superseded amendment #1
+  raw+shaping diagnostic copies are under
+  `demos/doom/results/diagnostic-raw-shaping/`.

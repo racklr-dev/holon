@@ -14,10 +14,10 @@ with headless rendering options off, synchronous PLAYER mode for training.
 
 | Scenario | Config hash | Actions | Max steps/ep | Pre-registered episode threshold |
 |---|---|---|---|---|
-| `basic` | `fnv1a32-527f6b86` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
+| `basic` | `fnv1a32-5b25066f` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
 | `health_gathering` | `fnv1a32-e3db6126` | turn {left,still,right}, move {still,forward} | 160 | mean episode reward >= 450.0 |
 | `defend_the_center` | `fnv1a32-42f1f773` | turn {left,still,right}, fire {off,on} | 160 | mean episode reward >= 2.0 |
-| `basic_pixels` (D4) | `fnv1a32-a6d061c0` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
+| `basic_pixels` (D4) | `fnv1a32-f5a3d495` | turn {left,still,right}, fire {off,on} | 75 | mean episode reward >= 0.0 |
 
 "Mean episode reward" in the threshold column is the threshold applied to
 each individual episode's raw simulator reward (`reward` field in JSONL) to
@@ -143,3 +143,49 @@ Content hashes after the amendment:
 | `health_gathering` | `fnv1a32-e3db6126` | unchanged |
 | `defend_the_center` | `fnv1a32-42f1f773` | unchanged |
 | `basic_pixels` (D4) | `fnv1a32-a6d061c0` | `fnv1a32-f5a3d495` |
+
+## Post-audit amendment #2: restore shaped-only learning reward on basic/basic_pixels (2026-12-18)
+
+After amendment #1's raw+shaping rerun, a reviewer diagnostic on the
+`aabffbf` code (fixes retained; 5 paired seeds x 12 episodes, same seeds)
+isolated a reward/critic interaction on `basic`:
+
+| basic arm (fixes retained) | mean | reached | mean steps | fire-on |
+|---|---:|---:|---:|---:|
+| default raw+shaping | -234.38 | 13/60 | 59.1 | 20.4% |
+| shaped-only (needs+shaping, no raw) | -62.63 | 30/60 | 30.0 | 66.0% |
+| no-adapt (raw+shaping, scale-rate 0) | -251.92 | 9/60 | 62.1 | 25.6% |
+| cold-start EMA centering (in-process) | -218.50 | 13/60 | 59.4 | 5.7% |
+| warm-start EMA centering (in-process) | -221.78 | 15/60 | 56.3 | 28.5% |
+| needs-only (committed ablation) | -36.12 | 40/60 | 24.6 | 58.2% |
+
+Mechanism: the constant negative living cost with a zero-initialized critic
+makes early TD deltas negative for every sampled action (939/954 composed
+rewards negative in default episode-0 logs), i.e. uniform anti-reinforcement:
+fire-on probability starts at 0.5 and collapses to ~0.0-0.12 within 3-20
+steps on seeds 1/2/4 before any kill; shaped-only keeps fire-on ~0.5-0.9 and
+kills in 5-16 steps on all seeds. The shared-normalizer dilution hypothesis is
+refuted (no-adapt is slightly worse than default), and simple centering does
+not rescue it (mean lags early; the +100 kill spike poisons the mean
+afterwards). Longer episodes are a consequence, not a cause.
+
+Directive applied with tests first (scenario tests assert `:shaped-only`,
+zero wandering env reward, event-shaping kill reward, raw reward retained in
+`:env-info/:raw-reward`, and raw episode reward/threshold):
+
+- `basic` and `basic_pixels` are restored to `:reward-mode :shaped-only`:
+  needs + event shaping is the internal learning reward, while the raw
+  simulator reward stays the reported metric and per-episode threshold. The
+  scenario files are byte-identical to the original pre-registration
+  (hashes back to `fnv1a32-5b25066f` and `fnv1a32-f5a3d495`); amendment #1
+  item 5 is superseded for these two scenarios. No tuning was done.
+- Official basic/D4 artifacts (trials for random/scripted/linear-Q/agent,
+  ablations, D4, traces, attention) are rerun under shaped-only; health and
+  defend are unchanged (their raw rewards are not constant-negative).
+- Raw+shaping results are retained as a diagnostic only, under
+  `demos/doom/results/diagnostic-raw-shaping/` and in the diagnostic
+  subsection of `docs/DOOM-RESULTS.md`; needs-only is reported as an ablation
+  only and is not selected.
+- Engine code is not changed here; the generic actor-critic limitation and a
+  separately pre-registered follow-up candidate are noted in
+  `docs/AGENT-RESULTS.md`.

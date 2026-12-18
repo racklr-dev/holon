@@ -41,3 +41,18 @@ feedback signal).
 
 Full engine suite: 272 tests / 19,109 assertions green (includes the agent
 tests above and the new state test). Bench suite green.
+
+## Known limitation: constant negative reward with a zero-initialized critic
+
+Generic actor-critic loops with a zero-initialized critic under a constant
+negative reward (e.g. the Doom basic raw living cost) produce negative TD
+deltas for every sampled action early in training: uniform anti-reinforcement
+and policy collapse (fire-on probability falls from 0.5 to ~0-0.12 within
+3-20 steps before any reward event; 939/954 composed rewards negative in the
+Doom basic episode-0 diagnostic). This is an engine/credit-assignment
+limitation, not a Doom-specific bug; no engine code was changed for it.
+
+Candidate follow-up (to be pre-registered separately, not implemented now):
+spike-robust return/reward normalization or baseline bootstrapping in
+`holon.agent.credit`/`value`. Target: Doom basic with raw+shaping matching
+shaped-only without regressing T1-T8, health_gathering or defend_the_center.

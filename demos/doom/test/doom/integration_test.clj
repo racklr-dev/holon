@@ -9,6 +9,7 @@
             [doom.scenarios :as sc]
             [holon.agent.env :as env]))
 
+
 (deftest sidecar-seeding-paired-across-envs
   (let [scenario (sc/load-scenario :basic)
         cfg (assoc scenario :seed 2)
@@ -28,20 +29,47 @@
           (is (= (:targets o1b) (:targets o2b)))))
       (finally (denv/close-env! e1) (denv/close-env! e2)))))
 
-(deftest sidecar-wandering-step-carries-negative-raw-reward
+(deftest sidecar-wandering-step-carries-zero-env-reward-and-negative-raw
   (let [scenario (sc/load-scenario :basic)
         e (denv/sidecar-env (assoc scenario :seed 1))]
     (try
       (env/reset-env e)
       (let [still-off [1 0] ; turn still, fire off
             res (env/step-env e still-off)]
-        (is (< (double (:reward res)) 0.0)
-            "wandering step carries raw living cost in internal reward")
-        (is (< (double (get-in res [:info :raw-reward])) 0.0))
+        (is (= 0.0 (double (:reward res)))
+            "shaped-only wandering step carries zero internal learning reward")
+        (is (< (double (get-in res [:info :raw-reward])) 0.0)
+            "raw living cost remains present in :info/:raw-reward")
+        (is (= 0.0 (double (get-in res [:info :shaping] 0.0))))
         (is (= (double (:reward res))
                (denv/reward-for scenario
                                 (double (get-in res [:info :raw-reward]))
                                 (get-in res [:info :events] #{})))))
+      (finally (denv/close-env! e)))))
+
+(deftest sidecar-kill-step-carries-event-shaping-only
+  (let [scenario (sc/load-scenario :basic)
+        groups (doom.actions/make-groups (:action-groups scenario))
+        e (denv/sidecar-env (assoc scenario :seed 1))]
+    (try
+      (let [pol (baselines/scripted-policy scenario groups)
+            kill-step
+            (loop [obs (env/reset-env e) i 0]
+              (when (< i 30)
+                (let [res (env/step-env e (pol obs))
+                      events (get-in res [:info :events] #{})]
+                  (if (contains? events :kill)
+                    res
+                    (recur (:observation res) (inc i))))))]
+        (is (some? kill-step) "scripted basic should reach a kill")
+        (when kill-step
+          (let [events (get-in kill-step [:info :events] #{})
+                raw (double (get-in kill-step [:info :raw-reward]))]
+            (is (= 6.0 (double (:reward kill-step)))
+                "kill step learning reward is event shaping only")
+            (is (= (denv/reward-for scenario raw events)
+                   (double (:reward kill-step))))
+            (is (> raw 0.0)))))
       (finally (denv/close-env! e)))))
 
 (deftest sidecar-teacher-feedback-on-kill-transition
