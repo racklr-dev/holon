@@ -1,6 +1,6 @@
 (ns holon.gla-mutants
   "Finite-difference mutation probe for the GLA FFN/SWA native kernels.
-  Run from the repo root: jolt -A:test scripts/gla-mutants.clj"
+  Run from the repo root: jolt -A:bench bench/scripts/gla-mutants.clj"
   (:require [clojure.string :as str]
             [holon.memory.gla :as gla]
             [holon.rng :as rng]))

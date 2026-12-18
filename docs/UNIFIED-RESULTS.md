@@ -9,7 +9,7 @@
 
 Run A used 300 GLA pretraining epochs; run B used 600. In both, the lattice node count equals the discovered fine and coarse scopes, every token ran exactly two experts, and the scopes were created during the stream rather than predeclared. Run B has lower accuracy because the vocabulary and sequence set are harder for the tiny GLA model; it is a smoke test of the loop, not a quality result.
 
-The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed emergent disagreement, normalized outcome surprise and growth into the next token's mixture temperature (forecast values are not read back as state; only coverage/miss resolution scores can influence growth and its temperature bonus), score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
+The unified loop has since been extended to route active lattice nodes through the controller (top-1 by default even with a larger expert budget), issue Monte Carlo lattice forecasts and check interval coverage only when the same scope is revisited, compute emergent parent features and feed their disagreement into the sweep budget, grow fresh scopes on persistent or same-scope forecast-missed surprise, calibrate top-1 hybrid confidence so calibration changes the issued mixture, feed emergent disagreement, normalized outcome surprise and growth into the next token's mixture temperature (forecast values are not read back as state; only coverage/miss resolution scores can influence growth and its temperature bonus), score the hybrid top-1 forecast in the ledger, and feed TM burst rate as lattice channel 1 when two or more channels are configured. The two rows above are the earlier smoke runs of the token-prediction and scope-creation path; rerun with `holon.bench.unified/run-bench` (see `bench/src/holon/bench/unified.clj`) and expect the extra growth/forecast fields in the returned stats.
 
 
 ## Pool temper sweep (U6)
@@ -17,7 +17,7 @@ The unified loop has since been extended to route active lattice nodes through t
 `hybrid/make-hybrid` and `unified/make-unified` now accept `:pool-temper` (default 1.0)
 and `:pool-discount` (default 0.995) and pass them to `blend/make-pool`. The sweep
 below covers `temper` {1.0, 0.5, 0.25} with a smooth oracle signal expert and a uniform
-noise expert, 400 steps, paired seeds (`jolt -A:test scripts/pool-temper-sweep.clj`). `excess` is mean mixture log loss minus the signal expert's
+noise expert, 400 steps, paired seeds (`jolt -A:bench bench/scripts/pool-temper-sweep.clj`). `excess` is mean mixture log loss minus the signal expert's
 log loss; `brier-excess` is the same difference for Brier score; `peak` is the largest
 noise expert weight after an update; `final-noise` is its weight at the end. The
 "lucky start" row gives the noise expert two confident correct predictions before it
@@ -103,7 +103,7 @@ by `:cusum-decay` until strength drops below `1e-3` to zero. `regime-flag`,
 stays on the last alarm bin; strength is what decays. In sparse mode, bins a
 node skips while inactive decay its strength lazily by the bin gap.
 
-Synthetic Poisson sweep (`scripts/lattice-regime-sweep.clj`, 15 seeds,
+Synthetic Poisson sweep (`bench/scripts/lattice-regime-sweep.clj`, 15 seeds,
 base `:forget 0.98`/`:level-discount 0.95`, one node): with a rate shift
 1 -> 5 at bin 500 (300 post-shift bins), fixed forgetting recovers to within
 25% of the new rate in 22.0 bins on average and has post-shift squared error

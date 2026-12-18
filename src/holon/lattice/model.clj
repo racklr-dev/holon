@@ -1,7 +1,7 @@
 (ns holon.lattice.model
   "A lattice of interacting dynamic-GLM nodes, learned online by EM with
-  forgetting under Gamma priors, following the design of
-  bayesian-news-model's bnm.model, adapted to arbitrary channels and scopes.
+  forgetting under Gamma priors, a generic design for arbitrary channels and
+  scopes.
 
   Every node has C channels and predicts its next-bin counts from
 
@@ -11,7 +11,7 @@
   where h_j are the source's fast and slow exponential histories. Sources
   are declared as :self, :parent (top-down context) or :neighbor (lateral
   interaction); each kind has its own prior share, so a link is bought with
-  evidence. Default prior shares follow bnm.model's sparse hierarchical
+  evidence. Default prior shares follow the reference model's sparse hierarchical
   priors (:mu 0.8, :self-same 0.6, :parent-same 0.05, :neighbor-same 0.03
   with the matching cross shares) and :prior-weight 0.5; all are config
   overridable. Learning is online EM: observed counts are split among the

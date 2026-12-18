@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the small real-text slices used by holon.bench.lm and bench/baselines_torch.py.
+# Fetch the small real-text slices used by holon.bench.lm and bench/baselines_torch.py. Run from the repo root.
 set -eu
 mkdir -p data
 curl -sL --max-time 120 -r 0-199999 \

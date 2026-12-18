@@ -6,7 +6,7 @@
   horizon-13 forecasts, plus the 265-node Stage1b subset structure for
   one-step vs horizon-13 per-step cost. Run:
 
-      jolt -A:test -m holon.bench.lattice"
+      jolt -A:bench -m holon.bench.lattice"
   (:require [clojure.edn :as edn]
             [holon.lattice.model :as lat]
             [holon.rng :as rng]))
@@ -221,11 +221,12 @@
                                    (if (= (:kind n) :country)
                                      (update n :children #(vec (remove drop-ids %)))
                                      n))))))
-        m1 (lat/create st {:channels 6})]
+        m1 (lat/create st {:channels 6})
+        cl-s (closure-count m0 active-small)
+        cl-w (closure-count m0 active-world)]
     (println "== lattice 7.5k scale ==")
     (println "nodes" (count nodes) "model node arrays MB" (model-array-mb m0)
-             "closure small" (closure-count m0 active-small)
-             "closure world" (closure-count m0 active-world))
+             "closure small" cl-s "closure world" cl-w)
     (println (format "%-58s %10.2f ms (cold)" (str "lat/create " (count nodes) " nodes") create-ms))
     (let [r-d (stats-ms #(lat/observe! m1 0 full-obs) 1 3)
           m2 (lat/create st {:channels 6})
@@ -234,14 +235,15 @@
           r-w (stats-ms #(lat/observe! m3 1 obs-w {:active active-world}) 1 3)
           m4 (lat/create st {:channels 6})
           r-r (stats-ms #(lat/restructure m4 st2) 0 2)]
-      (row "lat/observe! dense 7530 nodes" r-d)
-      (row "lat/observe! sparse 64 active (closure 64)" r-s)
-      (row "lat/observe! realistic active 71 (closure 4550)" r-w)
+      (row (str "lat/observe! dense " (count nodes) " nodes") r-d)
+      (row (str "lat/observe! sparse 64 active (closure " cl-s ")") r-s)
+      (row (str "lat/observe! sparse active 71 incl world (closure " cl-w
+                " of " (count nodes) ")") r-w)
       (row "lat/restructure/pool drop 10 dyads" r-r))
-    ;; multi-step horizon 13 on the 7530-node lattice (subset sims 16, all nodes)
+    ;; multi-step horizon 13 on the full lattice (subset sims 16, all nodes)
     (let [m (lat/create st {:channels 6})
           h1 (stats-ms #(lat/forecast m {:horizon 13 :sims 16 :seed 3}) 0 1)]
-      (row "lat/forecast 7530 nodes horizon13 sims16 (all)" h1))
+      (row (str "lat/forecast " (count nodes) " nodes horizon13 sims16 (all)") h1))
     ;; 265-node Stage1b structure one-step vs horizon13, sims 64
     (let [s1b (stage1b-structure)
           m (lat/create s1b {:channels 6})
@@ -250,10 +252,11 @@
                                           [id (double-array [1.0 0.5 0.2 0.1 0.0 0.0])]))))
           r1 (stats-ms #(lat/forecast m {:horizon 1 :sims 64 :seed 3}) 1 3)
           r13 (stats-ms #(lat/forecast m {:horizon 13 :sims 64 :seed 3}) 1 2)
-          per-step (/ (double (:median r13)) 13.0)]
-      (println "== lattice Stage1b 265 nodes horizon benchmark (sims 64) ==")
-      (row "lat/forecast 265 nodes horizon1 sims64" r1)
-      (row "lat/forecast 265 nodes horizon13 sims64" r13)
+          per-step (/ (double (:median r13)) 13.0)
+          n1b (count (:nodes s1b))]
+      (println "== lattice Stage1b" n1b "nodes horizon benchmark (sims 64) ==")
+      (row (str "lat/forecast " n1b " nodes horizon1 sims64") r1)
+      (row (str "lat/forecast " n1b " nodes horizon13 sims64") r13)
       (println (format "horizon13 per-step %.2f ms vs one-step %.2f ms -> %.2fx"
                        per-step (double (:median r1))
                        (/ per-step (max 1e-9 (double (:median r1)))))))

@@ -1,7 +1,7 @@
 (ns holon.bench.lm-suite
   "Scriptable real-text benchmark presets matching docs/LM-RESULTS.md.
   Each preset runs GLA for the documented shapes and budgets; the torch
-  baselines are run separately by scripts/run-lm-bench.sh."
+  baselines are run separately by bench/scripts/run-lm-bench.sh."
   (:require [holon.bench.lm :as lm]))
 
 (def small-files ["data/tinystories_valid_200k.txt" "data/enwik8_200k.txt"])

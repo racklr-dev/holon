@@ -12,8 +12,8 @@
   store is bit-for-bit the model that was saved; derived indices, source
   blocks and mu/alpha are refreshed from the restored statistics.
 
-  Calibration/spread/track evaluation state is adapter-owned (see
-  bnm-ab.lattice-adapter/save-state!) and can be passed as extra parts."
+  Calibration/spread/track evaluation state is caller-owned and can be
+  passed as extra parts."
   (:require [clojure.edn :as edn]
             [holon.lattice.model :as lat]
             [holon.store :as store]))

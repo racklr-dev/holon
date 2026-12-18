@@ -66,7 +66,7 @@
           (double n))))))
 
 
-;; --- forecast spread and probability calibration (bnm.calibrate parity) ---------------------
+;; --- forecast spread and probability calibration (reference parity) -------------------------
 
 (def forget
   "Discount applied to old counts each time a batch of outcomes is learned

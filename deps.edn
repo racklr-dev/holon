@@ -15,8 +15,15 @@
          :git/tag "v0.5.2"
          :git/sha "8fe8b15ae8f58af967671b20ce6b1a3444d4d4b4"}}
 
- :aliases {:test {:extra-paths ["test"]
-                  :main-opts ["-m" "holon.test-runner"]}}
+ :aliases {:test {:extra-paths ["test" "bench/src"]
+                  :main-opts ["-m" "holon.test-runner"]}
+           :bench {:extra-paths ["bench/src"]}
+           :bench-test {:extra-paths ["bench/src" "bench/test"]
+                        :main-opts ["-m" "holon.bench.test-runner"]}}
 
- :tasks {test {:doc "run the test suite"
-               :task (jolt "-M:test")}}}
+ :tasks {test {:doc "run the engine test suite"
+               :task (jolt "-M:test")}
+         bench-test {:doc "run the benchmark test suite"
+                     :task (jolt "-M:bench-test")}
+         test-all {:doc "run the engine and benchmark test suites"
+                   :task (do (jolt "-M:test") (jolt "-M:bench-test"))}}}

@@ -27,7 +27,7 @@
             [holon.model.unified-test]
             [holon.controller-test]
             [holon.eval.suite-test]
-            [holon.bench.lm-test]))
+            [holon.layout-test]))
 
 (def test-namespaces
   '[holon.store-test
@@ -57,7 +57,7 @@
     holon.model.unified-test
     holon.controller-test
     holon.eval.suite-test
-    holon.bench.lm-test])
+    holon.layout-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]

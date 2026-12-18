@@ -467,6 +467,16 @@ A bounded pre-registered subset (2023-2026 slice, 2024 dev / 2025-26
 confirm, 100 sims) is documented in docs/BNM-AB-RESULTS.md; full 2000-2024
 dev remains unrun because of the measured ~2h+/model ceiling.
 
+## Repository layout
+
+`src/holon` is engine-only: benchmarks moved to `bench/src/holon/bench`
+(namespaces unchanged, `-A:bench` / `-A:bench-test` aliases) and their scripts
+to `bench/scripts/`; `holon.layout-test` enforces that src files require only
+src namespaces and do not mention benchmark/project namespaces. Docstrings that
+named the reference news model were made generic; the pinned hashes below
+reflect those byte changes. scripts/bnm-ab stays in place until Stage 3 is
+complete.
+
 ## Pinned sha256 hashes (current)
 
 Stage 1a multiworld result has `:ms` timing keys stripped so it is
@@ -479,15 +489,15 @@ stage2d-live.txt.
 c57050e62517ed2a30f0a7baef64850438b00c6b8891cdf10df6521c882fb4f6  results/stage2d-horizon-normalized.txt
 2c660da75152ef3ff75e0fa4ccf270d96471e08018f9cf5119ac030b7b0a93e8  results/stage2d-horizon-raw.txt
 0d90c7f2fec845344f1847d0f7766f2d570177665db0acc6beaed796cd16b8ae  results/stage2d-horizon-synthetic.txt
-f486de3f9372ba3e2d0791b53ac5af3487b87bde47d3c16ed3e89ec843a6b0a8  holon/src/holon/lattice/model.clj
+12273771375068a86e755106ebe8c840e0a71cf03d276733df9a3be69c1cd907  holon/src/holon/lattice/model.clj
 3851445abf8deeab3d2d15fbdc97398f5c861d116d190fd4b5152158d13e9392  holon/src/holon/lattice/kernels.clj
-4f9d3213f9193671cb29747e12a4696f7455435b154678c111afda6c5cdb38e4  holon/src/holon/bench/lattice.clj
+d84ca6cf21399583439b70c3a7c9e3d7743bdd2b589e25ff2996ffc38939b021  holon/bench/src/holon/bench/lattice.clj
 d6a9969b2af78410abef7a55da7bfb34f15a0e5b4c67e1e5bc996cd17c94ed2c  holon/test/holon/lattice/kernels_test.clj
 a617cc6cb1bee28979aee59882a2012b79829d0a30fa53f57261574219792e4c  holon/test/holon/lattice/model_test.clj
-d83d53e6fac5a30b7dde562e7aeff87cd594833b22f6892af26679aab28282fd  holon/src/holon/lattice/calibrate.clj
-a31e5ef3a012446821bfe088b7798afc60b01449ce0d5e34376bd21c5bbca332  holon/src/holon/lattice/eval.clj
-fa3eff68ccc4636907aab76c8ccbc41c35edd88db9c142f4b0964b6d686358f9  holon/src/holon/lattice/track.clj
-9a4b007ec54a12c6e2c9e748fdb604d8411d9894c2cb6cbfd350be0b85444388  holon/src/holon/lattice/store.clj
+4b52007195d2cdefc02c5bd7fb1fdebeffbf46060b4c5885486ab8d9f54c2427  holon/src/holon/lattice/calibrate.clj
+e4214398a0bc8a574cb2774352c7c394946ddbbc585da59f8e7caf119fc48373  holon/src/holon/lattice/eval.clj
+7d5c4bc8ae526046be092dacb8215b84f5f72a1b9ded4ac92d79b4a350dfffdf  holon/src/holon/lattice/track.clj
+11e0b312a851eee0aca7ad983ff089f010568801feb14114a2a2ba3c54c0f588  holon/src/holon/lattice/store.clj
 5c20409ed32fb112035fa80973656b49111fb5b50b27bc09945b1b2e2137e8d4  holon/test/holon/lattice/eval_test.clj
 e1715a699e4efed033a3cdf27cc2ba0d05b048069e3bfe463367bcfa2ebc11c4  holon/test/holon/lattice/store_test.clj
 b23789e4240eaad5dca7ddbf625cf153831f9a1b8c5fcf97f13f9c05beb06431  src/bnm_ab/lattice_adapter.clj

@@ -3,7 +3,7 @@
   timed runs (min is the stable comparison under machine load). Prints min
   and median microseconds per row. Run with:
 
-      jolt -A:test -m holon.bench.perf"
+      jolt -A:bench -m holon.bench.perf"
   (:require [holon.columns.checkpoint :as ck]
             [holon.columns.connections :as conn]
             [holon.columns.metrics :as metrics]

@@ -1,6 +1,6 @@
 (ns holon.lattice.track
-  "Live scoring of holon lattice forecasts, compatible with bnm.track, over
-  a generic evaluation state map:
+  "Live scoring of holon lattice forecasts over a generic evaluation state
+  map:
 
     {:model <holon lattice model>
      :calibration <augur.calibrate table or {}>
@@ -8,9 +8,8 @@
      :spread-mode :coverage
      :track {:period :actual :hist :clim :forecasts :record}}
 
-  Calibration/spread/track are evaluation state owned by the caller (in the
-  bnm A/B harness, bnm-ab.lattice-adapter/eval-state); holon.lattice.model
-  stays generic and carries none of them. Periods are :period-bins bins
+  Calibration/spread/track are evaluation state owned by the caller;
+  holon.lattice.model stays generic and carries none of them. Periods are :period-bins bins
   (default 13); a forecast registered at a period's start is scored when the
   period closes, outcomes recalibrate escalation probabilities and period
   spreads, climatology/history learn from the closed period, and the last

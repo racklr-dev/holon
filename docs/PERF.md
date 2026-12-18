@@ -8,7 +8,7 @@ section lists the commit that made the change.
 The full profile and unified/TM sub-stage rows are available in-repo:
 
 ```sh
-jolt -A:test -m holon.bench.perf
+jolt -A:bench -m holon.bench.perf
 ```
 
 The in-repo bench uses fixed seeds, warmup and the minimum of N runs and prints
@@ -99,7 +99,7 @@ six gradient mutants still produce mismatches; the reference-value test in
 The final combined GLA kernels (SwiGLU FFN `:d-ff` plus causal sliding-window
 attention `:swa-window`) are compared against the pure-Jolt reference path in
 `holon.memory.gla.pure` (plain Clojure loops, no `jolt.native` regions).
-Timings are minimum microseconds from `jolt -A:test -m holon.bench.perf`.
+Timings are minimum microseconds from `jolt -A:bench -m holon.bench.perf`.
 
 | Row | Pure Jolt | Native | Speedup |
 |---|---:|---:|---:|
@@ -118,7 +118,7 @@ in `gla_test.clj`. Native train-step is 5.87x (small) and 6.21x (large) faster
 than the pure-Jolt baseline. The base disabled path stays at 247/220/526 us
 (forward/backward/train-step, T=32) and 9 us stream-advance.
 
-`jolt -A:test scripts/gla-mutants.clj` mutates FFN/SWA terms and runs the
+`jolt -A:bench bench/scripts/gla-mutants.clj` mutates FFN/SWA terms and runs the
 finite-difference gradient check on 194 parameters: unmodified 0 mismatches;
 drop b_lag 76, flip q/k dot 76, drop softmax normalization 76, drop window
 cutoff 76, drop SWA conv-input term 40, drop FFN SiLU gate 155 and drop FFN
@@ -183,7 +183,7 @@ index instead of scanning every node.
   entries and finite beta; beta=+Inf falls back to the dense update, and
   non-finite state entries are not scanned by the fast read path.
 - The combined GLA kernels use `holon.memory.gla.pure` as the equality and
-  performance baseline; `scripts/gla-mutants.clj` mutates FFN/SWA backward
+  performance baseline; `bench/scripts/gla-mutants.clj` mutates FFN/SWA backward
   terms and checks that finite-difference gradient checks catch each mutant.
 - TM learn?=false inference no longer consumes RNG or populates learning winner
   cells (winner cells are the correctly predicted cells, empty on bursts); old
@@ -192,7 +192,7 @@ index instead of scanning every node.
 
 ### Stage 2 B/C lattice calibration overhead
 
-Measured with `jolt -A:test -m holon.bench.perf` after Stage 2 B/C
+Measured with `jolt -A:bench -m holon.bench.perf` after Stage 2 B/C
 (defaults; min microseconds, machine under light load):
 
 | Row | PERF-6 reference | Stage 2 C |
@@ -220,7 +220,7 @@ a material regression.
 
 ### Stage 2 D2 scale check (~7.5k node lattice)
 
-From `scripts/bnm-ab/run.sh stage2d-live` (synthetic 7530-node
+From `scripts/bnm-ab/run.sh stage2d-live` (synthetic 7533-node
 `bnm.structure/build`, six channels, two history scales, source arrays;
 min/median over runs after warmup; timings vary by machine):
 
@@ -231,7 +231,7 @@ min/median over runs after warmup; timings vary by machine):
 | model node arrays | 208 MB |
 | lat/observe! sparse, 64 active (closure 64) | 5.92 / 6.22 ms |
 | lat/observe! sparse, realistic active 71 ids incl world (closure 4550) | 602 / 627 ms |
-| lat/observe! dense all 7530 nodes | 714 / 752 ms |
+| lat/observe! dense all 7533 nodes | 714 / 752 ms |
 
 Sparse observation skips inactive nodes (64-active closure does not scan the
 other ~7466 nodes), while the `world` hierarchy closure keeps most heavy
@@ -242,52 +242,51 @@ queued for Stage 2 D4.
 
 ## Perf Round 2: lattice / forecast / scale optimization
 
-Method: `jolt -A:test -m holon.bench.perf` and the new reproducible scale
-bench `jolt -A:test -m holon.bench.lattice` (7,533-node synthetic hierarchy
+Method: `jolt -A:bench -m holon.bench.perf` and the new reproducible scale
+bench `jolt -A:bench -m holon.bench.lattice` (7,533-node synthetic hierarchy
 matching the Stage 2 D2 fixture; 198 MB node arrays including 256-bin
 coverage histograms; plus the 265-node Stage 1b structure). Timings are
 min/median microseconds on fixed seeds after warmup. The host load varied
 widely during this round (load averages ~3 to ~59), so absolute minima are
 noisy; the before/after comparison below pairs the recorded Stage 2 D2
-baseline with the final run, and sparse/dense observe rows also include a
-same-session old-vs-new reference measured back to back under the same load.
+baseline with the final run. The reviewer's interleaved old-vs-new run
+(clean git-archive copies, same session) is the authoritative comparison for
+rows it measured and is cited where it contradicts the recorded numbers.
 
 ### Microbench (min us, `holon.bench.perf`)
 
 | Row | Stage 2 D2 baseline | Perf Round 2 | Target | Result |
 |---|---:|---:|---:|---|
-| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | absolute target not met on this host; 2.3-2.6x faster in same-session comparison (old 88-100, new 38-41 on the 336-node unified closure, one-off measurement below); normalized ~14-18; ceiling documented |
+| `lat/observe!` sparse `:active [fine coarse]` | 31-33 | 40-42* | <=18-20 | regression at small active sets: review measured old 30-31 us vs new 43-44 us (median 44-45) in interleaved pairs, ~40% slower at 2 active nodes; target not met |
 | `lat/forecast` sims=16 `[fine]` | 26-27 | 12-13 | <=16-18 | met (~2.1x) |
 | `lat/predict-rates` ids=`[fine coarse]` | 7-8 | 6-7 | no regression | met |
 | `lat/emergent-features` `[coarse]` | 15-17 | 15-16 | no regression | met |
-| unified step! vocab=256 | 508 min (PERF-6 467-481) | 387 | <=450 min, no regression vs 467 | met |
+| unified step! vocab=256 | 508 min (PERF-6 467-481) | 387 | <=450 min, no regression vs 467 | not confirmed under load: review old 503-511 vs new 511-529; 387 needs a quiet host |
 | unified step! vocab=6 | 264 | 221 | no regression | met |
 
-\* The recorded baseline was taken on a quieter host. The same-session
-old-vs-new comparison (old model loaded from `git show 8e89e6a` in a scratch
-script; old 88-100 us vs new 38-41 us on the 336-node unified sparse
-closure, and old dense 335-354 us vs new 132-145 us on a synthetic 23-node
-hierarchy) is a one-off measurement, not a committed repo driver. It shows
-the sparse row is ~2.3-2.6x faster relative to its own baseline, but the
-absolute target (<=18-20 us on this host) is not met in this round: record
-the row as a measured ceiling rather than met. Remaining cost is fixed
-per-active-node dispatch (5 native calls/node) plus closure/pack setup, not
-kernel math; next candidate is batching active-node kernels over packed flat
-arrays or caching per-active closure plans.
+\* Corrected after review. The recorded 40-42 us was not comparable: in
+interleaved old-vs-new runs under equal load at 2 active nodes the new code
+is slower (old 30-31 us, median 32; new 43-44 us, median 44-45), a ~40%
+regression. The earlier "normalized ~14-18" and 2.3-2.6x claims came from an
+unequal-load one-off on a different closure and are withdrawn. The fixed
+per-call cost dominates at small active sets: validation, closure expansion,
+packing, and five native dispatches per active node. Next candidate is
+batching the per-node kernels into one native call per `observe!` so the
+dispatch count drops with the active set.
 
 ### Scale bench (`holon.bench.lattice`, min / median ms or us)
 
 | Row | Stage 2 D2 baseline | Perf Round 2 | Target |
 |---|---:|---:|---:|
 | 7,533-node `lat/create` (cold) | 1,205 ms | 321 ms | <=600-800 ms |
-| dense observe 7,530 nodes | 672 / 678 ms | 169 / 169 ms | <=250-350 ms |
+| dense observe 7,533 nodes | 672 / 678 ms | 169 / 169 ms | <=250-350 ms |
 | sparse observe 64 active (closure 64) | 5.45 / 5.79 ms | 1.21 / 1.30 ms | faster |
-| realistic active 71 ids (world closure 4,550) | 577 / 581 ms | 184 / 186 ms | <=200-300 ms |
+| sparse observe 71 active incl world (synthetic closure 7,533 = all nodes) | 577 / 581 ms | 184 / 186 ms | <=200-300 ms (full-closure row, same reachability as dense) |
 | `lat/restructure` / pool drop 10 dyads | 1,436 / 1,469 ms | 339 / 414 ms | <=1,000 ms |
-| 7,530-node horizon 13, sims 16 (all nodes) | 28,756 ms | 2,953 ms | faster |
-| Stage 1b 265-node horizon 1, sims 64 | 41.5 ms | 27.2 / 27.9 ms | — |
-| Stage 1b 265-node horizon 13, sims 64 | 6,628 ms | 612 / 615 ms | <=2x per-step |
-| horizon 13 per-step / horizon 1 ratio | 12.34x | 1.70x | <=2.0x |
+| 7,533-node horizon 13, sims 16 (all nodes) | 28,756 ms | 2,953 ms | faster |
+| Stage 1b 265-node horizon 1, sims 64 | 41.5 ms | 27.2 / 27.9 ms recorded; review 56.2-56.3 vs old 44.4 | regression (~27%), needs a look |
+| Stage 1b 265-node horizon 13, sims 64 | 6,628 ms | 612 / 615 ms | — |
+| horizon 13 per-step / horizon 1 ratio | 12.34x | 1.70x recorded (depends on one-step row above) | <=2.0x, unresolved until one-step is re-measured |
 
 Memory: 7,533 nodes / 197.9 MB arrays (unchanged model schema; the 6x256
 residual histograms are ~92 MB of that). Scratch buffers are per-model and
@@ -297,6 +296,12 @@ and `pi`/`cd` parameter arrays. Native-region pure references and bit-exact
 tests live in `src/holon/lattice/kernels.clj` and
 `test/holon/lattice/kernels_test.clj` (10 tests / 4649 assertions at this
 point, plus the existing 42 model tests).
+
+The "realistic active 71 incl world" row is a full-closure sparse observe:
+in the synthetic hierarchy the world node reaches all 7,533 nodes, so its
+closure equals the whole model (the live Stage 2 D2 fixture's closure is
+4,550). The bench now prints the measured closure count in the row label so
+it cannot drift from the fixture's reachability.
 
 Full-run projection from the scale rows: 2,400 bins of dense observe per
 model is ~405 s (~6.8 min) and realistic sparse ~450 s (~7.5 min), both inside
@@ -321,9 +326,10 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
   `sort-idxs-by-rank!` is native. Main remaining sparse cost is fixed
   setup/dispatch for 6 active nodes (validation, closure, packing, five
   kernel dispatches per active node, coverage `log1p` histogram updates).
-  Next candidate if needed: batch active-node kernels over packed flat
-  arrays (or cache per-active closure plans keyed by active ids/generation)
-  to cut per-call overhead; this would not change model semantics.
+  At small active sets this fixed per-call cost is a regression; next
+  candidate is batching the per-node kernels into one native call per
+  `observe!` (packed flat arrays) to cut per-call overhead without changing
+  model semantics.
 - Multi-step forecast: fast path (zero shock/level noise) precomputes
   per-node projected mu/growth/effective-alpha once, uses a native batched
   rate step, native draw step with exact augur RNG/PAV calibration,
@@ -371,10 +377,10 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
     mismatches, drms_no_inv_r 2, carry_no_rgate/no_carry 65).
   - probe16: exit 0; planted-link / noise-neighbour / self-excitation
     outputs match the recorded numbers.
-  - probe17: exit 1 in the review script at section K
-    (`No such var: conn/segments-for-cell`; that connection accessor was
-    removed before Perf Round 2); probe17_trimmed (sections A-J) and
-    probe17b (split K/L) exit 0.
+  - probe17: the old review script failed at section K because it called
+    `conn/segments-for-cell`, removed in e76efae (not a handle regression);
+    the reviewer fixed the probe and it exits 0 from a clean archive, and
+    probe17_trimmed/probe17b also exit 0.
   - probes 18, 19, 20, 21, 22: exit 0.
   - probe23: exits 124 on the old review script in section 2 because it
     reuses a stale hybrid/TM handle after in-place TM mutation; the TM now
@@ -383,5 +389,5 @@ sparse 64-active 1.42 ms median, realistic world closure 188 ms median
   - probes 24, 25: exit 0. probe26: original review draft has a reader
     syntax error (superseded); probe26b exits 0.
   - probes 27, 28, 29: exit 0.
-- Bench scripts committed: `src/holon/bench/perf.clj`,
-  `src/holon/bench/lattice.clj`.
+- Bench scripts committed: `bench/src/holon/bench/perf.clj`,
+  `bench/src/holon/bench/lattice.clj`.

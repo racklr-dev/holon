@@ -1,8 +1,8 @@
 ;; Round 5 GLA FFN/SWA ablation runner (run from the repo root):
-;;   jolt -A:test scripts/gla-ablation.clj
+;;   jolt -A:bench bench/scripts/gla-ablation.clj
 ;; Prints per-run JSON-ish rows with 32-chunk and 256-chunk validation metrics
 ;; for the baseline, FFN, SWA and combined variants plus matched-parameter
-;; plain-GLA controls. Needs the data slices from scripts/fetch-lm-data.sh.
+;; plain-GLA controls. Needs the data slices from bench/scripts/fetch-lm-data.sh.
 (require '[holon.bench.lm :as lm]
          '[holon.memory.gla :as gla])
 

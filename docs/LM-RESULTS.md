@@ -4,10 +4,10 @@ These runs are small: 200 KB slices with about 7k parameters (three seeds, 2,000
 
 ## Setup
 
-- Corpora: the first 200,000 bytes of TinyStories V2 GPT-4 valid and the first 200,000 bytes of enwik8 for the matched small comparison; the first 1,000,000 bytes of each for the larger run. `scripts/fetch-lm-data.sh` fetches both slices.
+- Corpora: the first 200,000 bytes of TinyStories V2 GPT-4 valid and the first 200,000 bytes of enwik8 for the matched small comparison; the first 1,000,000 bytes of each for the larger run. `bench/scripts/fetch-lm-data.sh` fetches both slices.
 - Small split: the first 120,000 bytes are used for random training sequences of length 32. Validation uses fixed non-overlapping 32-byte chunks starting at `len - 10,000`.
 - Large split: the first 800,000 bytes are used for random training sequences of length 48. Validation uses fixed non-overlapping 48-byte chunks starting at `len - 100,000`.
-- Validation sample size: the original comparison tables below were measured on 32 validation chunks (1,024 bytes small, 1,536 bytes large). That is a small sample: differences under roughly 0.1 bpb are noisy, and the per-seed spread already shows it. The Jolt runner and `bench/baselines_torch.py` now default to 256 chunks (`:val-seqs 256` / sixth argument); use `scripts/run-lm-bench.sh small|large|long` to reproduce all presets with the larger validation set. The Round 5 FFN/SWA ablation reports both the 32-chunk and 256-chunk samples from the same trained models.
+- Validation sample size: the original comparison tables below were measured on 32 validation chunks (1,024 bytes small, 1,536 bytes large). That is a small sample: differences under roughly 0.1 bpb are noisy, and the per-seed spread already shows it. The Jolt runner and `bench/baselines_torch.py` now default to 256 chunks (`:val-seqs 256` / sixth argument); use `bench/scripts/run-lm-bench.sh small|large|long` to reproduce all presets with the larger validation set. The Round 5 FFN/SWA ablation reports both the 32-chunk and 256-chunk samples from the same trained models.
 - Metric: mean next-byte cross-entropy in bits per byte (`nats / ln 2`).
 - GLA (`holon.memory.gla` in Jolt): byte vocabulary 256, causal depthwise conv kernel 3, SiLU output gate, output RMSNorm, and selective decay per key and value dimension. Optional branches: a SwiGLU FFN (`:d-ff`, hidden width, default 0 disables) after the gated output and before the final RMSNorm, and a causal sliding-window attention branch (`:swa-window`, default 0 disables; query/key width `:d-swa`, default `d-v`) projecting from the conv output with learned per-lag bias and summing into o-pre before the SiLU gate. Forward and backward are hand-written, gradient-checked against finite differences, and cross-checked against a pure-Jolt reference path; training uses Adam at lr 0.01 with batch size 1.
 - Baselines: `bench/baselines_torch.py` runs under PyTorch 2.15 via `uv` as an external benchmark oracle, outside the Jolt runtime. It trains a matched causal Transformer and a Mamba-lite model (depthwise causal conv, selective scan, SiLU gate) for the same steps, learning rate and budget. The bigram baseline is online Laplace-smoothed and runs in Jolt on the same split. The Round 5 FFN/SWA matched-parameter controls are plain Jolt GLA runs with adjusted `d-in`/`d-k`/`d-v`; the torch baselines were not rerun for the ablations.
@@ -42,7 +42,7 @@ Mamba-lite still leads by about 0.06-0.09 bpb at this setting. GLA beats the Tra
 
 ## Long-passage run
 
-GLA with the same 12,960-parameter shape was trained on 128-byte sequences for 1,000 steps (seed 1, 1 MB slices) and scored on 16 whole 1,024-byte validation passages (16,384 bytes total, still a small sample), carrying state across every token with no chunk resets (`gla/score-stream`). `holon.bench.lm/run-long-passage` builds those passages once and scores both GLA and the Laplace bigram on exactly the same bytes with state reset per passage; `scripts/run-lm-bench.sh long` reproduced the values below:
+GLA with the same 12,960-parameter shape was trained on 128-byte sequences for 1,000 steps (seed 1, 1 MB slices) and scored on 16 whole 1,024-byte validation passages (16,384 bytes total, still a small sample), carrying state across every token with no chunk resets (`gla/score-stream`). `holon.bench.lm/run-long-passage` builds those passages once and scores both GLA and the Laplace bigram on exactly the same bytes with state reset per passage; `bench/scripts/run-lm-bench.sh long` reproduced the values below:
 
 | Model | TinyStories bpb | enwik8 bpb |
 |---|---:|---:|
@@ -51,7 +51,7 @@ GLA with the same 12,960-parameter shape was trained on 128-byte sequences for 1
 
 ## Round 5 FFN and SWA ablations
 
-These rows use the same data slices, training budget (2,000 steps, lr 0.01, batch size 1), and seeds as the tables above; the baseline rows reproduce the original numbers. `matched-*` rows are plain GLA (no FFN or SWA) with adjusted `d-in`/`d-k`/`d-v` chosen to land near the parameter count of the variant they bracket. The 32-chunk columns use the first 32 validation chunks (the same bytes as the original small and large tables); the 256-chunk columns use the larger validation sample from the same trained model. Small rows are means over seeds 1-3 with per-seed bpb and accuracy in brackets; large rows are seed 1 only. Bigram numbers are unchanged from the tables above. `jolt -A:test scripts/gla-ablation.clj` reproduces these rows.
+These rows use the same data slices, training budget (2,000 steps, lr 0.01, batch size 1), and seeds as the tables above; the baseline rows reproduce the original numbers. `matched-*` rows are plain GLA (no FFN or SWA) with adjusted `d-in`/`d-k`/`d-v` chosen to land near the parameter count of the variant they bracket. The 32-chunk columns use the first 32 validation chunks (the same bytes as the original small and large tables); the 256-chunk columns use the larger validation sample from the same trained model. Small rows are means over seeds 1-3 with per-seed bpb and accuracy in brackets; large rows are seed 1 only. Bigram numbers are unchanged from the tables above. `jolt -A:bench bench/scripts/gla-ablation.clj` reproduces these rows.
 
 ### Small 200 KB slices
 
@@ -122,14 +122,14 @@ enwik8:
 ## Reproduce
 
 ```sh
-scripts/fetch-lm-data.sh
-scripts/run-lm-bench.sh small    # Jolt GLA/bigram + torch baselines, seeds 1-3, val-seqs 256
-scripts/run-lm-bench.sh large    # 1 MB presets, seeds 1-3, val-seqs 256
-scripts/run-lm-bench.sh long     # same-passage GLA vs bigram long-passage run
+bench/scripts/fetch-lm-data.sh
+bench/scripts/run-lm-bench.sh small    # Jolt GLA/bigram + torch baselines, seeds 1-3, val-seqs 256
+bench/scripts/run-lm-bench.sh large    # 1 MB presets, seeds 1-3, val-seqs 256
+bench/scripts/run-lm-bench.sh long     # same-passage GLA vs bigram long-passage run
 # or a quick Jolt-only run:
-jolt -A:test -m holon.bench.lm
+jolt -A:bench -m holon.bench.lm
 # Round 5 FFN/SWA ablation with matched-parameter controls and 32/256 chunks:
-jolt -A:test scripts/gla-ablation.clj
+jolt -A:bench bench/scripts/gla-ablation.clj
 # Gradient mutation probe for the FFN/SWA kernels:
-jolt -A:test scripts/gla-mutants.clj
+jolt -A:bench bench/scripts/gla-mutants.clj
 ```

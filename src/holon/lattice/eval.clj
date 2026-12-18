@@ -1,6 +1,6 @@
 (ns holon.lattice.eval
-  "Backtest scoring for holon lattice forecasts, compatible with bnm.eval:
-  rows per node/channel with persistence/climatology benchmarks, peak-rate
+  "Backtest scoring for holon lattice forecasts under the reference
+  evaluation contract: rows per node/channel with persistence/climatology benchmarks, peak-rate
   strata, escalation probability and Brier/AUC/AP/top-k scores, CRPS,
   coverage and PIT, history/climatology updates, and aggregation across
   periods. Forecast samples are period totals per simulation (from
@@ -16,8 +16,8 @@
             [holon.lattice.model :as lat]))
 
 (def channels
-  "Channel names by index (bnm ontology order). Forecasts may override with
-  :channels."
+  "Channel names by index (reference ontology order). Forecasts may override
+  with :channels."
   [:verbal-coop :material-coop :verbal-conflict :protest :coercion :violence])
 
 (def channel-index (zipmap channels (range)))
