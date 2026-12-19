@@ -199,6 +199,16 @@ glue fixes:
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter when planning uncertainty is low.
 
+`holon-e8c` fixes Bayesian planning details: action-model updates decay only
+visited (action,state) Dirichlet rows; state shocks discount targeted rows via
+per-region last-transition tracking instead of corrupting the whole model;
+decision heads separate `:channel-values` surprise evidence from growable
+per-action `:option-values` (option indices >=2 retained); EFE adds closed-form
+Dirichlet parameter-novelty, precomputes matrices once per rollout and uses
+configurable beam width (default 4) with bounded evaluated-step counts; and
+proposal combination uses temperature-scaled softmax instead of min-max noise
+amplification.
+
 `holon-9zx` updates action/TM/sensory efficacy: shared action-space SDRs use
 disjoint multi-bit blocks per action (default 12 bits/action, configurable),
 TM `split-growth-candidates` keeps apical growth bits in apical context

@@ -347,15 +347,15 @@
           idx (fn [a s s'] (+ (* (+ (* a 2) s) 2) s'))
           oc (:outcome-counts m1)
           oidx (fn [a s o] (+ (* (+ (* a 2) s) 2) o))]
-      (is (approx= 0.75 (nth tc (idx 0 0 1)))
-          "forgetting decays old transition counts on each update")
+      (is (approx= 1.5 (nth tc (idx 0 0 1)))
+          "forgetting decays only the visited (action,state) rows")
       (is (approx= 0.0 (nth tc (idx 0 0 0))))
-      (is (approx= 0.75 (nth oc (oidx 0 0 1))))
+      (is (approx= 1.5 (nth oc (oidx 0 0 1))))
       (is (approx= 0.0 (nth oc (oidx 0 0 0))))
       (is (approx= 1.0 (nth tc (idx 1 0 0)))))
     (testing "shock discount and combine"
       (let [d (b/shock-discount-action-model m1 0.25)]
-        (is (approx= (* 0.25 0.75)
+        (is (approx= (* 0.25 1.5)
                      (nth (:transition-counts d) (+ (* (+ (* 0 2) 0) 2) 1))))
         (is (= m1 (b/forget-action-model m1 1.0))))
       (let [[c st] (b/combine-action-models m1 m1)]
@@ -374,3 +374,29 @@
       (is (thrown? Exception (b/action-model-update m1 0 2 0 0)))
       (is (thrown? Exception (b/action-model-update m1 0 0 0 2)))
       (is (thrown? Exception (b/transition-probs m1 0 2))))))
+
+
+(deftest action-model-rowwise-forgetting-and-targeted-shock
+  (let [m0 (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                 :prior 1.0 :forget 0.5})
+        m1 (-> m0
+               (b/action-model-update 0 0 1 1)
+               (b/action-model-update 0 0 1 1)
+               (b/action-model-update 1 1 0 0))
+        tc (:transition-counts m1)
+        row-index (fn [a s sp] (+ (* (+ (* a 2) s) 2) sp))
+        m2 (b/action-model-update m1 0 0 1 1)
+        tc2 (:transition-counts m2)]
+    (is (approx= 1.5 (nth tc (row-index 0 0 1))))
+    (is (approx= 1.0 (nth tc (row-index 1 1 0))))
+    (is (approx= 1.75 (nth tc2 (row-index 0 0 1))))
+    (is (approx= 1.0 (nth tc2 (row-index 1 1 0)))
+        "unvisited rows are untouched by tabular Dirichlet forgetting")
+    (let [shocked (b/shock-discount-action-model-row m2 0.25 0 0)
+          tcs (:transition-counts shocked)]
+      (is (approx= (* 0.25 1.75) (nth tcs (row-index 0 0 1))))
+      (is (approx= 1.0 (nth tcs (row-index 1 1 0)))
+          "row shock discount leaves unrelated room/action rows intact"))
+    (testing "validation"
+      (is (thrown? Exception (b/shock-discount-action-model-row m1 2.0 0 0)))
+      (is (thrown? Exception (b/shock-discount-action-model-row m1 0.5 5 0))))))

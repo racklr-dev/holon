@@ -151,3 +151,52 @@
       (let [m2 (reduce (fn [m _] (b/action-model-update m 0 0 1 1)) m (range 3))
             d2 (efe/step-efe m2 0 [0.5 0.5] [0.0 2.0] {:fallback? true})]
         (is (= :posterior-payoff (:method d2)))))))
+
+
+(deftest efe-dirichlet-parameter-novelty-and-beam-bounds
+  (let [m0 (b/make-action-model {:actions 2 :states 1 :outcomes 2
+                                 :prior 1.0 :forget 1.0})
+        balanced (reduce (fn [m _]
+                           (-> m
+                               (b/action-model-update 0 0 0 0)
+                               (b/action-model-update 0 0 0 1)))
+                         m0 (range 10))
+        d0 (efe/step-efe balanced 0 [1.0] [0.0 0.0] {})
+        d1 (efe/step-efe balanced 1 [1.0] [0.0 0.0] {})
+        sel (efe/select-action balanced {:state 0 :preferences [0.0 0.0]
+                                         :horizon 2})
+        after (reduce (fn [m _]
+                        (-> m
+                            (b/action-model-update 1 0 0 0)
+                            (b/action-model-update 1 0 0 1)))
+                      balanced (range 10))
+        d2 (efe/step-efe after 1 [1.0] [0.0 0.0] {})]
+    (is (> (double (get-in d1 [:terms :parameter-novelty]))
+           (double (get-in d0 [:terms :parameter-novelty])))
+        "untried action has higher Dirichlet parameter novelty")
+    (is (approx= (get-in d0 [:terms :efe]) (get-in d1 [:terms :efe]))
+        "latent-state EFE terms are equal under uniform outcome rows")
+    (is (= 1 (:chosen sel))
+        "parameter novelty prefers the untried action under equal preferences")
+    (is (< (double (get-in d2 [:terms :parameter-novelty]))
+           (double (get-in d1 [:terms :parameter-novelty])))
+        "parameter novelty decays with evidence")
+    (testing "precomputed matrices and bounded beam width"
+      (let [m6 (b/make-action-model {:actions 6 :states 2 :outcomes 2
+                                     :prior 1.0 :forget 1.0})
+            prep (efe/prepare-model m6)
+            res (efe/rollout m6 {:state 0 :preferences [0.0 0.0]
+                                 :horizon 5 :beam-width 4})
+            res1 (efe/rollout m6 {:state 0 :preferences [0.0 0.0]
+                                  :horizon 5 :beam-width 1})]
+        (is (= 6 (count (:transition-matrices prep))))
+        (is (= 6 (count (:outcome-likelihoods prep))))
+        (is (= 4 (:beam-width res)))
+        (is (< (long (:evaluated-steps res)) 1000)
+            "beam width bounds rollout evaluations instead of A^H")
+        (is (< (long (:evaluated-steps res1))
+               (long (:evaluated-steps res)))
+            "narrower beam evaluates fewer nodes")
+        (is (some? (:chosen res)))
+        (is (thrown? Exception (efe/rollout m6 {:state 0 :preferences [0 0]
+                                                :horizon 2 :beam-width 0})))))))

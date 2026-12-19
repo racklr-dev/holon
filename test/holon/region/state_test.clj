@@ -630,12 +630,14 @@
         h2 (get-in s2 [:regions (fx/reg 0) :decision-head])]
     (is (= 1 (:visits h1)))
     (is (= 1 (:last-event h1)))
-    (is (not= [0.0 0.0] (:option-values h1))
-        "active region decision head learns option values from belief evidence")
+    (is (not= [0.0 0.0] (:channel-values h1))
+        "active region decision head learns channel-surprise evidence separately")
+    (is (= [0.0 0.0] (:option-values h1))
+        "channel evidence does not overwrite per-action option values")
     (is (= h1 h1e) "empty batches leave decision heads untouched")
     (is (= 2 (:visits h2)))
     (is (= 2 (:last-event h2)))
-    (is (not= (:option-values h1) (:option-values h2)))
+    (is (not= (:channel-values h1) (:channel-values h2)))
     (is (pos? (:confidence h2)))
     (is (= schema/decision-schema (:schema h2)))
     (is (= (get-in s2 [:regions (fx/reg 0) :decision-head])
@@ -725,3 +727,50 @@
                      (st/make-state
                       (assoc base :action-model {:actions 2 :states 2
                                                  :outcomes 2 :forget 2.0}))))))))
+
+
+(deftest decision-head-action-options-grow-and-shock-is-row-scoped
+  (let [c0 (ids/col-id 0) c1 (ids/col-id 1)
+        cnt {:channel-id :reward :type :count :K 1
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:lo 0 :hi :inf}]}
+        s0 (st/make-state
+            {:seed 71
+             :initial-columns [{:id c0 :atom :a0} {:id c1 :atom :a1}]
+             :initial-regions
+             [{:id (fx/reg 0) :members [c0] :channels {:reward cnt}}
+              {:id (fx/reg 1) :members [c1] :channels {:reward cnt}}]
+             :action-model {:actions 2 :states 2 :outcomes 2
+                            :prior 1.0 :forget 1.0}})
+        s1 (st/commit s0
+                      {:action-transition {:action 0 :state 0 :next-state 1
+                                           :outcome 1 :region-id (fx/reg 0)}})
+        s2 (st/commit s1
+                      {:action-transition {:action 1 :state 1 :next-state 0
+                                           :outcome 0 :region-id (fx/reg 1)}})
+        h2 (get-in s2 [:regions (fx/reg 0) :decision-head])
+        h2s (get-in s2 [:regions (fx/reg 1) :decision-head])
+        s4 (st/commit s2 {:actions {:option 2 :reward 0.9}
+                          :channel-events [{:region-id (fx/reg 0)
+                                            :channel-id :reward :outcome 2.0}]})
+        s5 (st/commit s4 {:channel-events [{:region-id (fx/reg 0)
+                                            :channel-id :reward :outcome 1.0}]})
+        s6 (st/commit s5 {:channel-events [{:region-id (fx/reg 0)
+                                            :channel-id :reward :outcome 1000.0}]})
+        h6 (get-in s6 [:regions (fx/reg 0) :decision-head])
+        model6 (:action-model s6)
+        tc (:transition-counts model6)
+        row (fn [a s sp] (+ (* (+ (* a 2) s) 2) sp))]
+    (is (= 3 (count (:option-values (get-in s4 [:regions (fx/reg 0) :decision-head]))))
+        "action option index >= 2 grows per-action option values instead of dropping")
+    (is (approx= 0.09 (nth (:option-values (get-in s4 [:regions (fx/reg 0) :decision-head])) 2)))
+    (is (= :shock (get-in s6 [:channel-calibration [(fx/reg 0) :reward] :regime])))
+    (is (approx= 0.25 (nth tc (row 0 0 1)))
+        "shock discounts the affected region's last transition row")
+    (is (approx= 1.0 (nth tc (row 1 1 0)))
+        "shock leaves unrelated region/action rows intact")
+    (is (not= (:channel-values h6) [0.0 0.0])
+        "channel evidence updates separate channel evidence fields")
+    (is (= (:option-values (get-in s4 [:regions (fx/reg 0) :decision-head]))
+           (:option-values h6))
+        "channel evidence does not alter per-action option values")))

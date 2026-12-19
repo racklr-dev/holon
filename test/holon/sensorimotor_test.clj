@@ -329,7 +329,8 @@
             h4 (get-in rs4 [:regions :region:0 :decision-head])]
         (is (= 2 (:visits h2)))
         (is (= 2 (:last-event h2)))
-        (is (not= [0.0 0.0] (:option-values h2)))
+        (is (not= [0.0 0.0] (:channel-values h2)))
+        (is (= [0.0 0.0] (:option-values h2)))
         (is (< (Math/abs (- (:sum-counts n2) 2.98)) 1e-9))
         (is (< (Math/abs (- (:exposure n2) 1.99)) 1e-9))
         (is (= :shock (:regime ck3)))

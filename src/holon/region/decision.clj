@@ -90,6 +90,78 @@
            (assoc head :option-values nv :visits visits
                   :confidence (double conf) :last-event t)))))))
 
+(defn- channel-head-confidence [values visits]
+  (let [v0 (double (nth values 0 0.0))
+        v1 (double (nth values 1 0.0))
+        margin (Math/abs (- v0 v1))
+        m (/ margin (+ 1.0 margin))
+        visits (long visits)]
+    (* m (/ (double visits) (+ 1.0 (double visits))))))
+
+(defn observe-channel-values
+  "Update the separate 2-slot channel-surprise evidence vector
+  :channel-values without touching per-action :option-values. Advances
+  visits/last-event and confidence from the channel-value margin."
+  ([head expected t] (observe-channel-values head expected t default-learning-rate))
+  ([head expected t lr]
+   (when-not (and (number? lr) (<= 0.0 (double lr) 1.0))
+     (throw (ex-info "decision learning rate must be in [0,1]" {:lr lr})))
+   (if (:archived? head)
+     head
+     (let [targets [(double expected) (- 1.0 (double expected))]
+           old (or (:channel-values head) [0.0 0.0])
+           r (double lr)
+           omr (- 1.0 r)
+           nv (mapv (fn [i]
+                      (let [o (double (nth old i 0.0))
+                            tv (double (nth targets i 0.0))]
+                        (+ (* omr o) (* r tv))))
+                    (range 2))
+           visits (inc (long (:visits head 0)))
+           t (long t)
+           conf (channel-head-confidence nv visits)]
+       (assoc head
+              :channel-values nv
+              :visits visits
+              :confidence (double conf)
+              :last-event t)))))
+
+(defn observe-option-value
+  "Per-action option-value update: writes `value` into option slot `option`
+  (growing :option-values with zeros when option index >= current length),
+  advances visits/last-event and confidence. Unlike channel-surprise evidence,
+  action option indices >= 2 are retained. Archived heads unchanged."
+  ([head option value t] (observe-option-value head option value t default-learning-rate))
+  ([head option value t lr]
+   (when-not (and (integer? option) (>= (long option) 0))
+     (throw (ex-info "decision option index must be non-negative integer"
+                     {:option option})))
+   (when-not (and (number? value) (== (double value) (double value))
+                  (< (Math/abs (double value)) Double/POSITIVE_INFINITY))
+     (throw (ex-info "decision option value must be finite" {:value value})))
+   (when-not (and (number? lr) (<= 0.0 (double lr) 1.0))
+     (throw (ex-info "decision learning rate must be in [0,1]" {:lr lr})))
+   (if (:archived? head)
+     head
+     (let [opt (int option)
+           ov (vec (:option-values head [0.0 0.0]))
+           ov (if (< opt (count ov))
+                ov
+                (into ov (repeat (- (inc opt) (count ov)) 0.0)))
+           old (double (nth ov opt 0.0))
+           r (double lr)
+           nv (assoc ov opt (+ (* (- 1.0 r) old) (* r (double value))))
+           visits (inc (long (:visits head 0)))
+           t (long t)
+           conf (if (>= (count nv) 2)
+                  (head-confidence nv visits)
+                  (channel-head-confidence nv visits))]
+       (assoc head
+              :option-values nv
+              :visits visits
+              :confidence (double conf)
+              :last-event t)))))
+
 (defn inert-advance
   "Frozen C0 inert bookkeeping update: visits++, confidence from stored option
   values and visits, last-event; option values unchanged."

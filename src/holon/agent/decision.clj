@@ -4,6 +4,7 @@
   frozen holon.region namespace boundary."
   (:require [holon.agent.efe :as efe]
             [holon.agent.habitual :as habitual]
+            [holon.numeric :as numeric]
             [holon.sensorimotor :as sm]))
 
 ;; --- Expected Free Energy decision integration ------------------------------
@@ -94,17 +95,32 @@
                         {:error :invalid-decision-proposal :proposal label})))
       (into {} entries))))
 
-(defn- normalized-distribution [score-map actions]
-  (let [vals (mapv (fn [a] (double (get score-map a 0.0))) actions)
-        mn (apply min vals)
-        mx (apply max vals)
-        span (- mx mn)
-        raw (if (> span 1.0e-12)
-              (mapv #(/ (- (double %) mn) span) vals)
-              (vec (repeat (count actions) (/ 1.0 (double (count actions))))))
-        tot (reduce + 0.0 raw)]
-    (into {} (map (fn [a v] [a (if (pos? tot) (/ (double v) tot) 0.0)])
-                  actions raw))))
+(defn- proposal-temperature [temps label]
+  (let [raw (cond
+              (map? temps) (get temps label 1.0)
+              (some? temps) temps
+              :else 1.0)
+        t (double raw)]
+    (when-not (and (number? raw) (== t t) (pos? t)
+                   (< (Math/abs t) Double/POSITIVE_INFINITY))
+      (throw (ex-info "proposal temperature must be positive finite"
+                      {:error :invalid-decision-proposal
+                       :label label :temperature raw})))
+    t))
+
+(defn- temperature-distribution
+  "Temperature-scaled softmax over raw proposal scores. Preserves confidence
+  margins (tiny score noise stays near uniform; strong margins stay sharp);
+  no min-max amplification."
+  [score-map actions temperature]
+  (when score-map
+    (let [vals (mapv (fn [a] (double (get score-map a 0.0))) actions)
+          n (count actions)
+          t (double temperature)
+          z (double-array n)]
+      (dotimes [i n] (aset z i (/ (double (nth vals i)) t)))
+      (let [probs (if (pos? n) (vec (numeric/softmax-region n z)) [])]
+        (into {} (map (fn [a p] [a (double p)]) actions probs))))))
 
 (defn combine-proposals
   "Combine an EFE selection with optional habitual actor-critic and Bayesian
@@ -129,9 +145,13 @@
         actions (vec (sort (distinct (concat (keys scores-efe)
                                              (keys scores-hab)
                                              (keys scores-arb)))))
-        dist-efe (when scores-efe (normalized-distribution scores-efe actions))
-        dist-hab (when scores-hab (normalized-distribution scores-hab actions))
-        dist-arb (when scores-arb (normalized-distribution scores-arb actions))
+        temps (:proposal-temperature props 1.0)
+        dist-efe (temperature-distribution scores-efe actions
+                                          (proposal-temperature temps :efe))
+        dist-hab (temperature-distribution scores-hab actions
+                                          (proposal-temperature temps :habitual))
+        dist-arb (temperature-distribution scores-arb actions
+                                          (proposal-temperature temps :arbiter))
         pu (double (or planning-uncertainty
                         (:uncertainty efe-selection 0.0)))
         _ (when-not (and (number? pu) (== pu pu) (<= 0.0 pu 1.0))
@@ -180,6 +200,7 @@
               :planning-uncertainty pu
               :planning-threshold threshold
               :planning-mode (if low? :habitual-fast :deliberative)
+              :proposal-temperature temps
               :candidates actions}]
     (if (nil? action-space)
       base

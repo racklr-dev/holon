@@ -282,3 +282,32 @@
     (is (thrown? Exception (dec/decide {:efe-opts {}})))
     (is (thrown? Exception (dec/decide {:action-model m :efe-opts {:state 0}
                                       :arbiter arb1})))))
+
+
+(deftest combine-proposals-preserves-confidence-margins
+  (let [uncertain-efe {:scores {0 -1.000001 1 -1.0}}
+        confident-hab {:scores {0 2.0 1 0.0}}
+        res (dec/combine-proposals
+             uncertain-efe
+             {:habitual confident-hab
+              :planning-uncertainty 0.9
+              :planning-uncertainty-threshold 0.5
+              :weights-high {:efe 0.7 :habitual 0.3 :arbiter 0.0}
+              :weights-low {:efe 0.3 :habitual 0.7 :arbiter 0.0}})
+        small-noise (dec/combine-proposals
+                     uncertain-efe
+                     {:planning-uncertainty 0.9
+                      :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}})
+        strong-efe (dec/combine-proposals
+                    {:scores {0 -10.0 1 0.0}}
+                    {:planning-uncertainty 0.9
+                     :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}})]
+    (is (< (Math/abs (- 0.5
+                           (get-in small-noise [:proposal-distributions :efe 0])))
+           0.01)
+        "tiny EFE noise stays near uniform instead of min-max full conviction")
+    (is (= 0 (:action res))
+        "confident habitual can arbitrate uncertain EFE without noise amplification")
+    (is (> (get-in strong-efe [:proposal-distributions :efe 1])
+           (get-in small-noise [:proposal-distributions :efe 1]))
+        "real score margins still produce sharp probabilities")))

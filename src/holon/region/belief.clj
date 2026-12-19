@@ -308,10 +308,22 @@
     (let [r (double (:forget model))
           tc (:transition-counts model)
           oc (:outcome-counts model)
-          tidx (+ (* (+ (* a S) s) S) s')
-          oidx (+ (* (+ (* a S) s) O) o)
-          tc' (if (== r 1.0) tc (mapv #(* r (double %)) tc))
-          oc' (if (== r 1.0) oc (mapv #(* r (double %)) oc))]
+          t-base (* (+ (* a S) s) S)
+          o-base (* (+ (* a S) s) O)
+          tidx (+ t-base s')
+          oidx (+ o-base o)
+          tc' (if (== r 1.0)
+                tc
+                (reduce (fn [v sp]
+                          (let [idx (+ t-base (long sp))]
+                            (assoc v idx (* r (double (nth v idx))))))
+                        tc (range S)))
+          oc' (if (== r 1.0)
+                oc
+                (reduce (fn [v k]
+                          (let [idx (+ o-base (long k))]
+                            (assoc v idx (* r (double (nth v idx))))))
+                        oc (range O)))]
       (assoc model
              :transition-counts (assoc tc' tidx (inc (double (nth tc' tidx))))
              :outcome-counts (assoc oc' oidx (inc (double (nth oc' oidx))))
@@ -332,9 +344,35 @@
              :outcome-counts (mapv #(* r (double %)) (:outcome-counts model))))))
 
 (defn shock-discount-action-model
-  "Temper action transition/outcome counts after a calibration shock."
+  "Temper all action transition/outcome counts after an explicit whole-model
+  shock. Prefer shock-discount-action-model-row for scoped shocks."
   [model factor]
   (forget-action-model model factor))
+
+(defn shock-discount-action-model-row
+  "Shock-discount only the visited (action, state) transition/outcome rows,
+  leaving unrelated states/actions untouched."
+  [model factor action state]
+  (check-action-model model)
+  (let [[a s _] (check-action-model-indices model action state 0)
+        r (double factor)
+        _ (when-not (and (number? factor) (== r r) (<= 0.0 r 1.0))
+            (throw (ex-info "action model shock factor must be in [0,1]"
+                            {:error :invalid-action-model :factor factor})))
+        S (long (:states model)) O (long (:outcomes model))
+        t-base (* (+ (* a S) s) S)
+        o-base (* (+ (* a S) s) O)]
+    (if (== r 1.0)
+      model
+      (assoc model
+             :transition-counts
+             (reduce (fn [v sp] (let [idx (+ t-base (long sp))]
+                                  (assoc v idx (* r (double (nth v idx))))))
+                     (:transition-counts model) (range S))
+             :outcome-counts
+             (reduce (fn [v k] (let [idx (+ o-base (long k))]
+                                 (assoc v idx (* r (double (nth v idx))))))
+                     (:outcome-counts model) (range O))))))
 
 (defn compatible-action-models?
   [a b]
