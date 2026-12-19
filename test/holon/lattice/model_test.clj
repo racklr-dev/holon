@@ -1685,3 +1685,180 @@
       (is (> v8 va) "channels beyond six fall back to generated :chN names"))
     (is (thrown? Exception
                  (lat/create struct {:channels 3 :channel-names "not-a-seq"})))))
+
+(deftest unit-scaling-consistent-across-disp-cusum-calib-and-forecasts
+  (testing "make-node initializes dispersion at Poisson in the default unit"
+    (doseq [mode [:constant-rate :adaptive-rate]]
+      (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                          {:channels 2 :disp-update mode})]
+        (is (= [1.0 1.0] (arr-vec (:disp (lat/node m "a"))))
+            (str mode " initial disp")))))
+  (testing "restructure initializes new nodes' disp to the old unit in both modes"
+    (doseq [mode [:constant-rate :adaptive-rate]]
+      (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                           {:channels 1 :disp-update mode})
+            m (lat/observe! m0 0 {"a" (double-array [1.0])} {:unit 2.5})
+            m2 (lat/restructure m {:nodes [{:id "a" :level 0}
+                                           {:id "b" :level 0}]})]
+        (is (= [2.5] (arr-vec (:disp (lat/node m2 "b"))))
+            (str mode " restructure new disp"))
+        (is (= 2.5 (:unit m2))))))
+  (testing "CUSUM reads dispersion relative to unit"
+    (let [mk (fn [u]
+               (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                                   {:channels 1 :cusum-enabled true :cusum-warmup 0
+                                    :cusum-h 100.0 :cusum-disp-power 1.0
+                                    :disp-update :constant-rate})]
+                 (assoc-in m [:nodes 0 :disp] (double-array [u]))))
+          y (double-array [5.0])
+          m1 (lat/observe! (assoc (mk 1.0) :unit 1.0) 0 {"a" y} {:unit 1.0})
+          m2 (lat/observe! (assoc (mk 2.5) :unit 2.5) 0 {"a" y} {:unit 2.5})]
+      (is (< (Math/abs (- (aget ^doubles (:cusum-pos (lat/node m1 "a")) 0)
+                          (aget ^doubles (:cusum-pos (lat/node m2 "a")) 0)))
+             1e-12)
+          "scaled disp/unit gives identical CUSUM accumulators")
+      (is (= (lat/regime-flag m1 "a" 0) (lat/regime-flag m2 "a" 0)))))
+  (testing "fractional exceedance calibration reads dispersion relative to unit"
+    (let [mk (fn []
+               (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                                    {:channels 1 :disp-update :adaptive-rate
+                                     :calib? true :coverage? false
+                                     :cusum-enabled false :forecast-mode :per-channel})]
+                 (reduce (fn [m t]
+                           (lat/observe! m t {"a" (double-array [0.5])} {:unit 1.0}))
+                         m0 (range 12))))
+          m1 (assoc-in (mk) [:nodes 0 :disp] (double-array [0.5]))
+          m2 (assoc-in (assoc (mk) :unit 2.5) [:nodes 0 :disp] (double-array [1.25]))
+          y (double-array [0.5])
+          o1 (lat/observe! (assoc m1 :unit 1.0) 12 {"a" y} {:unit 1.0})
+          o2 (lat/observe! m2 12 {"a" y} {:unit 2.5})]
+      (is (= (arr-vec (:cal-n (lat/node o1 "a")))
+             (arr-vec (:cal-n (lat/node o2 "a"))))
+          "same relative dispersion selects the same exceedance bin")
+      (is (= (arr-vec (:cal-pos (lat/node o1 "a")))
+             (arr-vec (:cal-pos (lat/node o2 "a")))))))
+  (testing "per-channel forecasts divide stored dispersion by unit"
+    (let [train (fn []
+                  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                                       {:channels 1 :forecast-mode :per-channel
+                                        :coverage? false :disp-update :constant-rate
+                                        :cusum-enabled false})]
+                    (reduce (fn [m t]
+                              (lat/observe! m t {"a" (double-array [(double (mod t 4))])}))
+                            m0 (range 20))))
+          m1 (assoc (assoc-in (train) [:nodes 0 :disp] (double-array [1.0])) :unit 1.0)
+          m2 (assoc (assoc-in (train) [:nodes 0 :disp] (double-array [2.5])) :unit 2.5)
+          f1 (lat/forecast m1 {:sims 128 :seed 7 :samples? true})
+          f2 (lat/forecast m2 {:sims 128 :seed 7 :samples? true})
+          h1 (lat/forecast m1 {:sims 48 :seed 3 :horizon 3 :samples? true})
+          h2 (lat/forecast m2 {:sims 48 :seed 3 :horizon 3 :samples? true})
+          s1 (lat/forecast m1 {:sims 48 :seed 4 :horizon 2 :shock {:sd 0.1} :samples? true})
+          s2 (lat/forecast m2 {:sims 48 :seed 4 :horizon 2 :shock {:sd 0.1} :samples? true})]
+      (is (= (vec (first (get-in f1 ["a" :samples])))
+             (vec (first (get-in f2 ["a" :samples]))))
+          "one-step per-channel draws match for scaled disp/unit")
+      (is (= (vec (first (get-in h1 ["a" :samples])))
+             (vec (first (get-in h2 ["a" :samples]))))
+          "fast multistep per-channel draws match for scaled disp/unit")
+      (is (= (vec (first (get-in s1 ["a" :samples])))
+             (vec (first (get-in s2 ["a" :samples]))))
+          "slow multistep per-channel draws match for scaled disp/unit"))))
+
+(deftest posterior-nb-fractional-uses-continuous-calibration-and-deterministic
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0}]}
+                       {:channels 1 :forecast-mode :posterior-nb})
+        vals (vec (for [t (range 60)]
+                    (if (zero? (mod t 5)) 0.0 (+ 0.2 (* 0.15 (mod t 4))))))
+        m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [(double (nth vals t))])}))
+                  m0 (range 60))
+        node (lat/node m "a")
+        f1 (get (lat/forecast m {:sims 256 :seed 5 :samples? true}) "a")
+        f2 (get (lat/forecast m {:sims 256 :seed 5 :samples? true}) "a")
+        ^doubles s1 (first (:samples f1))
+        ^doubles s2 (first (:samples f2))
+        non-int (count (filter #(let [x (aget s1 %)]
+                                  (> (Math/abs (- x (Math/floor x))) 1e-6))
+                              (range (alength s1))))]
+    (is (= 1.0 (aget ^doubles (:frac node) 0)))
+    (is (pos? (reduce + (arr-vec (:cal-n node))))
+        "fractional channel learns exceedance calibration")
+    (is (pos? (aget ^doubles (:res-total node) 0)))
+    (is (pos? non-int) "posterior-nb fractional draws are continuous, not discrete counts")
+    (is (= (vec s1) (vec s2)) "same seed is deterministic")
+    (is (<= (aget ^doubles (:lo f1) 0)
+            (aget ^doubles (:hi f1) 0))))
+  (testing "integer posterior-nb channels do not spend work on unused residual histograms"
+    (let [m (reduce (fn [mm t]
+                      (lat/observe! mm t {"a" (double-array [(double (mod t 3))])}))
+                    (lat/create {:nodes [{:id "a" :level 0}]}
+                                {:channels 1 :forecast-mode :posterior-nb})
+                    (range 20))]
+      (is (zero? (aget ^doubles (:res-total (lat/node m "a")) 0))))))
+
+(deftest posterior-nb-sparse-request-matches-needed-closure-and-is-deterministic
+  (let [n 40
+        struct {:nodes (mapv (fn [i] {:id (str "n" i) :level 0}) (range n))}
+        cfg0 {:channels 1 :forecast-mode :posterior-nb :cusum-enabled false
+              :pooling false}
+        train (fn [ids]
+                (reduce (fn [mm t]
+                          (let [obs (into {} (for [id ids
+                                                   :let [i (Long/parseLong (subs id 1))]]
+                                               [id (double-array
+                                                    [(double (+ 1 (mod (+ i t) 3)))])]))]
+                            (lat/observe! mm t obs)))
+                        (lat/create (if (< (count ids) n)
+                                      {:nodes [{:id "n0" :level 0}]}
+                                      struct)
+                                    cfg0)
+                        (range 6)))
+        m-full (train (mapv #(str "n" %) (range n)))
+        m-single (train ["n0"])
+        f-full (lat/forecast m-full {:sims 24 :seed 9 :horizon 1})
+        f-sub (lat/forecast m-full {:sims 24 :seed 9 :horizon 1 :nodes ["n0"]})
+        f-single (lat/forecast m-single {:sims 24 :seed 9 :horizon 1})
+        f-sub-samples (lat/forecast m-full {:sims 24 :seed 9 :horizon 1
+                                           :nodes ["n0"] :samples? true})
+        f-single-samples (lat/forecast m-single {:sims 24 :seed 9 :horizon 1
+                                                 :samples? true})]
+    (is (= n (count (keys f-full))))
+    (is (= #{"n0"} (set (keys f-sub))))
+    (is (= (vec (:mean (get f-sub "n0")))
+           (vec (:mean (get f-single "n0"))))
+        "a sparse request simulates only the requested node's needed closure")
+    (is (not= (vec (:mean (get f-full "n0")))
+              (vec (:mean (get f-sub "n0"))))
+        "a full forecast still simulates the whole lattice's stream")
+    (is (= (vec (first (get-in f-sub-samples ["n0" :samples])))
+           (vec (first (get-in f-single-samples ["n0" :samples]))))
+        "sparse posterior-nb draws match the single-node closure stream")
+    (is (= (vec (first (get-in f-sub-samples ["n0" :samples])))
+           (vec (first (get-in (lat/forecast m-full
+                                             {:sims 24 :seed 9 :horizon 1 :nodes ["n0"]
+                                              :samples? true})
+                               ["n0" :samples]))))
+        "sparse request is deterministic for a fixed seed")))
+
+(deftest posterior-nb-uses-forecast-spread-option-for-shocks
+  (let [struct {:nodes [{:id "a" :kind :country :level 0}]}
+        g (m/rng 12)
+        m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array
+                                             [(double (m/poisson! g 2.0))])}))
+                  (lat/create struct {:channels 1}) (range 40))
+        no-spread (lat/forecast m {:sims 128 :seed 4 :samples? true})
+        zero-spread (lat/forecast m {:sims 128 :seed 4 :samples? true
+                                     :spread {[:shock :country :ch0] {:sd 0.0}}})
+        learned (lat/forecast m {:sims 128 :seed 4 :samples? true
+                                 :spread {[:shock :country :ch0] {:sd 0.8}}})]
+    (is (= (vec (first (get-in no-spread ["a" :samples])))
+           (vec (first (get-in zero-spread ["a" :samples]))))
+        "zero learned shock does not alter the default stream")
+    (is (not= (vec (first (get-in no-spread ["a" :samples])))
+              (vec (first (get-in learned ["a" :samples]))))
+        "a positive learned shock widens draws even with config shock sd 0")
+    (is (>= (- (aget ^doubles (:hi (get learned "a")) 0)
+               (aget ^doubles (:lo (get learned "a")) 0))
+            (- (aget ^doubles (:hi (get no-spread "a")) 0)
+               (aget ^doubles (:lo (get no-spread "a")) 0))))))

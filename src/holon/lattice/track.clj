@@ -164,7 +164,8 @@
         C (count chs)
         lnames (level-names-for state model eopts)
         levels (or levels (default-levels state model lnames eopts))
-        fc (lat/forecast model {:horizon horizon :sims sims :seed seed :samples? true})
+        fc (lat/forecast model {:horizon horizon :sims sims :seed seed :samples? true
+                                :spread spread :channel-names chs})
         nodes (:nodes model)
         row (fn [node c]
               (let [id (:id node)

@@ -179,3 +179,76 @@
     (let [fa (lat/forecast m {:sims 8 :seed 3 :horizon 2})
           fb (lat/forecast back {:sims 8 :seed 3 :horizon 2})]
       (is (forecast-bit-equal? fa fb)))))
+
+(deftest decode-into-reports-missing-and-extra-correctly
+  (let [mu (double-array [1.0])
+        lam (double-array [2.0])
+        e1 (try (lst/decode-into! {:id "x" :mu mu}
+                                  (store/encode-arrays-mixed {:mu mu :lam lam}))
+                nil
+                (catch Exception e e))
+        e2 (try (lst/decode-into! {:id "x" :mu mu :lam lam}
+                                  (store/encode-arrays-mixed {:mu mu}))
+                nil
+                (catch Exception e e))]
+    (is (some? e1))
+    (is (= #{:lam} (set (:extra (ex-data e1))))
+        (str "extra keys are keys present in stored data but not the node: " (ex-data e1)))
+    (is (= #{} (set (:missing (ex-data e1)))))
+    (is (some? e2))
+    (is (= #{:lam} (set (:missing (ex-data e2))))
+        (str "missing keys are keys the node needs but stored data lacks: " (ex-data e2)))
+    (is (= #{} (set (:extra (ex-data e2)))))))
+
+(deftest store-format-version-rejects-legacy-and-new-roundtrips
+  (let [m (observe-train (lat/create (test-structure) {:channels 6}) 4 0)]
+    (is (= 2 lst/format-version))
+    (is (= lst/format-version (:format (lst/header m))))
+    (let [s (store/memory-store)]
+      (lst/save-model! s m)
+      (is (= lst/format-version (:format (store/read-part s :header))))
+      (is (models-bit-equal? m (lst/load-model s)))
+      (testing "legacy pre-per-channel-ta format-1 header is rejected explicitly"
+        (store/write! s {:header (assoc (lst/header m) :format 1)} (lst/rows m) [])
+        (let [e (try (lst/load-model s) nil (catch Exception ex ex))]
+          (is (some? e))
+          (is (= 1 (:format (ex-data e))))
+          (is (= lst/format-version (:expected (ex-data e))))
+          (is (re-find #"format" (str (ex-message e))))))
+      (testing "legacy ta shape under a current header is a clean shape error"
+        (let [pnode (lat/node m "p")
+              k (long (:k pnode))
+              sc (* (count (get-in m [:config :decays]))
+                    (long (get-in m [:config :channels])))
+              legacy-ta (java.util.Arrays/copyOf ^doubles (:ta pnode) (int (* k sc)))
+              bad-node (assoc pnode :ta legacy-ta)
+              bad-data (lst/encode-node bad-node)
+              rows (mapv (fn [row]
+                           (if (= (:id row) "p")
+                             (assoc row :data bad-data)
+                             row))
+                         (lst/rows m))]
+          (store/write! s {:header (lst/header m)} rows [])
+          (let [e (try (lst/load-model s) nil (catch Exception ex ex))]
+            (is (some? e))
+            (is (= "p" (:id (ex-data e))))
+            (is (= :ta (:key (ex-data e))))))))))
+
+(deftest link-child-parent-order-survives-store-reload
+  (let [m0 (lat/create {:nodes [{:id "f" :level 0}
+                                {:id "z" :level 1}
+                                {:id "a" :level 1}]}
+                       {:channels 1})
+        m1 (lat/link-child! m0 "z" "f")
+        m2 (lat/link-child! m1 "a" "f")
+        fnode (lat/node m2 "f")]
+    (is (= ["z" "a"] (vec (:parents fnode)))
+        "parents append in link order, not lexicographic order")
+    (is (= ["f" "z" "a"] (vec (:sources fnode))))
+    (let [s (store/memory-store)]
+      (lst/save-model! s m2)
+      (let [back (lst/load-model s)
+            bf (lat/node back "f")]
+        (is (= ["z" "a"] (vec (:parents bf))))
+        (is (= ["f" "z" "a"] (vec (:sources bf)))
+            "stored sources match regenerated sources on reload")))))

@@ -264,20 +264,24 @@
 
 (defn boost-factor
   ^double [^double y ^double neighbour-max ^double crit-ratio ^double max-boost]
-  (if (zero? neighbour-max)
-    max-boost
+  (cond
+    ;; A zero duty-ratio target means boosting is disabled/neutral; avoid
+    ;; dividing 0/0 or y/0 into NaN/Infinity when called directly.
+    (<= crit-ratio 0.0) 1.0
+    (<= neighbour-max 0.0) max-boost
+    :else
     (let [crit-y (* neighbour-max crit-ratio)]
       (max 1.0 (- max-boost (* (- max-boost 1.0) (/ y crit-y)))))))
 
 (defn boost-factors-global [ys params]
-  (let [crit (double (:boost-active-duty-ratio params))
-        maxb (double (:max-boost params))
+  (let [crit (double (or (:boost-active-duty-ratio params) 0.0))
+        maxb (double (or (:max-boost params) (:max-boost defaults)))
         max-y (double (if (seq ys) (apply max (map double ys)) 0.0))]
     (mapv #(boost-factor (double %) max-y crit maxb) ys)))
 
 (defn boost-factors-local [ys topo inh-radius params]
-  (let [crit (double (:boost-active-duty-ratio params))
-        maxb (double (:max-boost params))
+  (let [crit (double (or (:boost-active-duty-ratio params) 0.0))
+        maxb (double (or (:max-boost params) (:max-boost defaults)))
         n (topo-size topo)]
     (mapv (fn [col]
             (let [nb (neighbours-indices topo col inh-radius 0)
@@ -369,7 +373,9 @@
         (index-of-coordinates input-topo icoord)))))
 
 (defn- sample-ff-synapses
-  "Map input-bit -> initial permanence for column `col`."
+  "Map input-bit -> initial permanence for column `col`, sampling distinct
+  input bits without replacement (either globally or within the column's
+  potential radius)."
   [col-topo input-topo params rng ncols col]
   (let [[p-lo p-hi] (:ff-perm-init params)
         span (- (double p-hi) (double p-lo))
@@ -377,32 +383,39 @@
         ff-r (double (:ff-potential-radius params))
         input-size (topo-size input-topo)
         global? (>= ff-r 1.0)
-        radius (long (* ff-r (double (apply max (dimensions input-topo)))))]
+        radius (long (* ff-r (double (apply max (dimensions input-topo)))))
+        perm-of (fn [pre] [pre (+ p-lo (* span (rng/next-double! rng)))])]
     (if global?
-      (let [n-syns (long (Math/round (* frac (double input-size))))
-            m (transient {})]
-        (dotimes [_ n-syns]
-          (let [pre (rng/next-int! rng input-size)
-                perm (+ p-lo (* span (rng/next-double! rng)))]
-            (assoc! m pre perm)))
-        (persistent! m))
+      (let [n-syns (long (Math/round (* frac (double input-size))))]
+        (into {}
+              (for [pre (rng/sample-indices rng input-size n-syns)]
+                (perm-of pre))))
       (let [focus (ff-focus col-topo input-topo ncols col radius)
             all-ids (vec (neighbours-indices input-topo focus radius -1))
-            n (long (Math/round (* frac (double (count all-ids)))))]
+            n (min (count all-ids)
+                   (long (Math/round (* frac (double (count all-ids))))))]
         (if (zero? n)
           {}
-          (let [m (transient {})]
-            (if (< frac 0.4)
-              (dotimes [_ n]
-                (let [idx (rng/next-int! rng (count all-ids))
-                      pre (nth all-ids idx)
-                      perm (+ p-lo (* span (rng/next-double! rng)))]
-                  (assoc! m pre perm)))
-              (doseq [idx (rng/sample-indices rng (count all-ids) n)]
-                (let [pre (nth all-ids idx)
-                      perm (+ p-lo (* span (rng/next-double! rng)))]
-                  (assoc! m pre perm))))
-            (persistent! m)))))))
+          (into {}
+                (for [idx (rng/sample-indices rng (count all-ids) n)]
+                  (perm-of (nth all-ids idx)))))))))
+
+(defn- growth-candidates
+  "Active input bits within column `col`'s potential radius (all active bits
+  when :ff-potential-radius >= 1). Growth never creates synapses outside the
+  column's potential pool."
+  [sp col ^longs input]
+  (let [params (:params sp)
+        ff-r (double (:ff-potential-radius params))]
+    (if (>= ff-r 1.0)
+      input
+      (let [input-topo (:input-topography sp)
+            col-topo (:column-topography sp)
+            ncols (long (:n-columns sp))
+            radius (long (* ff-r (double (apply max (dimensions input-topo)))))
+            focus (ff-focus col-topo input-topo ncols col radius)
+            pool (set (neighbours-indices input-topo focus radius -1))]
+        (long-array (filter #(contains? pool (long %)) (vec input)))))))
 
 (defn- merge-params [opts]
   (let [opts (or opts {})
@@ -691,9 +704,12 @@
                                              mx (long (nth max-news i))]
                                          (recur (inc i)
                                                 (if (pos? mx)
-                                                  (conn/grow-synapses-to-sample c (:rng sp)
-                                                                                (long-array [col])
-                                                                                input mx pinit)
+                                                  (let [cands (growth-candidates sp col input)]
+                                                    (if (pos? (alength cands))
+                                                      (conn/grow-synapses-to-sample c (:rng sp)
+                                                                                    (long-array [col])
+                                                                                    cands mx pinit)
+                                                      c))
                                                   c)))
                                        c)))
                                  conn)]

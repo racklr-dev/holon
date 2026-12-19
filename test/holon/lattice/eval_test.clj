@@ -357,3 +357,34 @@
       (finally
         (.delete (io/file path))
         (.delete dir)))))
+
+(deftest outlook-forwards-learned-track-shock-spread-to-posterior-nb
+  (let [struct {:nodes [{:id "A" :kind :country :level 0}]}
+        m0 (lat/create struct {:channels 1 :period-bins 2
+                               :shock {:sd 0.0 :volume 20.0 :learn true}})
+        m (reduce (fn [mm t]
+                    (lat/observe! mm t {"A" (double-array [2.0])}))
+                  m0 (range 4))
+        state0 {:model m :calibration {} :spread {} :spread-mode :coverage
+                :track {}}
+        rows (tr/outlook state0 {:horizon 2 :sims 64 :seed 1 :min-rate 0.0})
+        registered (tr/register state0 rows)
+        ;; period 2 covers bins 4 and 5; both actuals are far above the range
+        s1 (tr/observe registered 4 {"A" (double-array [20.0])})
+        s2 (tr/observe s1 5 {"A" (double-array [20.0])})
+        closed (tr/observe s2 6 {"A" (double-array [2.0])})
+        learned-spread (:spread closed)
+        shock-sd (get-in learned-spread [[:shock :country :ch0] :sd])
+        out-learned (tr/outlook closed {:horizon 2 :sims 128 :seed 3 :min-rate 0.0})
+        out-reverted (tr/outlook (assoc closed :spread {})
+                                 {:horizon 2 :sims 128 :seed 3 :min-rate 0.0})
+        row-l (first (filter (fn [r] (= :ch0 (:channel r))) out-learned))
+        row-r (first (filter (fn [r] (= :ch0 (:channel r))) out-reverted))]
+    (is (some? shock-sd))
+    (is (pos? (double shock-sd)) "track close learns a positive shock scale")
+    (is (seq out-learned))
+    (is (not= [(double (:expected row-l)) (double (:high row-l))]
+              [(double (:expected row-r)) (double (:high row-r))])
+        "outlook feeds the state's learned shock spread into posterior-nb")
+    (is (>= (- (double (:high row-l)) (double (:low row-l)))
+            (- (double (:high row-r)) (double (:low row-r)))))))

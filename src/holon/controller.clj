@@ -72,10 +72,14 @@
 
 (defn allocate-sweeps
   "Number of internal sweeps for a token: 1 when uncertainty is at or below
-  :sweep-threshold, otherwise scales up to :max-sweeps with uncertainty
-  rescaled over (threshold, 1]: extra = floor((max-sweeps - 1) *
-  (u - threshold) / (1 - threshold)). Threshold is clamped to [0, 1] and
-  uncertainty to [0, 1]; threshold 1 yields 1 sweep for every uncertainty."
+  :sweep-threshold, otherwise scales up to :max-sweeps over uncertainty
+  rescaled to (threshold, 1]: crossing the threshold grants a second sweep
+  immediately and the bands split (threshold, 1] into (max-sweeps - 1)
+  equal parts by ceil, extra = ceil((max-sweeps - 1) * (u - threshold) /
+  (1 - threshold)), clamped to [1, max-sweeps]. Threshold is clamped to
+  [0, 1] and uncertainty to [0, 1]; threshold 1 yields 1 sweep for every
+  uncertainty. max-sweeps 2 therefore yields 2 sweeps for every uncertainty
+  above the threshold."
   ^long [{:keys [max-sweeps sweep-threshold]} uncertainty]
   (let [u (Math/min 1.0 (Math/max 0.0 (double (or uncertainty 0.0))))
         ms (long max-sweeps)
@@ -84,7 +88,10 @@
       1
       (let [span (- ms 1)
             scaled (/ (- u t) (- 1.0 t))
-            extra (long (Math/floor (* (double span) scaled)))]
+            ;; tolerance keeps exact band boundaries (e.g. 0.8 for
+            ;; max-sweeps 4, threshold 0.4) in the lower band despite
+            ;; floating-point rounding above the integer.
+            extra (max 1 (min span (long (Math/ceil (- (* (double span) scaled) 1e-12)))))]
         (max 1 (min ms (+ 1 extra)))))))
 
 (defn note-surprise!

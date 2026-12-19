@@ -18,7 +18,7 @@
             [holon.lattice.model :as lat]
             [holon.store :as store]))
 
-(def format-version 1)
+(def format-version 2)
 
 (def saved-double-keys
   "Learned/state double arrays stored per node: sufficient statistics,
@@ -65,13 +65,19 @@
     (when-not (= expected got)
       (throw (ex-info "stored node arrays do not fit the model"
                       {:id (:id node)
-                       :missing (vec (remove expected got))
-                       :extra (vec (remove got expected))})))
+                       :missing (vec (remove got expected))
+                       :extra (vec (remove expected got))})))
     (doseq [[k a] arrays]
       (let [target (get node k)]
         (when-not (same-array-shape? k a target)
-          (throw (ex-info "stored node array shape mismatch"
-                          {:id (:id node) :key k})))
+          (let [alen (if (contains? long-set k)
+                       (alength ^longs a)
+                       (alength ^doubles a))
+                tlen (if (contains? long-set k)
+                       (alength ^longs target)
+                       (alength ^doubles target))]
+            (throw (ex-info "stored node array shape mismatch"
+                            {:id (:id node) :key k :expected tlen :actual alen}))))
         (if (contains? long-set k)
           (System/arraycopy ^longs a 0 ^longs target 0 (alength ^longs a))
           (System/arraycopy ^doubles a 0 ^doubles target 0 (alength ^doubles a)))))
@@ -110,7 +116,11 @@
   "A working model from its header part and node rows."
   [header node-rows]
   (when-not (= format-version (:format header))
-    (throw (ex-info "unknown lattice model format" {:format (:format header)})))
+    (throw (ex-info (if (= 1 (:format header))
+                      "unsupported lattice model format 1 (legacy pre-per-channel ta shape); expected format 2"
+                      (str "unsupported lattice model format " (pr-str (:format header))
+                           "; expected format " format-version))
+                    {:format (:format header) :expected format-version})))
   (let [linked (sort-by (comp :order second)
                         (map (juxt identity row-links) node-rows))
         structure {:nodes (vec (for [[row links] linked]

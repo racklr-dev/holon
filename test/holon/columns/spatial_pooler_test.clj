@@ -159,7 +159,7 @@
                         :activation-level 0.25
                         :spatial-pooling :local-inhibition
                         :max-boost 1.5
-                        :boost-active-duty-ratio 0.95
+                        :boost-active-duty-ratio 0.99
                         :boost-active-every 5
                         :adjust-overlap-duty-ratio 0.5
                         :adjust-overlap-every 5
@@ -235,6 +235,119 @@
       (is (thrown? Exception (sp/decode-sp (assoc meta :rng []) data)))
       (is (thrown? Exception (sp/decode-sp (assoc-in meta [:params :proximal :max-segments] 2)
                                       data))))))
+
+(defn- seg-pres [sp col]
+  (let [sg (:proximal-sg sp)
+        ^longs sh (:seg-head sg)
+        ^longs spv (:syn-pre sg)
+        ^longs sn (:syn-next sg)]
+    (loop [e (aget sh (long col)) acc []]
+      (if (>= e 0)
+        (recur (aget sn e) (conj acc (aget spv e)))
+        acc))))
+
+(deftest boost-factors-guard-zero-duty-ratio
+  (testing "direct boost-factor with disabled duty ratio stays finite"
+    (let [v (sp/boost-factor 0.0 1.0 0.0 1.5)]
+      (is (and (>= v 1.0) (<= v 1.5)) (str "boost-factor 0 ratio was " v))
+      (is (== 1.0 v)))
+    (is (== 1.5 (sp/boost-factor 0.0 0.0 0.5 1.5))
+        "no active neighbour max still boosts under-active columns")
+    (is (== 1.0 (sp/boost-factor 0.0 0.0 0.0 1.5))
+        "disabled duty ratio is neutral even with zero neighbour max")
+    (is (== 1.0 (sp/boost-factor 0.5 1.0 0.0 1.5))))
+  (testing "default boost-active-duty-ratio 0.0 helpers never return NaN/Inf"
+    (let [ys [0.0 0.0 0.5 1.0]
+          g (sp/boost-factors-global ys {:boost-active-duty-ratio 0.0 :max-boost 1.5})
+          l (sp/boost-factors-local ys (sp/make-topography [4]) 1
+                                    {:boost-active-duty-ratio 0.0 :max-boost 1.5})
+          finite-range? (fn [v] (and (>= (double v) 1.0) (<= (double v) 1.5)))]
+      (is (= 4 (count g)))
+      (is (= 4 (count l)))
+      (is (every? finite-range? g) (str "global boosts " g))
+      (is (every? finite-range? l) (str "local boosts " l)))
+    (let [g (sp/boost-factors-global [0.0 0.0] {:boost-active-duty-ratio 0.0 :max-boost 1.5})]
+      (is (every? #(and (>= (double %) 1.0) (<= (double %) 1.5)) g)))))
+
+(deftest ff-sampling-without-replacement-respects-full-counts
+  (testing "global branch samples the full requested count uniquely per column"
+    (let [ncols 20
+          input-size 200
+          frac 0.5
+          p (sp/make-sp {:column-dimensions [ncols]
+                         :input-size input-size
+                         :ff-potential-radius 1.0
+                         :ff-init-frac frac})
+          sg (:proximal-sg p)
+          ^longs ssc (:seg-syn-count sg)
+          expect (long (Math/round (* frac (double input-size))))]
+      (dotimes [col ncols]
+        (let [pres (seg-pres p col)]
+          (is (= expect (long (aget ssc col))) (str "column " col " count"))
+          (is (= expect (count (set pres))) (str "column " col " unique pres"))
+          (is (every? #(<= 0 (long %) (dec input-size)) pres))))))
+  (testing "local branch samples without replacement for small and large fracs"
+    (let [ncols 10
+          input-size 200
+          frac 0.2
+          p (sp/make-sp {:column-dimensions [ncols]
+                         :input-size input-size
+                         :ff-potential-radius 0.5
+                         :ff-init-frac frac
+                         :random-seed 7})
+          sg (:proximal-sg p)
+          ^longs ssc (:seg-syn-count sg)
+          radius (long (* 0.5 (double input-size)))]
+      (dotimes [col ncols]
+        (let [focus (int (* (double input-size) (/ (double col) (double ncols))))
+              lo (max 0 (- focus radius))
+              hi (min (dec input-size) (+ focus radius))
+              pool-set (set (range lo (inc hi)))
+              expect (long (Math/round (* frac (double (count pool-set)))))
+              pres (seg-pres p col)]
+          (is (= expect (long (aget ssc col)))
+              (str "column " col " local count " (aget ssc col) " expected " expect))
+          (is (= expect (count (set pres))) (str "column " col " unique local pres"))
+          (is (every? #(contains? pool-set (long %)) pres)
+              (str "column " col " pres stay in potential pool")))))))
+
+(deftest growth-honors-ff-potential-radius-and-stays-unique
+  (let [ncols 4
+        input-size 64
+        ff-r 0.25
+        opts {:column-dimensions [ncols]
+              :input-size input-size
+              :ff-potential-radius ff-r
+              :ff-init-frac 0.25
+              :ff-perm-init [0.25 0.30]
+              :activation-level 1.0
+              :max-boost 1.5
+              :proximal {:stimulus-threshold 1 :learn-threshold 1
+                         :max-synapse-count 60 :new-synapse-count 12
+                         :perm-init 0.25 :perm-connected 0.2
+                         :grow? true}}
+        p0 (sp/make-sp opts)
+        sg0 (:proximal-sg p0)
+        ^longs ssc0 (:seg-syn-count sg0)
+        initial (mapv #(long (aget ssc0 %)) (range ncols))
+        input (long-array (range input-size))
+        [p1 _] (sp/step! p0 input true)
+        sg1 (:proximal-sg p1)
+        ^longs ssc1 (:seg-syn-count sg1)
+        radius (long (* ff-r (double input-size)))
+        pool (fn [col]
+               (let [focus (int (* (double input-size) (/ (double col) (double ncols))))]
+                 (set (range (max 0 (- focus radius))
+                             (inc (min (dec input-size) (+ focus radius)))))))]
+    (is (some #(> (long (aget ssc1 %)) (long (nth initial %))) (range ncols))
+        "growth adds synapses to active columns")
+    (dotimes [col ncols]
+      (let [pres (seg-pres p1 col)]
+        (is (= (long (aget ssc1 col)) (count pres)))
+        (is (= (count pres) (count (set pres)))
+            (str "column " col " keeps unique pres after growth"))
+        (is (every? #(contains? (pool col) (long %)) pres)
+            (str "column " col " grew outside its potential radius: " pres))))))
 
 (deftest stale-sp-handle-fails-fast
   (let [opts {:column-dimensions [64] :input-dimensions [256] :random-seed 7

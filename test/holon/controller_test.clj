@@ -31,30 +31,54 @@
     (is (= 1 (ctl/allocate-sweeps c 0.0)))
     (is (= 1 (ctl/allocate-sweeps c 0.2)))
     (is (= 1 (ctl/allocate-sweeps c 0.4)))
-    (is (= 1 (ctl/allocate-sweeps c 0.5)))
-    (is (= 2 (ctl/allocate-sweeps c 0.7)))
-    (is (= 3 (ctl/allocate-sweeps c 0.8)))
+    (is (= 2 (ctl/allocate-sweeps c 0.4001)) "crossing the threshold grants a sweep immediately")
+    (is (= 2 (ctl/allocate-sweeps c 0.5)))
+    (is (= 2 (ctl/allocate-sweeps c 0.6)) "end of the first band stays at 2")
+    (is (= 3 (ctl/allocate-sweeps c 0.6001)))
+    (is (= 3 (ctl/allocate-sweeps c 0.7)))
+    (is (= 3 (ctl/allocate-sweeps c 0.8)) "end of the second band stays at 3")
+    (is (= 4 (ctl/allocate-sweeps c 0.8001)))
     (is (= 4 (ctl/allocate-sweeps c 1.0)))
     (is (<= (ctl/allocate-sweeps c 0.6) (ctl/allocate-sweeps c 0.9)))))
 
 (deftest sweeps-rescale-threshold-bands
-  (let [c (ctl/make-controller {:max-sweeps 4 :sweep-threshold 0.4})]
-    (is (= 1 (ctl/allocate-sweeps c 0.4)) "at threshold is 1 sweep")
-    (is (= 1 (ctl/allocate-sweeps c 0.55))
-        "just above threshold stays in the first rescaled band")
-    (is (= 2 (ctl/allocate-sweeps c 0.7)))
-    (is (= 3 (ctl/allocate-sweeps c 0.8)))
-    (is (= 4 (ctl/allocate-sweeps c 1.0)) "u=1 reaches max-sweeps")
-    (is (= 4 (ctl/allocate-sweeps c 1.5)) "above 1 clamps to max-sweeps"))
-  (testing "default max-sweeps 3 threshold 0.35"
+  (testing "max-sweeps 4 threshold 0.4 bands are (0.4,0.6] (0.6,0.8] (0.8,1]"
+    (let [c (ctl/make-controller {:max-sweeps 4 :sweep-threshold 0.4})]
+      (is (= 1 (ctl/allocate-sweeps c 0.4)) "at threshold is 1 sweep")
+      (is (= 2 (ctl/allocate-sweeps c 0.400001))
+          "just above threshold is the first rescaled band")
+      (is (= 2 (ctl/allocate-sweeps c 0.55)))
+      (is (= 2 (ctl/allocate-sweeps c 0.6)))
+      (is (= 3 (ctl/allocate-sweeps c 0.600001)))
+      (is (= 3 (ctl/allocate-sweeps c 0.7)))
+      (is (= 3 (ctl/allocate-sweeps c 0.8)))
+      (is (= 4 (ctl/allocate-sweeps c 0.800001)))
+      (is (= 4 (ctl/allocate-sweeps c 0.9)))
+      (is (= 4 (ctl/allocate-sweeps c 1.0)) "u=1 reaches max-sweeps")
+      (is (= 4 (ctl/allocate-sweeps c 1.5)) "above 1 clamps to max-sweeps")))
+  (testing "default max-sweeps 3 threshold 0.35 bands are (0.35,0.675] and (0.675,1]"
     (let [c (ctl/make-controller)]
       (is (= 1 (ctl/allocate-sweeps c 0.35)))
+      (is (= 2 (ctl/allocate-sweeps c 0.350001)))
+      (is (= 2 (ctl/allocate-sweeps c 0.5)))
       (is (= 2 (ctl/allocate-sweeps c 0.675)))
+      (is (= 3 (ctl/allocate-sweeps c 0.675001)))
       (is (= 3 (ctl/allocate-sweeps c 1.0)))))
-  (testing "threshold 0 uses the full range"
+  (testing "max-sweeps 2 reaches 2 for every uncertainty above threshold"
+    (let [c (ctl/make-controller {:max-sweeps 2 :sweep-threshold 0.4})]
+      (is (= 1 (ctl/allocate-sweeps c 0.0)))
+      (is (= 1 (ctl/allocate-sweeps c 0.4)))
+      (is (= 2 (ctl/allocate-sweeps c 0.400001)))
+      (is (= 2 (ctl/allocate-sweeps c 0.7)))
+      (is (= 2 (ctl/allocate-sweeps c 0.999)))
+      (is (= 2 (ctl/allocate-sweeps c 1.0)))
+      (is (= 2 (ctl/allocate-sweeps c 1.5)))))
+  (testing "threshold 0 uses the full range over (0,1]"
     (let [c (ctl/make-controller {:max-sweeps 3 :sweep-threshold 0.0})]
       (is (= 1 (ctl/allocate-sweeps c 0.0)))
+      (is (= 2 (ctl/allocate-sweeps c 0.0001)))
       (is (= 2 (ctl/allocate-sweeps c 0.5)))
+      (is (= 3 (ctl/allocate-sweeps c 0.5001)))
       (is (= 3 (ctl/allocate-sweeps c 1.0)))))
   (testing "threshold 1 never exceeds 1 sweep"
     (let [c (ctl/make-controller {:max-sweeps 3 :sweep-threshold 1.0})]

@@ -1440,13 +1440,14 @@
    ^longs ip ^doubles dp]
   (let [C (aget ip 0) K (aget ip 1) calib? (= 1 (aget ip 2))
         rho-cal (aget dp 0) dmin (aget dp 1) dmax (aget dp 2)
-        rmax (aget dp 3) rmin (aget dp 4)]
+        rmax (aget dp 3) rmin (aget dp 4)
+        u (if (> (alength dp) 5) (aget dp 5) 1.0)]
     (when calib?
       (dotimes [c C]
         (when (> (aget frac c) 0.5)
           (let [lam-c (aget lam c)
                 lam-c (if (> lam-c 0.0) lam-c 0.0)
-                phi (aget disp c)
+                phi (/ (aget disp c) u)
                 raw-p (if (<= lam-c 0.0)
                         0.0
                         (let [p (if (> phi (+ 1.0 1e-9))
@@ -1482,9 +1483,9 @@
                   (if (> yv 0.0) dmax 0.0))
             eta0 (/ 1.0 (+ 10.0 (* 0.25 (aget obsc c))))
             eta (let [x (if (< eta0 rmin) rmin eta0)] (if (> x rmax) rmax x))
-            nv (+ (* (- 1.0 eta) (aget disp c)) (* eta dep))
+            nv (+ (* (- 1.0 eta) (/ (aget disp c) u)) (* eta (/ dep u)))
             nv (let [x (if (< nv dmin) dmin nv)] (if (> x dmax) dmax x))]
-        (aset disp c nv))))
+        (aset disp c (* u nv)))))
   nil)
 
 (defn calib-disp-node!
@@ -1496,13 +1497,14 @@
            ^longs ip ^doubles dp]
     (let [C (aget ip 0) K (aget ip 1) calib? (= 1 (aget ip 2))
           rho-cal (aget dp 0) dmin (aget dp 1) dmax (aget dp 2)
-          rmax (aget dp 3) rmin (aget dp 4)]
+          rmax (aget dp 3) rmin (aget dp 4)
+          u (if (> (alength dp) 5) (aget dp 5) 1.0)]
       (when calib?
         (dotimes [c C]
           (when (> (aget frac c) 0.5)
             (let [lam0 (aget lam c)
                   lam-c (if (> lam0 0.0) lam0 0.0)
-                  phi (aget disp c)
+                  phi (/ (aget disp c) u)
                   raw-p (if (<= lam-c 0.0)
                           0.0
                           (let [p (if (> phi (+ 1.0 1e-9))
@@ -1541,7 +1543,7 @@
                     (if (> yv 0.0) dmax 0.0))
               eta0 (/ 1.0 (+ 10.0 (* 0.25 (aget obsc c))))
               eta (let [x (if (< eta0 rmin) rmin eta0)] (if (> x rmax) rmax x))
-              nv (+ (* (- 1.0 eta) (aget disp c)) (* eta dep))
+              nv (+ (* (- 1.0 eta) (/ (aget disp c) u)) (* eta (/ dep u)))
               nv (let [x (if (< nv dmin) dmin nv)] (if (> x dmax) dmax x))]
-          (aset disp c nv))))
+          (aset disp c (* u nv)))))
     nil))
