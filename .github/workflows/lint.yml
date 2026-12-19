@@ -1,0 +1,19 @@
+name: lint
+
+# jolt-lsp's diagnostics as a gate: an error-level finding fails the job
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jolt-lsp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jlt-commons/jolt-lsp@v0.6.1
