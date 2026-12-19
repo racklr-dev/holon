@@ -46,6 +46,19 @@
             [holon.agent.robustness-round2-test]
             [holon.agent.loop-test]
             [holon.spatial-test]
+                        [holon.region.input-test]
+            [holon.region.ids-test]
+            [holon.region.state-test]
+            [holon.region.affinity-test]
+            [holon.region.lifecycle-test]
+            [holon.region.codespace-test]
+            [holon.region.provenance-test]
+            [holon.region.calibration-test]
+            [holon.region.belief-test]
+            [holon.region.decision-test]
+            [holon.region.bridge-test]
+            [holon.region.checkpoint-test]
+            [holon.region.cross-domain-test]
             [holon.spatial-online-test]
 ))
 
@@ -96,6 +109,19 @@
     holon.agent.robustness-round2-test
     holon.agent.loop-test
     holon.spatial-test
+    holon.region.input-test
+    holon.region.ids-test
+    holon.region.state-test
+    holon.region.affinity-test
+    holon.region.lifecycle-test
+    holon.region.codespace-test
+    holon.region.provenance-test
+    holon.region.calibration-test
+    holon.region.belief-test
+    holon.region.decision-test
+    holon.region.bridge-test
+    holon.region.checkpoint-test
+    holon.region.cross-domain-test
     holon.spatial-online-test])
 
 (defn -main [& _]

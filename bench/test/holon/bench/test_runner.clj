@@ -3,13 +3,15 @@
             [holon.bench.lm-test]
             [holon.bench.spatial-eval-test]
             [holon.bench.spatial-e6-test]
-            [holon.bench.arbiter-a1-test]))
+            [holon.bench.arbiter-a1-test]
+            [holon.bench.s1c-c0-test]))
 
 (def test-namespaces
   '[holon.bench.lm-test
     holon.bench.spatial-eval-test
     holon.bench.spatial-e6-test
-    holon.bench.arbiter-a1-test])
+    holon.bench.arbiter-a1-test
+    holon.bench.s1c-c0-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
