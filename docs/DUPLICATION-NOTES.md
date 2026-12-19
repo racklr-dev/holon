@@ -12,11 +12,12 @@ Before/after history:
   script helpers): 199 duplicate pairs, 753 queue entries, 96 lints (22
   warning/error remaining); duplicates rose while new helpers/interpreted
   twins landed ahead of the demo/agent/region dedup passes.
-- clean `6c9fb56` (after doom dedup, agent primitive traces, TM/lattice/GLA
-  perf batches, region canonical dedup and lint cleanup): **129 duplicate
-  pairs** (199 -> 129, -35%), 797 queue entries, 76 lints with only 5
-  warning/error lints in parked spatial_e6/online files (non-parked
-  warning/error lints = 0), `duplicate-defs=0`.
+- clean `18e2366` (after doom dedup, agent primitive traces, TM/lattice/GLA/
+  region perf batches, canonical dedup, lint cleanup, and reviewed schema-2
+  baseline refresh): **129 duplicate families** (199 -> 129, -35%), 800 queue
+  entries, 76 lints with only 5 warning/error lints in parked spatial_e6/online
+  files (non-parked warning/error lints = 0), `duplicate-defs=0`, quality gate
+  PASS against the reviewed baseline (`docs/QUALITY-BASELINE-REVIEW.md`).
 
 ## Consolidated in this pass
 
