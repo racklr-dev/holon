@@ -1,15 +1,14 @@
 # S1c contract draft: domain-generic regions, calibrated signals, Bayesian belief nodes, and motivated decision hierarchy
 
-Status: **Revision 2 — docs-only design contract draft for review
-(2026-12-18)**, revised to resolve review blockers B1-B7 and important items
-I1-I5. **Not frozen, not implemented**; no code or runs accompany this
-document. It is intended to be reviewed and folded into the S1c
-pre-registration amendment before any S1c or S1b-2 code. Parked S1b-2 changes
-and accepted A1/v5 artifacts are untouched. All concrete numbers below are
-**proposed values for review**; the freeze map in §8 records which values must
-be frozen in this contract at re-review and which are explicitly assigned to a
-named later pre-registration stage (C0/C1/C2/P-S1b2). No placeholder is left
-without a named freeze stage.
+Status: **Revision 3 — docs-only design contract draft for review
+(2026-12-18)**, revised to resolve further review items R1-R10 in addition to
+the earlier B1-B7/I1-I5 revisions. **Not frozen, not implemented**; no code or
+runs accompany this document. It is intended to be reviewed and frozen, then
+folded into the S1c pre-registration amendment before any S1c or S1b-2 code.
+Parked S1b-2 changes and accepted A1/v5 artifacts are untouched. Concrete
+numbers below are either frozen at contract freeze or explicitly assigned to
+a single named later pre-registration stage (C0/C1/C2/P-S1b2) in the §8 freeze
+map; no placeholder is left without a named stage.
 
 Inputs used: standing architecture direction and cautions in
 `~/.cache/holon-research/priority-arbitration-research.md` sections 8-10, A1
@@ -111,35 +110,40 @@ discriminative. Consequences for S1c:
 
 ## 2. Commit/epoch semantics and column/region lifecycle contract
 
-### 2.1 Commit cadence, epochs, and atomic transactions (B1)
+### 2.1 Commit cadence, epochs, and atomic transactions (B1, R4)
 
-Three independent counters and one shared event counter:
+Three epoch/event counters in v1 with exact semantics:
 
-- **Stream event / observation batch:** one adapter event record = one
-  **stream event** = one **observation batch** (`stream_event_index` increments
-  by 1 per committed batch; `observation_epoch` equals the committed batch
-  count). A batch may contain observations for multiple entities/tokens,
-  actions/efference, channel outcomes, and lifecycle-relevant activity; these
-  are attributes of the same event record, not extra events. Region-local
-  persistence/inactivity counters advance by one per committed observation
-  event in which the relevant condition holds (global event units; region-local
-  activity = whether any member column was active in that event). Batch size
-  is exactly one event record; adapters group simultaneous observations in the
-  record. (No hidden micro-batches.)
+- **Observation batch / stream event (one shared counter):** every submitted
+  adapter event record is one committed observation batch = one stream event.
+  `stream_event_index` and `observation_epoch` are **the same counter** (stored
+  once and exposed by both names); both increment by exactly 1 on every
+  committed event batch, including a record with an empty observation set.
+  There is no separate structural-only reconciliation transaction in v1:
+  structural/lifecycle checks occur only inside an observation-batch commit,
+  and every committed batch contributes one event to lifecycle
+  patience/inactivity counters (an empty-observation record counts as a
+  committed event with no activity). A batch may contain observations for
+  multiple entities/tokens, actions/efference, channel outcomes, and
+  lifecycle-relevant activity; these are attributes of the same event record,
+  not extra events. Batch size is exactly one event record (no hidden
+  micro-batches). Region-local activity = whether any member column was active
+  in that event; persistence counters count global committed observation
+  batches in which the condition holds.
 - **Region-map epoch:** monotonic integer incremented only when a structural
   transaction commits changes to columns/regions/membership/provenance/
-  placement/regime-driven lifecycle/code-space ownership or remaps. Stable
-  observation batches do **not** bump region-map epoch.
+  placement/code-space ownership or remaps. Stable observation batches do
+  **not** bump region-map epoch.
 - **Output epoch:** monotonic integer incremented only when region-output
   code-space ownership, slot schema, or a code-space/consumer remap changes.
-- **Consumer learning/update cadence (resolves B1 contradiction):**
-  belief nodes, decision heads, policy/critic, and downstream regions update
-  normally **every committed observation batch** using that batch's
-  observations/rewards at the committed observation epoch. They are **not**
-  frozen during stable periods. At a batch with a structural/output change,
-  the transaction applies transfer/remap atomically **before** that batch's
-  learning/decision update; consumers update once at the new committed epoch
-  using remapped state. Never a partial transaction; no mid-batch reads.
+- **Consumer learning/update cadence:** belief nodes, decision heads, policy/
+  critic, and downstream regions update **every committed observation batch**
+  using that batch's observations/rewards at the committed observation epoch.
+  They are **not** frozen during stable periods. At a batch with a
+  structural/output change, the transaction applies transfer/remap atomically
+  **before** that batch's learning/decision update; consumers update once at
+  the new committed epoch using remapped state. Never a partial transaction;
+  no mid-batch reads.
 
 **Atomic transaction ordering within one event batch (deterministic):**
 
@@ -154,16 +158,15 @@ Three independent counters and one shared event counter:
    updated graph; a later transition conflicting with or invalidated by an
    earlier committed transition is deferred to the next batch with its
    persistence counter preserved (or reset if its condition no longer holds).
-   Tie/order rules: deterministic sorted IDs/evidence per §2.4-§2.5.
+   Tie/order rules: deterministic sorted IDs/evidence per §2.4-§2.6.
 4. Apply structural/lifecycle/placement/code-space changes to a transaction
    clone; if any change, increment `region_map_epoch` once, increment
    `output_epoch` if code-space ownership/schema changed, write remap/transfer
    ledger entries.
 5. Apply belief/decision/policy/critic/downstream updates from the staged
    observations/outcomes using the post-transaction remapped state; increment
-   `observation_epoch`/`stream_event_index` once; emit committed record.
-   If a structural-only batch has no observations/outcomes, `observation_epoch`
-   is unchanged while structural/output epochs commit.
+   `observation_epoch` and `stream_event_index` by exactly 1 (same counter)
+   once; emit committed record.
 6. **Rollback/error semantics:** all phases operate on a clone/snapshot;
    validation failure, resource exhaustion, schema/epoch error, or any
    exception aborts the whole batch—no counters/epochs/state/ledger changes,
@@ -172,9 +175,11 @@ Three independent counters and one shared event counter:
 
 C0 must test: stable-period consumer updates continue every batch; structural
 epochs bump only on changes; output epoch independent; event-unit counting
-(global vs region-local); precedence/conflict cases (death+birth+merge+split
-same batch, deferred retries); rollback leaves all epochs/counters/state
-bit-identical.
+(global vs region-local); empty-observation event batches increment both
+aliases and count for patience; `stream_event_index == observation_epoch`
+always; no structural-only batch path exists; precedence/conflict cases
+(death+birth+merge+split same batch, deferred retries); rollback leaves all
+epochs/counters/state bit-identical.
 
 ### 2.2 IDs, counters, scope<->region separation, lineage (I1)
 
@@ -204,38 +209,58 @@ bit-identical.
   (SP+TM or generic local predictor) over generic input features/tokens/
   channels. A new column seed is a stable generic input feature/token/atom
   (adapter-declared column slice, or the engine's active generic sparse code
-  atoms). Column birth trigger **(proposed):** an unowned atom has
-  `col_birth_min_obs = 2` observations within the trailing window
-  `col_birth_window = 20` committed events (first observation buffered as
-  pending; on the second within window, allocate `col:<id>` in deterministic
-  sorted atom order at that batch's commit). Columns persist/learn across
-  layout moves; inactive columns retire after `col_death_patience = 200`
-  consecutive committed events with zero activity (archive/tombstone, same
-  commit rules). C0 tests must cover birth threshold/window boundary/ties and
-  deterministic IDs.
+  atoms). **Column birth trigger (frozen):** per unowned atom, a pending
+  buffer stores observation event indices within the trailing window of
+  `col_birth_window = 20` committed events, covering `[t-19, t]` at event `t`.
+  On each committed event `t` where the atom is observed: append `t`, evict
+  all entries `< t-19`; if the remaining count reaches
+  `col_birth_min_obs = 2`, allocate `col:<id>` in deterministic sorted atom
+  order at that batch's commit. If eviction leaves the buffer empty, delete
+  the pending entry; a gap of `>= 20` events between observations therefore
+  resets the atom's pending buffer (old observations fall out of the window).
+  Columns persist/learn across layout moves; inactive columns retire after
+  `col_death_patience = 200` consecutive committed events with zero activity
+  (archive/tombstone, same commit rules). C0 tests cover birth threshold/window
+  boundaries/gap reset/ties and deterministic IDs.
 - **Affinity graph:** sparse undirected weighted graph over active columns,
   adjacency capped at `column_affinity_degree_cap = 16` (when adding an edge
-  exceeds cap, evict the incident edge with smallest current affinity, tie
-  lexicographically largest neighbor column ID, from both endpoints; eviction
-  recorded). Edge state `a_ij in [0,1]`, stored sparse (no M^2 matrix).
-- **Edge update (per committed observation event):**
-  - For each pair of active columns connected by co-activity or an optional
-    `:relations`/`:groups`/`:hierarchy`/`:affinity` observation in the event,
-    evidence `e in [0,1]` (co-activity 1.0; relation 1.0; group 0.5;
-    hierarchy 0.5; explicit affinity hint its normalized weight; if multiple
-    sources, max of positive values). Update
-    `a_ij <- (1 - alpha_co) * a_ij + alpha_co * e` with `alpha_co = 0.05`.
-  - Existing edges with no evidence this event decay:
-    `a_ij <- a_ij * (1 - alpha_decay)` with `alpha_decay = 0.001`.
-  - New edges initialize `a_ij = alpha_co * e` (from 0); values clamped to
-    `[0,1]`. Only edges with `a_ij >= 0.005` are retained (pruned below; cap
-    eviction deterministic).
-  - Edge active-state hysteresis: edge becomes **active** when raw `a_ij >=
-    a_enter = 0.30`; becomes inactive when raw `a_ij <= a_exit = 0.10`;
-    boundary transitions require the condition to hold for
-    `membership_patience = 20` consecutive committed events (promote/evict
+  exceeds cap, evict the incident edge with smallest current effective
+  affinity, tie lexicographically largest neighbor column ID, from both
+  endpoints; eviction recorded). Edge state `a_ij in [0,1]`, stored sparse
+  (no M^2 matrix), with per-edge `last_event` for lazy decay.
+- **Bounded pair generation/update (per committed observation event):**
+  - At most `affinity_touch_cap = 64` pairs are touched per committed event
+    (no all-pairs co-activity enumeration). Candidate pairs in priority order,
+    canonical sorted pairs truncated when the cap is reached:
+    1. explicit hint pairs present in the event (`:relations` weight 1.0,
+       `:groups` 0.5, `:hierarchy` 0.5, `:affinity` normalized weight in
+       [0,1]); canonical sorted pair order;
+    2. existing edges adjacent to active columns (union of adjacency lists of
+       columns active in the event, bounded by degree cap 16 per column),
+       canonical sorted pair order;
+    3. deterministic new co-activity pairs generated from the sorted list of
+       active column IDs using ring offsets `d = 1, 2, ...`: pairs
+       `(id[i], id[(i+d) mod n])` for i=0..n-1, skipping self/existing/duplicate
+       canonical pairs, until the cap is filled.
+  - Evidence `e in [0,1]`: explicit hint value as above; co-activity 1.0 for
+    any existing edge with both endpoints active or selected new ring pair;
+    if multiple sources hit one pair, use max positive evidence.
+  - For each touched pair, compute effective affinity at this event
+    `a_eff = a_stored * (1 - alpha_decay)^(t - last_event)`; update
+    `a' = (1 - alpha_co) * a_eff + alpha_co * e` (`alpha_co = 0.05`), store
+    `a_stored = a'`, `last_event = t`, clamp `[0,1]`. Untouched existing edges
+    are **not** scanned; their effective affinity uses the same lazy decay
+    formula on read. Touched/new edges with effective affinity `< 0.005` are
+    pruned; cap eviction uses effective affinity at this event. `alpha_decay =
+    0.001`.
+  - Edge active-state hysteresis: edge becomes **active** when raw effective
+    `a >= a_enter = 0.30`; becomes inactive when raw effective
+    `a <= a_exit = 0.10`; boundary transitions require the condition to hold
+    for `membership_patience = 20` consecutive committed events (promote/evict
     counters respectively; failing condition resets that counter). Edges in
-    `(a_exit, a_enter)` retain previous active state.
+    `(a_exit, a_enter)` retain previous active state. Pair-touch cap bounds
+    work to O(1) per event independent of active-column pairs; lazy decay
+    bounds graph maintenance without a full scan.
 - Optional hints enter only as generic evidence; no domain ontologies or
   construction rules; mixed-input runs omit them.
 
@@ -256,9 +281,11 @@ counter. Ties use lowest sorted IDs / lexicographic canonical sets.
 - **Region split (deterministic algorithm):** Within a region, consider the
   subgraph induced by its member columns with edges whose raw affinity
   `a_ij < split_cut = 0.15` removed. Its connected components are candidate
-  children. If there are `k >= 2` components each with `size >=
-  min_region_cols = 4` (and no component exceeds etc), the same sorted partition
-  must persist for `split_patience = 100` consecutive events. At commit:
+  children. A split candidate is eligible iff there are `k >= 2` components and
+  **every** candidate component has `size >= min_region_cols = 4` (there is no
+  upper size cap; if any candidate component has size `< 4`, the split
+  candidate is ineligible for that event). The same sorted partition must
+  persist for `split_patience = 100` consecutive events. At commit:
   survivor child = component with largest active column count (tie:
   lexicographically lowest sorted column-ID vector); it keeps parent region ID;
   other components become new sibling regions allocated IDs in lexicographic
@@ -307,13 +334,18 @@ counter. Ties use lowest sorted IDs / lexicographic canonical sets.
 
 ### 2.5 Explicit state transfer rules, compatibility hashes, merge formulas (B3h)
 
-Each region/module carries two schema hashes (FNV-1a 32-bit over canonical EDN
-of sorted schema fields, checkpointed):
+Each region/module carries two schema identifiers computed as **SHA-256**
+digests (hex) over canonical EDN of sorted schema fields (checkpointed), and
+state transfer/combination additionally requires **full canonical schema
+equality** when digests match (collision-safe; digest equality alone never
+authorizes a combine):
 
-- `lattice_schema_hash` = channel IDs/types/prior params/K/bins/source schema
-  version+feature encoding.
-- `decision_schema_hash` = option/action/proposal schema/feature width/channel
-  bindings/decision model type/version.
+- `lattice_schema_hash` = SHA-256 of canonical EDN of channel IDs/types/prior
+  params/K/support bins/bin edges/source schema version+feature encoding.
+- `decision_schema_hash` = SHA-256 of canonical EDN of option/action/proposal
+  schema/feature width/feature encoding/channel bindings/decision model
+  type/version. Full canonical `lattice_schema`/`decision_schema` EDN is
+  available for equality comparison and included in the checkpoint/ledger.
 
 Transfer rules (all recorded in remap ledger §2.6 with old/new IDs, slots,
 schema hashes, transfer summaries):
@@ -395,24 +427,28 @@ binary integers.
     `[low, normal, elevated, tail]` indexed by calibrated tail probability/
     anomaly quantile thresholds `(0.5, 0.2, 0.05)` (one bit set).
   - bits 9-12: regime flag one-hot over 4 states `[stable, rising, falling,
-    shock]` (one bit set; uncertain maps to stable with confidence bin low or
-    explicit `unknown` represented by zero bits? To keep exact one-hot
-    requirement, states are 4 exactly, with `stable` for unknown/low-evidence
-    and confidence bin reflecting low confidence).
+    shock]` (exactly one bit set; unknown/low-evidence maps to the `stable`
+    bit with the low confidence bin).
   - bits 13-16: for `:meta` slots provenance category one-hot over
     `[raw-input, lower-region, recurrent/feedback, mixed/unknown]`; for channel
     slots channel-family one-hot over `[count, binary, categorical,
     continuous/binned]`.
-  - bits 17-31: outcome/posterior support block: 15 bits per block; for
-    categorical/binned channels with `K` outcomes, bit `17+(k mod 15)` is set
-    for each outcome category `k` whose calibrated posterior mass exceeds
-    posterior support hysteresis `code_mass_enter = 0.15` (becomes unset after
-    falling below `code_mass_exit = 0.05` for a committed batch); for binary/
-    count channels appropriate binned support uses this block too; channels
-    with `K > 15` allocate multiple contiguous channel slots
-    `block-index = 0,1,...` (up to `ceil(K/15)`), each carrying the same
-    metadata blocks and 15 outcome-support bits. Empty support emits only
-    metadata bits.
+  - bits 17-31: outcome/posterior support block: 15 bits per block. A channel
+    with `K >= 1` declared outcome bins allocates `ceil(K/15)` contiguous
+    channel slots (`block-index = 0 .. ceil(K/15)-1`). Outcome bin `k`
+    (0-based) maps explicitly to `block-index = floor(k/15)` and bit
+    `17 + (k mod 15)` within that block's slot; metadata blocks bits 0-16 are
+    replicated identically in every block slot. Declared outcome bins are part
+    of channel schema: categorical Dirichlet-Multinomial has `K` declared
+    categories; binary Beta-Binomial has `K = 2` declared outcomes `[0,1]`;
+    count Gamma-Poisson has `K` explicitly declared count-support bins with a
+    `:support-bins`/`:bin-edges` schema (no implicit binning); continuous
+    binned channels have `K` declared quantile/discretized bins. A support bit
+    for bin `k` is set iff its calibrated posterior predictive mass
+    `>= code_mass_enter = 0.15`; it unsets after mass falls
+    `<= code_mass_exit = 0.05` for a committed batch. Empty support emits only
+    metadata bits. Missing/non-positive `K` or missing support-bin schema is a
+    deterministic error.
 - **Channel/output distribution support:** full posterior distributions/
   precisions/confidence intervals live in the calibrated `BeliefSignal`
   (§3/§4), not in bits; slots encode compact sparse support/metadata for
@@ -469,63 +505,108 @@ binary integers.
 
 ---
 
-## 3. Calibrated column/region signal contract (operational, B4)
+## 3. Calibrated column/region signal contract (operational, B4/R6)
 
 Raw neural activity is never a likelihood. Each signal is a typed generic
-`CalibratedSignal` record; calibration is an operational requirement, tested
-on known-truth synthetic distributions in C0/C1.
+`CalibratedSignal` record; calibration methods, parameters, targets, and
+minimum-sample/fallback rules are frozen here at contract freeze; exact C0
+synthetic generator seeds and statistical test implementation are frozen in
+the C0 pre-registration amendment.
 
 - **Common fields:** `:id`, `:source-kind (:column|:region|:lattice)`,
-  `:source-id`, `:channel-id`, `:epoch`, `:event-index`, `:kind`, `:value`,
-  `:distribution {:type :params :support}`, `:mean`, `:variance`, `:precision`,
-  `:calibrated?`, `:n-samples`, `:calibration-method`, `:calibration-metrics`,
-  `:regime {:flag :probability}`, `:provenance`.
-- **Signal-specific operational definitions (proposed methods/targets):**
-  1. **Predicted-cell/feature likelihood:** per predicted feature/column
-     Bernoulli/Beta-Binomial probability with Laplace/Beta prior
-     (`alpha0=beta0=1`); calibration target = reliability/ECE over 10 equal-mass
-     bins and log-score improvement over marginal base rate; C0 known-truth
-     Bernoulli/beta-binomial streams with empirical ECE `<= 0.05` and positive
-     log-score skill, 95% bootstrap CI (10k seed 20261217) on log-score skill
-     excluding 0.
-  2. **Burst/prediction error -> calibrated probability/log-score:** raw
-     burst/error maps through online binned reliability/isotonic/Platt
-     calibration over `cal_window = 500` committed events (bin counts clipped/
-     smoothed with Beta prior); emits calibrated probability/log-score and
-     ECE/Brier; cold-start until `cal_min_samples = 50` per bin/channel emits
-     `calibrated? false`/`precision 0` (raw activity is never used as
-     likelihood).
-  3. **Anomaly -> calibrated log-likelihood/p-value/tail calibration:**
-     one-sided calibrated tail probability from residuals/score using
-     empirical/Beta/split-conformal quantile calibration;
-     `cal_tail_samples = 100` minimum; target empirical FPR at nominal
-     `alpha in {0.01,0.05,0.10}` within `±0.02` absolute (with binomial CI);
-     calibration checked by known-truth null/anomaly streams; unresolved tail
-     marks `calibrated? false` (neutral low confidence, precision 0).
-  4. **Readout posterior/confidence:** categorical/Dirichlet posterior with
-     online/held-out temperature or Dirichlet calibration (schema versioned);
-     target ECE `<= 0.05` over 10 equal-mass bins, log-score > marginal prior
-     baseline, and credible-set coverage within `±0.05` of nominal for
-     50/80/90/95%; minimum `cal_readout_samples = 100` per channel/context
-     bucket (backoff hierarchy: per-context -> per-channel -> global; below
-     minimum -> uniform/prior smoothed with `calibrated? false`, confidence 0).
-  5. **Uncertainty/precision/regime:** predictive interval coverage/PIT
-     calibration (nominal coverage tolerance ±0.05, PIT histogram uniformity
-     test e.g. KS p>0.01 or binned chi-square with pre-registered tolerance);
-     regime flag reports detection delay/false-alarm rate on known change
-     points; cold-start uses conservative prior variance and `stable`/unknown
-     regime with low confidence, precision 0 until `cal_min_samples`.
-- **Accumulation/fallback:** calibration statistics accrue per
-  `(region/channel/context bucket)` with hierarchical backoff; at committed
-  batch cadence; uncalibrated/abstaining signals are replaced in decision
-  inputs by neutral prior/zero precision and explicit `calibrated? false`
-  flags—they never block decisions (trusted/default module fallback §5).
-  Calibration metrics/reliability/coverage/ledger scored by existing
-  `holon.lattice.calibrate`/ledger infrastructure; C0/C1 must test actual
-  calibration (not only schema/type checks) using known-truth synthetic
-  generators and report ECE/log-score/Brier/coverage/PIT/FPR with CIs and
-  minimum-sample/cold-start behavior. Exact tolerance values above are
-  proposed and to be frozen at contract re-review/C0 pre-reg.
+  `:channel-id`, `:source-id`, `:epoch`, `:event-index`, `:kind`, `:value`,
+  `:distribution {:type :params :support}`, `:mean`, `:variance`,
+  `:precision`, `:precision-norm` (in `[0,1]`), `:calibrated?`,
+  `:n-samples`, `:calibration-method`, `:calibration-metrics`,
+  `:regime {:flag :probability}`, `:provenance`. `:precision-norm` is defined
+  below.
+- **Signal-specific frozen methods/targets:**
+
+  1. **Predicted-cell/feature likelihood.** *Trial unit:* one predicted
+     cell/feature bit for one column/region on one committed event, with
+     pre-event prediction probability `p in [0,1]`; target `y = 1` if the
+     predicted feature/cell is active in that event, `y = 0` if the observation
+     is available and the feature/cell is inactive. If the observation is
+     missing/unavailable for that entity/channel/event, the trial is **not**
+     counted as success or failure; it is excluded from calibration counts and
+     recorded as an abstention/availability miss (reported rate). *Method:*
+     Beta-Binomial posterior predictive with prior `Beta(1,1)` (`alpha0=beta0=1`),
+     hierarchical backoff context -> channel -> global; `cal_min_samples=50`
+     per active calibration scope. *Targets (known-truth Bernoulli/Beta-Binomial
+     streams in C0):* 10 equal-mass-bin ECE `<=0.05`; log-score skill vs
+     marginal base rate `>0` with paired-seed bootstrap 10k seed 20261217 95%
+     CI excluding 0; at least `10,000` predictions per C0 condition/bin.
+  2. **Burst/prediction error -> calibrated probability/log-score.**
+     *Prediction target:* binary miss event `y_miss = 1` if the observed event
+     contains at least one active feature/cell not present in the predicted
+     set (an observed prediction error/miss), else `0` when available; missing
+     observations are excluded and recorded. *Frozen method:* online 10-bin
+     (`cal_bins=10`) equal-count/quantile-binned reliability calibration with
+     Beta(1,1) smoothing per bin/channel over rolling `cal_window=500`
+     committed events (no isotonic/Platt alternative in v1). Raw burst/error
+     score maps to calibrated probability/log-score and Brier/ECE.
+     *Cold-start/fallback:* before `cal_min_samples=50` observations in the
+     scope, backoff context -> channel -> global; if global still below
+     minimum, emit `calibrated? false`, `precision_norm=0`, neutral prior
+     probability and record abstention; raw activity is never a likelihood.
+     *Targets:* ECE `<=0.05`, Brier/log-score skill > marginal base rate on
+     known-truth C0 streams (`>=10,000` predictions per condition/bin).
+  3. **Anomaly -> calibrated log-likelihood/p-value/tail calibration.**
+     *Null/window:* standardized prediction-error residual against a rolling
+     null window of `cal_window=500` committed events; one-sided empirical
+     tail p-value `p = (count(null_residual >= r) + 1) / (n_null + 2)` with
+     Beta(1,1) smoothing over the rolling null window; log-likelihood score =
+     `ln p` (or right-tail upper probability `1-p` consistently labelled).
+     *Minimum samples/power:* `cal_tail_samples=100` history events before
+     active; C0 known-truth fixture uses `>=100,000` null events per alpha
+     calibration condition (at alpha .01, expected 1,000 false alarms;
+     binomial 95% half-width ~0.0006 << 0.02) plus `>=1,000` anomaly events
+     for detection reporting. *Targets:* empirical FPR at nominal
+     `alpha in {0.01,0.05,0.10}` within `±0.02` absolute; tail calibration
+     covers false-alarm rate/detection delay; insufficient history emits
+     `calibrated? false`, neutral low confidence, `precision_norm=0`.
+  4. **Readout posterior/confidence.** *Frozen method:* Bayesian Dirichlet
+     posterior with symmetric prior `alpha_i = 1.0` for classes `i=1..K`
+     (Dirichlet-Multinomial counts), plus **scalar temperature scaling `T`**
+     applied to posterior probabilities `softmax(log(p)/T)`, fitted by
+     minimizing log-loss on a rolling held-out calibration buffer of
+     `cal_window=500` events via deterministic grid search
+     `T in {0.50,0.55,...,2.00}` (step 0.05; ties choose smallest T); cold-start
+    /default `T=1.0` until fitted; refit every 500 committed events
+     (schema-versioned). *Minimum samples:* `cal_readout_samples=100` per
+     calibration scope; backoff per-context -> per-channel -> global; below
+     minimum emit prior-smoothed/uniform probability, `calibrated? false`,
+     confidence 0, `precision_norm=0`. *Targets:* 10 equal-mass-bin ECE
+     `<=0.05`; log-score > marginal prior baseline; credible-set coverage
+     within `±0.05` of nominal for 50/80/90/95%; C0 fixture `>=10,000`
+     predictions across K classes.
+  5. **Uncertainty/precision/regime.** *Uncertainty/precision:* posterior
+     predictive intervals from the channel likelihood
+     (Gamma-Poisson/Beta-Binomial/Dirichlet-Multinomial/binned) using the same
+     prior; no separate tuning parameter. `precision_norm = clamp(1 -
+     H(Q)/log(K), 0.0, 1.0)` for a posterior `Q` over `K >= 2` declared outcome
+     bins (natural log; `K<=1 -> 1.0`); `H(Q)` is Shannon entropy in nats.
+     *Interval/posterior targets:* coverage at nominal 50/80/90/95% within
+     `±0.05`; PIT histogram over 10 equal-mass bins has each bin mass in
+     `[0.05, 0.15]` (absolute tolerance; no alternative p-value test);
+     C0 fixture `>=10,000` interval predictions. *Regime flag:* two-sided
+     CUSUM on standardized log-score residual with drift `k=0.5` sigma,
+     alarm threshold `h=5.0` sigma, reset after alarm; cold-start until
+     `cal_min_samples=50` -> `stable` with low confidence, precision_norm 0.
+     C0/C1 known change-point fixtures report detection delay and false-alarm
+     rate; targets are pre-registered in C1 (delay reporting required in C0).
+- **Accumulation and abstain fallback:** calibration statistics accrue per
+  `(region/channel/context bucket)` at committed batch cadence with backoff
+  order context -> channel -> global; minimum samples are 50 (predicted/
+  burst/precision/regime), 100 (anomaly tail history), 100 (readout). When a
+  scope is below minimum, emit neutral prior/smoothed value with
+  `calibrated? false`, `precision_norm=0`, and an abstention record; decision
+  inputs use zero precision/neutral value and never block decisions (trusted/
+  default module fallback §5). Calibration metrics/reliability/coverage/ledger
+  use existing `holon.lattice.calibrate`/ledger infrastructure. C0 tests must
+  exercise actual calibration on known-truth synthetic distributions (not only
+  schema/type checks), including cold-start/abstain fallback and the fixture
+  sample sizes above.
 
 ---
 
@@ -591,38 +672,80 @@ archive/restore, no fixed K, region-agnostic sparse features.
 ### 5.2 Motivated control: goals, EFE, EVC, safety (concrete forms)
 
 - **Goals/preferences:** generic deployment goal/outcome channels with
-  `C_g(o) = -drive_g(o)` (goals.clj semantics). Proposed preference mapping to
-  finite outcome bins `O`: `P_g(o) = softmax(beta_g * C_g(o))` over declared
-  outcome support/bins, default `beta_g = 1.0`, with learned contextual goal
-  precision/preference weights (hierarchical prior/context sparse features;
-  exact feature/learning parameters frozen in C1 pre-reg, form frozen here).
-- **Forward models / EFE:** decision heads expose calibrated action-conditioned
-  outcome predictive distributions `Q_m(o | pi)` over the same generic outcome
-  bins (from calibrated action-conditioned Beta/Gamma/Dirichlet/binned outcome
+  `C_g(o) = -drive_g(o)` (goals.clj semantics). Preference mapping (frozen):
+  `P_g(o) = softmax(beta_g * C_g(o))` over the declared finite outcome
+  support/bins `O`, default `beta_g = 1.0`, with learned contextual goal
+  precision/preference weights (hierarchical prior/context sparse features).
+  The form and `beta_g` default are frozen at contract freeze; learned goal
+  precision feature/learning parameters are frozen in the C1 pre-registration
+  amendment.
+- **Forward models / EFE (corrected decomposition, R2):** decision heads
+  expose calibrated action-conditioned outcome predictive distributions
+  `Q_m(o|pi)` over declared outcome bins `O` (from calibrated action-
+  conditioned Beta-Binomial/Gamma-Poisson/Dirichlet-Multinomial/binned outcome
   models or region belief nodes; interface `:predictive` maps outcome bin ->
-  probability). Proposed v1 EFE:
-  `EFE_m(pi) = D_KL(Q_m(o|pi) || P_g(o)) + H(Q_m(o|pi))`
-  (risk + expected ambiguity; equivalent to expected free energy risk +
-  ambiguity when conditional outcome model is direct). **Fallback:** if
-  `Q_m(o|pi)` is uncalibrated/insufficient samples or a goal has no declared
+  probability), and at least one of:
+  (a) a hidden-state/parameter posterior `Q_m(s|pi)` with observation model
+  `P(o|s)` (`:latent-posterior` + `:observation-model`), or
+  (b) an explicit model-parameter posterior/sample interface
+  (`:theta-posterior` or `:posterior-samples`) for epistemic information gain.
+
+  When (a) is available, the frozen EFE decomposition is:
+  - `risk = D_KL( Q_m(o|pi) || P_g(o) )`
+  - `ambiguity = E_{Q_m(s|pi)}[ H( P(o|s) ) ]`
+  - `EFE_m(pi) = risk + ambiguity = -E_{Q_m(o|pi)}[ ln P_g(o) ] - I_m(s;o)`
+    where `I_m(s;o) = H(Q_m(o|pi)) - E_{Q_m(s|pi)}[ H(P(o|s)) ]` is the
+    expected information gain (epistemic value). This is the risk + ambiguity
+    EFE with an explicit epistemic term.
+
+  When only direct `Q_m(o|pi)` plus parameter samples/posterior (b) are
+  available, the frozen formula is:
+  - `G_prag = D_KL(Q_m(o|pi) || P_g(o)) + H(Q_m(o|pi)) = -E_Q[ln P_g(o)]`
+    (pragmatic expected cost only; NOT labelled risk+ambiguity EFE)
+  - `I_epi = E_{Q(theta|pi)}[ D_KL(Q(o|pi,theta) || Q(o|pi)) ]`
+  - `EFE_m(pi) = G_prag + I_epi` (method label
+    `:direct-plus-theta-info-gain`).
+
+  When a decision head exposes only direct `Q_m(o|pi)` with neither latent
+  state nor parameter posterior/samples, `KL(Q||P_g) + H(Q)` is explicitly
+  reported as `method=:pragmatic-cost` (never as risk+ambiguity or info gain);
+  exploration for that head must use explicit Thompson/precision sampling
+  (`method=:thompson`) rather than claiming an EFE information-gain term.
+  Exploration/option selection uses posterior uncertainty/EFE epistemic term
+  or Thompson sampling; no arbitrary novelty-reward module exists. **Fallback:**
+  if `Q_m(o|pi)` is uncalibrated/insufficient samples or a goal has no declared
   outcome distribution, use posterior expected payoff/utility from normalized
-  Q-values (posterior-payoff fallback) with `method=:posterior-payoff` and
-  report fallback; never NaN/undefined. Exploration/option selection uses
-  posterior uncertainty/EFE info gain (no arbitrary novelty-reward module).
-- **EVC identity/intensity/duration/switch:** proposed per-decision normalized
+  Q-values with `method=:posterior-payoff` and report the fallback; never
+  NaN/undefined. C0/C1 tests verify: for a known latent-state model,
+  `EFE == -E_Q[ln P_g] - I(s;o)` and `KL+H == pragmatic cost` numerically;
+  labels/methods match the available interface; fallback/Thompson paths are
+  labelled correctly and exploration claims match the formula.
+- **EVC identity/intensity/duration/switch (R3):** per-decision normalized
   values `v_m(x) = w_hat * Q_m(x)` (normalized to [-1,1] via running EMA scale
-  if needed). For candidate controller/option `m` vs previous `m_prev`:
+  when needed). For candidate controller/option `m` vs previous `m_prev`:
   `EVC_m = v_m(x) - c_intensity * u_m - c_switch * 1[m != m_prev]` where
-  `u_m` is normalized control intensity/attention demand in [0,1].
-  Identity selection: lazy/hysteretic commit — switch to best `m*` only if
-  `EVC_{m*} - EVC_{m_prev} > switch_threshold = 0.05` persisted for
-  `switch_patience = 2` decisions (dwell/commit hysteresis); otherwise keep
-  `m_prev` (dwell minimum `dwell_min = 1` decision; `c_intensity = 0.05`
-  proposed; exact learned costs calibrated in C1 pre-reg). Intensity:
-  `intensity = clip(precision_norm / (1 + precision_norm), 0.25, 2.0)` scaling
-  attention/policy precision/control budget; duration = committed until
-  switch evidence or `max_dwell` (proposed 50 decisions in C1 pre-reg);
-  switching/control costs damp oscillations and are reported.
+  `u_m = intensity_m / 2.0` is normalized control intensity/attention demand
+  in [0,1] (so `c_intensity` multiplies normalized u_m, with default
+  `c_intensity = 0.05`). Identity selection: lazy/hysteretic commit — switch
+  to best `m*` only if `EVC_{m*} - EVC_{m_prev} > switch_threshold = 0.05`
+  persisted for `switch_patience = 2` decisions; otherwise keep `m_prev`
+  (dwell minimum `dwell_min = 1` decision). Duration continues until switch
+  evidence or `max_dwell` (value frozen in C1 pre-reg; proposed 50 decisions);
+  learned switching/control costs are frozen in C1 pre-reg.
+
+  **Intensity mapping (frozen):** `precision_norm` is the calibrated quantity
+  in `[0,1]` defined in §3 item 5 (`0` = uniform/no precision, `1` = point mass
+  / maximum precision). For `precision_norm in [0,1]`, define monotone linear
+  `intensity = clip(0.25 + 1.75 * precision_norm, 0.25, 2.0)`, whose range is
+  `[0.25, 2.0]` with both bounds reachable. Expected values (test table):
+
+  | precision_norm | 0.00 | 0.25 | 0.50 | 0.75 | 1.00 |
+  |---|---:|---:|---:|---:|---:|
+  | intensity | 0.25 | 0.6875 | 1.125 | 1.5625 | 2.00 |
+
+  Intensity scales attention/policy precision/control budget; C0 tests assert
+  the monotone mapping, exact bound values, and clamping for any out-of-range
+  precision_norm input (clamped before mapping).
 - **Trusted/default objective module and no-regression guard:** deployment
   configuration declares a generic trusted objective/outcome channel/module ID
   (`:trusted-objective-module`, no hard-coded domain) with a hierarchical prior
@@ -630,34 +753,73 @@ archive/restore, no fixed K, region-agnostic sparse features.
   modules may override only when: (a) calibrated (`calibrated? true`, minimum
   samples), (b) expected improvement over trusted baseline exceeds EVC switch/
   control cost with calibrated uncertainty, and (c) a no-regression guard
-  shows no performance degradation over the rolling evaluation window
-  (proposed window 100 decisions, tolerance 0.02 normalized value; frozen in
-  C1 pre-reg). On guard failure/calibration loss, fall back to trusted module;
-  override/fallback rates and diagnostics reported. Objective alignment:
-  module rewards are not assumed additive; each head declares channel
-  relationship; combination requires either an additivity test or calibrated
-  normalized precision weights (per-channel A5-style normalization + prior
-  shrinkage); tests verify additivity or weight calibration.
-- **Proper-horizon arbiter credit:** arbiter evidence for candidate modules is
-  computed over an option/episode decision horizon `H` (proposed option
-  boundary = dwell/controller segment; episode boundary for terminal tasks) as
-  a normalized module advantage/TD error or return residual (discount
-  `gamma=0.95` proposed) or calibrated predictive log-score residual — never
-  myopic immediate step reward alone. Evidence is standardized per channel
-  (running mean/std/EMA scale), exposed with reliability/uncertainty; exact
-  `H`, normalization/update rates and formal evidence definition frozen in
-  C1 pre-registration amendment (form frozen here).
-- **Top-down / bottom-up messages and timescales:** generic message records:
-  top-down `{:epoch :source-level :target-level/regions :goal-prior P_g
-  :precision pi_g :timescale}`; bottom-up `{:epoch :source-region/channel
+  shows no performance degradation over the rolling evaluation window. The
+  guard form and fallback behavior are frozen here; its numeric window and
+  tolerance (proposed window 100 decisions, tolerance 0.02 normalized value)
+  are frozen in the C1 pre-registration amendment. On guard failure/
+  calibration loss, fall back to trusted module; override/fallback rates and
+  diagnostics reported. Objective alignment: module rewards are not assumed
+  additive; each head declares channel relationship; combination requires
+  either an additivity test or calibrated normalized precision weights
+  (per-channel A5-style normalization + prior shrinkage); tests verify
+  additivity or weight calibration.
+- **Proper-horizon arbiter credit (frozen R7):** evidence is computed only at
+  **option/controller segment boundaries**. A segment starts at decision `t0`
+  when a controller/option `m_ctrl` is committed (including trusted/default
+  fallback) and ends at `T`, the next committed controller/option switch or
+  episode end; segment length `T - t0 + 1 >= 1` events/steps. During the
+  segment, all module Q/value heads update every committed batch on their own
+  channels, and the active segment accumulates discounted module rewards per
+  module `m`:
+  `G_m = sum_{t=t0}^{T} gamma^(t-t0) * r_m(t)`, with `gamma = 0.95` (terminal
+  step included; terminal value target zero after `T`).
+  Let `V_m = Q_m(s_{t0}, a_{t0})` be the module's predicted discounted return
+  baseline at segment start (0 if absent), and
+  `e_m = G_m - V_m` (segment advantage/return residual).
+  Evidence is normalized per module channel by a running EWMA standard
+  deviation `sigma_m` (update `sigma_m <- sqrt((1-ema_rate)*sigma_m^2 +
+  ema_rate*e_m^2)`, `ema_rate = 0.01`, initialized `1.0`, applied after
+  normalizing this segment) with floor `scale_floor = 0.1`:
+  `y_m = clip(e_m / max(scale_floor, sigma_m), -5.0, 5.0)`.
+  At segment end (before starting the next segment), the arbiter updates its
+  posterior only via `observe(m_ctrl, psi_at_t0, y_{m_ctrl})`, where
+  `psi_at_t0` is the psi context vector recorded at the segment's first
+  decision and `m_ctrl` is the module that controlled the segment (trusted
+  module if fallback was active). No arbiter observe occurs mid-segment and
+  no immediate per-step reward is passed to the arbiter. Other modules' own
+  Q heads/calibration update from their channels as usual. Terminal episodes
+  flush the current segment before reset; a zero-length/never-started segment
+  emits no evidence. The interface fields are `:segment-start`,
+  `:segment-end`, `:segment-controller`, `:segment-evidence` (raw `e_m` and
+  normalized `y_m`); C1 tests verify mid-segment no-observe, boundary observe
+  values/features, normalization/clipping, terminal flush, and that arbiter
+  posterior decisions use these evidence values only.
+- **Top-down / bottom-up messages and timescales (R7):** generic message
+  records: top-down `{:epoch :source-level :target-level/regions :goal-prior
+  P_g :precision pi_g :timescale}`; bottom-up `{:epoch :source-region/channel
   :evidence log-score/residual :prediction-error :uncertainty :calibration}`.
-  Higher levels update on slower timescales: proposed level-r update period/
-  EMA horizon `period_r = base_period * 2^r` with `base_period = 20` committed
-  events (level 0 every event for lower-level belief updates; region-level
-  aggregation level r uses EMA factor `1/period_r`), parameters clipped to
-  bounded ranges; top-down messages apply only at committed batch boundaries
-  (or slower boundary) and never mid-transaction. C1 tests require bounded/
-  monotonic no-oscillation behavior and hierarchical benefit vs flat control.
+  **Level indexing/timescales (frozen):** level 0 (raw-input columns/regions
+  and per-event belief/calibration updates) updates on **every committed
+  observation batch**: `period_0 = 1`. Region/hierarchy aggregation and
+  top-down/bottom-up message levels `r >= 1` update every
+  `period_r = base_period * 2^(r-1)` committed events with `base_period = 20`
+  (level 1 = 20, level 2 = 40, level 3 = 80, ...); their aggregation/damping
+  EMA factor is `1/period_r` on that level's prior/precision aggregation.
+  Top-down messages from level r -> r-1 are emitted only at committed
+  level-r period boundaries and applied atomically before that batch's
+  consumer update; bottom-up evidence from lower levels is summarized/returned
+  at the same boundary; never mid-transaction. Parameters are clipped to
+  bounded ranges (`precision_norm in [0,1]`, preferences normalized,
+  `intensity in [0.25,2.0]`, level parameters clipped to declared [0,1]
+  ranges for weights/precisions and signed bounds for thetas). **C1
+  no-oscillation/monotonic acceptance criteria (frozen):** under constant
+  input, level-r aggregation error must decrease monotonically (no overshoot
+  > 0) to within 1% of the constant input within `5*period_r` committed
+  events and remain within `±1e-6` thereafter; under a step input, overshoot
+  `<= 20%` and settling within `5*period_r`; outputs remain within declared
+  bounds with no limit cycle under constant drive. C1 tests also require
+  hierarchical benefit over flat control; exact fixture data/seeds are frozen
+  in the C1 pre-registration amendment.
 - **Safety/lethal floors:** generic asymmetric hard-constraint/safety-channel
   representation `(safe_set/floor, violation_penalty)`; proposals whose
   predicted outcome violates a floor are masked/rejected when any safe
@@ -694,6 +856,41 @@ archive/restore, no fixed K, region-agnostic sparse features.
   encodings/widths are C1 pre-reg items; schema/cadence/default-off are
   contract-frozen.
 
+### 5.4 Design requirements folded in from the v5 negative
+
+1. **Aligned objective decomposition/precision weights:** modules are not
+   assumed to be an additive decomposition of task reward; combine only via a
+   tested additivity relation (`sum_m Q_m = Q_objective`) or calibrated
+   normalized precision weights (per-channel A5-style normalization +
+   hierarchical shrinkage toward the trusted module).
+2. **Trusted/default task module:** generic `:trusted-objective-module` config
+   (deployment-supplied objective channel, no hard-coded domain), hierarchical
+   prior, fallback on calibration/regression failure, reported override/
+   fallback rates.
+3. **Proper-horizon arbiter credit:** use the segment return residual/
+   normalized advantage equation in §5.2, not myopic immediate step reward.
+4. **Richer generic arbiter features:** sparse region-agnostic features include
+   module Q/value advantage, uncertainty/reliability, calibration, region/
+   lattice belief posteriors/regime/confidence, action/efference context, and
+   generic context conjunctions.
+5. **Channel scale standardization:** outcome/reward channels standardized by
+   running statistics/calibrated precision before combination; no raw scale
+   dominance.
+6. **Exploration/EFE correctness (R2):** exploration/option selection uses the
+   calibrated epistemic term defined in §5.2:
+   `I_m(s;o) = H(Q_m(o|pi)) - E_{Q_m(s|pi)}[H(P(o|s))]` and
+   `EFE = risk + ambiguity = -E_Q[ln P_g(o)] - I_m(s;o)` when a latent-state/
+   observation model exists; or explicit parameter information gain
+   `I_epi` plus `G_prag` when only `Q(o|pi)` + parameter posterior/samples
+   exist; direct-only heads label `KL(Q||P_g)+H(Q)` as `:pragmatic-cost` and
+   use explicit Thompson/precision sampling rather than claiming EFE info
+   gain. No arbitrary novelty-reward module; C0/C1 tests assert the formulas
+   and labels numerically.
+7. **Calibration/switch diagnostics:** report calibration/ECE/log-score/
+   coverage, precision/uncertainty, responsibility/switch/dwell counts, EVC
+   costs, trusted fallback usage, and floor constraints; outcome-independent
+   pre-registered evaluation only.
+
 ---
 
 ## 6. Positive self/agency learning criteria (B5)
@@ -703,8 +900,10 @@ archive/restore, no fixed K, region-agnostic sparse features.
   provenance. Adapters supply action and efference channels plus generic
   entity observations; optional ground-truth self labels are **evaluation-only
   metadata** (never construction features) and may be withheld entirely.
-- **Positive C1/C2 criteria (proposed, frozen at contract review or C1
-  pre-reg):**
+- **Positive C1/C2 criteria:** the form, fixture requirements, evaluation-only
+  label policy, withheld/swapped controls, and reporting requirements below
+  are frozen at contract freeze; the numeric gate values listed as proposed
+  are frozen in the C1 pre-registration amendment (row 12b).
   1. **Action-conditioned prediction/likelihood improvement:** on a fixture
      with own vs other caused effects of similar marginal appearance but
      distinct action contingency, the action-conditioned model must beat the
@@ -729,8 +928,11 @@ archive/restore, no fixed K, region-agnostic sparse features.
   5. **Self-model quality reporting:** C1/C2 must report action-conditioned
      prediction log-score/calibration for self-caused vs other-caused events,
      agency accuracy/ECE, recovery F1, swapped-control deltas, and provenance
-     linkage; C2 Doom additionally uses evaluation-only self label as an entity
-     (no privileged player ontology) with withheld/swapped-label controls.
+     linkage. In C2 Doom, evaluation-only self labels are used **for scoring
+     only**, never as input features/construction tokens; the self entity/
+     representation is discovered from generic observations and action/
+     efference channels, and withheld/swapped self-label and action/efference
+     controls are retained.
 
 ---
 
@@ -765,8 +967,12 @@ frozen (§8).
   Brier/coverage/PIT/anomaly FPR/cold-start fallback); generic input contract
   adapters/fixtures (Doom reference-only, bnm-like, network-like, repo E3) and
   mixed-input/withheld channel/modality/self-label/swapped-label controls;
-  direct affinity-community parity; default-off bit-identical; engine token
-  scan clean; latency/memory/checkpoint measurements.
+  direct affinity-community parity; **capacity exhaustion/versioned expansion/
+  rollback tests; schema mismatch transfer/merge incompatibility tests;
+  region/column identity persistence across layout churn tests; stationary-
+  input false-repartition/churn control (original S1c control);** default-off
+  bit-identical; engine token scan clean; latency/memory/checkpoint
+  measurements.
 - **C0 acceptance (proposed, freeze with C0 pre-reg):** all invariants/
   contract tests pass; zero ID/slot reuse over stress; exact checkpoint and
   deterministic stream reproduction; calibration tests meet §3 tolerances
@@ -788,14 +994,18 @@ frozen (§8).
   return**; proposals/arbitration with proper-horizon credit, normalized
   precision weighting, trusted/default module fallback + no-regression vs
   trusted baseline + override calibration; safety-floor non-trade tests;
-  EFE/EVC switching/hysteresis/dwell; hierarchy/timescale slower-update/
-  no-oscillation and hierarchical benefit vs flat control; positive
-  self/agency criteria (§6) with withheld/swapped labels and own-vs-other
-  contingency fixture; mixed-input/anchor and controlled-assignment
-  selectivity; abstract/concrete probe controls; direct affinity-community
-  reference parity tolerance; cross-domain fixtures (bnm-like, network-like,
-  repo E3) forming domain-appropriate regions from input structure alone;
-  latency/memory/determinism/checkpoint tests.
+  EFE/EVC switching/hysteresis/dwell and formula/label tests (including
+  pragmatic-only vs risk+ambiguity+info-gain); hierarchy/timescale
+  slower-update/no-oscillation and hierarchical benefit vs flat control;
+  positive self/agency criteria (§6) with withheld/swapped labels and
+  own-vs-other contingency fixture; mixed-input/anchor and controlled-
+  assignment selectivity; abstract/concrete probe controls; direct affinity-
+  community reference parity tolerance; cross-domain fixtures (bnm-like,
+  network-like, repo E3) forming domain-appropriate regions from input
+  structure alone; **capacity exhaustion/versioned expansion/rollback tests;
+  schema mismatch transfer/merge incompatibility tests; region/column
+  identity persistence across layout churn; stationary-input false-
+  repartition/churn control;** latency/memory/determinism/checkpoint tests.
 - **Proposed C1 acceptance gates (exact numbers frozen in C1 pre-reg):**
   learned-region/decision system beats monolithic/flat and fixed-region
   controls on primary return/homeostatic metric (paired-seed bootstrap 10k
@@ -839,118 +1049,183 @@ frozen (§8).
   direct-affinity-community is the parity/debug path only and C2 cannot claim
   spatial-layout learned-region superiority.
 
-### 7.5 Budgets and measurement definitions (I4)
+### 7.5 Budgets and measurement definitions (I4/R10)
 
-All targets are proposed, measured standalone on a quiet host in a fresh
-process after warmup, sorted percentile index `floor(p*(n-1))`, reporting
-median/mean/p99; rerun standalone if host noise; root-cause if exceeded.
+All targets are frozen at contract freeze; measured standalone on a quiet host
+in a fresh JVM process after warmup, sorted percentile index
+`floor(p*(n-1))`, reporting median/mean/p99; rerun standalone if host noise;
+root-cause if exceeded. Exact C0 benchmark fixture data/seeds are frozen in
+the C0 pre-registration amendment (row 21b), while the reference fixture
+dimensions, operation composition, warmup/timed counts, and targets below are
+frozen here.
 
-- **Singleton generic update (C0):** one committed observation batch with
-  `n_columns <= 64`, `n_regions <= 8`, `n_edges <= 256`, `n_channels <= 16`,
-  `n_candidates <= 8`, sparse feature width `<= 4096`; warmup 1000, timed 2000
-  updates; target median `<= 0.1 ms`, p99 `<= 0.5 ms`.
-- **Structural epoch commit (C0/C1):** one batch with up to 4 lifecycle
-  transitions (birth/split/merge/death), `8` regions, `16` channels, edge cap
-  as above; warmup 200, timed 1000 epoch commits; target median `<= 0.5 ms`,
-  p99 `<= 2.0 ms`.
-- **Scaling/complexity:** report measured curves for `n_regions in {8,64,256}`,
-  channels `{16,64}`, candidates `{8,32}`; memory `O(columns + affinity_edges +
-  regions*channels + decision_heads*options*features)` with no M^2 tables;
-  existing caps retained (`column_affinity_degree_cap=16`,
-  `lattice_source_degree_cap=8`, sparse active updates); checkpoint
-  save+restore at reference fixture (64 columns, 8 regions, 16 channels) target
-  median `<= 50 ms`, size `<= 5 MB` proposed; report bytes/ms and scaling
-  (exact C1/C2 fixture sizes/budgets frozen in their pre-regs).
-
+- **Singleton generic update (C0) — exact timed composition:** one committed
+  observation event batch on the reference fixture (`n_columns = 64`,
+  `n_regions = 8`, `n_edges = 256`, `n_channels = 16`, `n_candidates = 8`,
+  sparse feature width `<= 4096`) with **no structural/lifecycle transition**.
+  The timed batch includes all of: input staging/validation; prediction and
+  calibration update for all 16 channels (belief-node sufficient-stat and
+  calibration-stat/regime update); decision-head update for 8 candidates
+  (proposal/value update); arbiter `select`; arbiter `observe`/evidence update
+  on **every timed event** as a worst-case upper bound (normal option-boundary
+  observation is less frequent); emission/commit bookkeeping. No checkpoint
+  I/O and no lifecycle transition occur inside the timed singleton loop.
+  Warmup 1000 iterations, timed 2000 iterations; target median `<= 0.1 ms`,
+  p99 `<= 0.5 ms`.
+- **Structural epoch commit (C0/C1) — exact timed composition:** one committed
+  observation event batch on the reference fixture with up to 4 lifecycle
+  transitions (death/birth/merge/split), state transfer for 8 regions and 16
+  channels, slot allocation/retire/remap ledger write with output epoch update,
+  placement/unique-cell commit, consumer remap-before-update, belief/decision
+  updates for the fixture, and emission/commit; no checkpoint I/O. Warmup 200
+  iterations, timed 1000 epoch commits; target median `<= 0.5 ms`, p99
+  `<= 2.0 ms`.
+- **Scaling/complexity report:** measured curves for `n_regions in {8,64,256}`,
+  `n_channels in {16,64}`, `n_candidates in {8,32}`; memory
+  `O(columns + affinity_edges + regions*channels + decision_heads*options*
+  features)` with no M^2 tables; caps retained
+  (`column_affinity_degree_cap=16`, `lattice_source_degree_cap=8`, sparse
+  active updates); checkpoint save+restore at the reference fixture (64
+  columns, 8 regions, 16 channels, all RNG/schema/ledger/state) measured in
+  bytes of canonical EDN and milliseconds, target median `<= 50 ms` and
+  `<= 5 MB`; report bytes/ms and scaling curves (larger C1/C2 fixture
+  sizes/budgets are frozen in the C1/C2 pre-registration amendments, rows
+  23-24).
 ---
 
-## 8. Open-decisions freeze map (I5)
+## 8. Open-decisions freeze map (I5/R9)
 
-Every decision raised in the first draft is listed with its resolution in
-this revision and the named deadline by which it must be frozen. "Contract
-freeze" means this revision's re-review; "C0 pre-reg" / "C1 pre-reg" / "C2
-pre-reg" / "P-S1b2 pre-reg" require a named pre-registration amendment before
-that stage's code/run. No undated/ambiguous placeholders remain.
+Every decision is listed with its resolution in Revision 3 and **exactly one**
+freeze deadline: `Contract freeze` (frozen in this revision's re-review), or a
+single named later pre-registration stage (`C0 pre-reg`, `C1 pre-reg`,
+`C2 pre-reg`, `P-S1b2 pre-reg`) whose amendment must freeze it before that
+stage's code/run. Rows are split where a form is contract-frozen and numeric
+values belong to a later stage; no row mixes deadlines and no placeholder is
+left without a named stage.
 
-| # | Decision | Proposed resolution in revision 2 | Freeze deadline |
+| # | Decision | Resolution in revision 3 | Freeze deadline |
 |---|---|---|---|
-| 1 | Epoch/commit cadence; observation vs structural/output epochs; update cadence | §2.1: one event record = one observation batch; consumers update every committed batch; structural/output epochs only on change; remap-before-update atomic | Contract freeze |
-| 2 | Event unit counting (global/region-local) | §2.1: global committed event count = batch; region-local activity boolean; counters in committed events | Contract freeze |
-| 3 | Simultaneous lifecycle precedence/conflicts/rollback | §2.1: death > birth > merge > split > placement; recompute after subphase; defer conflicts; full rollback | Contract freeze |
-| 4 | Scope IDs vs column/region IDs mapping | §2.2: `scope/f|/c` distinct from `col:`/`region:`; versioned mapping table; checkpointed | Contract freeze |
-| 5 | Column birth rule / window | §2.3: `col_birth_min_obs=2` within `col_birth_window=20`; deterministic sorted atoms; column death 200 | Contract freeze (C0 fixture details C0 pre-reg) |
-| 6 | Affinity update/EMA/normalization/caps | §2.3: alpha_co .05, alpha_decay .001, prune .005, cap 16; relation/group/hierarchy weights | Contract freeze |
-| 7 | Edge/region hysteresis thresholds/patiences | §2.3/2.4: enter .30/exit .10 patience20; birth size4/mean .30/patience50; split cut .15/patience100; merge link .35/patience100; death patience200 | Contract freeze |
-| 8 | Region birth component/density formula; split/merge algorithms; tie-break; placement | §2.4: active-edge components/mean internal affinity; threshold-component split; inter-mean merge; deterministic order/tie; centroid norm .25/cos .50/dispersed medoid/placement patience20 | Contract freeze (C0 algorithm fixtures C0 pre-reg) |
-| 9 | Transfer rules split/merge/death; shared channels; decision-head state; merge formula; schema hashes | §2.5: exclusive channel move/copy, shared channel survivor keep + sibling fresh; head survivor keep/sibling fresh; merge additive stats/n_eff-weighted averages; schema hashes; archive/remap | Contract freeze |
-| 10 | Sparse region-output code schema/capacity/exhaustion/expansion/output epoch | §2.6: 4096 slots x 32-bit sparse one-hot blocks (metadata/channel slots, 15-bin blocks, multi-block K>15), no reuse, deterministic lowest-free allocation, exhaustion error/versioned expansion/remap ledger, output epoch on ownership/schema/remap | Contract freeze |
-| 11 | Calibration methods/targets/tolerances/cold-start/min-samples/metrics/fallbacks | §3: operational per-signal methods, min samples 50/100/100, ECE<=.05, log-score skill CI>0, coverage ±.05, FPR ±.02, PIT tolerance, backoff/neutral fallback, known-truth tests | Contract freeze (synthetic generator/statistical test details C0 pre-reg) |
-| 12 | Positive self/agency criteria/fixtures/label policy | §6: action-conditioned log-score improvement CI lo>0, agency AUC>=.9/ECE<=.05, recovery F1>=.9, swapped controls, own-vs-other appearance-matched fixture, labels evaluation-only; exact numbers/effect sizes C1 pre-reg | Form/pre-registered criteria here; exact numeric gates C1 pre-reg |
-| 13 | EFE forward model/interface/fallback; P_g mapping from C_g=-drive_g | §5.2: Q(o|pi) calibrated action-conditioned predictive; P_g=softmax(beta_g*C_g), beta_g=1.0 proposed; EFE=KL(Q||P_g)+H(Q); fallback posterior-payoff if uncalibrated/no support; feature/training details C1 pre-reg | Form frozen contract; exact beta/learning params C1 pre-reg |
-| 14 | EVC identity/intensity/duration/switch/dwell/hysteresis formulas | §5.2: EVC=v_m - c_intensity*u_m - c_switch*1[m!=prev]; switch threshold .05/patience2/dwell min1; intensity clip(precision/(1+precision),.25,2.); costs/max dwell calibrated C1 pre-reg | Form and default proposed values contract; learned costs/max-dwell C1 pre-reg |
-| 15 | Trusted/default module definition/override threshold/no-regression guard/fallback diagnostics | §5.2: generic trusted objective module id config; hierarchical prior; override requires calibrated + EVC improvement + rolling no-regression (window100/tol.02 proposed); fallback rates reported; exact tuning C1 pre-reg | Form contract; numeric guard/window C1 pre-reg |
-| 16 | Proper-horizon arbiter credit definition/horizon/normalization | §5.2: option/episode-horizon advantage/TD/return residual or calibrated predictive residual; gamma .95 proposed; per-channel standardization; no myopic y alone; exact H/update rates C1 pre-reg | Form contract; exact H/rates C1 pre-reg |
-| 17 | Top-down/bottom-up messages/timescales/bounds/no-oscillation | §5.2: schemas, slowly updating higher levels `period_r=20*2^r`, bounded params, commit cadence; tests in C1/C2 | Form contract; exact bounds/damping C1 pre-reg |
-| 18 | Safety/lethal floor generic form/non-trade tests | §5.2: generic safe-set/floor hard constraint, mask/reject unsafe when safe exists, minimum-risk fallback; nonlinear non-trade tests | Contract freeze |
-| 19 | BeliefSignal schema + bridge cadence/loop integration/default-off | §5.3: schema v1, single RegionBeliefBridge shared by unified+agent loops, event/epoch cadence, default-off bit-identical, bidirectional tests | Contract freeze (exact feature encoding/widths C1 pre-reg) |
-| 20 | Belief-node channel types/priors/lazy attachment/transfer/ledger/scaling | §4: meta+zero-or-more channel nodes; lazy first-observation same epoch; Gamma(1,1), Beta(1,1), Dirichlet(1..K), binned categorical; Gaussian deferred C1 pre-reg; schema hash/transfer; O(1) update | Frozen channel set/priors contract; Gaussian extension C1 pre-reg |
-| 21 | Budgets/measurement definitions/scaling/checkpoint size | §7.5: exact singleton/epoch batch sizes, warmup/timed counts, percentile method, scaling/degree caps/memory/checkpoint targets | Proposed targets contract/C0 pre-reg freeze (larger C1/C2 fixtures in C1/C2 pre-reg) |
-| 22 | C0 scope/deliverables | §7.1: opt-in modules default-off, new opt-in code, contract/fixture/calibration tests, prerequisite contract-freeze decisions | Contract freeze; C0 fixture/budget params C0 pre-reg |
-| 23 | C1 suites/generators/seeds/gates/tolerances/budgets | §7.2: required dimensions and proposed gates listed; exact pre-registration amendment required before code/run | C1 pre-reg |
-| 24 | C2 integration candidates/gates/v5 operational gates | §7.3: own frozen amendment; generic Doom adapter fixtures/self controls; v5 lesson gate list; baselines/curves/latency | C2 pre-reg |
-| 25 | S1b-2/spatial layout path scope / direct-affinity parity | §1.3/§7.4: C1 direct affinity parity/debug path only; spatial claim requires separate P-S1b2 redesign/validation or reviewed scope amendment; no S1b-2 code while parked | Contract freeze; P-S1b2 own pre-reg |
-| 26 | Checkpoint contents/RNG/instantiations/rollback | §2.7: all RNG streams/initializers, schema versions/hashes, remap ledger, epochs/counters, exact restore/versioned remap/errors, rollback atomicity | Contract freeze |
+| 1 | Epoch/commit cadence; observation vs structural/output epochs; consumer updates | §2.1: every adapter event record is one committed observation batch = one stream event; `stream_event_index` and `observation_epoch` are the same counter incremented once per committed batch; no structural-only transaction; consumers update every committed batch; remap-before-update atomic; structural/output epochs only on change | Contract freeze |
+| 2 | Event-unit counting (global/region-local/empty records) | §2.1: global committed batch = event unit; empty-observation record still increments both aliases and contributes one event to patience/inactivity; region-local activity boolean; counters in committed events | Contract freeze |
+| 3 | Simultaneous lifecycle precedence/conflicts/rollback | §2.1: death > birth > merge > split > placement; recompute after each sub-phase; defer conflicts; clone/full rollback; C0 tests | Contract freeze |
+| 4 | Scope IDs vs column/region IDs mapping | §2.2: scope IDs distinct from `col:`/`region:`; versioned checkpointed mapping table; no scope-as-region construction | Contract freeze |
+| 5 | Column birth/window/eviction/gap reset and column death | §2.3: pending buffer window `[t-19,t]`, 2 observations threshold, eviction `<t-19`, empty buffer deletes pending, gap >=20 resets, deterministic sorted allocation, column death patience 200 | Contract freeze |
+| 5b | C0 column/atom fixture shapes and test parameterization | C0 pre-registration amendment freezes fixture atoms/column slices/tie scenarios/seeds | C0 pre-reg |
+| 6 | Affinity update/EMA/caps/bounded pair generation/lazy decay | §2.3: `alpha_co=.05`, `alpha_decay=.001`, prune `.005`, degree cap 16, `affinity_touch_cap=64` priority (hints, active adjacent edges, deterministic ring pairs), lazy per-edge decay; O(1)/event | Contract freeze |
+| 7 | Edge/region hysteresis thresholds/patiences | §2.3/2.4: enter .30/exit .10 patience20; region birth size4/mean .30/patience50; split cut .15/patience100; merge link .35/patience100; death patience200 | Contract freeze |
+| 8 | Region birth/split/merge/death algorithms and placement | §2.4: active-edge components/mean internal affinity; threshold-component split (all components size>=4, no upper cap); inter-mean merge deterministic order; placement norm .25/cos .50/medoid/patience20; hierarchy SCC rule | Contract freeze |
+| 8b | C0 lifecycle/placement/topology fixture data and scenario details | C0 pre-registration amendment freezes graph/topology fixtures/seeds/boundary test scenarios | C0 pre-reg |
+| 9 | Transfer rules, shared channels, decision-head transfer, merge formulas, collision-safe schema comparison | §2.5: exclusive channel move/copy; shared channel survivor keep + sibling fresh prior; head survivor keep/sibling fresh; additive sufficient stats + `n_eff`-weighted averages; SHA-256 digests + full canonical schema equality; archive/remap | Contract freeze |
+| 10 | Sparse code-space schema/capacity/K>15 allocation/exhaustion/expansion/remap ledger/output epochs | §2.6: 4096x32-bit configurable sparse one-hot/block slots; meta+channel/block slots keyed; K outcomes map `block=floor(k/15)`, `bit=17+(k mod 15)`, ceil(K/15) slots, declared support bins for all channel types; deterministic allocation/no reuse/exhaustion error/versioned expansion; remap ledger/output epochs | Contract freeze |
+| 11 | Calibration methods/targets/tolerances/min-samples/cold-start/fallback/metrics/fixture lower bounds | §3: frozen methods per signal (Beta-Binomial, 10-bin quantile Beta-smoothed reliability, rolling empirical Beta tail, Dirichlet+grid-temperature, posterior intervals/CUSUM), min samples 50/100/100, ECE<=.05, log-score skill CI>0, coverage ±.05, PIT-bin [.05,.15], FPR ±.02, fixture sample lower bounds, backoff/neutral fallback, actual C0 calibration tests | Contract freeze |
+| 11b | C0 synthetic calibration generator seeds and statistical test code details | C0 pre-registration amendment freezes exact synthetic calibration generator seeds/streams/statistical test implementation beyond §3 lower bounds | C0 pre-reg |
+| 12 | Positive self/agency criteria form/fixture/label policy/controls | §6: self discovered (no supplied token; labels evaluation-only/scores only), own-vs-other appearance-matched contingency fixture, withheld/swapped label and action/efference controls, reporting requirements | Contract freeze |
+| 12b | Numeric self/agency gates | §6 lists proposed values (log-score effect/CI, AUC>=.9, ECE<=.05, recovery F1>=.9, swapped thresholds); exact gates are frozen in the C1 pre-registration amendment | C1 pre-reg |
+| 13 | EFE forward-model interface/decomposition/fallback/P_g mapping | §5.2: Q(o|pi) + latent-state/posterior interface; risk=KL(Q||P_g), ambiguity=E_Q[H(P(o|s))], EFE=-E_Q[lnP_g]-I(s;o); direct+theta G_prag+I_epi; direct-only KL+H labelled pragmatic-cost + Thompson; posterior-payoff fallback; P_g=softmax(beta_g*C_g), beta_g=1.0 | Contract freeze |
+| 13b | Learned goal-precision features/learning parameters | C1 pre-registration amendment freezes feature schema/learning rates/priors for learned goal precision | C1 pre-reg |
+| 14 | EVC identity/intensity/duration/switch/dwell/intensity map | §5.2: EVC=v_m - c_intensity*u_m - c_switch*1[m!=prev], c_intensity=.05; switch_threshold=.05/patience2/dwell_min1; precision_norm in [0,1], intensity=clip(.25+1.75*precision_norm,.25,2.0) with bound table | Contract freeze |
+| 14b | EVC max dwell and learned switch/control cost calibration values | C1 pre-registration amendment freezes max_dwell (proposed 50) and learned cost values | C1 pre-reg |
+| 15 | Trusted/default module definition/override/no-regression guard form/fallback diagnostics | §5.2: generic `:trusted-objective-module`, hierarchical prior, calibrated+EVC improvement+rolling guard override, fallback/override diagnostics | Contract freeze |
+| 15b | Trusted guard numeric window/tolerance and override thresholds | C1 pre-registration amendment freezes guard window (proposed 100), tolerance (proposed .02 normalized value), calibrated override thresholds | C1 pre-reg |
+| 16 | Proper-horizon arbiter credit equation/boundaries/normalization/update path | §5.2: segment start t0 to switch/episode end T; `G_m=sum gamma^(t-t0) r_m(t)`, `V_m=Q_m(s_t0,a_t0)`, `e=G-V`; EWMA `sigma` rate .01 floor .1; `y=clip(e/max(floor,sigma),-5,5)`; `gamma=.95`; arbiter observe only `(m_ctrl, psi_at_t0, y)` at segment end; terminal flush | Contract freeze |
+| 17 | Top-down/bottom-up messages/timescales/bounds/no-oscillation criteria | §5.2: message schemas; level0 period 1, levels r>=1 `period_r=20*2^(r-1)`, EMA factor `1/period_r`, committed-boundary application; parameter bounds; exact constant-input monotonic/settling, step overshoot<=20%/5*period, no limit-cycle test criteria | Contract freeze |
+| 18 | Safety/lethal floor generic form/non-trade tests | §5.2: generic safe-set/floor hard constraint, mask/reject unsafe when safe exists, minimum-risk fallback; non-linear non-trade tests | Contract freeze |
+| 19 | BeliefSignal schema + single bridge cadence/loop integration/default-off | §5.3: schema v1, RegionBeliefBridge shared by unified+agent loops, committed-batch cadence, default-off bit-identical, bidirectional tests | Contract freeze |
+| 19b | Exact bridge feature encodings/widths | C1 pre-registration amendment freezes sparse feature encoding/width specifics | C1 pre-reg |
+| 20 | Belief-node channel types/priors/lazy attachment/transfer/ledger/scaling | §4: meta+zero/more nodes; lazy first-observation same-epoch attach; Gamma-Poisson Gamma(1,1), Beta-Binomial Beta(1,1), Dirichlet(1..K), binned categorical K<=64; SHA-256 schema/full transfer; O(1) update | Contract freeze |
+| 20b | Gaussian continuous channel extension | C1 pre-registration amendment freezes Gaussian/Inverse-Gamma likelihood/prior/transfer if added | C1 pre-reg |
+| 21 | Budget operation composition/reference fixture sizes/warmup/timed counts/percentile method/scaling/degree caps/memory/checkpoint targets | §7.5: exact singleton update composition (belief/calibration+decision+arbiter select/observe+emission, no lifecycle/checkpoint) at 64 cols/8 regions/256 edges/16 channels/8 candidates, warmup1000/timed2000, targets .1/.5 ms; epoch commit composition (4 transitions+transfer+remap+consumer+updates) warmup200/timed1000 targets .5/2 ms; scaling curves/caps/memory/checkpoint <=50ms/<=5MB; standalone quiet-host p99 floor method | Contract freeze |
+| 21b | C0 benchmark fixture generator data/seeds | C0 pre-registration amendment freezes deterministic benchmark fixture data/seeds | C0 pre-reg |
+| 22 | C0 scope/deliverables/prerequisite tests/default-off | §7.1: new opt-in default-off modules, contract/fixture/calibration/capacity/schema/identity/stationary-control tests, no default behavior change | Contract freeze |
+| 23 | C1 suites/generators/seeds/gates/tolerances/budgets | C1 pre-registration amendment freezes exact C1 suites/generators/seeds/acceptance gates/tolerances/budgets before C1 code/run | C1 pre-reg |
+| 24 | C2 integration candidates/gates/v5 operational gates/baselines | C2 pre-registration amendment freezes Doom learned-region adapter fixtures/gates/baselines/curves/calibration/latency before C2 code/run | C2 pre-reg |
+| 25 | S1c spatial scope/direct-affinity parity/P-S1b2 prerequisite | §1.3/§7.4: C1 direct-affinity is parity/debug path only; spatial-layout claim requires separate P-S1b2 redesign/validation or reviewed scope amendment; no S1b-2 code while parked | Contract freeze |
+| 25b | P-S1b2 redesign/validation values/change events/tests/gates | P-S1b2 pre-registration amendment freezes redesigned E6 change events/stop-rule/thresholds/tests before any S1b-2 code | P-S1b2 pre-reg |
+| 26 | Checkpoint contents/RNG/schema hashes/remap ledger/rollback/exact restore | §2.7: all RNG streams/initializers, SHA-256 schema hashes/full schemas, epochs/counters/mapping/slots/provenance/affinity/lattice/decision/consumer state, exact restore/versioned remap/errors, rollback tests | Contract freeze |
 
 ---
 
 ## 9. Review resolution summary (B1-B7, I1-I5)
 
-- **B1 (§2.1/§2.7/§7):** added explicit observation-batch vs structural
-  region-map epoch vs output epoch semantics; consumers update every committed
-  observation batch (remap first if structural change), never frozen in stable
-  periods; exact event unit/global vs region-local counters; deterministic
-  lifecycle precedence and rollback; C0 tests added.
-- **B2 (§2.6):** replaced fixed-field integer encoding with sparse one-hot/
-  block slot schema (4096 x 32-bit slots = 131072-bit code space; meta/
-  channel slots keyed by region/channel/block, 15-bit outcome-support blocks
-  with multi-block K>15, one-hot confidence/anomaly/regime/provenance or
-  channel-family blocks); deterministic allocation/exhaustion/versioned
-  expansion and remap ledger; output epoch semantics; tests.
-- **B3 (§2.3-§2.6):** defined column birth/window, affinity EMA/caps, region
-  component/mean affinity/patience, threshold-component split + inter-mean
-  merge algorithms/ties/precedence, death activity, placement dispersed
-  thresholds/hysteresis/cadence, SCC-condensation hierarchy rule, split/merge
-  transfer formulas + schema hashes, deterministic slot allocation/remap
-  schema.
-- **B4 (§3):** operational calibration methods/targets for each signal
-  (known-truth C0 tests, cold-start/min-sample/backoff/neutral fallback,
-  ECE/log-score/coverage/PIT/FPR tolerances, ledger reuse; actual calibration
-  tested, not only schema).
-- **B5 (§1.1/§6):** added positive self/agency criteria: no supplied self token
-  required, action-conditioned prediction improvement CI, calibrated agency
-  separation/AUC/ECE, self-entity/region/provenance recovery under withheld
-  labels, swapped-agency inversion, appearance-matched contingency fixture,
-  failure-mode reporting and C1/C2 evaluation.
-- **B6 (§5):** concrete EFE forward-model interface/fallback and P_g mapping;
-  EVC identity/intensity/duration/switch/dwell formula; trusted/default module
-  + override/no-regression guard; proper-horizon evidence form; top-down/
-  bottom-up messages/timescales/bounds; safety-floor non-linear constraint;
-  BeliefSignal schema + single bridge cadence/default-off; contract vs C1
-  pre-reg freeze marked in §8.
-- **B7 (§1.3/§7):** clarified C0 is new opt-in default-off code with frozen
-  prerequisites/deliverables; requires C1 pre-reg amendment before code/run and
-  lists all missing C1 tests/acceptance; requires C2 own amendment with v5
-  operational gates; restores S1c spatial-layout claim (direct-affinity is
-  parity/debug path; separate P-S1b2 redesign/validation prerequisite).
-- **I1 (§2.2):** explicit scope<->column/region namespace separation and
-  checkpointed versioned mapping table.
-- **I2 (§2.7):** all RNG streams/initializers/schema hashes/remap ledger in
-  checkpoints, exact restore/versioned remap, rollback/error tests.
-- **I3 (§4):** exact lazy/explicit node attachment, v1 likelihood/prior list,
-  Gaussian extension deferred to named C1 pre-reg, schema/transfer/ledger/
-  scaling rules.
-- **I4 (§7.5):** concrete operations/batch sizes/warmup/timed counts/percentile
-  method/scaling curves/degree caps/memory/checkpoint targets; standalone
-  quiet-host measurement.
-- **I5 (§8):** full freeze map with resolution and named freeze deadline for
-  every decision; no undefined placeholders.
+- **B1 (§2.1/§2.7/§7):** observation-batch vs structural/output epochs and
+  per-batch consumer updates; event-unit counting, precedence/rollback; C0
+  tests (Revision 3 removes the structural-only exception and aliases the
+  shared counter).
+- **B2 (§2.6):** sparse one-hot/block slot code space, multi-block K>15
+  outcome mapping, deterministic allocation/exhaustion/expansion/remap ledger,
+  output epochs (Revision 3 fixes multi-block bit formula and declared
+  support bins).
+- **B3 (§2.3-§2.6):** concrete column birth/window, affinity EMA/caps/bounded
+  pair updates, lifecycle algorithms, placement, SCC hierarchy, transfer/
+  merge formulas, SHA-256+full schema equality, allocation/remap schema.
+- **B4 (§3):** operational calibration methods/targets/cold-start/min-samples/
+  caveats fixed (Revision 3 removes method alternatives and specifies trial
+  units/targets/windows/fixture sample sizes).
+- **B5 (§1.1/§6):** positive self/agency criteria, discovered self, evaluation-
+  only labels, controls, fixture; Revision 3 clarifies C2 labels are scoring-
+  only/never construction.
+- **B6 (§5):** concrete EFE/EVC/trusted fallback/proper-horizon/messages/safety/
+  BeliefSignal bridge forms; Revision 3 corrects EFE information-gain
+  decomposition, EVC intensity reachable bounds, proper-horizon equation, and
+  timescale indexing.
+- **B7 (§1.3/§7):** C0 opt-in scope/prereqs, C1/C2 pre-reg requirements and
+  tests, restored spatial claim with separate P-S1b2 prerequisite.
+- **I1 (§2.2):** scope<->column/region namespace separation/mapping table.
+- **I2 (§2.7):** RNG/schema/remap checkpoints, exact restore/versioned remap,
+  rollback tests.
+- **I3 (§4):** lazy/explicit node attachment, v1 channel types/priors, Gaussian
+  extension deferred to C1.
+- **I4 (§7.5):** exact budget operation composition, fixture dimensions,
+  measurement method, scaling/caps/memory/checkpoint targets.
+- **I5 (§8):** single-deadline freeze map with every decision assigned.
+
+---
+
+## 10. Revision 3 (R1-R10) resolution summary
+
+- **R1:** replaced the undefined split condition with the explicit rule
+  'every component >=4 with no upper cap'; removed undefined/placeholder
+  wording from contract text and freeze-map rows.
+- **R2:** corrected EFE to `risk + ambiguity = KL(Q||P_g) +
+  E_{Q(s)}[H(P(o|s))] = -E_Q[ln P_g] - I(s;o)` with explicit `I(s;o)`;
+  direct `Q` + parameter posterior uses `G_prag + I_epi`; direct-only labels
+  `KL+H` as pragmatic cost and uses explicit Thompson; updated §5.2, §5.4(6),
+  freeze-map row 13 and tests.
+- **R3:** defined `precision_norm in [0,1]` as `clamp(1-H(Q)/log K,0,1)` and
+  explicit monotone linear `intensity = clip(0.25+1.75*precision_norm,0.25,
+  2.0)` with reachable bounds and expected-value table; tests assert mapping/
+  clamping.
+- **R4:** removed structural-only batch exception; every committed adapter
+  event record increments `stream_event_index` and `observation_epoch` once
+  (same counter); empty-observation records count; updated C0 tests/freeze
+  rows 1-2.
+- **R5:** explicit multi-block outcome mapping `block=floor(k/15)`,
+  `bit=17+(k mod 15)`, `ceil(K/15)` slots with replicated metadata; declared
+  support bins for every channel type (count/binary/categorical/binned);
+  SHA-256 schema digests plus full canonical schema equality before transfer/
+  combine.
+- **R6:** fixed calibration methods/parameters (Beta-Binomial likelihoods,
+  10-bin quantile Beta-smoothed reliability, rolling empirical Beta tail
+  window 500, Dirichlet + grid temperature 0.05 step over 0.5-2.0, posterior
+  intervals/CUSUM), explicit trial units/missing/failure counting, count
+  support bins, anomaly null/window/power and C0 sample sizes, cold-start/
+  abstain rules; methods/targets contract-frozen, C0 generator/test details
+  split to row 11b.
+- **R7:** concrete proper-horizon evidence equation/interface/boundary observe
+  path (segment G/V/e/EWMA/clip/observe `(m_ctrl, psi_at_t0, y)`, terminal
+  flush); timescale indexing fixed (level0 period1; level r>=1
+  `20*2^(r-1)`), bounds and monotonic/settling/overshoot/no-limit-cycle C1
+  criteria; freeze rows updated.
+- **R8:** bounded affinity pair generation (`affinity_touch_cap=64` priority
+  hints/active adjacent/ring pairs; lazy decay), explicit column-birth
+  pending-window eviction/gap reset; added C0/C1 tests for capacity
+  exhaustion/versioned expansion/rollback, schema mismatch transfer/merge,
+  identity persistence across layout churn, and stationary-input false-
+  repartition/churn control.
+- **R9:** C2 self-label wording corrected to evaluation-only scoring labels
+  never construction tokens; freeze map split into single-deadline rows (no
+  mixed deadlines), with row 12 form here/numeric gates C1, row 14 costs/max
+  dwell C1, budgets row 21 contract-frozen + C0 fixture row 21b.
+- **R10:** §7.5 exact timed singleton and structural-epoch operation
+  compositions, reference fixture dimensions, warmup/timed counts, standalone
+  quiet-host sorted-percentile method, scaling/caps/memory/checkpoint targets.
