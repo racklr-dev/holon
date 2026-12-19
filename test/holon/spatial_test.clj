@@ -457,3 +457,21 @@
                      (spatial/state->layout (assoc st :version :holon.spatial/layout/v999))))))
     (testing "runtime table budget <= 5 MB"
       (is (<= (spatial/runtime-table-bytes l) (* 5 1024 1024))))))
+
+(deftest som-addressing-path
+  (testing "opt-in :som layout initializes prototypes without arity shadowing"
+    (let [ids (vec (range 16))
+          rels (vec (for [i (range 16)
+                          :let [j (mod (inc i) 16)]]
+                      (rel i j :weight 0.9 :kind :ring)))
+          hints {:relations rels}
+          l (spatial/make-layout ids {:hints hints} {:addressing :som :seed 7})
+          l2 (spatial/make-layout ids {:hints hints} {:addressing :som :seed 7})
+          li (spatial/make-layout ids {:hints hints}
+                                  {:addressing :som :seed 7 :kernels :interpreted})]
+      (is (= :som (:addressing l)))
+      (is (= :trained (:layout-kind l)))
+      (is (= 16 (count (:addresses l))))
+      (is (= 16 (count (distinct (vec (:addresses l))))))
+      (is (= (vec (:addresses l)) (vec (:addresses l2))))
+      (is (= (vec (:addresses l)) (vec (:addresses li)))))))
