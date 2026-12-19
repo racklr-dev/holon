@@ -997,6 +997,7 @@
                  (assoc base :spatial-pooler
                         {:under-capacity? under?
                          :over-capacity? over?
+                         :saturated? (pos? at-cap)
                          :deep-columns at-cap
                          :dead-columns never
                          :stalled-columns stalled
@@ -1032,6 +1033,7 @@
                  (assoc base :temporal-memory
                         {:under-capacity? under?
                          :over-capacity? over?
+                         :saturated? pressure-sat
                          :burst-rate (double (:burst-rate a 0.0))
                          :prediction-accuracy (double (:prediction-accuracy a 0.0))
                          :unused-cells unused
@@ -1052,6 +1054,7 @@
                  (assoc base :policy
                         {:under-capacity? (or (>= occ 0.8) (pos? hits))
                          :over-capacity? (< occ 0.1)
+                         :saturated? (or (pos? hits) (>= occ 0.95))
                          :trace-occupancy occ
                          :cap-hit-groups hits}))
                base)
@@ -1066,8 +1069,10 @@
                          :q-cap-hit-groups qhits
                          :q-under-capacity? (or (>= qocc 0.8) (pos? qhits))
                          :q-over-capacity? (< qocc 0.1)
+                         :q-saturated? (or (pos? qhits) (>= qocc 0.95))
                          :value-under-capacity? (or (>= vocc 0.8) (pos? vhits))
-                         :value-over-capacity? (< vocc 0.1)}))
+                         :value-over-capacity? (< vocc 0.1)
+                         :value-saturated? (or (pos? vhits) (>= vocc 0.95))}))
                base)
         base (if agent
                (assoc base :agent {:episode-reward (:episode-reward agent)})
@@ -1116,3 +1121,432 @@
     (boolean
      (and (seq xs)
           (every? #(boolean (:healthy? (health-assessment %))) xs)))))
+
+
+;; --- learning-health diagnostics --------------------------------------------
+
+(defn- first-num [xs]
+  (first (filter #(and (number? %) (= (double %) (double %))
+                       (< (Math/abs (double %)) Double/POSITIVE_INFINITY))
+                 xs)))
+
+(defn- episode-reward [row]
+  (first-num [(:reward row)
+              (get-in row [:episode-row :reward])
+              (get-in row [:episode :reward])
+              (get-in row [:metrics :reward])]))
+
+(defn- tm-snapshot [row]
+  (or (get-in row [:snapshots :temporal-memory])
+      (when (= :temporal-memory (:kind row)) row)
+      (when (:activity row) row)))
+
+(defn- snapshots-of [row]
+  (cond
+    (map? (:snapshots row)) (:snapshots row)
+    (map? (:snapshots (:episode-row row))) (:snapshots (:episode-row row))
+    :else nil))
+
+(defn- learning-series [rows]
+  (let [per (vec
+             (for [row rows]
+               (let [snaps (snapshots-of row)
+                     tm (tm-snapshot row)
+                     act (:activity tm)
+                     pol (:policy snaps)
+                     val (:value snaps)
+                     qa (:q-actor snaps)
+                     learner (:learner row)
+                     acc (first-num [(:prediction-accuracy row)
+                                     (:tm-prediction-accuracy row)
+                                     (get-in row [:metrics :prediction-accuracy])
+                                     (:prediction-accuracy act)])
+                     burst (first-num [(:burst-rate row)
+                                       (:tm-burst-rate row)
+                                       (get-in row [:metrics :burst-rate])
+                                       (:burst-rate act)])
+                     ent (first-num [(:action-entropy row)
+                                     (get-in row [:metrics :action-entropy])])
+                     occ-cands (keep #(when (number? %) (double %))
+                                     [(:trace-occupancy row)
+                                      (:policy-trace-occupancy row)
+                                      (:critic-trace-occupancy row)
+                                      (:q-trace-occupancy row)
+                                      (:trace-occupancy pol)
+                                      (:trace-occupancy val)
+                                      (:trace-occupancy qa)
+                                      (:trace-occupancy learner)])
+                     occ (when (seq occ-cands) (reduce max occ-cands))
+                     norm-cands (keep #(when (number? %) (double %))
+                                     [(:trace-norm row)
+                                      (:policy-trace-norm row)
+                                      (:critic-trace-norm row)
+                                      (:trace-norm val)
+                                      (:trace-norm qa)
+                                      (:trace-norm learner)])
+                     norm (when (seq norm-cands) (reduce max norm-cands))
+                     used (first-num [(:tm-used-cells row)
+                                      (:used-cells row)
+                                      (:used-cells tm)])
+                     unused (first-num [(:tm-unused-cells row)
+                                        (:unused-cells row)
+                                        (:unused-cells tm)])
+                     live (first-num [(:live-cells tm)
+                                      (when (and used unused) (+ used unused))])
+                     used-frac (if (and used live (pos? (double live)))
+                                 (/ (double used) (double live))
+                                 nil)]
+                 {:reward (episode-reward row)
+                  :prediction-accuracy acc
+                  :burst-rate burst
+                  :action-entropy ent
+                  :trace-occupancy occ
+                  :trace-norm norm
+                  :used-fraction used-frac
+                  :policy-trace-occupancy
+                  (first-num [(:policy-trace-occupancy row)
+                              (:trace-occupancy pol)])
+                  :critic-trace-occupancy
+                  (first-num [(:critic-trace-occupancy row)
+                              (:trace-occupancy val)])
+                  :q-trace-occupancy
+                  (first-num [(:q-trace-occupancy row)
+                              (:trace-occupancy qa)
+                              (:trace-occupancy learner)])})))
+        col (fn [k] (mapv k per))]
+    {:reward (col :reward)
+     :prediction-accuracy (col :prediction-accuracy)
+     :burst-rate (col :burst-rate)
+     :action-entropy (col :action-entropy)
+     :trace-occupancy (col :trace-occupancy)
+     :trace-norm (col :trace-norm)
+     :used-fraction (col :used-fraction)
+     :policy-trace-occupancy (col :policy-trace-occupancy)
+     :critic-trace-occupancy (col :critic-trace-occupancy)
+     :q-trace-occupancy (col :q-trace-occupancy)}))
+
+(defn- rolling-means [xs window]
+  (let [w (max 1 (long window))
+        n (count xs)]
+    (vec (for [i (range n)]
+           (let [from (max 0 (- (inc i) w))
+                 vals (vec (keep #(when (number? %) (double %))
+                                 (subvec xs from (inc i))))]
+             (if (seq vals)
+               (/ (reduce + 0.0 vals) (double (count vals)))
+               nil))))))
+
+(defn progress-diagnostics
+  "Reward progress status from block/rolling means with noise-scaled
+  thresholds: :insufficient-data, :improving, :plateaued or
+  :peaked-declining. opts: :min-episodes 6, :block-size 3, :window 6,
+  :patience 1, :min-delta 0.0, :noise-k 1.0."
+  [reward-series opts]
+  (let [min-ep (long (:min-episodes opts 6))
+        bs (max 1 (long (:block-size opts 3)))
+        window (max 1 (long (:window opts 6)))
+        patience (max 1 (long (:patience opts 1)))
+        min-delta (double (:min-delta opts 0.0))
+        noise-k (double (:noise-k opts 1.0))
+        all-rewards (vec reward-series)
+        valid (vec (keep #(when (number? %) (double %)) all-rewards))
+        n (count valid)
+        rolling (rolling-means all-rewards window)
+        nblocks (quot n bs)
+        blocks (vec (for [b (range nblocks)
+                          :let [chunk (subvec valid (* b bs) (* (inc b) bs))
+                                m (/ (reduce + 0.0 chunk) (double bs))]]
+                      {:block b :start (* b bs) :end (* (inc b) bs)
+                       :n bs :mean m}))
+        block-means (mapv :mean blocks)
+        block-stats (summary-stats block-means)
+        reward-stats (summary-stats valid)
+        block-sd (double (:sd block-stats))
+        reward-sd (double (:sd reward-stats))
+        block-se (* reward-sd (Math/sqrt (/ 2.0 (double bs))))
+        noise (max block-sd block-se)
+        threshold (max min-delta (* noise-k noise))
+        recent (if (seq valid)
+                 (let [from (max 0 (- n window))]
+                   (/ (reduce + 0.0 (subvec valid from n))
+                      (double (- n from))))
+                 nil)
+        prior (if (> n window)
+                (let [hi (- n window)
+                      lo (max 0 (- hi window))]
+                  (/ (reduce + 0.0 (subvec valid lo hi))
+                     (double (- hi lo))))
+                nil)
+        diffs (vec (for [i (range 1 (count block-means))]
+                     (- (double (nth block-means i))
+                        (double (nth block-means (dec i))))))
+        recent-diffs (if (>= (count diffs) patience)
+                       (subvec diffs (- (count diffs) patience))
+                       [])
+        enough? (and (>= n min-ep)
+                     (>= (count blocks) (inc patience)))
+        up? (and enough? (every? #(> (double %) threshold) recent-diffs))
+        down? (and enough? (every? #(< (double %) (- threshold)) recent-diffs))
+        last-mean (when (seq block-means) (peek block-means))
+        prior-block-means (if (seq block-means) (pop block-means) [])
+        best-prior (when (seq prior-block-means)
+                     (apply max prior-block-means))
+        peak-gap (if (and best-prior last-mean)
+                   (max 0.0 (- (double best-prior) (double last-mean)))
+                   0.0)
+        status (cond
+                 (not enough?) :insufficient-data
+                 (and down? (> peak-gap threshold)) :peaked-declining
+                 up? :improving
+                 down? :peaked-declining
+                 :else :plateaued)]
+    {:status status
+     :n-episodes n
+     :min-episodes min-ep
+     :block-size bs
+     :window window
+     :patience patience
+     :min-delta min-delta
+     :noise-k noise-k
+     :noise noise
+     :threshold threshold
+     :reward-mean (double (:mean reward-stats))
+     :reward-sd reward-sd
+     :block-sd block-sd
+     :recent-mean recent
+     :prior-mean prior
+     :delta (when (and recent prior) (- (double recent) (double prior)))
+     :blocks blocks
+     :block-means block-means
+     :block-diffs diffs
+     :rolling-means rolling
+     :last-block-mean last-mean
+     :best-prior-block-mean best-prior
+     :peak-gap peak-gap
+     :reason (cond
+               (not enough?) :too-few-episodes-or-blocks
+               (and down? (> peak-gap threshold)) :declining-from-earlier-peak
+               up? :block-means-improving
+               down? :block-means-declining
+               :else :block-means-within-noise-threshold)}))
+
+(defn- indicator->observation [ind]
+  (let [sp (:spatial-pooler ind)
+        tm (:temporal-memory ind)
+        pol (:policy ind)
+        rl (:rl ind)
+        under {:spatial-pooler (boolean (:under-capacity? sp))
+               :temporal-memory (boolean (:under-capacity? tm))
+               :policy (boolean (:under-capacity? pol))
+               :rl (boolean (or (:q-under-capacity? rl)
+                                (:value-under-capacity? rl)))}
+        over {:spatial-pooler (boolean (:over-capacity? sp))
+              :temporal-memory (boolean (:over-capacity? tm))
+              :policy (boolean (:over-capacity? pol))
+              :rl (boolean (or (:q-over-capacity? rl)
+                               (:value-over-capacity? rl)))}
+        saturated {:spatial-pooler (boolean (:saturated? sp))
+                   :temporal-memory (boolean (:saturated? tm))
+                   :policy (boolean (:saturated? pol))
+                   :rl (boolean (or (:q-saturated? rl)
+                                    (:value-saturated? rl)))}
+        any? (fn [m] (boolean (some true? (vals m))))]
+    {:under under :over over :saturated saturated
+     :pressure? (any? under)
+     :saturated? (any? saturated)
+     :headroom? (any? over)}))
+
+(defn- capacity-observation [row]
+  (let [snaps (snapshots-of row)
+        ind (cond
+              (and snaps (seq snaps)) (capacity-indicators snaps)
+              (map? (:indicators row)) (:indicators row)
+              :else
+              (let [tm-fields? (some #(contains? row %)
+                                     [:tm-burst-rate :tm-used-cells :tm-unused-cells
+                                      :tm-dead-cells :tm-prediction-accuracy])
+                    used (first-num [(:tm-used-cells row) (:used-cells row)])
+                    unused (first-num [(:tm-unused-cells row) (:unused-cells row)])
+                    dead (or (first-num [(:tm-dead-cells row) (:dead-cells row)]) 0.0)
+                    live (first-num [(:tm-live-cells row) (:live-cells row)
+                                     (when (and used unused) (+ used unused))])
+                    burst (or (first-num [(:tm-burst-rate row) (:burst-rate row)]) 0.0)
+                    pred-acc (first-num [(:tm-prediction-accuracy row)
+                                         (:prediction-accuracy row)])
+                    tm-snap (when (and tm-fields? used unused)
+                              {:activity {:burst-rate burst
+                                          :prediction-accuracy pred-acc}
+                               :live-cells live :used-cells used :unused-cells unused
+                               :dead-cells dead
+                               :connections {:basal {:segments
+                                                     {:saturated-segments
+                                                      (:tm-saturated-segments row)
+                                                      :saturation-rate
+                                                      (:tm-saturation-rate row)
+                                                      :synapse-cap-bounded?
+                                                      (boolean (:tm-cap-bounded? row))
+                                                      :per-cell
+                                                      {:saturated (:tm-saturated-cells row)
+                                                       :segment-cap-bounded? false}}}}})
+                    pol-occ (first-num [(:policy-trace-occupancy row)])
+                    q-occ (first-num [(:q-trace-occupancy row)
+                                      (:trace-occupancy row)
+                                      (get-in row [:learner :trace-occupancy])])
+                    pol-snap (when pol-occ
+                               {:trace-occupancy pol-occ
+                                :cap-hit-groups (or (:policy-cap-hit-groups row) 0)})
+                    q-snap (when q-occ
+                             {:trace-occupancy q-occ
+                              :cap-hit-groups (or (:q-cap-hit-groups row) 0)})
+                    smap (cond-> {}
+                           tm-snap (assoc :temporal-memory tm-snap)
+                           pol-snap (assoc :policy pol-snap)
+                           q-snap (assoc :q-actor q-snap))]
+                (when (seq smap) (capacity-indicators smap))))]
+    (when ind
+      (indicator->observation ind))))
+
+(defn capacity-diagnostics
+  "Sustained recent-window capacity status from per-episode capacity
+  observations (reusing capacity-indicators semantics): :insufficient-data,
+  :headroom, :pressure or :saturated. opts: :capacity-window 10,
+  :min-capacity-observations 2, :capacity-rate-threshold 0.5,
+  :capacity-observations extra row/snapshot maps appended to episode rows."
+  [rows opts]
+  (let [window (max 1 (long (:capacity-window opts 10)))
+        min-obs (max 1 (long (:min-capacity-observations opts 2)))
+        rate-thr (double (:capacity-rate-threshold opts 0.5))
+        extra (or (:capacity-observations opts) [])
+        obs (vec (keep identity (map capacity-observation (concat rows extra))))
+        m (count obs)
+        recent (if (>= m min-obs)
+                 (subvec obs (max 0 (- m window)) m)
+                 [])
+        wc (count recent)
+        rate (fn [pred] (if (pos? wc)
+                          (/ (double (count (filter pred recent))) (double wc))
+                          0.0))
+        pressure-rate (rate :pressure?)
+        saturation-rate (rate :saturated?)
+        headroom-rate (rate :headroom?)
+        layer-rate (fn [k flag] (rate #(boolean (get-in % [flag k]))))
+        under-rates (into {} (for [k [:spatial-pooler :temporal-memory :policy :rl]]
+                               [k (layer-rate k :under)]))
+        over-rates (into {} (for [k [:spatial-pooler :temporal-memory :policy :rl]]
+                              [k (layer-rate k :over)]))
+        saturation-rates (into {} (for [k [:spatial-pooler :temporal-memory :policy :rl]]
+                                    [k (layer-rate k :saturated)]))
+        status (cond
+                 (< m min-obs) :insufficient-data
+                 (>= saturation-rate rate-thr) :saturated
+                 (>= pressure-rate rate-thr) :pressure
+                 :else :headroom)
+        reasons (vec (sort (distinct
+                            (concat
+                             (for [k [:spatial-pooler :temporal-memory :policy :rl]
+                                   :when (>= (double (get under-rates k 0.0)) rate-thr)]
+                               (keyword (str (name k) "-pressure")))
+                             (for [k [:spatial-pooler :temporal-memory :policy :rl]
+                                   :when (>= (double (get saturation-rates k 0.0)) rate-thr)]
+                               (keyword (str (name k) "-saturation")))
+                             (for [k [:spatial-pooler :temporal-memory :policy :rl]
+                                   :when (>= (double (get over-rates k 0.0)) rate-thr)]
+                               (keyword (str (name k) "-headroom")))
+                             (when (= status :insufficient-data) [:too-few-capacity-observations])
+                             (when (and (= status :headroom) (zero? headroom-rate))
+                               [:no-sustained-pressure])))))]
+    {:status status
+     :window window
+     :min-observations min-obs
+     :rate-threshold rate-thr
+     :observations m
+     :recent-observations wc
+     :pressure-rate pressure-rate
+     :saturation-rate saturation-rate
+     :headroom-rate headroom-rate
+     :under-rates under-rates
+     :over-rates over-rates
+     :saturation-rates saturation-rates
+     :reasons reasons
+     :series
+     {:pressure (mapv :pressure? obs)
+      :saturated (mapv :saturated? obs)
+      :headroom (mapv :headroom? obs)}}))
+
+(defn- learning-recommendation [progress capacity]
+  (let [ps (:status progress)
+        cs (:status capacity)
+        cap-pressure? (contains? #{:pressure :saturated} cs)
+        [{:keys [action]} reasons]
+        (cond
+          (= ps :peaked-declining)
+          [{:action :reduce-or-regularize}
+           (vec (concat [:reward-peaked-declining]
+                        (when cap-pressure? [(keyword (str "capacity-" (name cs)))])
+                        (when (= cs :headroom) [:capacity-headroom])))]
+          cap-pressure?
+          [{:action :increase-capacity}
+           (vec (concat [(keyword (str "capacity-" (name cs)))]
+                        [(keyword (str "progress-" (name ps)))]
+                        (:reasons capacity)))]
+          (or (= ps :insufficient-data)
+              (and (= ps :plateaued) (= cs :insufficient-data)))
+          [{:action :collect-more-episodes}
+           (vec (concat [(keyword (str "progress-" (name ps)))]
+                        [(keyword (str "capacity-" (name cs)))]
+                        (:reasons progress)
+                        (:reasons capacity)))]
+          (= ps :improving)
+          [{:action :continue-training}
+           (vec (concat [:reward-improving]
+                        [(keyword (str "capacity-" (name cs)))]))]
+          (and (= ps :plateaued) (= cs :headroom))
+          [{:action :change-representation-or-learning-params}
+           (vec (concat [:reward-plateaued :capacity-headroom]
+                        [:ample-capacity-headroom]))]
+          :else
+          [{:action :collect-more-episodes}
+           [(keyword (str "progress-" (name ps)))
+            (keyword (str "capacity-" (name cs)))]])]
+    {:action action
+     :reasons reasons
+     :informational? true}))
+
+(defn learning-diagnostics
+  "Compact, read-only learning-health diagnostics over an episode stream.
+  Accepts Doom agent-episode-telemetry records, Doom size-sweep
+  episode-summaries, v5 episode telemetry records or generic rows with :reward
+  and optional flat/nested telemetry fields. Returns deterministic EDN/JSON-
+  safe status for progress (:insufficient-data/:improving/:plateaued/
+  :peaked-declining), capacity over a recent window (:insufficient-data/
+  :headroom/:pressure/:saturated), learning-signal series/trends and an
+  informational recommendation (never adjusts defaults). opts are documented
+  in docs/TELEMETRY.md."
+  ([rows] (learning-diagnostics rows {}))
+  ([rows opts]
+   (let [rs (vec rows)
+         series (learning-series rs)
+         progress-opts (select-keys opts [:min-episodes :block-size :window
+                                          :patience :min-delta :noise-k :noise])
+         progress (progress-diagnostics (:reward series) progress-opts)
+         cap-opts (select-keys opts [:capacity-window :min-capacity-observations
+                                     :capacity-rate-threshold
+                                     :capacity-observations])
+         capacity (capacity-diagnostics rs cap-opts)
+         rec (learning-recommendation progress capacity)]
+     {:schema-version schema-version
+      :kind :learning-diagnostics
+      :progress progress
+      :capacity capacity
+      :series (assoc series :rolling-reward (:rolling-means progress))
+      :recommendation rec
+      :config {:min-episodes (:min-episodes progress)
+               :block-size (:block-size progress)
+               :window (:window progress)
+               :patience (:patience progress)
+               :min-delta (:min-delta progress)
+               :noise-k (:noise-k progress)
+               :threshold (:threshold progress)
+               :capacity-window (:window capacity)
+               :min-capacity-observations (:min-observations capacity)
+               :capacity-rate-threshold (:rate-threshold capacity)}})))

@@ -180,3 +180,36 @@
     (is (not (contains? (:snapshots (first runs)) :temporal-memory)))
     (is (contains? (:indicators (first runs)) :spatial-pooler))
     (is (not (contains? (:indicators (first runs)) :temporal-memory)))))
+
+(deftest sweep-diagnostics-from-episode-rows-flow-into-summary-and-report
+  (let [ep-rows (mapv (fn [i]
+                        {:reward (double (inc i))
+                         :tm-burst-rate 0.2
+                         :tm-used-cells 30
+                         :tm-unused-cells 70
+                         :tm-dead-cells 0
+                         :policy-trace-occupancy 0.1
+                         :critic-trace-occupancy 0.2
+                         :critic-trace-norm 1.0
+                         :tm-prediction-accuracy 0.8
+                         :action-entropy 0.5})
+                      (range 6))
+        sw {:schema-version 1 :kind :sweep :seeds [1]
+            :configs [{:size 1}]
+            :results [{:config {:size 1} :seed 1
+                       :metrics {:reward 3.5} :state-bytes 10 :elapsed-ms 1.0
+                       :episode-rows ep-rows
+                       :snapshots {:temporal-memory {:kind :temporal-memory
+                                                     :activity {:burst-rate 0.2}
+                                                     :live-cells 100 :used-cells 30
+                                                     :unused-cells 70 :dead-cells 0
+                                                     :connections {:basal {:segments {:synapse-cap-bounded? false}}}}}}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 20})
+        runs (sweep/sweep->report-runs sw sum)
+        d (get-in sum [:configs (pr-str (sorted-map :size 1)) :learning-diagnostics])]
+    (is (map? d))
+    (is (= :learning-diagnostics (:kind d)))
+    (is (= :improving (get-in d [:progress :status])))
+    (is (map? (:learning-diagnostics (first runs))))
+    (is (= 6 (count (get-in (first runs) [:learning-diagnostics :series :reward]))))))

@@ -277,7 +277,7 @@
   "Assemble a report run entry from a run summary/result, episodes and
   telemetry snapshots."
   [{:keys [label scenario seed summary episodes snapshots indicators
-           latency-ms state-bytes config]}]
+           latency-ms state-bytes config learning-diagnostics]}]
   {:kind :run-entry
    :label (or label (str scenario "/" seed))
    :scenario (if (keyword? scenario) (name scenario) (str scenario))
@@ -288,7 +288,8 @@
    :indicators indicators
    :latency-ms latency-ms
    :state-bytes state-bytes
-   :config config})
+   :config config
+   :learning-diagnostics learning-diagnostics})
 
 (defn example-run-entry
   "Build a complete report run entry for a telemetry-enabled default agent
@@ -311,7 +312,8 @@
       :indicators (:indicators last-ep)
       :state-bytes (:total-state-bytes last-ep)
       :config (:config last-ep)
-      :latency-ms latencies})))
+      :latency-ms latencies
+      :learning-diagnostics (tel/learning-diagnostics (:episodes telemetry))})))
 
 (defn write-agent-example!
   "Run a default agent with telemetry and write EDN/JSONL event streams,
@@ -501,7 +503,19 @@
           :config {:feature-width (get-in seed1 [:feature-width])
                    :module-ids (:module-ids seed1)
                    :trace-capacity (:trace-capacity seed1)
-                   :arbiter (:arbiter seed1)}})))
+                   :arbiter (:arbiter seed1)}
+          :learning-diagnostics
+          (tel/learning-diagnostics
+           episodes
+           {:capacity-observations
+            (vec (for [ts ts-all]
+                   {:snapshots
+                    {:q-actor
+                     {:schema-version tel/schema-version :kind :q-actor
+                      :trace-occupancy (get-in ts [:trace-occupancy :mean] 0.0)
+                      :trace-capacity (or (:trace-capacity ts) 0)
+                      :cap-hit-groups
+                      (get-in ts [:last-indicators :rl :q-cap-hit-groups] 0)}}}))})})))
 
 (defn write-v5-telemetry-report!
   "Write telemetry-summary.edn/jsonl and report.html for a results directory

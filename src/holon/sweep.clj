@@ -63,6 +63,7 @@
                :telemetry (:telemetry res)
                :snapshot (:snapshot res)
                :snapshots (:snapshots res)
+               :episode-rows (:episode-rows res)
                :state-bytes (or (:state-bytes res)
                                 (tel/array-bytes (:snapshot res)))
                :elapsed-ms elapsed
@@ -100,20 +101,25 @@
                       :mean (mean (map #(result-metric % primary-metric) xs))
                       :metrics (into {}
                                      (for [m metric-keys]
-                                       [m (mean (map #(result-metric % m) xs))]))})]))]
-    {:config config
-     :n (count rs)
-     :primary-metric primary-metric
-     :mean (mean (map #(result-metric % primary-metric) rs))
-     :sd (sd (map #(result-metric % primary-metric) rs))
-     :per-seed per-seed
-     :latency-ms (tel/summary-stats (map :elapsed-ms rs))
-     :state-bytes (tel/summary-stats (map :state-bytes rs))
-     :snapshots (vec (keep :snapshot rs))
-     :full-snapshots (vec (keep :snapshots rs))
-     :metrics (into {}
-                    (for [m metric-keys]
-                      [m (mean (map #(result-metric % m) rs))]))}))
+                                       [m (mean (map #(result-metric % m) xs))]))})]))
+        episode-rows (vec (mapcat :episode-rows rs))
+        diag (when (seq episode-rows) (tel/learning-diagnostics episode-rows))]
+    (cond->
+     {:config config
+      :n (count rs)
+      :primary-metric primary-metric
+      :mean (mean (map #(result-metric % primary-metric) rs))
+      :sd (sd (map #(result-metric % primary-metric) rs))
+      :per-seed per-seed
+      :latency-ms (tel/summary-stats (map :elapsed-ms rs))
+      :state-bytes (tel/summary-stats (map :state-bytes rs))
+      :snapshots (vec (keep :snapshot rs))
+      :full-snapshots (vec (keep :snapshots rs))
+      :metrics (into {}
+                     (for [m metric-keys]
+                       [m (mean (map #(result-metric % m) rs))]))}
+      (seq episode-rows) (assoc :episode-rows episode-rows)
+      diag (assoc :learning-diagnostics diag))))
 
 (defn- paired-comparison
   [entry base-entry seeds margin seed reps]
@@ -287,4 +293,5 @@
           :indicators indicators
           :latency-ms (:latency-ms v)
           :state-bytes (get-in v [:state-bytes :mean])
-          :config (:config v)})))
+          :config (:config v)
+          :learning-diagnostics (:learning-diagnostics v)})))

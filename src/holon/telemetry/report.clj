@@ -240,6 +240,70 @@
          "<td>" (esc grid) "</td>"
          "</tr>")))
 
+(defn- series-points [xs]
+  (vec (keep-indexed (fn [i x]
+                       (when (and (number? x) (= (double x) (double x))
+                                  (< (Math/abs (double x)) Double/POSITIVE_INFINITY))
+                         [i (double x)]))
+                     xs)))
+
+(defn- diag-status-name [x]
+  (if (keyword? x) (name x) (str x)))
+
+(defn- learning-health-charts [run]
+  (let [d (:learning-diagnostics run)
+        label (:label run)
+        ser (:series d)
+        chart (fn [title k label2]
+                (let [pts (series-points (get ser k))]
+                  (when (seq pts)
+                    (svg-line-chart
+                     {:title (str label title)
+                      :series [{:label label2 :points pts}]
+                      :x-label "episode" :y-label label2}))))
+        reward-series (let [pts (series-points (:reward ser))
+                            roll (series-points (:rolling-reward ser))]
+                        (cond-> []
+                          (seq pts) (conj {:label "reward" :points pts})
+                          (seq roll) (conj {:label "rolling mean" :points roll})))]
+    (str (when (seq reward-series)
+           (svg-line-chart {:title (str label ": reward trend")
+                            :series reward-series
+                            :x-label "episode" :y-label "reward"}))
+         (chart ": utilization trend" :used-fraction "used fraction")
+         (chart ": prediction accuracy trend" :prediction-accuracy "accuracy")
+         (chart ": burst rate trend" :burst-rate "burst rate")
+         (chart ": trace occupancy trend" :trace-occupancy "trace occupancy"))))
+
+(defn- learning-health-section [runs]
+  (let [diag-runs (vec (filter #(map? (:learning-diagnostics %)) runs))
+        row (fn [run]
+              (let [d (:learning-diagnostics run)
+                    p (:progress d)
+                    c (:capacity d)
+                    rec (:recommendation d)
+                    reasons (str/join ", " (map diag-status-name (:reasons rec)))]
+                (str "<tr><td>" (esc (:label run)) "</td>"
+                     "<td>" (esc (diag-status-name (:status p))) "</td>"
+                     "<td>" (esc (diag-status-name (:status c))) "</td>"
+                     "<td>" (esc (diag-status-name (:action rec))) "</td>"
+                     "<td>" (esc reasons) "</td>"
+                     "<td>" (fmt (:threshold p) 4) " / " (fmt (:noise p) 4) "</td>"
+                     "<td>" (fmt (:pressure-rate c) 3) " / "
+                     (fmt (:saturation-rate c) 3) " / "
+                     (fmt (:headroom-rate c) 3) "</td></tr>")))]
+    (str "<h2>Learning health diagnostics</h2>"
+         "<table><thead><tr><th>run</th><th>progress</th><th>capacity</th>"
+         "<th>recommendation</th><th>reasons</th><th>threshold / noise</th>"
+         "<th>pressure / saturation / headroom rates</th></tr></thead><tbody>"
+         (apply str (map row diag-runs))
+         "</tbody></table>"
+         "<div class=\"charts\">"
+         (apply str (map (fn [r] (str "<div class=\"card\">"
+                                       (learning-health-charts r) "</div>"))
+                         diag-runs))
+         "</div>")))
+
 (defn html-report
   "Render {:title :runs [...] :notes [...]} to a self-contained HTML report
   with summary tables, learning curves, utilization histograms, capacity
@@ -286,6 +350,8 @@
          "</tr></thead><tbody>"
          (apply str (map run-summary-row runs))
          "</tbody></table>"
+         (when (some #(map? (:learning-diagnostics %)) runs)
+           (learning-health-section runs))
          (when (or curve-svg reach-svg)
            (str "<h2>Learning curves</h2><div class=\"charts\">"
                 (when curve-svg (str "<div class=\"card\">" curve-svg "</div>"))

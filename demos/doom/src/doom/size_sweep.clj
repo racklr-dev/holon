@@ -59,13 +59,21 @@
                                                      :activity :active-cells])
                          :tm-burst-rate (get-in t [:snapshots :temporal-memory
                                                    :activity :burst-rate])
+                         :tm-prediction-accuracy
+                         (get-in t [:snapshots :temporal-memory
+                                    :activity :prediction-accuracy])
                          :tm-used-cells (get-in t [:snapshots :temporal-memory :used-cells])
                          :tm-unused-cells (get-in t [:snapshots :temporal-memory :unused-cells])
                          :tm-dead-cells (get-in t [:snapshots :temporal-memory :dead-cells])
+                         :action-entropy (:action-entropy t)
                          :policy-trace-occupancy
                          (get-in t [:snapshots :policy :trace-occupancy])
                          :critic-trace-occupancy
                          (get-in t [:snapshots :value :trace-occupancy])
+                         :critic-trace-norm
+                         (get-in t [:snapshots :value :trace-norm])
+                         :q-trace-occupancy
+                         (get-in t [:snapshots :q-actor :trace-occupancy])
                          :attention-focus-count
                          (get-in t [:snapshots :attention :focus-count])}))}
      :state-bytes (or (:state-bytes last)
@@ -103,7 +111,8 @@
      :snapshot (:snapshot ts)
      :telemetry (:telemetry ts)
      :state-bytes (:state-bytes ts)
-     :episodes rows}))
+     :episodes rows
+     :episode-rows (:episode-summaries (:telemetry ts))}))
 
 (defn entry-healthy?
   "Sweep health predicate for Doom trials: every seed's snapshots must pass
@@ -170,7 +179,10 @@
                 :state-bytes (:state-bytes r)
                 :indicators ind
                 :snapshots snaps
-                :episode-summaries (:episode-summaries (:telemetry r))}))]
+                :episode-summaries (:episode-summaries (:telemetry r))
+                :learning-diagnostics
+                (let [rows (:episode-rows r)]
+                  (when (seq rows) (tel/learning-diagnostics rows)))}))]
     {:runs runs :records trial-records}))
 
 (defn write-sweep-outputs!

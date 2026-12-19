@@ -254,6 +254,9 @@
               (is (seq (get-in run [:snapshots :q-actor :groups])))
               (is (contains? (:indicators run) :rl))
               (is (= [0.4 0.8] (:latency-ms run)))
+              (is (map? (:learning-diagnostics run)))
+              (is (clojure.string/includes? (slurp (str res-dir "/report.html"))
+                                            "Learning health diagnostics"))
               (is (= 1 (count (tel/read-edn-lines (str res-dir "/telemetry-summary.edn"))))
                   "aggregation writes summaries as EDN lines")
               (is (= 2 (count (tel/read-jsonl (str res-dir "/telemetry-summary.jsonl")))))
@@ -331,3 +334,69 @@
     (is (< (Math/abs (- 20.0 (get-in ts [:metrics :tm-used-cells]))) 1e-12))
     (is (= 1 (get-in ts [:telemetry :episodes])))
     (is (= 500 (:state-bytes ts)))))
+
+(deftest learning-diagnostics-on-doom-shapes
+  (testing "Doom size-sweep episode-summary rows populate series/capacity"
+    (let [rows (vec (for [i (range 6)]
+                      {:reward (double (inc i))
+                       :tm-burst-rate 0.2
+                       :tm-used-cells 30
+                       :tm-unused-cells 70
+                       :tm-dead-cells 0
+                       :tm-prediction-accuracy 0.8
+                       :action-entropy 0.5
+                       :policy-trace-occupancy 0.1
+                       :critic-trace-occupancy 0.2
+                       :critic-trace-norm 1.0}))
+          d (tel/learning-diagnostics rows)]
+      (is (= :learning-diagnostics (:kind d)))
+      (is (= :improving (get-in d [:progress :status])))
+      (is (= :headroom (get-in d [:capacity :status])))
+      (is (= 6 (count (get-in d [:series :prediction-accuracy]))))
+      (is (= 6 (count (get-in d [:series :trace-norm]))))
+      (is (= 6 (count (get-in d [:capacity :series :headroom]))))))
+  (testing "real agent episode telemetry extracts nested snapshot series"
+    (let [sc (sc/load-scenario :basic)
+          env (denv/toy-env sc)
+          {:keys [agent space tm-state]} (agent/make-agent env sc {:seed 5})
+          [a1 _] (loop/step! agent true)
+          rec (telemetry/agent-episode-telemetry
+               a1 space tm-state
+               {:scenario :basic :seed 5 :episode 0 :reward 1.0 :steps 1
+                :action-counts {[0 0] 1 [1 1] 1}})
+          d (tel/learning-diagnostics [rec])]
+      (is (= :insufficient-data (get-in d [:progress :status])))
+      (is (number? (get-in d [:series :reward 0])))
+      (is (number? (get-in d [:series :burst-rate 0])))
+      (is (number? (get-in d [:series :prediction-accuracy 0])))
+      (is (number? (get-in d [:series :action-entropy 0])))
+      (is (number? (get-in d [:series :used-fraction 0])))
+      (is (= :insufficient-data (get-in d [:capacity :status])))))
+  (testing "example run entry includes learning diagnostics"
+    (let [sc (sc/load-scenario :basic)
+          env (denv/toy-env sc)
+          {:keys [agent space tm-state]} (agent/make-agent env sc {:seed 5})
+          [a1 _] (loop/step! agent true)
+          row {:scenario :basic :seed 5 :episode 0 :reward 1.0 :steps 1
+               :action-counts {[0 0] 1 [1 1] 1}}
+          ep (telemetry/agent-episode-telemetry a1 space tm-state row)
+          entry (telemetry/example-run-entry
+                 sc 5 {:summary {:n 1 :mean-reward 1.0 :reached 1 :episodes 1}
+                       :episodes [row]}
+                 {:episodes [ep] :steps [{:decision-ms 0.4}]})]
+      (is (map? (:learning-diagnostics entry)))
+      (is (= :insufficient-data (get-in entry [:learning-diagnostics :progress :status]))))))
+
+
+(deftest learning-diagnostics-on-v5-episode-records
+  (let [rows (vec (for [i (range 6)]
+                    (assoc (dissoc (fake-v5-rec i 0.05) :indicators)
+                           :reward (double (inc i)))))]
+    (is (every? #(nil? (:indicators %)) rows))
+    (let [d (tel/learning-diagnostics rows)]
+      (is (= :learning-diagnostics (:kind d)))
+      (is (= :improving (get-in d [:progress :status])))
+      (is (= :headroom (get-in d [:capacity :status])))
+      (is (every? #(< (Math/abs (- 0.05 (double %))) 1e-12)
+                  (get-in d [:series :trace-occupancy])))
+      (is (= 6 (get-in d [:capacity :observations]))))))

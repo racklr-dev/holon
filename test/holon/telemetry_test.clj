@@ -572,3 +572,153 @@
                                      :trace-occupancy 0.25})]})]
     (is (not (clojure.string/includes? html "trace occupancy")))
     (is (clojure.string/includes? html-pol "trace occupancy"))))
+
+(deftest learning-diagnostics-progress-statuses-and-recommendations
+  (let [headroom-tm {:kind :temporal-memory
+                     :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                     :live-cells 100 :used-cells 20 :unused-cells 80
+                     :dead-cells 0
+                     :connections {:basal {:segments {:synapse-cap-bounded? false
+                                                      :saturated-segments nil
+                                                      :saturation-rate nil
+                                                      :per-cell {:segment-cap-bounded? false
+                                                                 :saturated nil}}}}}
+        rows-with (fn [rewards]
+                    (mapv (fn [r] {:reward (double r)
+                                   :snapshots {:temporal-memory headroom-tm}})
+                          rewards))
+        improving (tel/learning-diagnostics
+                   (rows-with [1 2 3 4 5 6]))
+        plateau (tel/learning-diagnostics
+                 (rows-with [5 5 5 5 5 5]))
+        peaked (tel/learning-diagnostics
+                (rows-with [8 8 8 3 3 3]))
+        few (tel/learning-diagnostics [{:reward 1.0} {:reward 2.0}])]
+    (is (= :learning-diagnostics (:kind improving)))
+    (is (= tel/schema-version (:schema-version improving)))
+    (is (= :improving (get-in improving [:progress :status])))
+    (is (= :headroom (get-in improving [:capacity :status])))
+    (is (= :continue-training (get-in improving [:recommendation :action])))
+    (is (= :plateaued (get-in plateau [:progress :status])))
+    (is (= :change-representation-or-learning-params
+           (get-in plateau [:recommendation :action])))
+    (is (contains? (set (get-in plateau [:recommendation :reasons]))
+                   :reward-plateaued))
+    (is (= :peaked-declining (get-in peaked [:progress :status])))
+    (is (= :reduce-or-regularize (get-in peaked [:recommendation :action])))
+    (is (contains? (set (get-in peaked [:recommendation :reasons]))
+                   :reward-peaked-declining))
+    (is (= :insufficient-data (get-in few [:progress :status])))
+    (is (= :collect-more-episodes (get-in few [:recommendation :action])))
+    (is (seq (get-in improving [:progress :block-means])))
+    (is (seq (get-in improving [:series :rolling-reward])))
+    (is (number? (get-in improving [:progress :threshold])))
+    (is (number? (get-in improving [:progress :reward-sd])))))
+
+(deftest learning-diagnostics-capacity-statuses-sustained-window-and-series
+  (let [sat-tm {:kind :temporal-memory
+                :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                :live-cells 100 :used-cells 80 :unused-cells 20 :dead-cells 0
+                :connections {:basal {:segments
+                                      {:saturated-segments 2 :saturation-rate 0.2
+                                       :synapse-cap-bounded? true
+                                       :per-cell {:segment-cap-bounded? false
+                                                  :saturated nil}}}}}
+        pressure-tm {:kind :temporal-memory
+                     :activity {:burst-rate 0.9 :prediction-accuracy 0.2}
+                     :live-cells 100 :used-cells 95 :unused-cells 5 :dead-cells 0
+                     :connections {:basal {:segments
+                                           {:saturated-segments nil :saturation-rate nil
+                                            :synapse-cap-bounded? false
+                                            :per-cell {:segment-cap-bounded? false
+                                                       :saturated nil}}}}}
+        headroom-tm {:kind :temporal-memory
+                     :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                     :live-cells 100 :used-cells 20 :unused-cells 80 :dead-cells 0
+                     :connections {:basal {:segments
+                                           {:saturated-segments nil :saturation-rate nil
+                                            :synapse-cap-bounded? false
+                                            :per-cell {:segment-cap-bounded? false
+                                                       :saturated nil}}}}}
+        rows (fn [tm rewards]
+               (mapv (fn [r] {:reward (double r)
+                              :prediction-accuracy 0.7
+                              :burst-rate (if (= tm pressure-tm) 0.9 0.2)
+                              :action-entropy 0.5
+                              :trace-occupancy 0.2
+                              :trace-norm 1.0
+                              :tm-used-cells 60 :tm-unused-cells 40
+                              :snapshots {:temporal-memory tm}})
+                     rewards))
+        sat (tel/learning-diagnostics (rows sat-tm [1 2 3 4 5 6]))
+        pressure (tel/learning-diagnostics (rows pressure-tm [1 2 3 4 5 6]))
+        headroom (tel/learning-diagnostics (rows headroom-tm [1 2 3 4 5 6]))
+        recent-window (tel/learning-diagnostics
+                       (rows headroom-tm [1 2 3 4 5 6])
+                       {:capacity-window 3 :capacity-observations
+                        (mapv (fn [_] {:snapshots {:temporal-memory pressure-tm}})
+                              (range 3))})]
+    (is (= :saturated (get-in sat [:capacity :status])))
+    (is (= :increase-capacity (get-in sat [:recommendation :action])))
+    (is (= :pressure (get-in pressure [:capacity :status])))
+    (is (= :increase-capacity (get-in pressure [:recommendation :action])))
+    (is (= :headroom (get-in headroom [:capacity :status])))
+    (is (>= (get-in headroom [:capacity :headroom-rate]) 0.5))
+    (is (= :pressure (get-in recent-window [:capacity :status]))
+        "extra capacity observations are evaluated over the recent window")
+    (is (some #(clojure.string/includes? (name %) "temporal-memory")
+              (get-in pressure [:capacity :reasons])))
+    (testing "capacity series and learning-signal series populated"
+      (is (= 6 (count (get-in headroom [:series :reward]))))
+      (is (= 6 (count (get-in headroom [:series :prediction-accuracy]))))
+      (is (= 6 (count (get-in headroom [:series :burst-rate]))))
+      (is (= 6 (count (get-in headroom [:series :action-entropy]))))
+      (is (= 6 (count (get-in headroom [:series :trace-occupancy]))))
+      (is (= 6 (count (get-in headroom [:series :trace-norm]))))
+      (is (every? number? (get-in headroom [:series :used-fraction])))
+      (is (= 6 (count (get-in headroom [:capacity :series :headroom])))))
+    (testing "recent-only window ignores stale early pressure"
+      (let [stale-then-good
+            (tel/learning-diagnostics
+             (concat (rows pressure-tm [1 2 3])
+                     (rows headroom-tm [4 5 6]))
+             {:capacity-window 3})]
+        (is (= :headroom (get-in stale-then-good [:capacity :status])))))))
+
+(deftest learning-diagnostics-deterministic-read-only-and-report
+  (let [rows (vec (for [i (range 6)]
+                    {:reward (double (inc i))
+                     :prediction-accuracy (+ 0.1 (* 0.1 i))
+                     :burst-rate (- 0.9 (* 0.05 i))
+                     :action-entropy 0.5
+                     :trace-occupancy (+ 0.1 (* 0.02 i))
+                     :trace-norm (+ 1.0 i)
+                     :tm-used-cells (+ 30 i)
+                     :tm-unused-cells (- 70 i)}))
+        before (pr-str rows)
+        d1 (tel/learning-diagnostics rows)
+        d2 (tel/learning-diagnostics rows)]
+    (is (= d1 d2) "deterministic repeat")
+    (is (= before (pr-str rows)) "input rows not mutated")
+    (is (= d1 (clojure.edn/read-string (pr-str d1)))
+        "diagnostics round-trip as EDN-safe data")
+    (let [run {:label "diag-run" :scenario "s" :seed 1
+               :summary {:mean-reward 3.5 :reached 6 :n 6}
+               :episodes (mapv (fn [i] {:episode i :reward (inc i)
+                                        :reached? true}) (range 6))
+               :snapshots {}
+               :learning-diagnostics d1}
+          html (report/html-report {:title "diag report" :runs [run]})
+          html-plain (report/html-report
+                      {:title "plain"
+                       :runs [(dissoc run :learning-diagnostics)]})]
+      (is (clojure.string/includes? html "Learning health diagnostics"))
+      (is (clojure.string/includes? html "improving"))
+      (is (clojure.string/includes? html "continue-training"))
+      (is (clojure.string/includes? html "reward trend"))
+      (is (clojure.string/includes? html "utilization trend"))
+      (is (clojure.string/includes? html "prediction accuracy trend"))
+      (is (clojure.string/includes? html "burst rate trend"))
+      (is (clojure.string/includes? html "trace occupancy trend"))
+      (is (not (clojure.string/includes? html-plain "Learning health")))
+      (is (not (clojure.string/includes? html-plain "reward trend"))))))
