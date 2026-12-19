@@ -1,33 +1,37 @@
-# S1c C0 results (remediation commits through 27cc713)
+# S1c C0 results (remediation commits through 8559b9b; Revision 3 amendment)
 
-Status: **C0 computed checks, schemas, token scan, deterministic replay and
-frozen singleton/epoch latency budgets PASS. Row-21b-scaling remains honestly
-FAIL for R=256 pending explicit pre-registration amendment review
-(`docs/S1C-C0-SCALING-AMENDMENT-PROPOSAL.md`); R=8/64 scaling rows pass.
-Quality gate PASS on clean tree against reviewed schema-2 baseline.**
+Status: **C0 PASS on clean archive — all 20 computed checks, schemas, token
+scan, deterministic replay and frozen singleton/epoch/scaling/checkpoint
+budgets pass under pre-registration Revision 3 (`8559b9b`, user-approved
+Option 1 scaling schedule). Quality gate PASS on clean tree against reviewed
+schema-2 baseline.**
 
-- Clean-archive runner (`27cc713`, code unchanged source from `7e66daa`): all
-  computed non-scaling checks true (row 5b, row 8b
+- Clean-archive runner (`HEAD` Revision 3 code, `8559b9b`; `89c6160` docs):
+  **all 20 computed checks true**, `summary.edn` `:status :pass`,
+  `:c0-prereg-revision 3`; row 5b, row 8b
   affinity/lifecycle/codespace/checkpoint/cross-domain, row 11b all including
-  cold-start, token scan, default-off identity, deterministic replay);
-  checkpoint PASS (~96,806 bytes, median ~13.7 ms). `summary.edn` status is
-  `:fail` solely because `row-21b-scaling` is false for R=256 structural death
-  (frozen revisit gap 256 > death patience 200: after 300 events regions/columns
-  die and epochs advance; R=8/64 rows pass). No frozen target was relaxed and
-  no PASS was hardcoded.
+  cold-start, singleton/epoch/scaling/checkpoint, token scan, default-off
+  identity, deterministic replay. Runner exits 0.
+- Pre-registration Revision 3 freezes accepted Option 1 scaling schedule:
+  for `R>25`, active regions per event are
+  `{(t-1) mod R, ((t-1)+128) mod R}` deduplicated (revisit gap <=128 < death
+  patience 200); `R<=25` unchanged. R=256 warmup100+timed200 preserves exact
+  columns=2048, regions=256, edges=8192, slots=272, epochs 0 and empty ledger.
+  No frozen dimensions/edges/channels/candidates or targets changed.
 - Artifacts regenerated from clean archive:
   `bench/results/s1c-c0/{summary,rows,calibration,perf}.edn`; exact §5.4
   schemas; deterministic replay true; summary/rows/calibration byte-identical
   across independent clean runs; only perf timing values vary.
-- Performance (clean archive):
-  - Singleton: median **0.097 ms** / p99 **0.219 ms** (targets <=0.1 / <=0.5)
+- Performance (clean Revision 3 runner):
+  - Singleton: median **0.097 ms** / p99 **0.231 ms** (targets <=0.1 / <=0.5)
     PASS.
-  - Epoch: median **0.243 ms** / p99 **0.465 ms** (targets <=0.5 / <=2.0)
+  - Epoch: median **0.250 ms** / p99 **0.481 ms** (targets <=0.5 / <=2.0)
     PASS.
-  - Checkpoint: 96,806 bytes / median 13.657 ms / p99 26.347 ms PASS.
-  - Scaling: R=8/64 rows pass sparse-arbiter/degree/linear-memory/final-state
-    guards; R=256 rows honestly fail final-state zero-transition check due
-    frozen schedule contradiction; amendment proposal committed for review.
+  - Checkpoint: 96,806 bytes / median 13.94 ms / p99 20.442 ms PASS.
+  - Scaling: all six cases PASS (`r8-c16-m8`, `r64-c16-m8`, `r256-c16-m8`,
+    `r8-c64-m8`, `r8-c16-m32`, `r256-c64-m32`), including R=256 final-state
+    zero-transition/count/epoch guards and sparse-arbiter/degree/linear-memory
+    bounds.
 - Quality (clean archive at `18e2366`): `jolt quality` PASS (files=255,
   lints=76 with zero non-parked warning/error lints, queue=800, duplicates=129,
   duplicate-defs=0, new/worse queue/lint/duplicate deltas all 0);
