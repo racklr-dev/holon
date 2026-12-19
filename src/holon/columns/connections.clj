@@ -10,6 +10,13 @@
     segment id -> cell        : seg-cell[seg] (-1 once destroyed)
     segment id -> synapse list: seg-head[seg], linked through syn-next
     synapse e                 : syn-pre[e], syn-perm[e], syn-next[e]
+    presynaptic posting list  : pre-head[b] head, linked through syn-pre-next,
+                                with derived syn-pre-prev reverse links for
+                                O(1) unlink. The reverse links are cached out
+                                of band keyed by the pre-head array, so the
+                                connection map and checkpoint layout stay
+                                unchanged; checkpoints/older connection maps
+                                rebuild them lazily from pre-head/syn-pre-next.
 
   Ownership contract: a connection value is a handle to mutable arrays, not
   a snapshot. After any mutating call (create-segments, destroy-segment(s),
@@ -121,6 +128,57 @@
     (System/arraycopy a 0 b 0 (alength a))
     b))
 
+(def ^:private pre-prev-cache
+  "Weak identity cache: pre-head long-array -> derived syn-pre-prev long-array.
+  Keying by the pre-head array keeps derived reverse links out of the
+  checkpointed connection map while letting mutations unlink posting-list
+  entries in O(1). Entries are rebuilt lazily for restored/legacy maps."
+  (java.util.WeakHashMap.))
+
+(defn- rebuild-pre-prev
+  "Rebuild reverse links from pre-head and syn-pre-next."
+  ^longs [conn]
+  (let [^longs phead (:pre-head conn)
+        ^longs spn (:syn-pre-next conn)
+        cap (long (:syn-cap conn))
+        arr (long-array cap)]
+    (java.util.Arrays/fill arr -1)
+    (let [m (alength phead)]
+      (loop [b 0]
+        (if (< b m)
+          (do
+            (loop [e (aget phead b) prev -1 steps 0]
+              (when (and (>= e 0) (< e cap) (< steps cap))
+                (aset arr e prev)
+                (let [nxt (aget spn e)]
+                  (if (and (>= nxt 0) (< nxt cap))
+                    (recur nxt e (inc steps))
+                    nil))))
+            (recur (inc b)))
+          nil)))
+    arr))
+
+(defn- pre-prev-array
+  "Derived syn-pre-prev array for `conn`, rebuilding/caching it when missing
+  or when syn capacity grew."
+  ^longs [conn]
+  (let [key (:pre-head conn)
+        cap (long (:syn-cap conn))
+        cached (locking pre-prev-cache
+                 (.get pre-prev-cache key))]
+    (if (and cached (= (alength ^longs cached) cap))
+      cached
+      (let [arr (rebuild-pre-prev conn)]
+        (locking pre-prev-cache
+          (.put pre-prev-cache key arr))
+        arr))))
+
+(defn- cache-pre-prev!
+  [conn ^longs arr]
+  (locking pre-prev-cache
+    (.put pre-prev-cache (:pre-head conn) arr))
+  arr)
+
 (defn- ensure-seg-capacity [conn ^long needed]
   (if (<= needed (long (:seg-cap conn)))
     conn
@@ -143,8 +201,11 @@
 (defn- ensure-syn-capacity [conn ^long needed]
   (if (<= needed (long (:syn-cap conn)))
     conn
-    (let [new-cap (loop [c (long (:syn-cap conn))]
-                    (if (< c needed) (recur (* 2 c)) c))]
+    (let [^longs spp (pre-prev-array conn)
+          new-cap (loop [c (long (:syn-cap conn))]
+                    (if (< c needed) (recur (* 2 c)) c))
+          new-spp (copy-longs spp new-cap)]
+      (cache-pre-prev! conn new-spp)
       (assoc conn
              :syn-cap new-cap
              :syn-pre (copy-longs (:syn-pre conn) new-cap)
@@ -212,27 +273,31 @@
     [(finish-conn orig (assoc conn :seg-count (+ start k))) ids]))
 
 (defn- remove-synapse!
-  "Destroy synapse `e`: unlink it from its presynaptic posting list, mark it
-  dead, and push it on the free list."
-  [^longs phead ^longs sp ^longs spn ^longs sn ^longs sseg ^doubles sper ^longs fh ^long e]
+  "Destroy synapse `e`: unlink it from its presynaptic posting list in O(1)
+  through syn-pre-prev/syn-pre-next, mark it dead, and push it on the free
+  list."
+  [^longs phead ^longs sp ^longs spp ^longs spn ^longs sn ^longs sseg ^doubles sper ^longs fh ^long e]
   (aset sseg e -1)
   (aset sper e 0.0)
   (let [pre (aget sp e)]
     (when (and (>= pre 0) (< pre (alength phead)))
-      (loop [cur (aget phead pre) prev -1]
-        (when (>= cur 0)
-          (if (= cur e)
-            (if (neg? prev)
-              (aset phead pre (aget spn cur))
-              (aset spn prev (aget spn cur)))
-            (recur (aget spn cur) cur))))))
+      (let [prev (aget spp e)
+            next (aget spn e)]
+        (if (>= prev 0)
+          (when (< prev (alength spn))
+            (aset spn prev next))
+          (aset phead pre next))
+        (when (>= next 0)
+          (when (< next (alength spp))
+            (aset spp next prev))))))
+  (aset spp e -1)
   (aset spn e -1)
   (let [prev-free (aget fh 0)]
     (aset sn e prev-free)
     (aset fh 0 e)))
 
 (defn- destroy-segment-inplace!
-  [conn id]
+  [conn ^longs spp id]
   (let [id (long id)
         ^longs sc (:seg-cell conn)
         ^longs sh (:seg-head conn)
@@ -250,7 +315,7 @@
       (loop [e (aget sh id)]
         (when (>= e 0)
           (let [next-e (aget sn e)]
-            (remove-synapse! phead sp spn sn sseg sper fh e)
+            (remove-synapse! phead sp spp spn sn sseg sper fh e)
             (recur next-e))))
       (aset ssc id 0)
       (aset sc id -1)
@@ -265,7 +330,8 @@
   valid afterwards (the old handle is invalidated)."
   [conn id]
   (check-conn! conn)
-  (let [changed? (destroy-segment-inplace! conn id)]
+  (let [spp (pre-prev-array conn)
+        changed? (destroy-segment-inplace! conn spp id)]
     (if changed?
       (do (when-let [^longs c (:gen-cell conn)] (aset c 0 0))
           (fresh-conn conn))
@@ -280,6 +346,7 @@
   (if (empty? dead)
     conn
     (let [orig conn
+          spp (pre-prev-array conn)
           dead (set (map long dead))
           n (long (:seg-count conn))
           ^longs sc (:seg-cell conn)
@@ -287,13 +354,13 @@
                      (if (< i n)
                        (let [c (aget sc i)
                              ch (if (and (>= c 0) (contains? dead c))
-                                  (do (destroy-segment-inplace! conn i) true)
+                                  (do (destroy-segment-inplace! conn spp i) true)
                                   changed?)]
                          (recur (inc i) ch))
                        changed?))]
       (if changed?
         (finish-conn orig (assoc conn :gen-cell (long-array [1])))
-        conn))))
+        orig))))
 
 ;; --- overlap computation (native region) ----------------------------------------------------
 
@@ -493,6 +560,12 @@
         ^longs sc (:seg-cell conn)
         cs (sorted-unique-cells cells)
         nc (alength cs)
+        sorted? (loop [i 1]
+                  (if (< i n)
+                    (if (<= (aget ids (dec i)) (aget ids i))
+                      (recur (inc i))
+                      false)
+                    true))
         raw (long-array n)
         cnt (loop [i 0 k 0]
               (if (< i n)
@@ -504,8 +577,9 @@
                 k))]
     (if (zero? cnt)
       (long-array 0)
-      (let [out (java.util.Arrays/copyOf raw (int cnt))]
-        (sort-longs! out cnt)
+      (let [out (if (= cnt n) raw (java.util.Arrays/copyOf raw (int cnt)))]
+        (when-not sorted?
+          (sort-longs! out cnt))
         out))))
 
 (defn- sort-longs ^longs [^longs a]
@@ -740,7 +814,8 @@
   afterwards."
   [conn ^longs seg-ids ^longs active-input ^double inc-amt ^double dec-amt]
   (check-conn! conn)
-  (let [stamp (mark-active! conn active-input)
+  (let [spp (pre-prev-array conn)
+        stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
         ^longs sh (:seg-head conn)
         ^longs sp (:syn-pre conn)
@@ -765,7 +840,7 @@
                 (do (aset sper e p')
                     (aset sn e head)
                     (recur next-e e (inc cnt)))
-                (do (remove-synapse! phead sp spn sn sseg sper fh e)
+                (do (remove-synapse! phead sp spp spn sn sseg sper fh e)
                     (recur next-e head cnt))))
             (do (aset sh id head)
                 (aset ssc id cnt)))))))
@@ -778,7 +853,8 @@
   returned value is valid afterwards."
   [conn ^longs seg-ids ^longs active-input ^double delta]
   (check-conn! conn)
-  (let [stamp (mark-active! conn active-input)
+  (let [spp (pre-prev-array conn)
+        stamp (mark-active! conn active-input)
         ^longs mask (:mask conn)
         ^longs sh (:seg-head conn)
         ^longs sp (:syn-pre conn)
@@ -803,7 +879,7 @@
                 (do (aset sper e p')
                     (aset sn e head)
                     (recur next-e e (inc cnt)))
-                (do (remove-synapse! phead sp spn sn sseg sper fh e)
+                (do (remove-synapse! phead sp spp spn sn sseg sper fh e)
                     (recur next-e head cnt))))
             (do (aset sh id head)
                 (aset ssc id cnt)))))))
@@ -848,6 +924,7 @@
                 fresh-needed (max 0 (- k free-count))
                 conn (ensure-syn-capacity conn (+ start fresh-needed))
                 ^longs sp (:syn-pre conn)
+                ^longs spp (pre-prev-array conn)
                 ^doubles sper (:syn-perm conn)
                 ^longs sn (:syn-next conn)
                 ^longs sh (:seg-head conn)
@@ -868,48 +945,102 @@
                               (do (aset fh 0 (aget sn fhv)) fhv)
                               next-new)
                           next-new (if (>= fhv 0) next-new (inc next-new))]
-                      (aset sp e pre)
-                      (aset sper e (f32 perm))
-                      (aset sn e head)
-                      (aset sseg e id)
-                      (aset spn e (aget phead pre))
-                      (aset phead pre e)
+                      (let [old-head (aget phead pre)]
+                        (aset sp e pre)
+                        (aset sper e (f32 perm))
+                        (aset sn e head)
+                        (aset sseg e id)
+                        (aset spn e old-head)
+                        (aset spp e -1)
+                        (aset phead pre e)
+                        (when (>= old-head 0)
+                          (aset spp old-head e)))
                       (aset sh id e)
                       (aset ssc id (inc (aget ssc id)))
                       (recur (inc i) next-new e))
                     [next-new head]))]
             (finish-conn orig (assoc conn :syn-count next-new))))))))
 
+(defn- as-long-array ^longs [xs]
+  (if (instance? long-array-class xs)
+    xs
+    (let [v (vec xs)
+          n (count v)
+          a (long-array n)]
+      (loop [i 0]
+        (if (< i n)
+          (do (aset a i (long (nth v i)))
+              (recur (inc i)))
+          a)))))
+
 (defn- grow-one
   "Add up to max-new synapses on segment id to distinct growth candidates not
   already present, at initial-permanence. Reuses destroyed synapse slots when
-  available. Mutates `conn` in place; returns [conn' added] and only the
-  returned map is valid afterwards."
-  [conn rng id growth-candidates ^long max-new ^double initial-perm]
+  available. Existing presynaptic bits are tested with the reusable mask/stamp
+  scratch (temporarily marking the segment's presynaptic bits in :mask and
+  restoring the exact prior mask contents, leaving :stamp untouched). Mutates
+  `conn` in place; returns [conn' added] and only the returned map is valid
+  afterwards. `cand-buf`/`old-buf` are caller-owned scratch arrays sized to the
+  growth candidates and the largest target segment synapse count."
+  [conn rng id ^longs growth-candidates ^long max-new ^double initial-perm
+   ^longs cand-buf ^longs old-buf]
   (if (not (pos? max-new))
     [conn 0]
     (let [id (long id)
           ^longs sc (:seg-cell conn)
           ^longs sh (:seg-head conn)
           ^longs sp0 (:syn-pre conn)
-          ^longs sn0 (:syn-next conn)]
+          ^longs sn0 (:syn-next conn)
+          ^longs mask (:mask conn)
+          mlen (alength mask)
+          ;; -1 is outside the positive stamp sequence and stays in the
+          ;; native fixnum range (a wider sentinel would widen :mask's backing
+          ;; and make later native regions reject the array).
+          tmp-stamp -1]
       (if (< (aget sc id) 0)
         [conn 0]
-        (let [existing (loop [e (aget sh id) s #{}]
-                         (if (>= e 0)
-                           (recur (aget sn0 e) (conj s (aget sp0 e)))
-                           s))
-              avail (filterv (fn [pre] (not (contains? existing (long pre))))
-                             (vec growth-candidates))
-              pick (rng/sample-vector rng avail (min max-new (count avail)))]
-          (if (empty? pick)
+        (let [marked (loop [e (aget sh id) j 0]
+                       (if (>= e 0)
+                         (let [pre (aget sp0 e)]
+                           (if (and (>= pre 0) (< pre mlen))
+                             (if (= (aget mask pre) tmp-stamp)
+                               (recur (aget sn0 e) j)
+                               (if (< j (alength old-buf))
+                                 (do (aset old-buf j (aget mask pre))
+                                     (aset mask pre tmp-stamp)
+                                     (recur (aget sn0 e) (inc j)))
+                                 (recur (aget sn0 e) j)))
+                             (recur (aget sn0 e) j)))
+                         j))
+              n-cands (alength growth-candidates)
+              avail-count (loop [i 0 k 0]
+                            (if (< i n-cands)
+                              (let [pre (aget growth-candidates i)]
+                                (if (and (>= pre 0) (< pre mlen)
+                                         (= (aget mask pre) tmp-stamp))
+                                  (recur (inc i) k)
+                                  (do (aset cand-buf k pre)
+                                      (recur (inc i) (inc k)))))
+                              k))
+              _ (loop [e (aget sh id) j 0]
+                  (if (and (>= e 0) (< j marked))
+                    (let [pre (aget sp0 e)]
+                      (if (and (>= pre 0) (< pre mlen)
+                               (= (aget mask pre) tmp-stamp))
+                        (do (aset mask pre (aget old-buf j))
+                            (recur (aget sn0 e) (inc j)))
+                        (recur (aget sn0 e) j)))
+                    nil))
+              k (long (min max-new avail-count))]
+          (if (zero? k)
             [conn 0]
-            (let [k (count pick)
+            (let [idxs (rng/sample-indices rng avail-count k)
                   start (long (:syn-count conn))
-                  free-count (free-synapse-count conn (long k))
+                  free-count (free-synapse-count conn k)
                   fresh-needed (max 0 (- k free-count))
                   conn (ensure-syn-capacity conn (+ start fresh-needed))
                   ^longs sp (:syn-pre conn)
+                  ^longs spp (pre-prev-array conn)
                   ^doubles sper (:syn-perm conn)
                   ^longs sn (:syn-next conn)
                   ^longs sh (:seg-head conn)
@@ -927,13 +1058,17 @@
                                 (do (aset fh 0 (aget sn fhv)) fhv)
                                 next-new)
                             next-new (if (>= fhv 0) next-new (inc next-new))
-                            pre (long (nth pick i))]
+                            pre (long (aget cand-buf (long (nth idxs i))))
+                            old-head (aget phead pre)]
                         (aset sp e pre)
                         (aset sper e (f32 initial-perm))
                         (aset sn e head)
                         (aset sseg e id)
-                        (aset spn e (aget phead pre))
+                        (aset spn e old-head)
+                        (aset spp e -1)
                         (aset phead pre e)
+                        (when (>= old-head 0)
+                          (aset spp old-head e))
                         (aset sh id e)
                         (aset ssc id (inc (aget ssc id)))
                         (recur (inc i) next-new e))
@@ -949,6 +1084,18 @@
   (check-conn! conn)
   (let [orig conn
         n (alength seg-ids)
+        ^longs gc (as-long-array growth-candidates)
+        cand-buf (long-array (alength gc))
+        ^longs ssc (:seg-syn-count conn)
+        max-existing (loop [k 0 m 0]
+                       (if (< k n)
+                         (let [id (aget seg-ids k)]
+                           (if (and (>= id 0) (< id (alength ssc)))
+                             (let [v (aget ssc id)]
+                               (recur (inc k) (if (> v m) v m)))
+                             (recur (inc k) m)))
+                         m))
+        old-buf (long-array (max 1 max-existing))
         res (loop [k 0 c conn]
               (if (< k n)
                 (let [id (aget seg-ids k)
@@ -957,7 +1104,7 @@
                            (map? max-news) (long (get max-news id 0))
                            (fn? max-news) (long (max-news id))
                            :else (long 0))
-                      [c' _] (grow-one c rng id growth-candidates mx initial-perm)]
+                      [c' _] (grow-one c rng id gc mx initial-perm cand-buf old-buf)]
                   (recur (inc k) c'))
                 c))]
     (finish-conn orig res)))
@@ -972,9 +1119,12 @@
         [conn ids] (create-segments conn cells)
         ^longs ids ids
         n (alength ids)
+        ^longs gc (as-long-array growth-candidates)
+        cand-buf (long-array (alength gc))
+        old-buf (long-array 0)
         res (loop [k 0 c conn]
               (if (< k n)
-                (let [[c' _] (grow-one c rng (aget ids k) growth-candidates max-new initial-perm)]
+                (let [[c' _] (grow-one c rng (aget ids k) gc max-new initial-perm cand-buf old-buf)]
                   (recur (inc k) c'))
                 c))]
     [(finish-conn orig res) ids]))

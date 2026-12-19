@@ -872,3 +872,127 @@
             k (tm/kill-cells! base 0.1)]
         (is (thrown-with-msg? Exception #"stale TM handle" (tm/compute base p0 nil nil true)))
         (is (some? (tm/compute k p0 nil nil false))))))))
+
+;; --- performance regression / parity helpers ------------------------------------------------
+
+(defn- model-state-digest
+  "Deterministic digest over all TM activity/connection state, including the
+  raw connection arrays and checkpoint-relevant scalars, for bit-exact parity
+  checks of the learning activation path."
+  [m]
+  (let [sb (StringBuilder.)]
+    (.append sb (pr-str (:params m)))
+    (.append sb (pr-str (vec (:rng m))))
+    (.append sb (pr-str (:dead m)))
+    (.append sb (pr-str (:zombie-permutation m)))
+    (doseq [k [:active-cells :winner-cells :predicted-cells :predicted-active-cells
+               :active-basal-segments :active-apical-segments
+               :matching-basal-segments :matching-apical-segments
+               :basal-potential-overlaps :apical-potential-overlaps
+               :prev-predicted-cells :prev-apical-input :prev-apical-growth-candidates
+               :dead-sorted]]
+      (when-let [a (get m k)]
+        (.append sb (pr-str (if (instance? (Class/forName "[J") a) (vec a) a)))))
+    (doseq [side [:basal :apical]
+            k [:num-cells :input-size :seg-cap :seg-count :syn-cap :syn-count
+               :seg-cell :seg-head :seg-syn-count :syn-pre :syn-perm :syn-next
+               :syn-seg :syn-pre-next :syn-pre-prev :syn-free-head :pre-head
+               :cell-seg-count :mask :stamp]]
+      (when-let [v (get-in m [side k])]
+        (.append sb (pr-str [k (cond (number? v) v
+                                     (or (instance? (Class/forName "[J") v)
+                                         (instance? (Class/forName "[D") v)) (vec v)
+                                     :else v)]))))
+    (format "%016x" (hash (.toString sb)))))
+
+(deftest learning-activate-is-bit-exact-on-seeded-workload
+  ;; Digest captured from the pre-optimization boxed/set implementation of
+  ;; activate-cells for this exact seeded sequence training run.
+  (let [params {:column-count 2048 :cells-per-column 32 :min-threshold 15
+                :activation-threshold 15 :reduced-basal-threshold 15
+                :sample-size 40 :basal-predicted-segment-decrement 0.01
+                :initial-permanence 0.21 :connected-permanence 0.5
+                :permanence-increment 0.1 :permanence-decrement 0.1
+                :seed 42 :apical-input-size 0}
+        r (rng/make-rng 7)
+        pats (mapv (fn [_] (long-array (vec (rng/sample-indices r 2048 40)))) (range 12))
+        trained (reduce (fn [m _] (reduce (fn [m p] (tm/compute m p nil nil true)) m pats))
+                        (tm/reset (tm/sequence-memory params)) (range 4))
+        r2 (rng/make-rng 123)
+        extra (mapv (fn [_] (long-array (vec (sort (rng/sample-indices r2 2048 40))))) (range 5))
+        final (reduce (fn [m p] (tm/compute m p nil nil true)) trained extra)]
+    (is (= "00000000dde54952" (model-state-digest final))
+        "learning activation keeps RNG, activity, segments, synapses and scratch arrays bit-identical")))
+
+(deftest learning-activate-normalizes-unsorted-active-columns
+  (let [params {:column-count 64 :cells-per-column 4 :min-threshold 3
+                :activation-threshold 3 :reduced-basal-threshold 3
+                :sample-size 5 :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :seed 21 :apical-input-size 0}
+        r (rng/make-rng 5)
+        pats (mapv (fn [_] (vec (sort (rng/sample-indices r 64 8)))) (range 12))
+        run (fn [cols-fn]
+              (reduce (fn [m p] (tm/compute m (cols-fn p) nil nil true))
+                      (tm/sequence-memory params) pats))
+        sorted-run (run identity)
+        unsorted-run (run (fn [p] (long-array (reverse p))))]
+    (is (= (vec (tm/get-active-cells sorted-run))
+           (vec (tm/get-active-cells unsorted-run))))
+    (is (= (model-state-digest sorted-run) (model-state-digest unsorted-run))
+        "sorted vectors, sorted long-arrays and unsorted long-arrays activate identically")))
+
+;; --- microbench probe ------------------------------------------------------------------------
+
+(defn- bench-us [f warm n]
+  (dotimes [_ warm] (f))
+  (let [ts (double-array n)]
+    (dotimes [i n]
+      (let [t0 (System/nanoTime)]
+        (f)
+        (aset ts i (/ (double (- (System/nanoTime) t0)) 1000.0))))
+    (let [s (java.util.Arrays/copyOf ts (int n))]
+      (java.util.Arrays/sort s)
+      {:min-us (aget s 0) :median-us (aget s (quot n 2))})))
+
+(defn bench-tm-training-step
+  "Opt-in microbench probe for the sequence and pair learning steps.
+  Not part of the test run; call from the REPL or via -e."
+  []
+  (let [params {:column-count 2048 :cells-per-column 32 :min-threshold 15
+                :activation-threshold 15 :reduced-basal-threshold 15
+                :sample-size 40 :basal-predicted-segment-decrement 0.01
+                :initial-permanence 0.21 :connected-permanence 0.5
+                :permanence-increment 0.1 :permanence-decrement 0.1
+                :seed 42 :apical-input-size 0}
+        r (rng/make-rng 7)
+        pats (mapv (fn [_] (long-array (vec (rng/sample-indices r 2048 40)))) (range 12))
+        trained (reduce (fn [m _] (reduce (fn [m p] (tm/compute m p nil nil true)) m pats))
+                        (tm/reset (tm/sequence-memory params)) (range 4))
+        st (atom trained)
+        seq-train (bench-us
+                   #(swap! st (fn [m] (tm/compute m (nth pats 0) nil nil true)))
+                   10 120)
+        pair-params {:column-count 32 :cells-per-column 4 :basal-input-size 64
+                     :apical-input-size 64 :min-threshold 3 :activation-threshold 3
+                     :reduced-basal-threshold 2 :sample-size 10
+                     :initial-permanence 0.5 :connected-permanence 0.5
+                     :permanence-increment 0.1 :permanence-decrement 0.05
+                     :max-synapses-per-segment 12 :seed 11}
+        pr (rng/make-rng 9)
+        pair-trained (reduce (fn [m _]
+                               (tm/compute-pair
+                                m (long-array (vec (rng/sample-indices pr 32 8)))
+                                (long-array (vec (rng/sample-indices pr 64 12)))
+                                (long-array (vec (rng/sample-indices pr 64 12)))
+                                true))
+                             (tm/pair-memory pair-params) (range 60))
+        cols (long-array (vec (rng/sample-indices pr 32 8)))
+        bas (long-array (vec (rng/sample-indices pr 64 12)))
+        ap (long-array (vec (rng/sample-indices pr 64 12)))
+        pst (atom pair-trained)
+        pair-train (bench-us
+                    #(swap! pst (fn [m] (tm/compute-pair m cols bas ap true)))
+                    20 200)]
+    {:sequence-train seq-train
+     :pair-train pair-train}))

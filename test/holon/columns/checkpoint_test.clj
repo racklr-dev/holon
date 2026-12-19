@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [holon.columns.checkpoint :as ck]
+            [holon.columns.connections :as conn]
             [holon.columns.temporal-memory :as tm]
             [holon.rng :as rng]
             [holon.store :as store]
@@ -122,3 +123,40 @@
     (testing "malformed data is rejected by decode-tm"
       (is (thrown? Exception (ck/decode-tm meta (store/encode-arrays-mixed {:bogus (long-array [1])}))))
       (is (thrown? Exception (ck/decode-tm meta (java.util.Arrays/copyOf ^bytes data 16)))))))
+
+(deftest derived-posting-links-keep-checkpoint-layout-and-continue
+  (let [m (trained-pair)
+        {:keys [meta data]} (ck/encode-tm m)
+        arrays (store/decode-arrays data)
+        back (ck/decode-tm meta data)]
+    (testing "checkpoint layout stays version-1 with no serialized derived array"
+      (is (= ck/checkpoint-version (:version meta)))
+      (is (not (contains? arrays :basal-syn-pre-prev)))
+      (is (not (contains? arrays :apical-syn-pre-prev)))
+      (is (not (contains? (:basal m) :syn-pre-prev))
+          "fresh connections keep derived reverse links out of the map")
+      (is (= (set (keys (:basal m))) (set (keys (:basal back))))
+          "decoded connection maps have the same keys as fresh maps"))
+    (testing "decoded connections rebuild posting links lazily and continue bit-identically"
+      (let [step (fn [model]
+                   (let [basal (:basal model)
+                         segs (long-array (vec (range (long (:seg-count basal)))))
+                         b1 (conn/adjust-synapses basal segs (long-array 0) 0.0 -1.0)
+                         r (rng/make-rng 555)
+                         b2 (conn/grow-synapses-to-sample b1 r segs
+                                                          (long-array (vec (range 16))) 3 0.4)]
+                     (assoc model :basal b2)))
+            a (step m)
+            b (step back)]
+        (doseq [k [:seg-count :syn-count :seg-cell :seg-head :seg-syn-count :syn-pre
+                   :syn-perm :syn-next :syn-seg :syn-pre-next :pre-head
+                   :syn-free-head :mask :stamp]]
+          (let [va (get-in a [:basal k])
+                vb (get-in b [:basal k])]
+            (is (= (if (number? va) va (vec va))
+                   (if (number? vb) vb (vec vb)))
+                (str "basal " k " continues identically after decode"))))
+        (let [act-a (conn/activity (:basal a) (long-array (vec (range 16))) 0.5)
+              act-b (conn/activity (:basal b) (long-array (vec (range 16))) 0.5)]
+          (is (= (vec (:potential act-a)) (vec (:potential act-b))))
+          (is (= (vec (:connected act-a)) (vec (:connected act-b)))))))))
