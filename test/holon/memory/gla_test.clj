@@ -664,3 +664,243 @@
     (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
       (is (< min-us 80.0)
           (str "targetless backward min " min-us " us suggests per-step zero loop")))))
+
+;; --- flat forward path / stream parity ---------------------------------------
+
+(def ^:private bit-double-array-class (Class/forName "[D"))
+
+(defn- bit-exact?
+  "Recursive bit-exact equality over maps, vectors, and double arrays."
+  [a b]
+  (cond
+    (and (instance? bit-double-array-class a)
+         (instance? bit-double-array-class b))
+    (let [^doubles aa a
+          ^doubles bb b
+          n (alength aa)]
+      (and (= n (alength bb))
+           (loop [i 0]
+             (if (< i n)
+               (if (= (Double/doubleToLongBits (aget aa i))
+                      (Double/doubleToLongBits (aget bb i)))
+                 (recur (inc i))
+                 false)
+               true))))
+    (or (instance? bit-double-array-class a)
+        (instance? bit-double-array-class b))
+    false
+    (and (map? a) (map? b))
+    (and (= (set (keys a)) (set (keys b)))
+         (every? (fn [k] (bit-exact? (get a k) (get b k))) (keys a)))
+    (and (sequential? a) (sequential? b))
+    (and (= (count a) (count b))
+         (every? true? (map bit-exact? a b)))
+    :else (= a b)))
+
+(defn- reference-argmax ^long [^doubles p]
+  (let [n (alength p)]
+    (loop [i 0 bi 0 bv (- (Double/MAX_VALUE))]
+      (if (< i n)
+        (if (> (aget p i) bv)
+          (recur (inc i) i (aget p i))
+          (recur (inc i) bi bv))
+        bi))))
+
+(defn- reference-metrics [fwd]
+  (let [preds (filter (fn [st] (>= (long (:target st)) 0)) (:cache fwd))
+        n (count preds)
+        correct (count (filter (fn [st]
+                                 (= (reference-argmax ^doubles (:probs st))
+                                    (long (:target st))))
+                               preds))]
+    {:n n
+     :loss (if (pos? n) (/ (double (:loss fwd)) (double n)) 0.0)
+     :correct correct
+     :accuracy (if (pos? n) (/ (double correct) (double n)) 0.0)}))
+
+(defn- reference-evaluate [model seqs]
+  (let [res (mapv (fn [s] (reference-metrics (gla/forward model s))) seqs)
+        total-n (reduce + (map :n res))
+        total-loss (reduce + (map (fn [r] (* (:loss r) (:n r))) res))
+        total-correct (reduce + (map :correct res))]
+    {:loss (if (pos? total-n) (/ (double total-loss) (double total-n)) 0.0)
+     :accuracy (if (pos? total-n) (/ (double total-correct) (double total-n)) 0.0)}))
+
+(defn- reference-adam-step
+  [model grads {:keys [lr beta1 beta2 eps weight-decay]
+                :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
+  (let [t (inc (long (:step model)))
+        b1 (double beta1)
+        b2 (double beta2)
+        b1t (- 1.0 (Math/pow b1 t))
+        b2t (- 1.0 (Math/pow b2 t))
+        lr (double lr)
+        wd (double weight-decay)
+        eps (double eps)
+        decay-keys #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
+                     :Wqa :Wka :Wva}]
+    (doseq [k (keys (:params model))]
+      (let [^doubles p (get (:params model) k)
+            ^doubles gr (get grads k)
+            ^doubles m (get-in (:opt model) [k :m])
+            ^doubles v (get-in (:opt model) [k :v])
+            n (alength p)
+            decay? (contains? decay-keys k)]
+        (dotimes [i n]
+          (let [g (aget gr i)
+                mi (+ (* b1 (aget m i)) (* (- 1.0 b1) g))
+                vi (+ (* b2 (aget v i)) (* (- 1.0 b2) g g))]
+            (aset m i mi)
+            (aset v i vi)
+            (let [mh (/ mi b1t)
+                  vh (/ vi b2t)
+                  p1 (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))]
+              (aset p i (if (and decay? (pos? wd))
+                          (* p1 (- 1.0 (* lr wd)))
+                          p1)))))))
+    (assoc model :step t)))
+
+(defn- reference-train-step [model tokens opts]
+  (let [fwd (gla/forward model tokens)
+        grads (gla/backward model fwd)
+        model (reference-adam-step model grads opts)
+        m (reference-metrics fwd)]
+    {:model model :loss (:loss m) :accuracy (:accuracy m)}))
+
+(deftest flat-path-metrics-match-materialized-forward-exactly
+  (let [configs [{:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 3}
+                 {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 4 :d-ff 4}
+                 {:vocab 6 :d-in 4 :d-k 3 :d-v 2 :seed 9 :conv-kernel 2
+                  :d-ff 4 :swa-window 4 :d-swa 3}]
+        seqs [[1 2 0 4 5 3] [0 1] [3]]]
+    (doseq [spec configs
+            :let [m (gla/init-model spec)]]
+      (testing (str "config " spec)
+        (doseq [tokens seqs]
+          (let [fwd (gla/forward m tokens)
+                ref (reference-metrics fwd)
+                scored (gla/score-stream m tokens)]
+            (is (= (:n ref) (:n scored)))
+            (is (bit-exact? (:loss ref) (:loss scored)))
+            (is (= (:correct ref) (:correct scored)))
+            (is (bit-exact? (:accuracy ref) (:accuracy scored)))
+            (is (bit-exact? (:bpb scored) (/ (:loss ref) (Math/log 2.0))))
+            (when (seq tokens)
+              (is (bit-exact? ^doubles (:probs (peek (:cache fwd)))
+                              (gla/next-probs m tokens)))
+              (when (> (count tokens) 1)
+                (is (bit-exact? ^doubles
+                                (:probs (peek (:cache (gla/forward m (vec (butlast tokens))))))
+                                (gla/next-probs m (vec (butlast tokens)))))))))
+        (is (bit-exact? (reference-evaluate m seqs) (gla/evaluate m seqs)))
+        (is (bit-exact? (reference-evaluate m []) (gla/evaluate m [])))
+        (is (bit-exact? (reference-evaluate m [[]]) (gla/evaluate m [[]])))
+        (testing "single-token and empty sequences score as zero-prediction"
+          (let [one (gla/score-stream m [2])
+                empty (gla/score-stream m [])]
+            (is (= 0 (:n one) (:n empty)))
+            (is (= 0.0 (:loss one) (:loss empty)))
+            (is (= 0.0 (:accuracy one) (:accuracy empty)))
+            (is (= 0.0 (:bpb empty)))))))))
+
+(deftest flat-train-step-matches-materialized-reference-exactly
+  (doseq [spec [{:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4}
+                {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4 :d-ff 4}
+                {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 3
+                 :d-ff 4 :swa-window 4 :d-swa 3}]]
+    (let [opts {:lr 0.03 :weight-decay 0.01}
+          token-seqs [[1 2 0 4] [3] [0 1 2 0]]]
+      (doseq [toks token-seqs]
+        (let [m-flat (gla/init-model spec)
+              m-ref (gla/init-model spec)
+              r-flat (gla/train-step! m-flat toks opts)
+              r-ref (reference-train-step m-ref toks opts)]
+          (is (bit-exact? (:loss r-flat) (:loss r-ref))
+              (str spec " " toks " loss"))
+          (is (bit-exact? (:accuracy r-flat) (:accuracy r-ref))
+              (str spec " " toks " accuracy"))
+          (is (= (:step (:model r-flat)) (:step (:model r-ref))))
+          (is (bit-exact? (:params (:model r-flat)) (:params (:model r-ref)))
+              (str spec " " toks " params"))
+          (is (bit-exact? (:opt (:model r-flat)) (:opt (:model r-ref)))
+              (str spec " " toks " opt"))))
+      (testing "second consecutive step stays exact"
+        (let [m-flat (gla/init-model spec)
+              m-ref (gla/init-model spec)
+              _ (gla/train-step! m-flat [1 2 0 4] opts)
+              _ (reference-train-step m-ref [1 2 0 4] opts)
+              a (gla/train-step! m-flat [4 0 2 1] opts)
+              b (reference-train-step m-ref [4 0 2 1] opts)]
+          (is (bit-exact? (:loss a) (:loss b)))
+          (is (bit-exact? (:accuracy a) (:accuracy b)))
+          (is (bit-exact? (:params (:model a)) (:params (:model b)))))))))
+
+(deftest stream-advance-branch-reuse-snapshot-and-legacy-parity
+  (let [configs [{:vocab 7 :d-in 3 :d-k 2 :d-v 2 :seed 5 :conv-kernel 3}
+                 {:vocab 7 :d-in 3 :d-k 2 :d-v 2 :seed 5 :conv-kernel 3
+                  :d-ff 4 :swa-window 4 :d-swa 2}]]
+    (doseq [spec configs
+            :let [m (gla/init-model spec)
+                  W (long (or (:swa-window spec) 0))
+                  dswa (long (or (:d-swa spec) (:d-v spec)))
+                  tokens [0 1 2 3 4 1 0 2 5 3 4 2]
+                  adv (fn [st ^long tok] (gla/stream-advance m st tok))]]
+      (testing (str "config " spec)
+        (let [st0 (gla/init-stream-state m)
+              snap0 (gla/snapshot-stream-state st0)
+              tok0 (long (nth tokens 0))
+              a1 (adv st0 tok0)
+              b1 (adv st0 tok0)]
+          (is (bit-exact? a1 b1) "same input state reused gives identical state")
+          (is (bit-exact? st0 (gla/restore-stream-state snap0))
+              "reusing an input state does not mutate its arrays")
+          (let [a2 (adv a1 (long (nth tokens 1)))
+                b2 (adv b1 (long (nth tokens 1)))
+                fresh2 (reduce (fn [st t] (adv st (long t))) st0 (take 2 tokens))]
+            (is (bit-exact? a2 b2) "branching from same parent")
+            (is (bit-exact? a2 fresh2) "branch equals fresh prefix"))
+          (let [mid (reduce (fn [st t] (adv st (long t))) st0 (take 5 tokens))
+                deep (reduce (fn [st t] (adv st (long t))) st0 (take 8 tokens))
+                from-mid (reduce (fn [st t] (adv st (long t))) mid (drop 5 (take 8 tokens)))
+                snap-mid (gla/snapshot-stream-state mid)
+                restored (gla/restore-stream-state snap-mid)
+                from-restored (reduce (fn [st t] (adv st (long t)))
+                                      restored (drop 5 (take 8 tokens)))]
+            (is (bit-exact? deep from-mid))
+            (is (bit-exact? deep from-restored)
+                "restored state without workspace matches live continuation")
+            (is (bit-exact? mid (gla/restore-stream-state snap-mid))
+                "snapshot mid-state is unchanged after continuations")
+            (testing "branch after deep workspace advancement rebuilds ring exactly"
+              (let [branch (adv mid (long (nth tokens 5)))
+                    branch2 (adv (gla/restore-stream-state snap-mid)
+                                 (long (nth tokens 5)))]
+                (is (bit-exact? branch branch2)))))
+          (testing "minimal state map parity"
+            (let [full (adv st0 tok0)
+                  minimal (select-keys st0 [:S :recent :probs])
+                  from-min (adv minimal tok0)]
+              (is (bit-exact? (:probs full) (:probs from-min)))
+              (is (bit-exact? (:S full) (:S from-min)))
+              (is (= (:recent full) (:recent from-min)))
+              (when (pos? W)
+                (is (= (:swa-n full) (:swa-n from-min)))
+                (is (bit-exact? (:swa-k full) (:swa-k from-min)))
+                (is (bit-exact? (:swa-v full) (:swa-v from-min))))))
+          (testing "legacy flat SWA ring state still advances exactly"
+            (when (pos? W)
+              (let [mid (reduce (fn [st t] (adv st (long t))) st0 (take 3 tokens))
+                    ^doubles fk (double-array (* W dswa))
+                    ^doubles fv (double-array (* W (long (:d-v spec))))
+                    dv (long (:d-v spec))
+                    _ (dotimes [s W]
+                        (System/arraycopy ^doubles (nth (:swa-k mid) s)
+                                          0 fk (* s dswa) dswa)
+                        (System/arraycopy ^doubles (nth (:swa-v mid) s)
+                                          0 fv (* s dv) dv))
+                    legacy (assoc (select-keys mid [:S :recent :probs :swa-n])
+                                  :swa-k fk :swa-v fv)
+                    next-tok (long (nth tokens 3))
+                    row-next (adv mid next-tok)
+                    legacy-next (adv legacy next-tok)]
+                (is (bit-exact? row-next legacy-next))))))))))
