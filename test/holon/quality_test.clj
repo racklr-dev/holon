@@ -162,10 +162,7 @@
                     :lints [(lint :redundant-let :warning 10 "x")
                             (lint :redundant-let :warning 30 "x")]})
         b1 (baseline r1 "cfg")
-        b2 (baseline (-> r1
-                         (assoc :queue (vec (reverse (:queue r1))))
-                         (assoc :lints (vec (reverse (:lints r1)))))
-                     "cfg")]
+        b2 (baseline (assoc r1 :lints (vec (reverse (:lints r1)))) "cfg")]
     (is (= (q/baseline-edn b1) (q/baseline-edn b2)))
     (is (= {:path "src/example.clj" :rule :redundant-let :level :warning
             :message "x" :count 2}

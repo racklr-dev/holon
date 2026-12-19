@@ -188,7 +188,7 @@
     :analyze-dir analyze-dir
     :analysis-profile analysis-profile
     :summary (:summary result)
-    :queue (vec (sort-by canonical-edn (map normalize-entry (:queue result))))
+    :queue (mapv normalize-entry (:queue result))
     :lints (lint-vector (:lints result))}))
 
 (defn baseline-edn [baseline]
