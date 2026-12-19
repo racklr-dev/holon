@@ -1,6 +1,58 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `1f8315f` (2026-12-19)
+## Current baseline: refreshed from clean commit `d886012` (2026-12-19)
+
+Refreshed from a clean archive of commit `d886012` (telemetry/quantile/
+capacity/sweep/v5 aggregation fixes on top of the prior baseline source
+`1f8315f`) using `jolt metrics-baseline` with pinned jolt-metrics v0.9.0 and
+the deterministic static profile (`:git false :abstractions false`). No dirty
+or uncommitted files were involved and no source code was changed for the
+baseline refresh.
+
+- Clean analysis at `d886012`: files=265, unreadable=0, functions=3908,
+  loc=86998, maintainability-avg=55.262, queue=858 (312 critical / 546
+  warning), lints=77 (new-or-worse warning/error=0), duplicate families=129,
+  duplicate-top-level-defs=0.
+- Queue delta vs previous baseline `d53c306` / source `1f8315f`: fixed=2,
+  improved=3, worse=115, new=8, unchanged=732, not-analyzed=0.
+- New queue entries (8): `v5-report-runs` and `v5-telemetry-shard-summary`
+  (critical) plus `aggregate-v5-telemetry`, `health-assessment`,
+  `q-occupancy-bars`, `run-task-sweep`, `step-telemetry-record`,
+  `write-v5-telemetry-report!` (warning). They are the committed v5 telemetry
+  aggregation/report producer, health-assessment helper, Q-bar helper and
+  synthetic sweep shared runner added to make telemetry artifacts
+  reproducible and health checks meaningful.
+- Worse existing entries (115) include the larger refactors:
+  `capacity-indicators` 9.12->16.89 (explicit SP/TM/RL pressure-vs-headroom
+  semantics), `summarize-sweep` 2.78->8.53 (best-config selection reference),
+  `-main` 4.0->6.0 (example/v5-aggregate commands), `html-report`
+  10.79->11.37 (Q occupancy/module rendering and honest absent-state display)
+  and `summary-stats` (nearest-rank quantile fix/rank calculation). These are
+  intentional correctness changes, not hidden debt; the gate reports them on
+  every run.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0 (shared sweep helper removed the one temporary
+  duplicate family before refresh).
+
+Review disposition:
+
+- Telemetry-only fixes: nearest-rank quantiles, corrected capacity semantics
+  and health rejection, real agent-step/state-byte telemetry, reproducible v5
+  aggregation CLI + curve flag parity, memory totals, persisted sweep episode
+  summaries, capacity-limited synthetic sequence task and honest smoke label
+  for association, regenerated artifacts/docs with updated provenance.
+- Clean-archive verification at `d886012`: engine **594 tests / 200,247
+  assertions**, bench **41 / 2,827**, Doom unit **82 / 3,606**, Doom+sidecar
+  **91 / 3,642** — all green; C0 PASS (Revision 3, all 20 checks true;
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical; `perf.edn`
+  timing varies); accepted `effectiveness-v5/` untouched; v5 aggregate rerun
+  and example data (excluding timing fields) reproducible.
+- Future changes fail on any new duplicate family or duplicate top-level
+  definition, any new/worse warning/error lint, and any new/worse queue entry
+  relative to this reviewed baseline.
+
+## Previous baseline: refreshed from clean commit `1f8315f` (2026-12-19)
 
 Refreshed from a clean archive of commit `1f8315f` (the docs-only commit after
 the telemetry/Doom size-sweep/post-remediation-v5 feature batches, base
