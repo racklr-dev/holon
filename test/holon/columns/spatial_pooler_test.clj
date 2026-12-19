@@ -362,3 +362,68 @@
         "the returned handle keeps learning")
     (is (some? (sp/active-columns p0 (gen 3)))
         "inference reads through the old handle remain allowed")))
+
+(defn- seg-perm-map [sp col]
+  (let [sg (:proximal-sg sp)
+        ^longs sh (:seg-head sg)
+        ^longs spv (:syn-pre sg)
+        ^longs sn (:syn-next sg)
+        ^doubles sper (:syn-perm sg)]
+    (loop [e (aget sh (long col)) acc {}]
+      (if (>= e 0)
+        (recur (aget sn e) (assoc acc (aget spv e) (aget sper e)))
+        acc))))
+
+(defn- approx-perm? [a b]
+  (and (number? a)
+       (number? b)
+       (< (Math/abs (- (double a) (double b))) 1e-5)))
+
+(deftest spatial-pooler-inactive-synapses-depress
+  (let [opts {:column-dimensions [1]
+              :input-size 10
+              :ff-potential-radius 1.0
+              :ff-init-frac 1.0
+              :ff-perm-init [0.5 0.5]
+              :activation-level 1.0
+              :max-boost 1.0
+              :proximal {:stimulus-threshold 1
+                         :perm-connected 0.2
+                         :perm-inc 0.1
+                         :perm-dec 0.05
+                         :learn? true
+                         :punish? false
+                         :grow? false}}
+        p0 (sp/make-sp opts)
+        initial (seg-perm-map p0 0)
+        input (long-array [0 1])
+        [p1 info] (sp/step! p0 input true)
+        after1 (seg-perm-map p1 0)]
+    (testing "winning column step depresses inactive input synapses"
+      (is (= [0] (vec (:active-columns info))))
+      (is (= 10 (count initial)))
+      (doseq [bit (range 10)]
+        (let [before (double (get initial bit))
+              after (get after1 bit)]
+          (is (approx-perm? 0.5 before))
+          (if (< bit 2)
+            (is (approx-perm? (+ 0.5 0.1) after)
+                (str "active synapse " bit " should potentiate"))
+            (do
+              (is (approx-perm? (- 0.5 0.05) after)
+                  (str "inactive synapse " bit " should depress, was " after))
+              (is (< (double (or after Double/POSITIVE_INFINITY)) before)
+                  (str "inactive synapse " bit " must decrease, was " after)))))))
+    (testing "repeated wins saturate active synapses and eliminate inactive ones"
+      (let [[pn _] (loop [p p1 n 1]
+                     (if (< n 30)
+                       (let [[p' _] (sp/step! p input true)]
+                         (recur p' (inc n)))
+                       [p n]))
+            final (seg-perm-map pn 0)]
+        (is (approx-perm? 1.0 (get final 0)))
+        (is (approx-perm? 1.0 (get final 1)))
+        (doseq [bit (range 2 10)]
+          (is (not (contains? final bit))
+              (str "inactive synapse " bit " should be depressed to removal, was "
+                   (get final bit))))))))

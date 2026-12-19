@@ -307,7 +307,6 @@
 
 (defn- coordinate-affinity [ids coords]
   (let [n (count ids)
-        idx (into {} (for [i (range n)] [(nth ids i) i]))
         present (vec (for [i (range n) :when (contains? coords (nth ids i))] i))
         dist (fn [i j]
                (let [a (get coords (nth ids i))
@@ -324,8 +323,8 @@
             (into {i 1.0}
                   (for [j (range n)
                         :when (and (not= i j)
-                                   (contains? idx (nth ids i))
-                                   (contains? idx (nth ids j)))
+                                   (contains? coords (nth ids i))
+                                   (contains? coords (nth ids j)))
                         :let [d (dist i j)
                               v (if (pos? sigma)
                                   (Math/exp (- (/ (* d d) (* 2.0 sigma sigma))))
@@ -1116,16 +1115,22 @@
 (defn- assign-unique-dodeca
   "Coordinate-path unique-address rule using dodeca grid-disk rings."
   [cell occupied R]
-  (if-not (contains? occupied cell)
-    [(long cell) false]
-    (loop [k 1]
-      (let [cands (->> (a5/uncompact (a5/grid-disk cell k))
-                       (map long)
-                       (remove occupied)
-                       sort-cells)]
-        (if (seq cands)
-          [(long (first cands)) true]
-          (recur (inc k)))))))
+  (let [cells (a5/num-cells (long R))]
+    (when (>= (count occupied) cells)
+      (throw (ex-info "coordinate layout resolution has no free cells"
+                      {:resolution (long R)
+                       :occupied (count occupied)
+                       :cells cells})))
+    (if-not (contains? occupied cell)
+      [(long cell) false]
+      (loop [k 1]
+        (let [cands (->> (a5/uncompact (a5/grid-disk cell k))
+                         (map long)
+                         (remove occupied)
+                         sort-cells)]
+          (if (seq cands)
+            [(long (first cands)) true]
+            (recur (inc k))))))))
 
 (defn- layout-hash* [layout]
   (let [s (pr-str [(long 1) layout-version (:addressing layout)
@@ -1160,6 +1165,9 @@
 (defn- finish-layout
   [ids addresses L opts extra]
   (let [n (count ids)
+        _ (when (< (long L) 2)
+            (throw (ex-info "spatial layout resolution must be at least 2 for coarse parent tables"
+                            {:L L :min-resolution 2})))
         p1-idx (coarse-index-array addresses 1)
         p2-idx (coarse-index-array addresses 2)
         ct1 (get-coarse-tables 1)
@@ -1322,16 +1330,24 @@
         coords (:coordinates h)]
     (when-not (seq coords)
       (throw (ex-info "coordinate addressing requires :coordinates hints" {})))
-    (let [R (long (or (:resolution opts)
+    (let [n (count ids)
+          R (long (or (:resolution opts)
                       (throw (ex-info "coordinate addressing requires :resolution" {}))))
+          _ (when (< R 2)
+              (throw (ex-info "coordinate layout :resolution must be at least 2"
+                              {:resolution R :min-resolution 2})))
+          cells (a5/num-cells R)
+          _ (when (> n cells)
+              (throw (ex-info "coordinate layout resolution has fewer cells than feature ids"
+                              {:resolution R :n n :cells cells})))
           frame (or (:frame opts) :geo)
           centroid (when (= frame :abstract)
                      (coordinates-centroid coords))
           targets (mapv #(coordinate-target-cell % coords frame R centroid) ids)
           occupied (atom #{})
-          assigned (long-array (count ids))
+          assigned (long-array n)
           displaced (atom 0)]
-      (dotimes [i (count ids)]
+      (dotimes [i n]
         (let [[addr disp?] (assign-unique-dodeca (nth targets i) @occupied R)]
           (swap! occupied conj addr)
           (when disp? (swap! displaced inc))
