@@ -1,7 +1,6 @@
 (ns holon.source-hygiene-test
   "Repository hygiene guard: no duplicate top-level definitions in one file.
-  Forward `declare`s and `defmethod` dispatch entries are allowed; parked
-  S1b-2 files are excluded until that branch lands."
+  Forward `declare`s and `defmethod` dispatch entries are allowed."
   (:require [clojure.test :refer [deftest is testing]]
             [holon.source-hygiene :as hygiene]))
 

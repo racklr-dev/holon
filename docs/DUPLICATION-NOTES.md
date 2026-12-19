@@ -88,7 +88,6 @@ Before/after history:
 - `holon.quality` baseline schema 2 records canonical duplicate families
   (line/distance/endpoint-order independent) and the duplicate-top-level-def
   gate uses `holon.source-hygiene` (catching duplicate `def`/`defn`/
-  `defmacro`/`defonce`/`deftest` etc., ignoring `declare`/`defmethod`, with
-  parked S1b-2 exclusions).
+  `defmacro`/`defonce`/`deftest` etc., ignoring `declare`/`defmethod`).
 - Before/after duplicate/lint evidence is required per fix group; helper reuse
   rules and canonical examples are in `docs/HELPER-REUSE-CHECKLIST.md`.

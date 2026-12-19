@@ -1,9 +1,8 @@
 (ns holon.source-hygiene
   "Shared repository hygiene scanner: no duplicate top-level definitions in
-  one file. Forward `declare`s and `defmethod` dispatch entries are allowed;
-  parked S1b-2 files are excluded until that branch lands. Used by both the
-  default test guard (holon.source-hygiene-test) and the opt-in quality gate
-  (holon.quality)."
+  one file. Forward `declare`s and `defmethod` dispatch entries are allowed.
+  Used by both the default test guard (holon.source-hygiene-test) and the
+  opt-in quality gate (holon.quality)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]))
 
@@ -14,13 +13,6 @@
 (def scan-roots
   ["src" "bench/src" "bench/test" "bench/scripts" "test" "demos" "projects"
    "scripts" "quality"])
-
-(def parked-s1b2-files
-  #{"bench/src/holon/bench/spatial_e6.clj"
-    "bench/test/holon/bench/spatial_e6_test.clj"
-    "demos/doom/src/doom/spatial_e6.clj"
-    "src/holon/spatial/online.clj"
-    "test/holon/spatial_online_test.clj"})
 
 (defn form-def-name [form]
   (when (and (seq? form) (contains? definition-heads (first form)))
@@ -57,10 +49,7 @@
     (if (.exists f)
       (->> (file-seq f)
            (filter #(and (.isFile ^java.io.File %)
-                         (str/ends-with? (.getName ^java.io.File %) ".clj")))
-           (remove (fn [^java.io.File file]
-                     (contains? parked-s1b2-files
-                                (str/replace (.getPath file) #"^\./" "")))))
+                         (str/ends-with? (.getName ^java.io.File %) ".clj"))))
       [])))
 
 (defn repo-duplicates

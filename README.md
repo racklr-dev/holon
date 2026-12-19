@@ -94,8 +94,8 @@ refactoring-queue entry; any new or worse warning/error lint (line-shift-
 insensitive `[path rule level message]` multiset counts; info-level lints are
 reported only); any new duplicate function family (line/distance/endpoint-
 order independent); any duplicate top-level definition in a file (ignoring
-`declare` and `defmethod` dispatch entries; parked S1b-2 files excluded until
-they land); any analyzer error/unreadable file; or a baseline
+`declare` and `defmethod` dispatch entries); any analyzer error/unreadable
+file; or a baseline
 tool-version/config-SHA-256/analyze-dir/schema mismatch. Abstractions, cleanup,
 hotspots, and summary deltas are informational. Update the baseline only
 intentionally via `jolt metrics-baseline` on a reviewed clean commit and commit

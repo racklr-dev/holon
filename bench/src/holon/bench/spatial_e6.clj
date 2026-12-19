@@ -1040,162 +1040,6 @@
                  (= "batch-end" "batch-end"))
            rows))
 
-(defn adoption-criteria
-  "Evaluate pre-registered adoption criteria from E6 rows. Graph families
-  drive (a)-(e) with coords24 reported separately. Returns detailed gates
-  map with :all-gates and :adopt?."
-  [rows]
-  (let [end-rows (filterv #(= 2000 (long (:checkpoint %))) rows)
-        gf graph-families
-        get-rows (fn [arm fam]
-                   (filterv #(and (= arm (:arm %))
-                                  (= fam (:family %))
-                                  (= 2000 (long (:checkpoint %))))
-                            end-rows))
-        get-mean (fn [arm fam field]
-                   (mean (map field (get-rows arm fam))))
-        paired-diffs (fn [field arm-a arm-b]
-                       (vec (for [fam gf seed seeds]
-                              (- (double (get-mean arm-a fam field))
-                                 (double (get-mean arm-b fam field))))))
-        paired-diffs-seed (fn [field arm-a arm-b]
-                            (vec
-                             (for [fam gf seed seeds
-                                   :let [ra (first (filter #(and (= arm-a (:arm %))
-                                                                 (= fam (:family %))
-                                                                 (= seed (:seed %)))
-                                                           end-rows))
-                                         rb (first (filter #(and (= arm-b (:arm %))
-                                                                 (= fam (:family %))
-                                                                 (= seed (:seed %)))
-                                                           end-rows))]
-                                   :when (and ra rb)]
-                               (- (double (field ra)) (double (field rb))))))
-        auc-boot (let [diffs (paired-diffs-seed :auc "online" "batch-end")
-                       z (vec (repeat (count diffs) 0.0))]
-                   (ev/paired-ci diffs z))
-        mrr-boot (let [diffs (paired-diffs-seed :zero-shot-mrr "online" "batch-end")
-                       z (vec (repeat (count diffs) 0.0))]
-                   (ev/paired-ci diffs z))
-        a-pass (and (> (double (:lo auc-boot)) -0.02)
-                    (> (double (:lo mrr-boot)) -0.02))
-        online-recovery-rows
-        (vec (for [fam gf seed seeds]
-               (first (filter #(and (= "online" (:arm %))
-                                    (= fam (:family %))
-                                    (= seed (:seed %))
-                                    (= 2000 (long (:checkpoint %))))
-                              end-rows))))
-        rec-vals (vec (keep :recovery-events online-recovery-rows))
-        rec-censored (filter :recovery-censored? online-recovery-rows)
-        rec-all (and (= (count online-recovery-rows) (count rec-vals))
-                     (every? #(<= (long (:recovery-events %)) 500)
-                             online-recovery-rows))
-        rec-med (if (seq rec-vals) (median rec-vals) 1001.0)
-        frozen-censored-rows
-        (vec (for [fam e6-families seed seeds]
-               (first (filter #(and (= "frozen-layout" (:arm %))
-                                    (= fam (:family %))
-                                    (= seed (:seed %))
-                                    (= 2000 (long (:checkpoint %))))
-                              end-rows))))
-        fam-censored? (fn [fam]
-                        (let [rs (filter #(= fam (:family %)) frozen-censored-rows)]
-                          (and (seq rs)
-                               (every? (fn [r]
-                                         (or (:recovery-censored? r)
-                                             (> (long (or (:recovery-events r) 1001))
-                                                1000)))
-                                       rs))))
-        censored-fams (vec (filter fam-censored? e6-families))
-        b-pass (and rec-all
-                    (empty? rec-censored)
-                    (<= (double rec-med) 500.0)
-                    (>= (count censored-fams) 3))
-        churn-by-fam (into {} (for [fam gf]
-                                [fam (get-mean "online" fam :churn-per-1000)]))
-        nhy-by-fam (into {} (for [fam gf]
-                              [fam (get-mean "no-hysteresis" fam :churn-per-1000)]))
-        mean-pers (mean (for [fam gf seed seeds
-                              :let [r (first (filter #(and (= "online" (:arm %))
-                                                           (= fam (:family %))
-                                                           (= seed (:seed %))
-                                                           (= 2000 (long (:checkpoint %))))
-                                                     end-rows))]
-                              :when r]
-                          (:address-persistence r)))
-        churn-bounded (every? #(<= (double (get churn-by-fam %)) 100.0) gf)
-        pers-ok (>= (double mean-pers) 0.99)
-        hyst-sep (every? (fn [fam]
-                           (>= (double (get nhy-by-fam fam))
-                               (* 2.0 (double (get churn-by-fam fam)))))
-                         gf)
-        hyst-unsupported (not hyst-sep)
-        c-pass (and churn-bounded pers-ok hyst-sep)
-        online-cos (mean (for [fam gf seed seeds
-                               :let [r (first (filter #(and (= "online" (:arm %))
-                                                            (= fam (:family %))
-                                                            (= seed (:seed %))
-                                                            (= 2000 (long (:checkpoint %))))
-                                                      end-rows))]
-                               :when r]
-                           (:mean-pairwise-cosine r)))
-        norep-cos (mean (for [fam gf seed seeds
-                              :let [r (first (filter #(and (= "no-repulsion" (:arm %))
-                                                           (= fam (:family %))
-                                                           (= seed (:seed %))
-                                                           (= 2000 (long (:checkpoint %))))
-                                                     end-rows))]
-                              :when r]
-                          (:mean-pairwise-cosine r)))
-        online-occ (mean (for [fam gf seed seeds
-                               :let [r (first (filter #(and (= "online" (:arm %))
-                                                            (= fam (:family %))
-                                                            (= seed (:seed %))
-                                                            (= 2000 (long (:checkpoint %))))
-                                                      end-rows))]
-                               :when r]
-                           (:occupied-coarse-cells r)))
-        norep-occ (mean (for [fam gf seed seeds
-                              :let [r (first (filter #(and (= "no-repulsion" (:arm %))
-                                                           (= fam (:family %))
-                                                           (= seed (:seed %))
-                                                           (= 2000 (long (:checkpoint %))))
-                                                     end-rows))]
-                              :when r]
-                          (:occupied-coarse-cells r)))
-        d-pass (and (>= (double norep-cos) (+ (double online-cos) 0.20))
-                    (<= (double norep-occ) (* 0.5 (double online-occ))))
-        arms-present (every? (fn [arm]
-                               (some #(= arm (:arm %)) end-rows))
-                             arms)
-        e-pass (boolean arms-present)
-        gates {:a {:passed? (boolean a-pass)
-                   :auc-ci auc-boot :mrr-ci mrr-boot
-                   :threshold -0.02}
-               :b {:passed? (boolean b-pass)
-                   :online-all-le500? (boolean rec-all)
-                   :online-censored-count (count rec-censored)
-                   :online-recovery-median (double rec-med)
-                   :frozen-censored-families censored-fams
-                   :frozen-censored-family-count (count censored-fams)}
-               :c {:passed? (boolean c-pass)
-                   :online-churn-by-family churn-by-fam
-                   :no-hysteresis-churn-by-family nhy-by-fam
-                   :mean-address-persistence (double mean-pers)
-                   :churn-bounded? (boolean churn-bounded)
-                   :persistence-ok? (boolean pers-ok)
-                   :hysteresis-separated? (boolean hyst-sep)
-                   :hysteresis-benefit-unsupported? (boolean hyst-unsupported)}
-               :d {:passed? (boolean d-pass)
-                   :online-mean-cosine (double online-cos)
-                   :no-repulsion-mean-cosine (double norep-cos)
-                   :online-occupied (double online-occ)
-                   :no-repulsion-occupied (double norep-occ)}
-               :e {:passed? e-pass :all-arms-reported? (boolean arms-present)}}
-        all-gates (every? true? (map :passed? (vals gates)))]
-    (assoc gates :all-gates all-gates :adopt? all-gates)))
-
 ;; --- full run ----------------------------------------------------------------
 
 (defn- attach-recovery
@@ -1224,10 +1068,12 @@
 
 (defn- arm-end-row
   [end-rows arm fam seed]
-  (first (filter #(and (= arm (:arm %))
-                       (= fam (:family %))
-                       (= seed (:seed %)))
-                 end-rows)))
+  (some (fn [r]
+          (when (and (= arm (:arm r))
+                     (= fam (:family r))
+                     (= seed (:seed r)))
+            r))
+        end-rows))
 
 (defn adoption-criteria-for-arm
   "Evaluate pre-registered S1b-2 adoption criteria for one candidate online

@@ -7,9 +7,9 @@ writing code and before/after metrics evidence in the fix report.
 
 ## Before/after metrics workflow
 
-Run on a clean tree (or a clean archive/worktree) that does not include parked
-files or unrelated uncommitted edits, so duplicate families and cleanup
-findings reflect only the change under review.
+Run on a clean tree (or a clean archive/worktree) with no unrelated
+uncommitted edits, so duplicate families and cleanup findings reflect only
+the change under review.
 
 Before a fix group:
 
@@ -94,7 +94,7 @@ copying it.
 
 - `test/holon/source_hygiene.clj` (`holon.source-hygiene`) is the shared scanner
   for duplicate top-level definitions in one file (forward `declare`s and
-  `defmethod` entries allowed; parked S1b-2 files excluded). It runs in the
+  `defmethod` entries allowed). It runs in the
   default test suite via `test/holon/source_hygiene_test.clj` and in `jolt
   quality`; duplicate definitions fail the gate and print the file and names.
 - `quality/metrics-baseline.edn` schema 2 stores canonical duplicate function
