@@ -5,6 +5,7 @@
   (:require [doom.actions :as actions]
             [doom.agent :as agent]
             [doom.classify :as classify]
+            [doom.shared-util :refer [q-values max-q]]
             [holon.agent.attention :as attention]
             [holon.agent.goals :as goals]
             [holon.rng :as rng]))
@@ -122,18 +123,6 @@
            :steps 0 :epsilon (double (:epsilon opts))
            :name :linear-q)))
 
-(defn- q-values ^doubles [g ^longs phi n]
-  (let [na (long (:actions g))
-        ^doubles w (:w g)
-        out (double-array na)]
-    (dotimes [a na]
-      (let [off (* a n)]
-        (aset out a (loop [i 0 s 0.0]
-                      (if (< i (alength phi))
-                        (recur (inc i) (+ s (aget w (+ off (aget phi i)))))
-                        s)))))
-    out))
-
 (defn linear-q-act
   "Returns [lq' action-indices]."
   [lq ^longs phi]
@@ -157,13 +146,6 @@
                          (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
                        bi))))))
            gs)]))
-
-(defn- max-q ^double [g ^longs phi n]
-  (let [qs (q-values g phi n)]
-    (loop [a 1 m (aget qs 0)]
-      (if (< a (alength qs))
-        (recur (inc a) (Math/max m (aget qs a)))
-        m))))
 
 (defn linear-q-update [lq ^longs phi action-indices reward next-phi done?]
   (let [gamma (double (:gamma lq))

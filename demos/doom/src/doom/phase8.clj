@@ -15,8 +15,9 @@
             [doom.env :as denv]
             [doom.run :as run]
             [doom.scenarios :as sc]
-            [holon.agent.env :as env]
-            [holon.rng :as rng]))
+            [doom.shared-util :as shared
+             :refer [mean sd paired-bootstrap write-jsonl! quantile-sorted]]
+            [holon.agent.env :as env]))
 
 (def seeds [1 2 3 4 5])
 (def episodes 12)
@@ -38,23 +39,6 @@
 (def policies [:agent :linear-q :random])
 
 (defn- arm-by [a] (first (filter #(= a (:arm %)) arms)))
-
-(defn- mean [xs]
-  (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
-
-(defn- sd [xs]
-  (if (> (count xs) 1)
-    (let [m (mean xs)
-          v (/ (reduce + 0.0 (map #(let [d (- (double %) m)] (* d d)) xs))
-               (double (dec (count xs))))]
-      (Math/sqrt v))
-    0.0))
-
-(defn- quantile [sorted p]
-  (let [n (count sorted)]
-    (if (pos? n)
-      (double (nth sorted (max 0 (min (dec n) (long (Math/floor (* p (dec n))))))))
-      0.0)))
 
 (defn- sorted-vals [xs]
   (let [a (double-array (map double xs))]
@@ -100,9 +84,9 @@
                                 0.0)
      :abs-bearing {:n (count bs)
                    :mean (mean bs)
-                   :median (quantile bs 0.5)
-                   :p10 (quantile bs 0.1)
-                   :p90 (quantile bs 0.9)
+                   :median (quantile-sorted bs 0.5)
+                   :p10 (quantile-sorted bs 0.1)
+                   :p90 (quantile-sorted bs 0.9)
                    :min (if (seq bs) (first bs) 0.0)
                    :max (if (seq bs) (last bs) 0.0)}
      :active-items {:mean (if (pos? n) (/ (double (:items-sum s)) (double n)) 0.0)
@@ -161,9 +145,9 @@
      :bearing-nonnil-fraction (if (pos? n) (/ (double bn) (double n)) 0.0)
      :abs-bearing {:n (count bs)
                    :mean (mean bs)
-                   :median (quantile bs 0.5)
-                   :p10 (quantile bs 0.1)
-                   :p90 (quantile bs 0.9)
+                   :median (quantile-sorted bs 0.5)
+                   :p10 (quantile-sorted bs 0.1)
+                   :p90 (quantile-sorted bs 0.9)
                    :min (if (seq bs) (first bs) 0.0)
                    :max (if (seq bs) (last bs) 0.0)}
      :active-items {:mean (if (pos? n) (/ (double items-sum) (double n)) 0.0)
@@ -199,10 +183,6 @@
      :summary pooled
      :rerun-exact? rerun-exact?}))
 
-(defn- write-jsonl! [path rows]
-  (io/make-parents path)
-  (spit path (str (str/join "\n" (map json/write-str rows)) "\n")))
-
 (defn- trial-path [out-dir slug policy]
   (str out-dir "/" slug "-" (name policy) ".jsonl"))
 
@@ -226,27 +206,6 @@
 (defn- per-seed-means [arm-result policy]
   (let [s (get-in arm-result [:policies policy :summary :per-seed])]
     (mapv #(get-in s [% :mean-reward]) seeds)))
-
-(defn- paired-bootstrap [a-scores b-scores]
-  (let [diffs (mapv - a-scores b-scores)
-        n (count diffs)
-        g (rng/make-rng boot-seed)
-        boots (double-array boot-reps)]
-    (dotimes [i boot-reps]
-      (let [s (loop [k 0 acc 0.0]
-                (if (< k n)
-                  (recur (inc k) (+ acc (double (nth diffs (rng/next-int! g n)))))
-                  acc))]
-        (aset boots i (/ s (double n)))))
-    (let [sorted (java.util.Arrays/copyOf boots boot-reps)
-          _ (java.util.Arrays/sort sorted)
-          qf (fn [p] (aget sorted (max 0 (min (dec boot-reps)
-                                              (long (Math/floor (* p (dec boot-reps))))))))]
-      {:mean (mean diffs)
-       :lo (qf 0.025)
-       :hi (qf 0.975)
-       :per-seed diffs
-       :reps boot-reps :seed boot-seed})))
 
 (defn- all-bootstraps [results]
   (let [by-arm (into {} (map (fn [r] [(:arm r) r]) results))
@@ -341,12 +300,7 @@
 ;; --- structured bit-identity check -------------------------------------------
 
 (defn- fixture-file [name]
-  (let [cands [(io/file "fixtures" name)
-               (io/file "demos/doom/fixtures" name)
-               (io/file "../../fixtures" name)]
-        f (first (filter #(.exists ^java.io.File %) cands))]
-    (when-not f (throw (ex-info "fixture not found" {:name name})))
-    f))
+  (shared/fixture-file name ["fixtures" "demos/doom/fixtures" "../../fixtures"]))
 
 (defn- read-fixture-states [name]
   (->> (str/split-lines (slurp (fixture-file name)))

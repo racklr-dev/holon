@@ -7,7 +7,9 @@
   sector bits + 3 classes x 64 coarse-cell bins at res 19) appended at fixed
   offsets [627,827) beyond the existing 627-bit D2 predictor input. Adapter
   code only; engine defaults untouched."
-  (:require [holon.rng :as rng]
+  (:require [doom.shared-util :as shared
+             :refer [median]]
+            [holon.rng :as rng]
             [holon.spatial :as spatial]))
 
 (set! *unchecked-math* true)
@@ -65,23 +67,6 @@
         (assoc :yaw-deg yaw')
         (update :tic (fnil + 0) tics))))
 
-(defn- median [xs]
-  (let [sv (vec (sort (map double xs)))
-        n (count sv)]
-    (if (zero? n)
-      0.0
-      (if (odd? n)
-        (double (nth sv (quot n 2)))
-        (* 0.5 (+ (double (nth sv (dec (quot n 2))))
-                  (double (nth sv (quot n 2)))))))))
-
-(defn- quantile-val [sorted p]
-  (let [n (count sorted)]
-    (if (pos? n)
-      (double (nth sorted (max 0 (min (dec n)
-                                      (long (Math/floor (* p (dec n))))))))
-      0.0)))
-
 (defn turn-rate-from-observations
   "Calibration protocol reducer: observations are maps
   {:turn :left|:right, :delta-bearing-deg d, :tics n}. Returns {:ok bool
@@ -109,13 +94,13 @@
        :right-median (when (seq right) (median right))
        :iqr (when (seq values)
               (let [sv (vec (sort values))]
-                (- (quantile-val sv 0.75) (quantile-val sv 0.25))))}
+                (- (shared/quantile-sorted sv 0.75) (shared/quantile-sorted sv 0.25))))}
       (let [sv (vec (sort values))]
         {:ok true :n n
          :turn-rate (median values)
          :left-median (when (seq left) (median left))
          :right-median (when (seq right) (median right))
-         :iqr (- (quantile-val sv 0.75) (quantile-val sv 0.25))}))))
+         :iqr (- (shared/quantile-sorted sv 0.75) (shared/quantile-sorted sv 0.25))}))))
 
 (defn metres->lon-lat
   "Fixed Doom abstract A5 frame scale: 1 degree = 200,000 m; x east, y north."

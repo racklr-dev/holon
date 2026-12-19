@@ -11,13 +11,11 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [doom.actions :as actions]
-            [doom.agent :as agent]
-            [doom.env :as denv]
             [doom.run :as run]
             [doom.scenarios :as sc]
-            [holon.agent.loop :as loop]
-            [holon.agent.policy :as policy]
-            [holon.rng :as rng]))
+            [doom.shared-util :as shared
+             :refer [mean sd write-jsonl! paired-bootstrap]]
+            [holon.agent.policy :as policy]))
 
 (def seeds [1 2 3 4 5])
 (def episodes 12)
@@ -96,17 +94,6 @@
                                              (:tm? arm)
                                              true)}
          (:agent-opts arm)))
-
-(defn- mean [xs]
-  (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
-
-(defn- sd [xs]
-  (if (> (count xs) 1)
-    (let [m (mean xs)
-          v (/ (reduce + 0.0 (map #(let [d (- (double %) m)] (* d d)) xs))
-               (double (dec (count xs))))]
-      (Math/sqrt v))
-    0.0))
 
 (defn- tm-share [space phi]
   (let [{:keys [offset width]} (get-in space [:blocks :tm])
@@ -196,270 +183,17 @@
       (contains? cstate :loc) (assoc :loc (double (:loc cstate))
                                      :dev (double (:dev cstate))))))
 
-(defn- finalize-decisions [decs gamma]
-  (let [n (count decs)]
-    (loop [i (dec n) next-ttk nil next-g 0.0 out {}]
-      (if (>= i 0)
-        (let [d (nth decs i)
-              ttk (if (:kill? d)
-                    0
-                    (when (some? next-ttk) (inc (long next-ttk))))
-              g (+ (double (:scaled-reward d)) (* (double gamma) (double next-g)))]
-          (recur (dec i) ttk g
-                 (assoc out i (assoc d
-                                     :realized-return g
-                                     :time-to-kill ttk
-                                     :time-to-termination (- n i)))))
-        (mapv #(get out %) (range n))))))
-
 (defn- run-seed [arm scenario seed]
-  (let [config (assoc scenario :seed seed :teacher? false)
-        fs (long (or (:frame-skip scenario) 4))
-        env (denv/sidecar-env config)
-        {:keys [agent groups space]}
-        (agent/make-agent env scenario (arm-agent-opts arm seed))
-        max-steps (long (or (:max-steps scenario) 75))]
-    (try
-      (loop [agent agent ep 0 step-in-ep 0 ep-reward 0.0 ep-actions {}
-             ep-decisions [] episode-rows [] checkpoint-rows [] all-decs []]
-        (let [max-steps (long max-steps)
-              episodes (long episodes)]
-          (if (>= ep episodes)
-            {:episodes episode-rows
-             :checkpoints checkpoint-rows
-             :decisions all-decs}
-            (let [obs-before (:obs agent)
-                  agent-before agent
-                  [agent' info] (loop/step! agent)
-                  shaped (double (:env-reward info 0.0))
-                  reward (double (or (get-in info [:env-info :raw-reward]) shaped))
-                  step-in-ep' (inc step-in-ep)
-                  ep-reward' (+ ep-reward reward)
-                  actions-v (:actions info)
-                  ep-actions' (reduce (fn [m [i a]]
-                                        (assoc m [i a] (inc (long (get m [i a] 0)))))
-                                      ep-actions
-                                      (map-indexed vector actions-v))
-                  done? (boolean (:done? info))
-                  episode-end? (or done? (>= step-in-ep' max-steps))
-                  dec (decision-record arm scenario seed ep step-in-ep'
-                                       obs-before info agent-before agent'
-                                       groups space)
-                  decs' (conj ep-decisions dec)]
-              (if episode-end?
-                (let [final (finalize-decisions decs' gamma)
-                      ep-rec {:arm (:name arm) :seed seed :episode ep
-                              :config-hash (:config-hash scenario)
-                              :reward ep-reward' :steps step-in-ep'
-                              :frames (* step-in-ep' fs)
-                              :done? done? :reached? (>= ep-reward' 0.0)
-                              :action-counts ep-actions'}
-                      episode-rows' (conj episode-rows ep-rec)
-                      checkpoint-rows' (if (contains? checkpoints ep)
-                                         (into checkpoint-rows final)
-                                         checkpoint-rows)
-                      all-decs' (into all-decs final)]
-                  (if (>= (inc ep) episodes)
-                    {:episodes episode-rows'
-                     :checkpoints checkpoint-rows'
-                     :decisions all-decs'}
-                    (let [agent'' (if done?
-                                    agent'
-                                    (run/reset-agent-episode agent' env))]
-                      (recur agent'' (inc ep) 0 0.0 {} [] episode-rows'
-                             checkpoint-rows' all-decs'))))
-                (recur agent' ep step-in-ep' ep-reward' ep-actions' decs'
-                       episode-rows checkpoint-rows all-decs))))))
-      (finally (denv/close-env! env)))))
-
-(defn- write-jsonl! [path rows]
-  (io/make-parents path)
-  (spit path (str (str/join "\n" (map json/write-str rows)) "\n")))
-
-(defn- alignment-bin [d]
-  (if-not (and (pos? (long (or (:enemy-count d) 0)))
-               (some? (:enemy-bearing d)))
-    :no-enemy
-    (let [b (Math/abs (double (:enemy-bearing d)))]
-      (cond (<= b 0.12) :aligned
-            (<= b 0.35) :near
-            :else :misaligned))))
-
-(defn- ttk-bin [d]
-  (let [ttk (:time-to-kill d)]
-    (cond
-      (nil? ttk) :no-kill
-      (zero? (long ttk)) :kill-now
-      (<= (long ttk) 3) :ttk-1-3
-      (<= (long ttk) 8) :ttk-4-8
-      :else :ttk-9+)))
-
-(defn- episode-bin [ep]
-  (cond (< ep 2) :ep0-1
-        (< ep 5) :ep2-4
-        (< ep 9) :ep5-8
-        :else :ep9-11))
-
-(defn- agg-stats [decs]
-  (let [n (count decs)]
-    (if (zero? n)
-      {:n 0 :mean-v 0.0 :mean-return 0.0 :mean-bias 0.0 :rmse 0.0 :corr 0.0}
-      (let [vs (mapv #(double (:v-s %)) decs)
-            gs (mapv #(double (:realized-return %)) decs)
-            mv (mean vs) mg (mean gs)
-            bias (mapv - vs gs)
-            cov (mean (map (fn [v g] (* (- v mv) (- g mg))) vs gs))
-            sdv (Math/sqrt (mean (map #(let [d (- (double %) mv)] (* d d)) vs)))
-            sdg (Math/sqrt (mean (map #(let [d (- (double %) mg)] (* d d)) gs)))
-            corr (if (and (pos? sdv) (pos? sdg)) (/ cov (* sdv sdg)) 0.0)]
-        {:n n :mean-v mv :mean-return mg :mean-bias (- mv mg)
-         :rmse (Math/sqrt (mean (map #(* (double %) (double %)) bias)))
-         :corr corr}))))
-
-(defn- grouped [decs keyfn]
-  (into {}
-        (for [[k rs] (group-by keyfn decs)]
-          [k (agg-stats rs)])))
-
-(defn- group-norm-summary [decs]
-  (into {}
-        (for [g ["turn" "fire"]]
-          [g (let [ts (keep #(get-in % [:group-stats g :trace-norm]) decs)
-                   us (keep #(get-in % [:group-stats g :update-norm]) decs)]
-               {:mean-trace-norm (mean ts)
-                :mean-update-norm (mean us)
-                :nonzero-updates (count (filter #(> (double %) 0.0) us))
-                :n (count decs)})])))
-
-(defn- post-kill-window [decs]
-  (let [by-se (group-by (juxt :seed :episode) decs)
-        windows
-        (for [[seed eps] (group-by :seed decs)
-              ep (range 0 (dec episodes))
-              :let [cur (sort-by :decision (get by-se [seed ep]))
-                    nxt (sort-by :decision (get by-se [seed (inc ep)]))]
-              :when (and (some :kill? cur) (seq nxt))]
-          (take 3 nxt))]
-    (vec (mapcat identity windows))))
-
-(defn- kill-drift [decs]
-  (let [ks (filter :kill? decs)
-        rows (vec
-              (for [ep (sort checkpoints)
-                    :let [rs (filter #(= (long ep) (long (:episode %))) ks)]]
-                {:episode ep
-                 :n (count rs)
-                 :mean-scale (mean (map :scale rs))
-                 :mean-scaled-reward (mean (map :scaled-reward rs))
-                 :mean-env-raw (mean (map :env-raw rs))
-                 :mean-composed-raw (mean (map :composed-raw rs))}))
-        active (filter #(pos? (long (:n %))) rows)
-        means (map :mean-scaled-reward active)
-        rng (if (> (count means) 1)
-              (- (apply max means) (apply min means))
-              0.0)]
-    {:checkpoints rows :scaled-kill-range rng}))
-
-(defn- critic-trace-summary [decs]
-  (let [tn (map :critic-trace-norm decs)
-        nz (filter #(> (double %) 0.0) tn)
-        alphas (keep :critic-alpha-stats decs)
-        alpha-n (map #(long (:n %)) alphas)]
-    {:mean-trace-norm (mean tn)
-     :max-trace-norm (if (seq tn) (apply max (map double tn)) 0.0)
-     :nonzero-trace-decisions (count nz)
-     :mean-nonzero-trace-norm (mean nz)
-     :mean-alpha-n (mean alpha-n)
-     :mean-alpha-mean (mean (keep #(:mean %) alphas))
-     :min-alpha (if (seq alphas)
-                  (apply min (map #(double (:min %)) alphas))
-                  0.0)
-     :max-alpha (if (seq alphas)
-                  (apply max (map #(double (:max %)) alphas))
-                  0.0)}))
-
-(defn- feature-share-summary [decs]
-  {:mean-active (mean (map :active-features decs))
-   :mean-tm-active (mean (map :tm-active decs))
-   :mean-tm-share (mean (map :tm-share decs))
-   :n (count decs)})
+  (shared/run-seed-agent
+   arm scenario seed
+   {:arm-agent-opts arm-agent-opts
+    :record-fn decision-record
+    :reset-episode run/reset-agent-episode}))
 
 (defn- analyze-arm [arm episodes decs]
-  (let [seeds- (distinct (map :seed episodes))
-        per-seed (into {}
-                       (for [s seeds-
-                             :let [es (filter #(= s (:seed %)) episodes)]]
-                         [s {:mean-reward (mean (map :reward es))
-                             :reached (count (filter :reached? es))
-                             :mean-steps (mean (map :steps es))}]))
-        all-rew (map :reward episodes)
-        fire-on (let [on (count (filter #(= "on" (get-in % [:action-names :fire])) decs))
-                      off (count (filter #(= "off" (get-in % [:action-names :fire])) decs))
-                      t (+ on off)]
-                  (if (pos? t) (/ (double on) (double t)) 0.0))
-        spikes (filter :kill? decs)
-        post (post-kill-window decs)
-        quick-all (filter #(and (= :aligned (alignment-bin %))
-                                (some? (:time-to-kill %))
-                                (<= (long (:time-to-kill %)) 3))
-                          decs)
-        quick-final (filter #(and (>= (long (:episode %)) final-third-start)
-                                  (= :aligned (alignment-bin %))
-                                  (some? (:time-to-kill %))
-                                  (<= (long (:time-to-kill %)) 3))
-                            decs)]
-    {:arm (:name arm)
-     :label (:label arm)
-     :episodes (count episodes)
-     :mean-reward (mean all-rew)
-     :sd-reward (sd all-rew)
-     :mean-steps (mean (map :steps episodes))
-     :reached (count (filter :reached? episodes))
-     :fire-on fire-on
-     :per-seed per-seed
-     :critic
-     {:overall (agg-stats decs)
-      :by-alignment (grouped decs alignment-bin)
-      :by-time-to-kill (grouped decs ttk-bin)
-      :by-alignment-x-ttk (grouped decs (juxt alignment-bin ttk-bin))
-      :by-episode-group (grouped decs (comp episode-bin :episode))
-      :by-episode (grouped decs :episode)
-      :quick-kill-aligned (agg-stats quick-all)
-      :quick-kill-aligned-final-third (agg-stats quick-final)}
-     :quick-kill-aligned (agg-stats quick-all)
-     :quick-kill-aligned-final-third (agg-stats quick-final)
-     :group-norms (group-norm-summary decs)
-     :group-norms-aligned (group-norm-summary (filter #(= :aligned (alignment-bin %)) decs))
-     :group-norms-misaligned (group-norm-summary (filter #(= :misaligned (alignment-bin %)) decs))
-     :kill-drift (kill-drift decs)
-     :critic-trace (critic-trace-summary decs)
-     :feature-share (feature-share-summary decs)
-     :spikes
-     {:n (count spikes)
-      :mean-env-raw (mean (map :env-raw spikes))
-      :mean-shaping (mean (map :shaping spikes))
-      :mean-scaled-reward (mean (map :scaled-reward spikes))
-      :max-scaled-reward (if (seq spikes) (apply max (map :scaled-reward spikes)) 0.0)
-      :mean-delta (mean (map :delta spikes))
-      :mean-advantage (mean (map :advantage spikes))
-      :mean-update-signal (mean (map :update-signal spikes))
-      :mean-v-s (mean (map :v-s spikes))
-      :mean-realized-return (mean (map :realized-return spikes))
-      :mean-ema-after (mean (map :ema spikes))
-      :mean-scale-after (mean (map :scale spikes))}
-     :post-kill-window
-     {:n (count post)
-      :mean-advantage (mean (map :advantage post))
-      :mean-update-signal (mean (map :update-signal post))
-      :turn-update-norm (get-in (group-norm-summary post) ["turn" :mean-update-norm])
-      :fire-update-norm (get-in (group-norm-summary post) ["fire" :mean-update-norm])
-      :aligned-fraction (if (seq post)
-                          (/ (double (count (filter #(= :aligned (alignment-bin %)) post)))
-                             (double (count post)))
-                          0.0)
-      :mean-update-norm (mean (for [d post
-                                    g ["turn" "fire"]]
-                                (get-in d [:group-stats g :update-norm] 0.0)))}}))
+  (shared/analyze-arm arm episodes decs
+                      {:extended? true
+                       :final-third-start final-third-start}))
 
 (defn- ensure-dirs! [out-dir]
   (io/make-parents (str out-dir "/traces/x"))
@@ -613,29 +347,6 @@
         :basic basic
         :envs (read-edn-if (str out-dir "/arms/" name "-envs.edn"))
         :latency (read-edn-if (str out-dir "/arms/" name "-latency.edn"))}))))
-
-(defn- quantile [^doubles sorted ^double p]
-  (let [n (alength sorted)]
-    (aget sorted (max 0 (min (dec n) (long (Math/floor (* p (dec n)))))))))
-
-(defn- paired-bootstrap [a-scores b-scores]
-  (let [diffs (mapv - a-scores b-scores)
-        n (count diffs)
-        g (rng/make-rng boot-seed)
-        boots (double-array boot-reps)]
-    (dotimes [i boot-reps]
-      (let [s (loop [k 0 acc 0.0]
-                (if (< k n)
-                  (recur (inc k) (+ acc (double (nth diffs (rng/next-int! g n)))))
-                  acc))]
-        (aset boots i (/ s (double n)))))
-    (let [sorted (java.util.Arrays/copyOf boots boot-reps)
-          _ (java.util.Arrays/sort sorted)]
-      {:per-seed diffs
-       :mean (mean diffs)
-       :lo (quantile sorted 0.025)
-       :hi (quantile sorted 0.975)
-       :reps boot-reps :seed boot-seed})))
 
 (defn paired-contrasts
   "Paired-seed bootstrap for every Round 2 arm vs raw control A0 and vs

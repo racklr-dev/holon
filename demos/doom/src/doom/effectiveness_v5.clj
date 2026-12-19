@@ -5,12 +5,12 @@
   unchanged."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.string :as str]
             [doom.effectiveness-v2 :as v2]
             [doom.effectiveness-v3 :as v3]
             [doom.env :as denv]
             [doom.modular :as mod]
             [doom.scenarios :as sc]
+            [doom.shared-util :refer [quantile parse-args action-counts-update]]
             [holon.agent.env :as env-api]))
 
 (def seeds [1 2 3 4 5])
@@ -59,10 +59,6 @@
                       {:arbiter? (:arbiter? spec)
                        :explore-mode (:explore-mode spec)
                        :seed seed})))
-
-(defn- action-counts-update [m actions]
-  (reduce (fn [acc [i a]] (assoc acc [i a] (inc (long (get acc [i a] 0)))))
-          m (map-indexed vector actions)))
 
 (defn- module-counts-init [spec module-ids]
   (when (:candidate? spec)
@@ -171,14 +167,6 @@
     (assoc res :kind :curve-v5-shard)))
 
 ;; --- latency -----------------------------------------------------------------
-
-(defn- quantile [xs p]
-  (let [sv (vec (sort (map double xs)))
-        n (count sv)]
-    (if (pos? n)
-      (let [i (max 0 (min (dec n) (long (Math/floor (* (double p) (dec n))))))]
-        (double (nth sv i)))
-      0.0)))
 
 (defn- latency-stats [times-ms]
   (let [xs (vec times-ms)]
@@ -353,15 +341,6 @@
 (defn- write-edn! [path v]
   (io/make-parents path)
   (spit path (str (pr-str v) "\n")))
-
-(defn- parse-args [args]
-  (loop [xs args m {}]
-    (if (seq xs)
-      (let [k (first xs)]
-        (if (str/starts-with? k "--")
-          (recur (nnext xs) (assoc m (keyword (subs k 2)) (second xs)))
-          (recur (next xs) m)))
-      m)))
 
 (defn -main [& args]
   (let [cmd (first args)

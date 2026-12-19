@@ -7,6 +7,7 @@
   (:require [doom.actions :as actions]
             [doom.agent :as agent]
             [doom.baselines :as baselines]
+            [doom.shared-util :refer [q-values argmax-doubles]]
             [holon.agent.arbiter :as arb]
             [holon.agent.goals :as goals]
             [holon.rng :as rng]))
@@ -160,31 +161,10 @@
                         (goals/drive need v2))))]))]
     [rewards seen']))
 
-(defn- q-values-for-group ^doubles [g ^longs phi n]
-  (let [na (long (:actions g))
-        ^doubles w (:w g)
-        out (double-array na)]
-    (dotimes [a na]
-      (let [off (* a n)]
-        (aset out a
-              (loop [i 0 s 0.0]
-                (if (< i (alength phi))
-                  (recur (inc i) (+ s (aget w (+ off (aget phi i)))))
-                  s)))))
-    out))
-
-(defn- argmax-doubles ^long [^doubles vals]
-  (let [na (alength vals)]
-    (loop [a 1 bi 0 bv (aget vals 0)]
-      (if (< a na)
-        (let [v (aget vals a)]
-          (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
-        bi))))
-
 (defn- greedy-module-actions [learner mid ^longs phi]
   (let [n (long (:width learner))
         groups (:groups (module-lq learner mid))]
-    (mapv (fn [g] (argmax-doubles (q-values-for-group g phi n))) groups)))
+    (mapv (fn [g] (argmax-doubles (q-values g phi n))) groups)))
 
 (defn- greedy-sum-actions [learner ^longs phi]
   (let [n (long (:width learner))

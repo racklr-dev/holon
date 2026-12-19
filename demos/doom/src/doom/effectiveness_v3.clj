@@ -5,13 +5,11 @@
   engine/agent defaults unchanged."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.string :as str]
-            [doom.agent :as agent]
             [doom.effectiveness-v2 :as v2]
-            [doom.env :as denv]
             [doom.run :as run]
             [doom.scenarios :as sc]
-            [holon.agent.loop :as loop]))
+            [doom.shared-util :as shared
+             :refer [parse-args]]))
 
 (def seeds [1 2 3 4 5])
 (def episodes 60)
@@ -55,56 +53,12 @@
       (:policy spec) (update base :policy merge (:policy spec))
       :else base)))
 
-(defn- action-counts-update [m actions]
-  (reduce (fn [acc [i a]] (assoc acc [i a] (inc (long (get acc [i a] 0)))))
-          m (map-indexed vector actions)))
-
 (defn run-v3-agent-seed
   "Run one v3 arm/scenario/seed for episodes-n episodes (no probes)."
   [scenario-id arm seed episodes-n block-size-n]
-  (let [scenario (arm-scenario scenario-id arm)
-        config (assoc scenario :seed seed :teacher? false)
-        env (denv/sidecar-env config)
-        max-steps (long (or (:max-steps scenario) 200))
-        fs (long (or (:frame-skip scenario) 4))
-        {:keys [agent space]} (agent/make-agent env scenario {:seed seed})
-        eps (long episodes-n)
-        bs (long block-size-n)]
-    (try
-      (let [rows
-            (loop [agent agent ep 0 step-in-ep 0 ep-reward 0.0 ep-actions {}
-                   out []]
-              (if (>= ep eps)
-                out
-                (let [[agent' info] (loop/step! agent false)
-                      shaped (double (:env-reward info 0.0))
-                      reward (double (or (get-in info [:env-info :raw-reward]) shaped))
-                      actions (:actions info)
-                      step-in-ep' (inc step-in-ep)
-                      ep-reward' (+ ep-reward reward)
-                      ep-actions' (action-counts-update ep-actions actions)
-                      done? (boolean (:done? info))
-                      episode-end? (or done? (>= step-in-ep' max-steps))]
-                  (if episode-end?
-                    (let [rec {:scenario scenario-id :arm arm :policy :agent
-                               :seed seed :episode ep
-                               :config-hash (:config-hash scenario)
-                               :reward ep-reward' :steps step-in-ep'
-                               :frames (* step-in-ep' fs)
-                               :done? done? :reached? (v2/threshold-hit? scenario ep-reward')
-                               :block (* bs (quot ep bs))
-                               :action-counts ep-actions
-                               :feature-width (:n space)}
-                          out' (conj out rec)]
-                      (if (>= (inc ep) eps)
-                        out'
-                        (let [agent'' (if done?
-                                        agent'
-                                        (run/reset-agent-episode agent' env))]
-                          (recur agent'' (inc ep) 0 0.0 {} out'))))
-                    (recur agent' ep step-in-ep' ep-reward' ep-actions' out)))))]
-        {:scenario scenario-id :arm arm :seed seed :episodes rows})
-      (finally (denv/close-env! env)))))
+  (shared/run-agent-seed (arm-scenario scenario-id arm)
+                         scenario-id arm seed episodes-n block-size-n
+                         run/reset-agent-episode))
 
 (defn- baseline-strongest [v2sum scen]
   (let [pols [:linear-q :scripted :random]
@@ -242,15 +196,6 @@
 (defn- write-edn! [path v]
   (io/make-parents path)
   (spit path (pr-str v)))
-
-(defn- parse-args [args]
-  (loop [xs args m {}]
-    (if (seq xs)
-      (let [k (first xs)]
-        (if (str/starts-with? k "--")
-          (recur (nnext xs) (assoc m (keyword (subs k 2)) (second xs)))
-          (recur (next xs) m)))
-      m)))
 
 (defn -main [& args]
   (let [cmd (first args)

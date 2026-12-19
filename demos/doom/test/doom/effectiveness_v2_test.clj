@@ -1,7 +1,8 @@
 (ns doom.effectiveness-v2-test
   (:require [clojure.test :refer [deftest is testing]]
             [doom.effectiveness-v2 :as v2]
-            [doom.scenarios :as sc]))
+            [doom.scenarios :as sc]
+            [doom.shared-util :as shared]))
 
 (deftest arm-scenario-overrides-are-exact-and-official-files-unchanged
   (is (= ["channel-norm-a5" "critic-alpha0.01" "critic-c1"
@@ -98,3 +99,57 @@
     (is (false? (get-in ad [:arms "bad-basic" :adopt?])))
     (is (false? (get-in ad [:arms "bad-health" :adopt?])))
     (is (= ["good"] (:adopted-arms ad)))))
+
+(deftest shared-helper-semantics
+  (testing "stats helpers preserve empty and numeric conventions"
+    (is (= 0.0 (shared/mean [])))
+    (is (= 0.0 (shared/sd [3.0])))
+    (is (< (Math/abs (- (double (shared/sd [1.0 2.0 3.0])) 1.0)) 1e-12))
+    (is (= 2.0 (shared/median [3.0 1.0 2.0])))
+    (is (= 2.5 (shared/median [1.0 2.0 3.0 4.0])))
+    (is (= 0.0 (shared/median [])))
+    (is (= 2.0 (shared/quantile [3.0 1.0 2.0] 0.5)))
+    (is (= 0.0 (shared/quantile [] 0.5)))
+    (is (= 2.0 (shared/quantile-sorted [1.0 2.0 3.0] 0.5)))
+    (let [arr (double-array [1.0 2.0 3.0 4.0])]
+      (is (= 1.0 (shared/quantile-arr arr 0.0)))
+      (is (= 4.0 (shared/quantile-arr arr 1.0)))
+      (is (= 0.0 (shared/quantile-arr (double-array 0) 0.5)))))
+  (testing "paired bootstrap matches the v2 public wrapper"
+    (let [diffs [0.5 -0.25 1.75 2.0 0.125]
+          r (shared/paired-bootstrap-diffs diffs)
+          v2r (v2/paired-bootstrap diffs)]
+      (is (= (:mean r) (:mean v2r)))
+      (is (= (:lo r) (:lo v2r)))
+      (is (= (:hi r) (:hi v2r)))
+      (is (= (:per-seed r) diffs))
+      (is (= 10000 (:reps r)))
+      (is (= 20261217 (:seed r)))))
+  (testing "parse-args, action counts, threshold and action-for-turn"
+    (is (= {:scenario "basic" :seed "1" :out "x"}
+           (shared/parse-args ["foo" "--scenario" "basic" "--seed" "1" "--out" "x"])))
+    (is (= {[0 1] 2 [1 0] 1 [2 1] 1}
+           (shared/action-counts-update {[0 1] 1} [1 0 1])))
+    (is (true? (shared/threshold-hit? {:threshold {:op :>= :value 10}} 10.0)))
+    (is (false? (shared/threshold-hit? {:threshold {:op :<= :value 10}} 10.1)))
+    (is (= [1 0 1]
+           (shared/action-for-turn [{:id :turn :values [:left :still :right]}
+                                    {:id :fire :values [:off :on]}
+                                    {:id :move :values [:forward :still :back]}]
+                                   :still))))
+  (testing "finalize-decisions computes discounted return and ttk"
+    (let [decs [{:scaled-reward 1.0 :kill? false}
+                {:scaled-reward 2.0 :kill? true}
+                {:scaled-reward 3.0 :kill? false}]
+          out (shared/finalize-decisions decs 0.5)]
+      (is (= [2.75 3.5 3.0] (mapv :realized-return out)))
+      (is (= [1 0 nil] (mapv :time-to-kill out)))
+      (is (= [3 2 1] (mapv :time-to-termination out)))))
+  (testing "reward analyze-arm preserves traces vs extended shapes"
+    (let [traces (shared/analyze-arm {:name "a" :label "A"} [] [])
+          ext (shared/analyze-arm {:name "a" :label "A"} [] [] {:extended? true})]
+      (is (= 0 (:episodes traces)))
+      (is (not (contains? traces :kill-drift)))
+      (is (not (contains? (:critic traces) :quick-kill-aligned-final-third)))
+      (is (contains? ext :kill-drift))
+      (is (contains? (:critic ext) :quick-kill-aligned-final-third)))))

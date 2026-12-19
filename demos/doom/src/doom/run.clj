@@ -17,6 +17,8 @@
             [doom.classify :as classify]
             [doom.env :as denv]
             [doom.scenarios :as scenarios]
+            [doom.shared-util :refer [action-counts-update threshold-hit?
+                                      parse-args quantile-arr action-for-turn]]
             [holon.agent.env :as env]
             [holon.agent.goals :as goals]
             [holon.agent.loop :as loop]
@@ -34,17 +36,6 @@
     (let [m (mean xs)]
       (Math/sqrt (/ (reduce + 0.0 (map #(let [d (- (double %) m)] (* d d)) xs))
                     (double (count xs)))))))
-
-(defn- action-counts-update [m actions]
-  (reduce (fn [acc [i a]] (assoc acc [i a] (inc (long (get acc [i a] 0)))))
-          m (map-indexed vector actions)))
-
-(defn- threshold-hit? [scenario episode-reward]
-  (let [t (:threshold scenario)
-        value (double (or (:value t) 0.0))]
-    (if (= :>= (:op t :>=))
-      (>= (double episode-reward) value)
-      (<= (double episode-reward) value))))
 
 (defn- first-reach-frames
   "Per seed, cumulative frames (steps * frame-skip) through the end of the
@@ -291,13 +282,6 @@
 
 ;; --- latency and async smoke --------------------------------------------------------------
 
-(defn- pct-arr ^double [^doubles sorted ^double p]
-  (let [n (alength sorted)]
-    (if (pos? n)
-      (let [i (max 0 (min (dec n) (long (Math/floor (* p (dec n))))))]
-        (aget sorted i))
-      0.0)))
-
 (defn- arr-stats [^doubles values]
   (let [n (alength values)
         sorted (java.util.Arrays/copyOf values n)
@@ -305,19 +289,10 @@
         total (loop [i 0 s 0.0] (if (< i n) (recur (inc i) (+ s (aget values i))) s))]
     {:n n
      :mean (/ total (double (max 1 n)))
-     :median (pct-arr sorted 0.5)
-     :p95 (pct-arr sorted 0.95)
-     :p99 (pct-arr sorted 0.99)
+     :median (quantile-arr sorted 0.5)
+     :p95 (quantile-arr sorted 0.95)
+     :p99 (quantile-arr sorted 0.99)
      :max (if (pos? n) (aget sorted (dec n)) 0.0)}))
-
-(defn- still-action-indices [groups]
-  (mapv (fn [{:keys [id values]}]
-          (let [v (case id
-                    :turn :still :move :still :fire :off :strafe :still
-                    :use :off (first values))
-                i (.indexOf ^java.util.List (vec values) v)]
-            (if (neg? i) 0 i)))
-        groups))
 
 (defn measure-latency
   "Measure end-to-end agent decision latency and the sidecar/classify/
@@ -386,7 +361,7 @@
               env2 (denv/sidecar-env config)
               _ (env/reset-env env2)
               groups (actions/make-groups (:action-groups scenario))
-              still (still-action-indices groups)
+              still (action-for-turn groups :still)
               jactions (into {} (for [[g v] (actions/actions-map groups still)]
                                   [(name g) (if (keyword? v) (name v) v)]))
               n2 (min 120 steps)
@@ -465,17 +440,6 @@
                    (double (:median rs)) (double (:p99 rs)))))))
 
 ;; --- CLI -----------------------------------------------------------------------------------
-
-(defn- parse-args [args]
-  (loop [xs args m {}]
-    (if (seq xs)
-      (let [k (first xs)]
-        (if (str/starts-with? k "--")
-          (let [key (keyword (subs k 2))
-                v (second xs)]
-            (recur (nnext xs) (assoc m key v)))
-          (recur (next xs) m)))
-      m)))
 
 (defn- parse-seeds [s]
   (if s (mapv parse-long (str/split (str s) #","))

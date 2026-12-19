@@ -4,16 +4,16 @@
   outcome-independent V calibration, 200-episode ceiling curves, and report
   aggregation. Adapter/demo only; official scenario files and engine defaults
   are unchanged."
-  (:require [clojure.data.json :as json]
-            [clojure.edn :as edn]
+  (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [doom.agent :as agent]
             [doom.env :as denv]
             [doom.run :as run]
             [doom.scenarios :as sc]
-            [holon.agent.loop :as loop]
-            [holon.rng :as rng]))
+            [doom.shared-util :as shared
+             :refer [mean sd parse-args action-counts-update]]
+            [holon.agent.loop :as loop]))
 
 (def scenarios [:basic :health_gathering :defend_the_center])
 (def seeds [1 2 3 4 5])
@@ -59,15 +59,7 @@
          (when (= arm "tm-off") {:tm? false})))
 
 (defn threshold-hit? [scenario reward]
-  (let [t (:threshold scenario)
-        v (double (or (:value t) 0.0))]
-    (if (= :>= (:op t :>=))
-      (>= (double reward) v)
-      (<= (double reward) v))))
-
-(defn- action-counts-update [m actions]
-  (reduce (fn [acc [i a]] (assoc acc [i a] (inc (long (get acc [i a] 0)))))
-          m (map-indexed vector actions)))
+  (shared/threshold-hit? scenario reward))
 
 (defn copy-policy-weights [policy]
   (mapv (fn [g] (aclone ^doubles (:weights g))) (:groups policy)))
@@ -231,42 +223,11 @@
 
 ;; --- aggregation / reporting ------------------------------------------------
 
-(defn- mean [xs]
-  (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
-
-(defn- sd [xs]
-  (if (> (count xs) 1)
-    (let [m (mean xs)
-          v (/ (reduce + 0.0 (map #(let [d (- (double %) m)] (* d d)) xs))
-               (double (dec (count xs))))]
-      (Math/sqrt v))
-    0.0))
-
-(defn- quantile [^doubles sorted ^double p]
-  (let [n (alength sorted)]
-    (aget sorted (max 0 (min (dec n)
-                             (long (Math/floor (* p (dec n)))))))))
-
 (defn paired-bootstrap
   "Paired bootstrap over per-seed differences (a - b): 10,000 resamples seed
   20261217, percentile 95% CI."
   [a-diffs]
-  (let [diffs (vec (map double a-diffs))
-        n (count diffs)
-        r (rng/make-rng boot-seed)
-        boots (double-array boot-reps)]
-    (dotimes [i boot-reps]
-      (let [s (loop [k 0 acc 0.0]
-                (if (< k n)
-                  (recur (inc k) (+ acc (double (nth diffs (rng/next-int! r n)))))
-                  acc))]
-        (aset boots i (/ s (double n)))))
-    (java.util.Arrays/sort boots)
-    {:mean (mean diffs)
-     :lo (quantile boots 0.025)
-     :hi (quantile boots 0.975)
-     :per-seed diffs
-     :reps boot-reps :seed boot-seed}))
+  (shared/paired-bootstrap-diffs (vec (map double a-diffs)) boot-seed boot-reps))
 
 (defn block-means [rows _block-key block-size n-episodes]
   (into {}
@@ -484,15 +445,6 @@
 (defn- write-edn! [path v]
   (io/make-parents path)
   (spit path (pr-str v)))
-
-(defn- parse-args [args]
-  (loop [xs args m {}]
-    (if (seq xs)
-      (let [k (first xs)]
-        (if (str/starts-with? k "--")
-          (recur (nnext xs) (assoc m (keyword (subs k 2)) (second xs)))
-          (recur (next xs) m)))
-      m)))
 
 (defn -main [& args]
   (let [cmd (first args)

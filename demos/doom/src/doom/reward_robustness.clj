@@ -5,11 +5,10 @@
   mechanism options ON, seeds 1-5 x 12 episodes, and writes diagnostic
   episodes/summary under results/diagnostic-reward-robustness. No official
   scenario files or defaults are changed."
-  (:require [clojure.data.json :as json]
-            [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.java.io :as io]
             [doom.run :as run]
-            [doom.scenarios :as sc]))
+            [doom.scenarios :as sc]
+            [doom.shared-util :refer [mean sd write-jsonl!]]))
 
 (def seeds [1 2 3 4 5])
 (def episodes 12)
@@ -21,19 +20,6 @@
    {:name "r2-reward-centering"
     :label "R2 (clipped warm-start centering)"
     :reward-centering {:clip 3.0}}])
-
-(defn- mean [xs]
-  (if (seq xs)
-    (/ (reduce + 0.0 (map double xs)) (double (count xs)))
-    0.0))
-
-(defn- sd [xs]
-  (if (> (count xs) 1)
-    (let [m (mean xs)
-          v (/ (reduce + 0.0 (map #(let [d (- (double %) m)] (* d d)) xs))
-               (double (dec (count xs))))]
-      (Math/sqrt v))
-    0.0))
 
 (defn- fire-on-fraction [episodes]
   (let [on (reduce + 0 (for [e episodes]
@@ -65,10 +51,6 @@
        {:seed seed
         :summary (:summary r)
         :episodes eps}))))
-
-(defn- write-jsonl! [path rows]
-  (io/make-parents path)
-  (spit path (str (str/join "\n" (map json/write-str rows)) "\n")))
 
 (defn run-diagnostics
   [{:keys [out-dir] :or {out-dir "results/diagnostic-reward-robustness"}}]

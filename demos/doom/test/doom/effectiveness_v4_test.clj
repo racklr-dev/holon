@@ -15,13 +15,14 @@
        (every? true? (map (fn [i] (< (Math/abs (- (aget a (long i)) (aget b (long i)))) 1e-12))
                           (range (alength a))))))
 
-(defn- sparse-trace-array ^doubles [g n]
+(defn- q-trace-array ^doubles [qa group-idx g n]
   (let [na (long (:actions g))
         out (double-array (* na n))]
-    (doseq [[[a f] e] (:tr g)
+    (doseq [[a f] (q/trace-keys qa group-idx)
             :let [a (long a) f (long f)]]
       (when (and (>= a 0) (< a na) (>= f 0) (< f n))
-        (aset out (+ (* a n) f) (double (:v e 0.0)))))
+        (aset out (+ (* a n) f)
+              (double (:v (q/trace-entry qa group-idx a f) 0.0)))))
     out))
 
 (deftest v4-arm-scenarios-copy-only-fixed-values
@@ -75,9 +76,11 @@
           (is (= acts-lq acts-qa) (str "actions at step " i))
           (is (< (Math/abs (- (double (:epsilon lq2)) (double (:epsilon qa2)))) 1e-12))
           (is (= (long (:steps lq2)) (long (:steps qa2))))
-          (doseq [[gl gq] (map vector (:groups lq2) (:groups qa2))]
+          (doseq [gi (range (count (:groups lq2)))
+                  :let [gl (nth (:groups lq2) gi)
+                        gq (nth (:groups qa2) gi)]]
             (is (arr= (:w gl) (:w gq)) (str "weights step " i))
-            (is (arr= (:tr gl) (sparse-trace-array gq (:n-inputs qa2)))
+            (is (arr= (:tr gl) (q-trace-array qa2 gi gq (:n-inputs qa2)))
                 (str "traces step " i)))
           (recur (inc i) lq2 qa2))
         true))))
@@ -119,8 +122,13 @@
         [qa _] (loop/step! q-agent false)
         q-before (:q-actor qa)
         weights-before (mapv (fn [g] (vec (:w g))) (:groups q-before))
-        nonzero-before? (some (fn [g] (some #(not (zero? (double (:v % 0.0)))) (vals (:tr g))))
-                              (:groups q-before))
+        nonzero-before? (some (fn [gi]
+                                (some (fn [[a f]]
+                                        (let [e (q/trace-entry q-before gi a f)]
+                                          (and (some? e)
+                                               (not (zero? (double (:v e 0.0)))))))
+                                      (q/trace-keys q-before gi)))
+                              (range (count (:groups q-before))))
         reset (run/reset-agent-episode qa env)
         q-after (:q-actor reset)]
     (is nonzero-before?)

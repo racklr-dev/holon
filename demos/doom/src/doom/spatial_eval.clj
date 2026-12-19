@@ -6,6 +6,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [doom.shared-util :as shared]
             [holon.bench.spatial-eval :as se]))
 
 (def out-dir "results/spatial-s1")
@@ -57,14 +58,11 @@
   (println "E2 gates" (:gates e2) "seen regression" (:seen-edge-regression e2)))
 
 (defn- fixture-file [name]
-  (let [f (first (filter #(.exists (io/file %))
-                         [(io/file "../../bench/fixtures" name)
-                          (io/file "bench/fixtures" name)
-                          (io/file "demos/doom/../../bench/fixtures" name)
-                          (io/file "../../test/fixtures" name)
-                          (io/file "test/fixtures" name)]))]
-    (when-not f (throw (ex-info "fixture not found" {:name name})))
-    f))
+  (shared/fixture-file name ["../../bench/fixtures"
+                             "bench/fixtures"
+                             "demos/doom/../../bench/fixtures"
+                             "../../test/fixtures"
+                             "test/fixtures"]))
 
 (defn -main [& args]
   (io/make-parents (str out-dir "/summary.edn"))

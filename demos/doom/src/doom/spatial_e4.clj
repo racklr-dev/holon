@@ -12,37 +12,14 @@
             [doom.run :as run]
             [doom.scenarios :as sc]
             [doom.spatial-tracker :as st]
+            [doom.shared-util :refer [mean median quantile paired-bootstrap action-for-turn]]
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]
-            [holon.rng :as rng]
             [holon.spatial :as spatial]))
 
 (def half-fov-deg 45.0)
 (def seeds [1 2 3 4 5])
 (def episodes 12)
-
-(defn- mean [xs]
-  (if (seq xs)
-    (/ (reduce + 0.0 (map double xs)) (double (count xs)))
-    0.0))
-
-(defn- median [xs]
-  (let [sv (vec (sort (map double xs)))
-        n (count sv)]
-    (if (zero? n)
-      0.0
-      (if (odd? n)
-        (double (nth sv (quot n 2)))
-        (* 0.5 (+ (double (nth sv (dec (quot n 2))))
-                  (double (nth sv (quot n 2)))))))))
-
-(defn- quantile [xs p]
-  (let [sv (vec (sort (map double xs)))
-        n (count sv)]
-    (if (pos? n)
-      (double (nth sv (max 0 (min (dec n)
-                                  (long (Math/floor (* (double p) (dec n))))))))
-      0.0)))
 
 (defn label-bearing-deg
   "Label center horizontal offset normalized to [-1,1] * fixed 45 deg FOV."
@@ -211,18 +188,6 @@
        :post-distance (label-distance r scenario)
        :distance-match? (= (label-distance l scenario)
                            (label-distance r scenario))})))
-
-(defn- action-for-turn [groups turn]
-  (mapv (fn [{:keys [id values]}]
-          (let [v (case id
-                    :turn turn
-                    :move :still
-                    :fire :off
-                    :strafe :still
-                    :use :off
-                    (first values))]
-            (max 0 (.indexOf ^java.util.List (vec values) v))))
-        groups))
 
 (defn run-turn-probe
   "Run sidecar turn decisions on a scenario; returns decisions :observations
@@ -444,23 +409,6 @@
    :egocentric "where-egocentric"
    :shuffled "where-shuffled"})
 
-(defn- bootstrap-paired [a b]
-  (let [diffs (mapv - a b)
-        n (count diffs)
-        g (rng/make-rng 20261217)
-        boots (double-array 10000)]
-    (dotimes [i 10000]
-      (let [s (loop [k 0 acc 0.0]
-                (if (< k n)
-                  (recur (inc k) (+ acc (double (nth diffs (rng/next-int! g n)))))
-                  acc))]
-        (aset boots i (/ s (double n)))))
-    (java.util.Arrays/sort boots)
-    {:mean (mean diffs)
-     :lo (quantile boots 0.025)
-     :hi (quantile boots 0.975)
-     :per-seed diffs :reps 10000 :seed 20261217}))
-
 (defn run-ab
   "Run all arms/scenarios/seeds; returns {:rows :summaries :contrasts :gates}."
   [turn-rate]
@@ -513,7 +461,7 @@
                arm [:allocentric :egocentric :shuffled]
                :let [base (get arm-stats [scenario-id :baseline])
                      cur (get arm-stats [scenario-id arm])
-                     cmap (bootstrap-paired (mapv :raw-mean (:per-seed cur))
+                     cmap (paired-bootstrap (mapv :raw-mean (:per-seed cur))
                                             (mapv :raw-mean (:per-seed base)))
                      reached-delta (- (long (:reached cur)) (long (:reached base)))]]
            {:scenario scenario-id
