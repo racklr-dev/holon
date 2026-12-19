@@ -205,6 +205,134 @@
       (println (format "spatial-pooler bench: %.3f ms/step (1000 cols, 635 bits, 105 active)" per-step)))))
 
 
+(defn- reference-select
+  "Old O(ncols*k) repeated-scan selection, kept as a parity oracle:
+  highest boosted overlap first, ties by lowest id, raw overlap >= stim."
+  [^longs overlaps ^doubles boosts ^long ncols ^long stim ^long k used-ids]
+  (loop [slot 0 used (set used-ids) out []]
+    (if (< slot k)
+      (let [best (loop [i 0 bi -1 bv -1.0]
+                   (if (< i ncols)
+                     (let [ov (aget overlaps i)]
+                       (if (and (not (contains? used i)) (>= ov stim))
+                         (let [v (* (double ov) (aget boosts i))]
+                           (if (or (< bi 0) (> v bv))
+                             (recur (inc i) i v)
+                             (recur (inc i) bi bv)))
+                         (recur (inc i) bi bv)))
+                     bi))]
+        (if (>= (long best) 0)
+          (let [b (long best)]
+            (recur (inc slot) (conj used b) (conj out b)))
+          out))
+      out)))
+
+(defn- run-select [^longs overlaps ^doubles boosts ^long stim ^long k preused]
+  (let [ncols (alength overlaps)
+        chosen (long-array k)
+        used (long-array ncols)]
+    (doseq [i preused] (aset used (long i) 1))
+    (let [cnt (sp/select-global-k! overlaps boosts chosen used ncols stim k)]
+      {:count cnt
+       :chosen (vec (take (long cnt) chosen))
+       :used (vec used)})))
+
+(deftest select-global-k-min-heap-parity-and-ties
+  (testing "matches old repeated-scan selection across stim/k and input shapes"
+    (let [r (rng/make-rng 99)
+          ncols 137
+          overlaps (long-array ncols)
+          boosts (double-array ncols)]
+      (dotimes [i ncols]
+        (aset overlaps i (if (zero? (mod i 5)) 0 (rng/next-int! r 9)))
+        (aset boosts i (+ 0.5 (* 1.5 (rng/next-double! r)))))
+      (doseq [stim (range 0 5)
+              k [0 1 3 20 137 150]
+              preused [[] [0 7 13]]]
+        (let [expected (reference-select overlaps boosts ncols stim k preused)
+              {:keys [chosen used] sel-count :count} (run-select overlaps boosts stim k preused)
+              preused-set (set preused)
+              chosen-set (set chosen)]
+          (is (= (count expected) sel-count)
+              (str "count stim=" stim " k=" k " preused=" preused))
+          (is (= expected chosen)
+              (str "order stim=" stim " k=" k " preused=" preused))
+          (is (= (vec (for [i (range ncols)]
+                        (if (or (contains? preused-set i) (contains? chosen-set i))
+                          1 0)))
+                 used)
+              "used marks selected ids and preserves pre-used marks")))))
+  (testing "equal scores tie by lowest column id"
+    (let [overlaps (long-array [5 5 5 7 7 1 4 6])
+          boosts (double-array [1.0 1.0 1.0 1.0 1.0 1.0 1.5 1.0])]
+      ;; scores: ids 0..2 = 5, ids 3..4 = 7, id 5 = 1, ids 6..7 = 6
+      (is (= [3 4 6 7 0 1] (:chosen (run-select overlaps boosts 2 6 []))))
+      (is (= [3 4 6 7] (:chosen (run-select overlaps boosts 2 4 []))))
+      (is (= [3 4 6 7 0 1 2] (:chosen (run-select overlaps boosts 2 20 []))))
+      (is (= [3 4 6 7 0 1 2 5] (:chosen (run-select overlaps boosts 1 20 []))))
+      (is (= (reference-select overlaps boosts 8 2 20 [])
+             (:chosen (run-select overlaps boosts 2 20 [])))))
+    (is (= [0 1]
+           (:chosen (run-select (long-array [4 6]) (double-array [1.5 1.0]) 1 2 [])))
+        "boosted overlap products that tie keep lowest id first"))
+  (testing "threshold is inclusive on raw overlap, not boosted score"
+    (let [overlaps (long-array [1 2 2 3 0])
+          boosts (double-array [10.0 1.0 2.0 1.0 100.0])]
+      (is (= [2 3 1] (:chosen (run-select overlaps boosts 2 10 []))))
+      (is (= [0 2 3 1 4] (:chosen (run-select overlaps boosts 0 10 []))))
+      (is (= [3] (:chosen (run-select overlaps boosts 3 10 []))))))
+  (testing "k=0 leaves chosen/used untouched; full k returns all eligible"
+    (let [overlaps (long-array [5 5 5])
+          boosts (double-array [1.0 1.0 1.0])
+          chosen (long-array [99 98])
+          used (long-array [7 0 0])
+          cnt (sp/select-global-k! overlaps boosts chosen used 3 1 0)]
+      (is (zero? cnt))
+      (is (= [99 98] (vec chosen)))
+      (is (= [7 0 0] (vec used))))
+    (is (= [0 1 2] (:chosen (run-select (long-array [5 5 5])
+                                        (double-array [1.0 1.0 1.0]) 1 3 []))))
+    (is (= [1 2 0] (:chosen (run-select (long-array [2 5 5])
+                                        (double-array [1.0 1.0 1.0]) 1 3 []))))))
+
+(deftest active-columns-single-sort-parity
+  (let [opts {:column-dimensions [128] :input-size 256
+              :ff-potential-radius 1.0 :ff-init-frac 0.5
+              :activation-level 0.1
+              :proximal {:stimulus-threshold 2}}
+        p (sp/make-sp opts)
+        r (rng/make-rng 17)
+        bits (vec (sort (distinct (for [_ (range 30)] (rng/next-int! r 256)))))
+        input (long-array bits)
+        before (aclone input)
+        [active info] (sp/active-columns p input)
+        ncols 128
+        stim 2
+        n-on (max 1 (long (Math/round (* 0.1 (double ncols)))))
+        expected (vec (sort (reference-select ^longs (:overlaps info)
+                                              ^doubles (:boosts info)
+                                              ncols stim n-on [])))]
+    (testing "active columns are sorted, unique and match old selection"
+      (is (= expected (vec active)))
+      (is (= expected (vec (:active-columns info))))
+      (dotimes [i (dec (alength ^longs active))]
+        (is (< (aget ^longs active i) (aget ^longs active (inc i)))
+            "active columns strictly ascending")))
+    (testing "input array is not mutated"
+      (is (= (vec before) (vec input))))
+    (testing "unsorted duplicate collection input matches sorted SDR"
+      (let [[from-coll _] (sp/active-columns p (vec (concat (reverse bits)
+                                                            bits bits)))]
+        (is (= expected (vec from-coll)))))
+    (testing "local inhibition output is also sorted and unique"
+      (let [pl (sp/make-sp (assoc opts :spatial-pooling :local-inhibition))
+            [al infol] (sp/active-columns pl input)]
+        (is (= (vec al) (vec (:active-columns infol))))
+        (dotimes [i (dec (alength ^longs al))]
+          (is (< (aget ^longs al i) (aget ^longs al (inc i)))
+              "local active columns strictly ascending"))
+        (is (= (vec before) (vec input)))))))
+
 (deftest spatial-pooler-validates-compatibility-limits
   (doseq [opts [{:proximal {:max-segments 2}}
                 {:distal {:max-segments 2}}

@@ -40,29 +40,103 @@
 (def ^:private double-array-class (Class/forName "[D"))
 (def ^:private byte-array-class (Class/forName "[B"))
 
-;; Native top-k selection: fills `chosen` with up to k column ids whose raw
-;; overlap is >= stim, highest boosted overlap first, ties by lowest id;
-;; `used` is scratch zero long-array of length ncols; returns selected count.
+;; Min-heap order for select-global-k!: root is the worst kept column so a
+;; better candidate replaces it. Higher boosted overlap is better; equal
+;; scores rank the lower column id better (ties lowest id first).
+(defnative ^:private select-worse?
+  [overlaps boosts a b]
+  (let [va (* (double (aget overlaps a)) (aget boosts a))
+        vb (* (double (aget overlaps b)) (aget boosts b))]
+    (if (< va vb)
+      true
+      (if (= va vb)
+        (> a b)
+        false))))
+
+;; Native top-k selection via a k-element min-heap in `chosen`
+;; (O(ncols log k)): fills `chosen` with up to k column ids whose raw overlap
+;; is >= stim, highest boosted overlap first, ties by lowest id. `used` is
+;; scratch zero long-array of length ncols (nonzero entries are skipped);
+;; returned chosen ids are marked 1 in `used`. Returns selected count.
 (defnative select-global-k!
   [^longs overlaps ^doubles boosts ^longs chosen ^longs used ^long ncols ^long stim ^long k]
-  (loop [slot 0]
-    (if (< slot k)
-      (let [best (loop [i 0 bi -1 bv -1.0]
-                   (if (< i ncols)
-                     (let [ov (aget overlaps i)]
-                       (if (if (and (= 0 (aget used i)) (>= ov stim))
-                             (let [v (* (double ov) (aget boosts i))]
-                               (if (or (< bi 0) (> v bv)) true false))
-                             false)
-                         (recur (+ i 1) i (* (double ov) (aget boosts i)))
-                         (recur (+ i 1) bi bv)))
-                     bi))]
-        (if (>= best 0)
-          (do (aset used best 1)
-              (aset chosen slot best)
-              (recur (+ slot 1)))
-          slot))
-      slot)))
+  (if (<= k 0)
+    0
+    (let [h (loop [i 0 h 0]
+              (if (< i ncols)
+                (let [ov (aget overlaps i)]
+                  (if (if (= 0 (aget used i))
+                        (>= ov stim)
+                        false)
+                    (if (< h k)
+                      (let [pos (loop [pos h]
+                                  (if (> pos 0)
+                                    (let [parent (quot (- pos 1) 2)
+                                          pid (aget chosen parent)]
+                                      (if (select-worse? overlaps boosts i pid)
+                                        (do (aset chosen pos pid)
+                                            (recur parent))
+                                        pos))
+                                    pos))]
+                        (aset chosen pos i)
+                        (recur (+ i 1) (+ h 1)))
+                      (let [root (aget chosen 0)]
+                        (if (select-worse? overlaps boosts root i)
+                          (let [pos (loop [pos 0]
+                                      (let [left (+ (* 2 pos) 1)]
+                                        (if (< left h)
+                                          (let [right (+ left 1)
+                                                child-pos (if (< right h)
+                                                            (if (select-worse? overlaps boosts
+                                                                                (aget chosen right)
+                                                                                (aget chosen left))
+                                                              right
+                                                              left)
+                                                            left)
+                                                child (aget chosen child-pos)]
+                                            (if (select-worse? overlaps boosts child i)
+                                              (do (aset chosen pos child)
+                                                  (recur child-pos))
+                                              pos))
+                                          pos)))]
+                            (aset chosen pos i)
+                            (recur (+ i 1) h))
+                          (recur (+ i 1) h))))
+                    (recur (+ i 1) h)))
+                h))]
+      ;; Heapsort the min-heap in place: the root (worst) moves to the end each
+      ;; round, leaving chosen[0..h) best-first (descending score, lowest id on ties).
+      (loop [end (- h 1)]
+        (if (> end 0)
+          (let [worst (aget chosen 0)
+                last-id (aget chosen end)]
+            (aset chosen end worst)
+            (let [pos (loop [pos 0]
+                        (let [left (+ (* 2 pos) 1)]
+                          (if (< left end)
+                            (let [right (+ left 1)
+                                  child-pos (if (< right end)
+                                              (if (select-worse? overlaps boosts
+                                                                  (aget chosen right)
+                                                                  (aget chosen left))
+                                                right
+                                                left)
+                                              left)
+                                  child (aget chosen child-pos)]
+                              (if (select-worse? overlaps boosts child last-id)
+                                (do (aset chosen pos child)
+                                    (recur child-pos))
+                                pos))
+                            pos)))]
+              (aset chosen pos last-id)
+              (recur (- end 1))))
+          (do
+            (loop [j 0]
+              (if (< j h)
+                (do (aset used (aget chosen j) 1)
+                    (recur (+ j 1)))
+                nil))
+            h))))))
 
 (def defaults
   {:column-dimensions [1000]
@@ -508,6 +582,23 @@
      (assoc sp :inh-radius
             (inhibition-radius conn col-topo input-topo pcon)))))
 
+(defn- sort-unique-prefix!
+  "Sort the first `n` entries of long-array `a` in place with the native
+  primitive sort, compact duplicates in place, and return the unique count."
+  ^long [^longs a ^long n]
+  (if (<= n 1)
+    n
+    (do
+      (conn/sort-longs! a n)
+      (loop [i 1 w 1]
+        (if (< i n)
+          (let [v (aget a i)]
+            (if (= v (aget a (- w 1)))
+              (recur (inc i) w)
+              (do (aset a w v)
+                  (recur (inc i) (inc w)))))
+          w)))))
+
 (defn active-columns
   "Activate `sp` on `active-bits` (SDR / collection of input bit ids);
   returns [active-columns-sorted-long-array info] without learning."
@@ -542,14 +633,26 @@
                   radius (max 1 (long (Math/round (* (double (:inh-radius sp))
                                                      (double (:inh-radius-scale params))))))
                   sel (inhibit-locally exc (:column-topography sp) radius
-                                       (long (:inhibition-base-distance params)) n-on)]
-              (long-array (sort sel)))
+                                       (long (:inhibition-base-distance params)) n-on)
+                  arr (long-array sel)
+                  n (alength arr)]
+              (if (zero? n)
+                arr
+                (let [w (sort-unique-prefix! arr n)]
+                  (if (= w n)
+                    arr
+                    (java.util.Arrays/copyOf arr (int w))))))
             (let [chosen (long-array n-on)
                   used (long-array ncols)
                   cnt (select-global-k! overlaps boosts chosen used ncols stim n-on)]
-              (java.util.Arrays/copyOf chosen (int cnt))))]
-      [(sdr/sdr selected)
-       {:active-columns (sdr/sdr selected)
+              (if (zero? cnt)
+                (long-array 0)
+                (let [w (sort-unique-prefix! chosen cnt)]
+                  (if (and (= w cnt) (= cnt n-on))
+                    chosen
+                    (java.util.Arrays/copyOf chosen (int w)))))))]
+      [selected
+       {:active-columns selected
         :overlaps overlaps
         :boosts (aclone boosts)}])))
 
