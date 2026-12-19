@@ -1,0 +1,84 @@
+(ns holon.agent.curiosity
+  "Generic default-off deterministic curiosity / intrinsic-motivation module.
+  Count/Dirichlet novelty over (state,action) visits (UCB-style max for
+  untried, decaying with visits), learning-progress EMA over predictor errors
+  (progress rewards decreasing error, not raw noisy-TV surprise), pluggable
+  uncertainty hook, and critical-drive survival gating. EDN-safe state;
+  integrates with EFE parameter novelty / agenda / credit without side loops."
+  (:require [holon.numeric :as numeric]))
+
+(set! *unchecked-math* true)
+(def schema-version 1)
+(def defaults
+  {:beta 0.5 :max-bonus 1.0 :min-visits 1 :progress-rate 0.1 :progress-window 4
+   :uncertainty-weight 0.0 :min-progress -0.5 :decay 0.99
+   :critical-drive 0.75})
+
+(defn make-curiosity
+  ([] (make-curiosity {}))
+  ([opts]
+   (let [cfg (merge defaults opts)]
+     (assoc cfg :schema-version schema-version :visits {} :total-visits 0
+            :errors {} :progress {} :ema-error 0.0 :step 0))))
+
+(defn count-novelty
+  "UCB/count novelty for key: beta*sqrt(log(1+N_total)/(1+N_key)), untried
+  keys get max-bonus; decays with visits."
+  [curiosity key]
+  (let [n (long (get (:visits curiosity) key 0))
+        total (long (:total-visits curiosity 0))
+        beta (double (:beta curiosity 0.5))
+        max-b (double (:max-bonus curiosity 1.0))]
+    (if (zero? n)
+      max-b
+      (min max-b (* beta (Math/sqrt (/ (Math/log (+ 1.0 (double total)))
+                                       (+ 1.0 (double n)))))))))
+
+(defn observe-count [curiosity key]
+  (-> curiosity
+      (assoc-in [:visits key] (inc (long (get (:visits curiosity) key 0))))
+      (update :total-visits (fn [v] (inc (long (or v 0)))))
+      (update :step inc)))
+
+(defn observe-prediction-error
+  "Track EMA error per key and learning progress (negative change in error,
+  i.e. improvement). Noise/constant high error yields no positive progress."
+  [curiosity key err]
+  (let [err (double err)
+        _ (when-not (and (number? err) (== err err) (< (Math/abs err) Double/POSITIVE_INFINITY))
+            (throw (ex-info "curiosity error must be finite" {:error err})))
+        old (double (get (:errors curiosity) key (:ema-error curiosity 0.0)))
+        rate (double (:progress-rate curiosity 0.1))
+        new (+ (* (- 1.0 rate) old) (* rate err))
+        progress (- old new)
+        prev-p (double (get (:progress curiosity) key 0.0))
+        p (+ (* (- 1.0 rate) prev-p) (* rate progress))]
+    (-> curiosity
+        (assoc-in [:errors key] new)
+        (assoc-in [:progress key] p)
+        (assoc :ema-error new)
+        (update :step inc))))
+
+(defn learning-progress-bonus
+  "Bounded positive learning-progress bonus; zero when error is flat/rising."
+  [curiosity key]
+  (let [p (double (get (:progress curiosity) key 0.0))
+        cap (double (:max-bonus curiosity 1.0))]
+    (max 0.0 (min cap p))))
+
+(defn intrinsic-bonus
+  "Count novelty + learning-progress + optional uncertainty hook, clamped to
+  max-bonus and gated below critical homeostatic drive (survival wins)."
+  [curiosity key {:keys [drive uncertainty]}]
+  (let [critical? (>= (double (or drive 0.0))
+                      (double (:critical-drive curiosity 0.75)))
+        raw (+ (* (- 1.0 (double (:decay curiosity 0.99))) 0.0)
+               (count-novelty curiosity key)
+               (learning-progress-bonus curiosity key)
+               (* (double (:uncertainty-weight curiosity 0.0))
+                  (double (or uncertainty 0.0))))
+        capped (min (double (:max-bonus curiosity 1.0)) (max 0.0 raw))]
+    (if critical? 0.0 capped)))
+
+(defn snapshot [c] c)
+(defn restore [snap] snap)

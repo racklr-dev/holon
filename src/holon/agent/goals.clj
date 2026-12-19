@@ -149,3 +149,56 @@
             (double (:gain need 1.0))
             (double (:loss need 1.0)))]
     (max 0.0 (+ h (* k delta)))))
+
+
+(defn drive-features
+  "Explicit normalized homeostatic drive feature readout per need: bounded
+  value fraction in range, deficit distance, drive magnitude, urgency
+  (rate-of-change magnitude from optional prev-values), and floor proximity
+  (bounded smooth, zero inside the healthy range). Also returns total drive
+  and log-preference map; one need/drive source of truth."
+  ([needs values] (drive-features needs values nil))
+  ([needs values prev-values]
+   (let [per-need
+         (into {}
+               (for [need needs
+                     :let [id (:id need)
+                           h (double (get values id 0.0))
+                           [lo hi] (need-range need)
+                           d (drive need h)
+                           span (max 1e-12 (- hi lo))
+                           norm (max 0.0 (min 1.0 (/ (- h lo) span)))
+                           deficit (cond (< h lo) (/ (- lo h) span)
+                                         (> h hi) (/ (- h hi) span)
+                                         :else 0.0)
+                           urgency (if (and prev-values (contains? prev-values id))
+                                     (Math/abs (- h (double (get prev-values id h))))
+                                     0.0)
+                           floor-p (if-let [f (:floor need)]
+                                     (let [f (double f)
+                                           cap (double (or (:floor-penalty need) floor-penalty-cap))
+                                           margin (max 1e-12
+                                                       (double (or (:floor-margin need)
+                                                                   (max 1e-12 (min (max 1.0 (* 0.1 span))
+                                                                                   (* 0.5 (max 0.0 (- lo f))))))))
+                                           t (max 0.0 (min 1.0 (/ (- (+ f margin) h) margin)))
+                                           s (* t t (- 3.0 (* 2.0 t)))]
+                                       (* cap s))
+                                     0.0)]]
+                 [id {:value h :normalized norm :deficit deficit :drive d
+                      :urgency urgency :floor-proximity floor-p}]))]
+     {:needs per-need
+      :drives (into {} (for [[id v] per-need] [id (:drive v)]))
+      :total-drive (total-drive (into {} (for [[id v] per-need] [id (:drive v)])))
+      :log-preference (into {} (for [[id v] per-need] [id (- (double (:drive v)))]))})))
+
+(defn drive-block-descriptors
+  "Shared feature-block descriptors for encoded drive features (normalized
+  value/deficit/drive/urgency/floor-proximity scalar blocks per need)."
+  [needs]
+  (vec (for [need needs
+             :let [id (:id need)
+                   p (str "drive-" (name id))]
+             lane ["normalized" "deficit" "drive" "urgency" "floor-proximity"]]
+         {:id (keyword (str p "-" lane))
+          :kind :scalar :width 1 :modality :drive})))
