@@ -1,10 +1,13 @@
 (ns holon.sensorimotor-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.features :as features]
+            [holon.columns.checkpoint :as ck]
+            [holon.columns.temporal-memory :as tm]
             [holon.sdr :as sdr]
             [holon.sensorimotor :as sm]
             [holon.sensory :as sensory]
-            [holon.sensory.visual :as visual]))
+            [holon.sensory.visual :as visual]
+            [holon.store :as store]))
 
 (defn- sample-obs []
   (let [spec (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4})
@@ -100,3 +103,91 @@
     (is (thrown? Exception (sm/validate-state (assoc state :schema-version 2))))
     (is (thrown? Exception (sm/validate-state
                             (assoc state :observation {:schema-version 99}))))))
+
+
+(defn- slice-frame [kind]
+  (vec (for [y (range 4) x (range 4)]
+         (case kind
+           :a 0.2
+           :b (if (< y 2) 0.9 0.1)
+           :c (if (< x 2) 0.9 0.1)))))
+
+(defn- slice-pipeline []
+  (sensory/make-pipeline
+   [{:id :cam :adapter (visual/adapter {:width 4 :height 4 :grid [2 2]
+                                        :buckets 4 :event-threshold 1.0})}]))
+
+(defn- slice-step-psi
+  "Perceive frame through the sensory pipeline, fuse, project shared feature
+  descriptor bits to columns, and return [pipeline' obs space columns]."
+  [pipe space frame]
+  (let [[pipe' obs] (sensory/pipeline-observe pipe {:cam frame})
+        obs (sm/encode-observation obs {})]
+    [pipe' obs space (sensory/observation->features (:sensory obs) space)]))
+
+(defn- slice-episode-features [kind-seq]
+  (let [space (features/make-space
+               (sensory/observation->feature-blocks
+                (second (sensory/pipeline-observe
+                         (slice-pipeline) {:cam (slice-frame (first kind-seq))}))))]
+    (loop [pipe (slice-pipeline) ks kind-seq out []]
+      (if (seq ks)
+        (let [[pipe' _ _ cols] (slice-step-psi pipe space (slice-frame (first ks)))]
+          (recur pipe' (rest ks) (conj out (vec cols))))
+        out))))
+
+(deftest xlq-action-conditioned-tm-slice-perceive-fuse-tm-checkpoint
+  (let [as (sm/action-space [{:id :act :actions 2}])
+        [p0 p1] (slice-episode-features [:a :b])
+        [_p0b p2] (slice-episode-features [:a :c])
+        space (features/make-space
+               (sensory/observation->feature-blocks
+                (second (sensory/pipeline-observe (slice-pipeline)
+                                                  {:cam (slice-frame :a)}))))
+        tm-params {:column-count (:n space) :cells-per-column 1
+                   :min-threshold 4 :activation-threshold 4
+                   :reduced-basal-threshold 4 :sample-size 4
+                   :initial-permanence 0.5 :connected-permanence 0.6
+                   :permanence-increment 0.1 :permanence-decrement 0.02
+                   :basal-predicted-segment-decrement 0.05
+                   :apical-input-size 0 :action-input-size (:n as) :seed 42}
+        act-sdr (fn [a]
+                  (let [bits (sm/encode-action-sdr as [a])]
+                    {:bits bits :acts (sm/decode-action-sdr as bits)}))
+        step (fn [m cols a learn?]
+               (let [{:keys [bits]} (act-sdr a)]
+                 (tm/compute-action
+                  m {:active-columns (long-array cols)
+                     :apical-input (long-array 0) :learn? learn?
+                     :action-sdr bits})))
+        train-epoch (fn [m]
+                      (let [m (tm/reset m)
+                            m (step m p0 0 true)
+                            m (step m p1 0 true)
+                            m (tm/reset m)
+                            m (step m p0 1 true)]
+                        (step m p2 1 true)))
+        model (reduce (fn [m _] (train-epoch m)) (tm/sequence-memory tm-params) (range 10))
+        m0 (step (tm/reset model) p0 0 false)
+        m1 (step (tm/reset model) p0 1 false)
+        pred0 (set (tm/get-next-predicted-cells m0))
+        pred1 (set (tm/get-next-predicted-cells m1))
+        s (store/memory-store)
+        _ (ck/save-tm! s "xlq-tm" model)
+        restored (ck/load-tm s "xlq-tm")
+        pred0-r (set (tm/get-next-predicted-cells (step (tm/reset restored) p0 0 false)))]
+    (testing "perceive/fuse/descriptor/TM stages connect and record state"
+      (is (= 1 (:step (second (sensory/pipeline-observe
+                               (slice-pipeline) {:cam (slice-frame :a)})))))
+      (is (= (:n space) (long (:column-count tm-params))))
+      (is (= [0] (:acts (act-sdr 0))))
+      (is (= [1] (:acts (act-sdr 1))))
+      (is (pos? (long (:lru-step model))))
+      (is (= [0] (vec (:prev-action-input m0))))
+      (is (= [1] (vec (:prev-action-input m1)))))
+    (testing "action-conditioned TM separates action-shifted next patterns"
+      (is (= (set p1) pred0))
+      (is (= (set p2) pred1))
+      (is (not= pred0 pred1)))
+    (testing "TM checkpoint restore replays action-conditioned prediction"
+      (is (= pred0 pred0-r)))))

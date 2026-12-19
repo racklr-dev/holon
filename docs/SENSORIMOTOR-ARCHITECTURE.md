@@ -125,8 +125,14 @@ segments; `:prev-action-input` is part of TM state/checkpoint. It also lands
 TM safety defaults (nonzero predicted-segment decrement, bounded synapses per
 segment, per-cell LRU segment cap/recycling via connections recency), the
 grow-one out-of-range candidate bounds fix, and gentle SP homeostatic/grow
-defaults. The executable synthetic vertical slice and recording/replay
-invariants continue in `holon-xlq` as `holon-hmf` and `holon-tu2` provide
-stages 3/5-7/9 and before `holon-rfn` Doom wiring/evaluation. Contract fields
-or stage APIs that conflict with implementations must be updated in this
-document and the relevant beads before building disconnected pieces.
+defaults. The executable synthetic non-Doom vertical slice now runs an
+integrated perceive -> sensory pipeline/fuse -> shared feature-space
+descriptor/columns -> action-conditioned TM (`compute-action` with shared
+action-space efference-copy SDRs) -> TM checkpoint/restore/replay test
+(`holon.sensorimotor-test/xlq-action-conditioned-tm-slice-perceive-fuse-tm-checkpoint`).
+The remaining stages (retinotopic SP activation, region/codespace/belief,
+recursive EFE/habitual arbitration, full-loop credit/attention/telemetry and
+whole-loop snapshot/restore) continue in `holon-xlq` as `holon-hmf` and
+`holon-tu2` land and before `holon-rfn` Doom wiring/evaluation. Contract
+fields or stage APIs that conflict with implementations must be updated in
+this document and the relevant beads before building disconnected pieces.
