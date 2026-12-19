@@ -3,6 +3,7 @@
   Run with: jolt -M:quality selftest. Not registered in the default test loop."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.edn :as edn]
+            [clojure.string :as str]
             [holon.quality :as q]))
 
 (defn- entry
@@ -174,3 +175,33 @@
            (q/sha256 "")))
     (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
            (q/sha256 "abc")))))
+
+(deftest duplicate-name-queue-order-pairing
+  (let [hi (entry "dup" 20.0)
+        lo (entry "dup" 10.0)
+        old-res (result {:queue [hi lo]})
+        b (baseline old-res)]
+    (testing "same order and scores pass"
+      (is (true? (:ok? (q/evaluate-gate
+                        b
+                        (result {:queue [(entry "dup" 20.0) (entry "dup" 10.0)]})
+                        (ctx "cfg-sha"))))))
+    (testing "worsened duplicate in queue order fails"
+      (let [v (q/evaluate-gate b
+                               (result {:queue [(entry "dup" 22.0) (entry "dup" 10.0)]})
+                               (ctx "cfg-sha"))]
+        (is (false? (:ok? v)))
+        (is (= 1 (count (get-in v [:queue-diff :worse]))))))
+    (testing "reversed duplicate order changes pairing (order-sensitive)"
+      (let [v (q/evaluate-gate b
+                               (result {:queue [(entry "dup" 10.0) (entry "dup" 20.0)]})
+                               (ctx "cfg-sha"))]
+        (is (false? (:ok? v)))
+        (is (= 1 (count (get-in v [:queue-diff :worse]))))
+        (is (= 1 (count (get-in v [:queue-diff :improved]))))))))
+
+(deftest task-args-forwarding
+  (let [s (slurp "deps.edn")]
+    (is (str/includes? s "(apply jolt \"-M:quality\" \"quality\" *command-line-args*)"))
+    (is (str/includes? s "(apply jolt \"-M:quality\" \"report\" *command-line-args*)"))
+    (is (str/includes? s "(apply jolt \"-M:quality\" \"baseline\" *command-line-args*)"))))

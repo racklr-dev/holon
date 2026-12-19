@@ -491,10 +491,13 @@
                                                {:analyze-dir analyze-dir
                                                 :tool (tool-info)
                                                 :analysis-profile static-profile})
-            old (read-baseline)
-            old (when-not (= ::unreadable old) old)
+            raw-old (read-baseline)
+            old (when-not (= ::unreadable raw-old) raw-old)
             verdict (when old (evaluate-gate old result ctx))]
-        (if (seq (:errors result))
+        (if (and (.exists (io/file baseline-path)) (= ::unreadable raw-old))
+          (do (println "refusing to overwrite unreadable baseline:" baseline-path)
+              {:exit 1})
+          (if (seq (:errors result))
           (do (println "refusing to write baseline: analyzer errors:" (pr-str (:errors result)))
               {:exit 1})
           (do
@@ -510,7 +513,7 @@
                   (print-delta verdict)
                   (print-gate-findings verdict))
               (println "no previous baseline; wrote initial baseline"))
-            {:exit 0}))))))
+            {:exit 0})))))))
 
 (defn- cmd-selftest []
   (require 'holon.quality-test)

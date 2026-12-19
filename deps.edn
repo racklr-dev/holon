@@ -46,8 +46,8 @@
          test-all {:doc "run the engine and benchmark test suites"
                    :task (do (jolt "-M:test") (jolt "-M:bench-test"))}
          quality {:doc "run the opt-in jolt-metrics quality gate (not part of test-all)"
-                  :task (jolt "-M:quality" "quality")}
+                  :task (apply jolt "-M:quality" "quality" *command-line-args*)}
          metrics-report {:doc "write full jolt-metrics reports to target/metrics"
-                         :task (jolt "-M:quality" "report")}
+                         :task (apply jolt "-M:quality" "report" *command-line-args*)}
          metrics-baseline {:doc "explicitly refresh quality/metrics-baseline.edn"
-                           :task (jolt "-M:quality" "baseline")}}}
+                           :task (apply jolt "-M:quality" "baseline" *command-line-args*)}}}
