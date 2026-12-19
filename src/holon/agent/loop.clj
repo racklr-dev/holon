@@ -267,7 +267,7 @@
                                    {})
                      eff-budget-next (effective-attention-budget
                                       base-budget modulated? mods')
-                     [attn-preview info-preview]
+                     [attn-preview focus-preview]
                      (cycle-attention (:attention attn-agent) obs2
                                       drives-next reward outcome-goals
                                       eff-budget-next modulated? base-budget)]
@@ -275,7 +275,7 @@
                                     :attention attn-preview
                                     :values values-after
                                     :obs obs2)
-                             obs2 (:focus info-preview)))
+                             obs2 focus-preview))
                (encode-phi attn-agent obs2 focus))
         v-s (when (and diagnostics? (not q-state))
               (value/estimate (:critic agent) phi))

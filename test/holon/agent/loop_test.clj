@@ -409,6 +409,41 @@
           "V(s') at step t matches V(s) at step t+1 with frozen critic weights")
       (is (approx? (:v-s2 i1) (value/estimate (:critic a1) (:phi i2)))))))
 
+(defn- focus-subset-env []
+  (reify env/Env
+    (reset-env [_]
+      {:items {:a {:code (long-array [0]) :salience 0.01 :novelty 1.0}}
+       :features (long-array [0]) :need-values {}})
+    (step-env [_ _]
+      {:observation {:items {:b {:code (long-array [2]) :salience 1.0
+                                 :novelty 1.0}
+                             :c {:code (long-array [3]) :salience 0.05
+                                 :novelty 1.0}}
+                     :features (long-array [2 3]) :need-values {}}
+       :reward 0.0 :done? false})))
+
+(deftest phi2-bootstrap-encodes-attention-focus-subset
+  (let [opts {:groups [{:id :act :actions 2}]
+              :n-inputs 4 :seed 1
+              :attention {:budget 1 :fund 100.0 :sti 0.0
+                          :bottom-up-rate 1.0 :rent-rate 0.0
+                          :diffusion-rate 0.0 :lti-decay 0.0
+                          :hebbian-rate 0.0 :lti-floor 0.0
+                          :salience-decay 0.0}
+              :policy {:eta 0.0 :lambda 0.8 :gamma 0.95 :tau 1.0}
+              :critic {:alpha 0.0 :gamma 0.5}}
+        a0 (loop/make-agent (focus-subset-env) opts)
+        w ^doubles (get-in a0 [:critic :weights])]
+    (aset w 2 1.0)
+    (aset w 3 5.0)
+    (let [[a1 i1] (loop/step! a0)
+          [_a2 i2] (loop/step! a1)]
+      (is (= [:a] (vec (:focus i1))))
+      (is (= [2] (vec (:phi i2))) "next step encodes only focused :b, not :c")
+      (is (approx? 1.0 (:v-s2 i1))
+          "phi2 encodes only the attention focus subset, not all next obs items")
+      (is (approx? (:v-s2 i1) (:v-s i2))))))
+
 (deftest encode-phi-validates-dedups-sorts-and-bounds-feature-indices
   (let [agent {:n-inputs 4}
         phi (fn [a obs] (vec (loop/encode-phi a obs nil)))]
