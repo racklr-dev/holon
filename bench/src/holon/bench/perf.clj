@@ -5,7 +5,6 @@
 
       jolt -A:bench -m holon.bench.perf"
   (:require [holon.columns.checkpoint :as ck]
-            [holon.columns.connections :as conn]
             [holon.columns.metrics :as metrics]
             [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]

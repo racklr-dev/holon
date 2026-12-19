@@ -756,10 +756,6 @@
                                       entries))
                          (double n))}))))
 
-(defn- rank-of [ranked v]
-  (let [idx (first (keep-indexed (fn [i w] (when (= w v) i)) ranked))]
-    (if idx (inc (long idx)) (max 1 (count ranked)))))
-
 (defn e2-joint-score
   "Pre-registered joint spatial-prior score: 2.0 * Jaccard(S(u),S(w)) - hop;
   higher is better, ties broken lexicographically by token id. Hybrid-only
@@ -1174,27 +1170,6 @@
          :ns ns-str
          :name nm
          :text (str/join "\n" chunk)}))))
-
-(defn- e3-alt-distance
-  "Shortest alternate path length <=3 between a and b in full canonical call
-  graph with edge a-b removed; nil if none <=3."
-  [adj a b]
-  (loop [frontier [a] visited #{a} d 0]
-    (if (>= d 3)
-      nil
-      (let [nxt (vec (distinct
-                      (for [x frontier
-                            y (get adj x #{})
-                            :when (and (not= x b)
-                                       (not (and (= x a) (= y b)))
-                                       (not (and (= x b) (= y a)))
-                                       (not (contains? visited y)))]
-                        y)))]
-        (if (some #(= % b) nxt)
-          (inc d)
-          (if (seq nxt)
-            (recur nxt (into visited nxt) (inc d))
-            nil))))))
 
 (defn- e3-alt-path
   "Find an alternate witness path of length 2-3 between a and b using only

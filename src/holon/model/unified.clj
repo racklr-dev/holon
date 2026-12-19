@@ -32,8 +32,7 @@
   Sequence boundaries reset the TM state, GLA streaming state and token
   context; delta memory, pool, GLA expert, scope clusters, lattice nodes,
   calibrator and ledger persist across sequences."
-  (:require [holon.columns.metrics :as metrics]
-            [holon.columns.temporal-memory :as tm]
+  (:require [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
             [holon.lattice.calibrate :as cal]
             [holon.lattice.ledger :as ledger]

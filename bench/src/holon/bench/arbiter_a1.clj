@@ -187,9 +187,6 @@
 
 ;; --- training/evaluation -----------------------------------------------------
 
-(defn- greedy-arbiter-action [arb-state features-by-id]
-  (first (arb/select (assoc arb-state :explore :greedy) features-by-id)))
-
 (defn- make-arm-state [arm-key seed]
   (let [spec (get arm-specs arm-key)]
     (if (= :arbiter (:type spec))

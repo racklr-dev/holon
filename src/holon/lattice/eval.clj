@@ -11,8 +11,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [holon.lattice.calibrate :as cal]
-            [holon.lattice.model :as lat]))
+            [holon.lattice.calibrate :as cal]))
 
 (def default-options
   "Generic evaluation defaults. Callers supply :channels,

@@ -1,5 +1,5 @@
 (ns holon.bench.lm-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [holon.bench.lm :as lm]))
 
 (deftest lm-run-and-bigram-on-tiny-token-stream
