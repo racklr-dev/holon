@@ -110,5 +110,29 @@ Bit-exact sampler floor is ~188 ns/draw vs augur ~293 ns/draw; remaining cost
 is sampling + required arithmetic (no non-bit-exact shortcut). Lattice suite
 115 tests / 6,414 assertions and bench 34 / 2,679 isolated green.
 
-(Additional subsystem rows for GLA/region are appended as
-their batches land.)
+
+## GLA flat forward and streaming state (c1t.2, `01b2f04`)
+
+Internal flat forward buffer path used by `train-step!`, `evaluate`,
+`score-stream`, `next-probs` (public `forward` still materializes diagnostic
+cache maps). `train-step!` packs params once and feeds flat gradients directly
+to Adam; `stream-advance` reuses scratch/recent workspace metadata and
+structural-sharing SWA ring rows (legacy flat SWA states accepted);
+`snapshot-stream-state`/`restore-stream-state` now use `holon.arrays/clone-value`.
+
+| Probe (same workload before -> after) | Before | After |
+|---|---:|---:|
+| `lm_suite` train-step T=32 V=256 d=12 | 644.3 us / 863 KB | 470.6 us / 423.7 KB (earlier 440.9 us / 357.5 KB) |
+| `evaluate` 256 x T=32 | 70.5 ms / 169.0 MB | 53.3 ms / 65.0 MB (-24% time, -62% heap) |
+| `score-stream` small T=1024 | 11.46 ms / 18.91 MB | 6.19 ms / 6.76 MB (-46% time, -64% heap) |
+| `score-stream` large T=1024 | 11.90 ms / 21.93 MB | 8.30 ms / 8.27 MB (-30% time, -62% heap) |
+| `stream-advance` dff24 W16 | ~13.6 us / 14,146 B | ~12.0 us / 10,368 B (-12% time, -27% heap) |
+| `stream-advance` no-SWA | ~10.1 us / 10,624 B | ~8.3 us / 9,472 B (-18% time, -11% heap) |
+
+Isolated GLA/replay/hybrid/unified/loop/hygiene suites: 79 tests / 3,336
+assertions green. Stream-advance workspace reuse is state-metadata local
+(metadata dropped/rebound on restore); concurrent advances of the same state
+object are not locked (documented).
+
+(Additional subsystem rows for region are appended as
+its batch lands.)
