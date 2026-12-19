@@ -37,11 +37,16 @@ schema-2 baseline.**
   duplicate-defs=0, new/worse queue/lint/duplicate deltas all 0);
   `jolt -M:quality selftest` 15/76 green; baseline provenance and reviewed
   remaining debt documented in `docs/QUALITY-BASELINE-REVIEW.md`.
-- Full clean-archive suites at `18e2366` (source identical to `39b90c5`;
-  docs-only delta): engine **559 tests / 199,756 assertions**, bench
-  **35 tests / 2,683 assertions**, doom full **80 tests / 3,540 assertions**
-  (sidecar configured), all 0 failures/errors; `jolt -M:quality selftest`
-  15/76 green.
+- Clean-archive CI-mode suites at amended `ef23bc9`:
+  `HOLON_CI_DEFER_PARKED_TIMING=1 jolt -M:test` **558 tests / 199,748
+  assertions**, `jolt -M:bench-test` **35 tests / 2,679 assertions**, doom unit
+  without sidecar **71 tests / 3,502 assertions**, 0 failures/errors, printed
+  parked timing deferral notices; `jolt -M:quality selftest` 15/76 green.
+  GitHub Actions `ci` workflow run `50494615061` succeeded (`test` job 6m35s:
+  engine/benchmark/demo-unit steps green). Parked timing vars are skipped only
+  under that CI env flag (user-deferred `3sh.27`, parked S1b-2 untouched); local
+  default runs still execute them. Full sidecar suite was green at `18e2366`
+  (80/3,540) and reviewer p74.
 - Split-run checkpoint equivalence tests cover non-parked region/state,
   temporal-memory/pooler, lattice store, scope/runtime, and GLA stream state
   (`test/holon/replay_equivalence_test.clj`); spatial/online parked replay

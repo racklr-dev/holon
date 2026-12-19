@@ -155,3 +155,15 @@ Final singleton timed-step phase breakdown (min/median us): commit 39.0/39.3
 fixture/arbiter work ~46 us. Isolated region 92 tests / 116,049 assertions
 and bench 34 / 2,679 green.
 
+## Timing gates and CI deferral (3sh.27)
+
+Wall-clock assertions in default tests are gated under `HOLON_PERF_ASSERT=1`
+(policy step, spatial where-block, spatial pooler bench, GLA stream/backward,
+spatial abstract layout, demo full-width latency), leaving informational prints
+in normal runs and deterministic parity checks always active. The two
+remaining hard wall-clock deftests live in parked S1b-2 files
+(`test/holon/spatial_online_test.clj` singleton latency and
+`bench/test/holon/bench/spatial_e6_test.clj` e6 latency row); CI sets
+`HOLON_CI_DEFER_PARKED_TIMING=1`, and the engine/bench runners print and
+`ns-unmap` only those two vars for the CI invocation until S1b-2 lands. Local
+default runs execute all tests; parked files remain untouched.
