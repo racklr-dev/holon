@@ -1400,7 +1400,7 @@
         ok? (and (= (set check-keys) (set (keys cks)))
                  (every? true? (vals cks)))]
     {:schema-version 1
-     :c0-prereg-revision 2
+     :c0-prereg-revision 3
      :contract-revision 4
      :contract-commit "99afc52"
      :contract-errata-commit "04bc0a0"

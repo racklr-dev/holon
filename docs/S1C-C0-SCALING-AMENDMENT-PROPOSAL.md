@@ -1,24 +1,33 @@
-# C0 scaling fixture pre-registration amendment proposal (docs-only, for review)
+# C0 scaling fixture pre-registration amendment (RESOLVED: Option 1, Revision 3)
 
-Frozen §5.2 requires scaling active region `(t-1) mod R` with `R=256` and no
-structural transitions over 300 events. Revisit gap is 256 committed events,
-which exceeds column/region death patience 200, so columns and regions die
-mathematically for R=256; clean evidence: at R=256/C=16 seed802 after 205
-events cols=1560 regions=195 epochs=6/6 deaths=549; after300 cols=800
-regions=100 epochs=101/101. Current scaling `:pass?` has been corrected to
-inspect final state and now returns false for affected cases rather than a
-false PASS.
+Status: **ACCEPTED by user decision (2026-12-19) — Option 1 frozen in
+`docs/S1C-C0-PREREG.md` Revision 3.** No hidden changes: dimensions, edges,
+channels, candidate features/rewards, seeds, timing targets, artifact schemas
+except `:c0-prereg-revision 3`, and the no-structural-transition assertion are
+unchanged. The freeze commit hash is recorded in this document's freeze
+follow-up commit.
 
-Proposed remedies for review (choose one, then freeze updated pre-reg):
-1. For scaling fixtures with `R>25` (revisit gap >200), activate each region's
-   columns on a schedule within death patience (e.g., active region set
-   `{t mod R, (t+128) mod R}` or keep anchor activity every <=200 events)
-   while preserving dimensions/edge/channel/candidate formulas; or
-2. Drop the zero-structural-transition assertion for scaling fixtures and
-   replace it with explicit final-state bounds/death accounting (report
-   transitions and keep linear-memory/degree/no-M^2 checks); or
-3. Reduce scaling R test sizes to `<=25` (would change frozen dimensions,
-   not recommended).
+## Original contradiction (preserved for audit)
 
-No frozen value or tolerance has been changed silently; this proposal awaits
-explicit review/freeze before altering the scaling generator expectation.
+Frozen Revision 2 §5.2 required scaling active region `(t-1) mod R` with
+`R=256` and no structural transitions over 300 events. Revisit gap is 256
+committed events, exceeding column/region death patience 200, so columns and
+regions die mathematically for R=256; clean evidence at R=256/C=16 seed802:
+after 205 events cols=1560 regions=195 epochs=6/6 deaths=549; after 300 events
+cols=800 regions=100 epochs=101/101. The scaling pass check was corrected to
+inspect final state and honestly returned false for affected cases rather than
+a false PASS.
+
+## Accepted remedy (Option 1)
+
+For scaling fixtures with `R>25`, active regions per event are
+`{(t-1) mod R, ((t-1)+128) mod R}` (deduplicated); `R<=25` keeps
+`{(t-1) mod R}`. Every active region's 8 columns are observed (all C channel
+outcomes unchanged). Revisit gap is at most 128 events < death patience 200,
+so R=256 preserves exact final counts columns=8R, regions=R, edges=32R,
+slots=R+C and epochs 0 across warmup100+timed200 while retaining the frozen
+zero-transition assertion. R=64 has offset 128 mod64=0 and deduplicates to the
+existing single active region.
+
+Rejected alternatives: Option 2 (drop zero-transition assertion and replace
+with death accounting) and Option 3 (shrink R<=25) were not selected.

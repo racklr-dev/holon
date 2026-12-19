@@ -477,12 +477,24 @@
      :channels (long C) :edges (count edges) :slots (+ R C) :columns ncols
      :state-bytes (long (utf8-length (schema/canonical-edn s0)))}))
 
+(defn scaling-active-regions
+  "Active-region schedule for scaling fixtures (pre-reg Revision 3):
+  R<=25 keeps the frozen single active region (t-1) mod R; for R>25 two
+  deterministically offset regions {(t-1) mod R, (t-1+128) mod R} (deduped)
+  keep every region/column revisited within 128 events < death patience 200."
+  [R t]
+  (let [R (long R)
+        r (mod (dec (long t)) R)]
+    (if (<= R 25)
+      [r]
+      (vec (distinct [r (mod (+ r 128) R)])))))
+
 (defn scaling-event [R C t]
-  (let [r (mod (dec t) R)]
-    {:observations (mapv (fn [k]
-                           (let [i (+ (* 8 r) k)]
-                             {:entity-id (col i) :features [i] :value 1.0}))
-                         (range 8))
+  (let [regions (scaling-active-regions R t)]
+    {:observations (vec (for [r regions
+                              k (range 8)
+                              :let [i (+ (* 8 (long r)) k)]]
+                          {:entity-id (col i) :features [i] :value 1.0}))
      :channels (into {} (for [c (range C)]
                           [(keyword (str "ch-" c))
                            (if (even? c)

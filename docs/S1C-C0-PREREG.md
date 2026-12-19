@@ -1,7 +1,18 @@
 # S1c C0 pre-registration amendment (components, fixtures, generators, calibration, benchmarks, tests)
 
-Status: **Revision 2 — docs-only C0 pre-registration amendment for review
-(2026-12-18)**. It resolves build-review items C1-C5 against the frozen S1c
+Status: **Revision 3 — C0 scaling fixture schedule amendment accepted
+(2026-12-19)**. Revision 3 is the user-approved Option 1 amendment in
+`docs/S1C-C0-SCALING-AMENDMENT-PROPOSAL.md`: for scaling fixtures with
+`R>25`, each event observes the deterministically offset active-region set
+`{(t-1) mod R, ((t-1)+128) mod R}` (deduplicated), keeping revisit gap
+`<=128 < death patience 200` and the frozen no-structural-transition
+assertion; `R<=25` cases are unchanged. Dimensions/edge/channel/candidate
+formulas, seeds, targets, artifact schemas (except the revision field,
+`c0-prereg-revision 3`) and all other frozen decisions are unchanged. This
+freeze commit is recorded in `docs/S1C-C0-SCALING-AMENDMENT-PROPOSAL.md`.
+
+Revision 2 — docs-only C0 pre-registration amendment for review
+(2026-12-18) resolved build-review items C1-C5 against the frozen S1c
 contract (`docs/S1C-CONTRACT.md` Revision 4, `99afc52`, plus the §12
 clarification errata in this docs commit). It freezes the C0-scope
 implementation, fixture/generator parameters, seeds, test lists/registrations,
@@ -11,7 +22,7 @@ changes until this amendment is reviewed and frozen. Parked S1b-2 work and
 accepted A1/v5 artifacts remain untouched.
 
 Revision 1 (`21a380a`) also fixed the contract row-13 Markdown pipe erratum;
-all 37 freeze-map rows have exactly 4 cells. This revision adds the contract
+all 37 freeze-map rows have exactly 4 cells. Revision 2 adds the contract
 clarification erratum for operational calibration/benchmark details in
 `docs/S1C-CONTRACT.md` §3/§7.5 and a new §12 summary; no contract decision
 changes apart from those docs-only clarifications.
@@ -858,10 +869,15 @@ draws except arbiter RNG.
   `v0=sin(2*pi*m/8)`, v1=-v0, visits `5+2*(m mod8)`, psi
   `[m, M+((t-1) mod M), 2M+((m+(mod t4)) mod M),
   3M+((3m+(quot (t-1) M)) mod (W-3M))]`, reward
-  `0.5*sin((t+2*chosen)/13.0)`; events active region `(t-1) modR`, all C
-  outcomes; arbiter width W seed fixture seed; channel calibration update
-  same O(1) rule; no structural transitions. Report median/mean/p99/state
-  bytes/table counts; assert no M^2 tables, degree caps<=16, linear memory.
+  `0.5*sin((t+2*chosen)/13.0)`; events observe all 8 columns of each active
+  region, where Revision 3 defines active regions for `R<=25` as
+  `{(t-1) mod R}` and for `R>25` as `{(t-1) mod R, ((t-1)+128) mod R}`
+  deduplicated, and carry all C outcomes; arbiter width W seed fixture seed;
+  channel calibration update same O(1) rule; no structural transitions
+  (revisit gap <=128 < death patience 200 for R>25, preserving final
+  columns=8R, regions=R, edges=32R, slots=R+C and epochs 0). Report
+  median/mean/p99/state bytes/table counts; assert no M^2 tables, degree
+  caps<=16, linear memory.
 - **Checkpoint fixture (reference seed601; warmup10, timed100 save+restore):**
   canonical EDN complete state (all state/RNG/schema/ledger); bytes=UTF-8
   length; target median save+restore `<=50 ms`, size `<=5 MB`; exact restore
@@ -954,7 +970,7 @@ channels lex region/channel; all pre states valid under contract.
 ### 5.4 Scaling/candidate and artifact schemas
 
 `summary.edn` top-level exact keys (deterministic, no timing):
-`:schema-version 1`, `:c0-prereg-revision 2`, `:contract-revision 4`,
+`:schema-version 1`, `:c0-prereg-revision 3`, `:contract-revision 4`,
 `:contract-commit "99afc52"`, `:contract-errata-commit "04bc0a0"`, `:status`
 (:pass or :fail), `:checks` map of
 boolean values with keys `:row-5b :row-8b-affinity :row-8b-lifecycle

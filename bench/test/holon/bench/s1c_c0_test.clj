@@ -4,7 +4,8 @@
             [holon.bench.s1c-c0-fixtures :as fixtures]
             [holon.bench.s1c-c0-calibration :as cal]
             [holon.bench.s1c-c0-bench :as bench]
-            [holon.bench.s1c-c0 :as runner]))
+            [holon.bench.s1c-c0 :as runner]
+            [holon.region.state :as st]))
 
 (deftest c0-bench-fixtures
   (is (fn? fixtures/col-window-boundary))
@@ -257,3 +258,18 @@
     (is (= 24 (:slot-count r8)))
     (is (pos? (long (:state-bytes r8))))))
 
+(deftest scaling-revision-3-schedule-r256-no-transitions
+  (testing "Revision 3 active-region schedule keeps revisit gap <=128"
+    (is (= [0 128] (vec (bench/scaling-active-regions 256 1))))
+    (is (= [0] (vec (bench/scaling-active-regions 8 1))))
+    (is (= [0] (vec (bench/scaling-active-regions 64 1)))))
+  (testing "R=256 warmup100+timed200 has exact counts and zero structural epochs"
+    (let [fx (bench/scaling-fixture 256 16 8 802)
+          s (reduce (fn [st t] (st/commit st (bench/scaling-event 256 16 t)))
+                    (:state fx) (range 1 301))]
+      (is (= 2048 (count (:columns s))))
+      (is (= 256 (count (:regions s))))
+      (is (= 8192 (count (:edges (:affinity s)))))
+      (is (= 272 (count (:slots (:codespace s)))))
+      (is (= [0 0] [(:region-map-epoch s 0) (:output-epoch s 0)]))
+      (is (empty? (:ledger s))))))
