@@ -2,12 +2,14 @@
   (:require [clojure.test :as t]
             [holon.bench.lm-test]
             [holon.bench.spatial-eval-test]
-            [holon.bench.spatial-e6-test]))
+            [holon.bench.spatial-e6-test]
+            [holon.bench.arbiter-a1-test]))
 
 (def test-namespaces
   '[holon.bench.lm-test
     holon.bench.spatial-eval-test
-    holon.bench.spatial-e6-test])
+    holon.bench.spatial-e6-test
+    holon.bench.arbiter-a1-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
