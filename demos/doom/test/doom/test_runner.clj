@@ -15,7 +15,9 @@
             [doom.scenarios-test]
             [doom.effectiveness-v2-test]
             [doom.effectiveness-v3-test]
-            [doom.effectiveness-v4-test]))
+            [doom.effectiveness-v4-test]
+            [doom.modular-test]
+            [doom.effectiveness-v5-test]))
 
 (def unit-namespaces
   '[doom.classify-test
@@ -30,7 +32,9 @@
     doom.spatial-e4-test
     doom.effectiveness-v2-test
     doom.effectiveness-v3-test
-    doom.effectiveness-v4-test])
+    doom.effectiveness-v4-test
+    doom.modular-test
+    doom.effectiveness-v5-test])
 
 (defn sidecar-configured? []
   (or (seq (System/getenv "DOOM_PYTHON"))
