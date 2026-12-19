@@ -203,9 +203,13 @@
   (if (<= needed (long (:syn-cap conn)))
     conn
     (let [^longs spp (pre-prev-array conn)
-          new-cap (loop [c (long (:syn-cap conn))]
+          old-cap (long (:syn-cap conn))
+          new-cap (loop [c old-cap]
                     (if (< c needed) (recur (* 2 c)) c))
-          new-spp (copy-longs spp new-cap)]
+          new-spp (let [a (copy-longs spp new-cap)]
+                    (dotimes [i (- new-cap old-cap)]
+                      (aset a (+ old-cap i) -1))
+                    a)]
       (cache-pre-prev! conn new-spp)
       (assoc conn
              :syn-cap new-cap

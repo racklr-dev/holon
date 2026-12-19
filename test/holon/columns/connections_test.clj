@@ -380,6 +380,17 @@
      :remove-adjust remove-time
      :remove-destroy destroy-time}))
 
+(deftest syn-capacity-growth-initializes-new-pre-prev-tail-to-minus-one
+  (let [[c ids] (conn/create-segments (conn/empty-connections 2 2048) [0])
+        seg (aget ^longs ids 0)
+        c (conn/add-synapses c seg (vec (range 1025))
+                             (vec (repeat 1025 0.6)))
+        ^longs spp (derived-prev c)]
+    (is (= 2048 (:syn-cap c)))
+    (is (every? #(= -1 (aget spp %)) (range 1025 2048))
+        "grown syn-pre-prev tail slots initialize to the -1 sentinel")
+    (is (= -1 (aget spp 1024)))))
+
 (deftest grow-synapses-duplicate-seg-ids-keeps-unique-synapses
   (let [[c ids] (conn/create-segments (conn/empty-connections 2 16) [0])
         seg (aget ^longs ids 0)

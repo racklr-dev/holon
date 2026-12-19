@@ -127,7 +127,6 @@
     arb
     (let [w (long (:feature-width arb 0))
           pv (double (:prior-var arb 0.0))
-          dcls (Class/forName "[D")
           dense->sparse
           (fn [st active?]
             (if (:feat st)
