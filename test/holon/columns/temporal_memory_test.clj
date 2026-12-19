@@ -921,7 +921,7 @@
         r2 (rng/make-rng 123)
         extra (mapv (fn [_] (long-array (vec (sort (rng/sample-indices r2 2048 40))))) (range 5))
         final (reduce (fn [m p] (tm/compute m p nil nil true)) trained extra)]
-    (is (= "00000000dde54952" (model-state-digest final))
+    (is (= "00000000a6840dd5" (model-state-digest final))
         "learning activation keeps RNG, activity, segments, synapses and scratch arrays bit-identical")))
 
 (deftest learning-activate-normalizes-unsorted-active-columns
@@ -1016,3 +1016,133 @@
            (vec (tm/get-predicted-active-cells o))))
     (is (not (identical? (:winner-cells o) (:predicted-active-cells o)))
         "winner cells getter returns an independent array")))
+
+;; --- bwo: action conditioning, safety defaults, segment caps -------------------------------
+
+(deftest bwo-safe-defaults-and-caps
+  (is (pos? (double (:basal-predicted-segment-decrement tm/default-params))))
+  (is (pos? (double (:apical-predicted-segment-decrement tm/default-params))))
+  (is (and (pos? (long (:max-synapses-per-segment tm/default-params)))
+           (<= (long (:max-synapses-per-segment tm/default-params)) 128)))
+  (is (and (pos? (long (:max-segments-per-cell tm/default-params)))
+           (<= (long (:max-segments-per-cell tm/default-params)) 128)))
+  (is (= 0 (long (:action-input-size tm/default-params))))
+  (let [m (tm/sequence-memory {:column-count 16 :cells-per-column 4})]
+    (is (= (* 16 4) (long (get-in m [:params :basal-input-size]))))
+    (is (= (* 16 4) (long (get-in m [:params :sensory-basal-input-size])))))
+  (is (thrown? Exception (tm/sequence-memory {:action-input-size -1}))))
+
+(defn- action-seq-step [m pat act learn?]
+  (tm/compute-action m {:active-columns pat :apical-input (long-array 0)
+                        :apical-growth nil :learn? learn?
+                        :action-sdr (long-array [act])}))
+
+(defn- action-branch-model [action-size epochs]
+  (let [params {:column-count 9 :cells-per-column 1 :min-threshold 3
+                :activation-threshold 3 :reduced-basal-threshold 3
+                :sample-size 3 :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.05 :apical-input-size 0
+                :action-input-size action-size :seed 42}
+        step (if (pos? action-size) action-seq-step
+                 (fn [m pat _ learn?]
+                   (tm/compute m pat (long-array 0) nil learn?)))
+        A [0 1 2] B [3 4 5] C [6 7 8]]
+    (reduce (fn [m _]
+              (let [m (tm/reset m)
+                    m (step m A 0 true)
+                    m (step m B 0 true)
+                    m (tm/reset m)
+                    m (step m A 1 true)
+                    m (step m C 1 true)]
+                m))
+            (tm/sequence-memory params) (range epochs))))
+
+(defn- pred-cols [m]
+  (set (map #(quot (long %) 1) (tm/get-next-predicted-cells m))))
+
+(deftest bwo-action-conditioned-sequence-predictions
+  (let [step (fn [m pat act learn? as]
+               (if (pos? as) (action-seq-step m pat act learn?)
+                   (tm/compute m pat (long-array 0) nil learn?)))
+        A [0 1 2] B [3 4 5] C [6 7 8]
+        cond-model (action-branch-model 2 12)
+        blind-model (action-branch-model 0 12)
+        cond0 (step (tm/reset cond-model) A 0 false 2)
+        cond1 (step (tm/reset cond-model) A 1 false 2)
+        blind0 (step (tm/reset blind-model) A 0 false 0)]
+    (is (= #{3 4 5} (pred-cols cond0))
+        "action 0 predicts the action-specific next pattern only")
+    (is (= #{6 7 8} (pred-cols cond1))
+        "action 1 predicts the other action-specific next pattern")
+    (is (not= (pred-cols cond0) (pred-cols cond1)))
+    (is (= #{3 4 5 6 7 8} (pred-cols blind0))
+        "action-blind model predicts the union of both branches")
+    (is (< (count (tm/get-next-predicted-cells cond0))
+           (count (tm/get-next-predicted-cells blind0)))
+        "action conditioning removes wrong-branch predictions")
+    (let [pred0 (vec (tm/get-next-predicted-cells cond0))
+          pred1 (vec (tm/get-next-predicted-cells cond1))
+          m0 (step cond0 B 0 false 2)
+          m1 (step cond1 C 1 false 2)]
+      (is (= (vec (tm/get-active-cells m0)) (vec (sort pred0)))
+          "B is fully predicted under action 0")
+      (is (= (vec (tm/get-active-cells m1)) (vec (sort pred1)))
+          "C is fully predicted under action 1"))))
+
+(deftest bwo-action-conditioned-pair-memory
+  (let [params {:column-count 6 :cells-per-column 2 :basal-input-size 4
+                :apical-input-size 0 :min-threshold 3 :activation-threshold 3
+                :reduced-basal-threshold 3 :sample-size 4
+                :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.05
+                :action-input-size 2 :seed 17}
+        Y0 [0] Y1 [3] ctx [0 1]
+        train (fn [m]
+                (reduce (fn [m _]
+                          (let [m (tm/reset m)
+                                m (tm/compute-pair-action
+                                   m {:active-columns Y0 :basal-input ctx
+                                      :action-sdr [0] :learn? true})]
+                            (tm/compute-pair-action
+                             m {:active-columns Y1 :basal-input ctx
+                                :action-sdr [1] :learn? true})))
+                        m (range 12)))
+        m (train (tm/pair-memory params))
+        p0 (tm/compute-pair-action
+            (tm/reset m) {:active-columns Y0 :basal-input ctx
+                          :action-sdr [0] :learn? false})
+        p1 (tm/compute-pair-action
+            (tm/reset m) {:active-columns Y1 :basal-input ctx
+                          :action-sdr [1] :learn? false})]
+    (is (= #{0} (set (map #(quot (long %) 2) (tm/get-predicted-cells p0)))))
+    (is (= #{3} (set (map #(quot (long %) 2) (tm/get-predicted-cells p1)))))
+    (is (not= (vec (tm/get-predicted-cells p0))
+              (vec (tm/get-predicted-cells p1)))
+        "pair memory conditions predictions on action efference copy")
+    (is (thrown? Exception
+                 (tm/compute-pair-action
+                  m {:active-columns Y0 :basal-input ctx
+                     :action-sdr [5] :learn? false})))))
+
+(deftest bwo-max-segments-per-cell-bounds-growth
+  (let [params {:column-count 8 :cells-per-column 2 :min-threshold 2
+                :activation-threshold 2 :reduced-basal-threshold 2
+                :sample-size 4 :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :max-segments-per-cell 2 :seed 7 :apical-input-size 0}
+        r (rng/make-rng 55)
+        model (tm/sequence-memory params)
+        seqs (vec (repeatedly 20 #(vec (repeatedly 6 #(random-pattern r 8 3)))))
+        trained (reduce (fn [m seq]
+                          (tm/reset (reduce (fn [m p] (seq-compute m p true)) m seq)))
+                        model seqs)
+        c (:basal trained)
+        sc (vec (for [i (range (long (:seg-count c)))]
+                  (aget ^longs (:seg-cell c) (long i))))]
+    (doseq [cell (range 16)]
+      (is (<= (count (filter #(= cell %) sc)) 2)
+          (str "cell " cell " segments bounded")))
+    (is (<= (long (:seg-count c)) (* 16 2))
+        "live and recycled segment storage stays bounded by the per-cell cap")))

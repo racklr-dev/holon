@@ -16,13 +16,13 @@
    :active-basal-segments :active-apical-segments
    :matching-basal-segments :matching-apical-segments
    :basal-potential-overlaps :apical-potential-overlaps
-   :prev-predicted-cells :prev-apical-input :prev-apical-growth-candidates
-   :zombie-permutation])
+   :prev-predicted-cells :prev-action-input :prev-apical-input
+   :prev-apical-growth-candidates :zombie-permutation])
 
 (def checkpoint-version 1)
 
 (def conn-long-keys
-  [:seg-cell :seg-head :seg-syn-count :syn-pre :syn-next :syn-seg
+  [:seg-cell :seg-head :seg-syn-count :seg-last-used :syn-pre :syn-next :syn-seg
    :syn-pre-next :pre-head :cell-seg-count :mask :stamp :syn-free-head])
 
 (def conn-double-keys [:syn-perm])
@@ -57,6 +57,7 @@
                             [(conn-array-key side k) a]))
         arrays (merge tm-arrays conn-arrays)
         meta {:params (:params tm)
+              :lru-step (long (:lru-step tm 0))
               :dead (vec (:dead tm))
               :version checkpoint-version
               :rng (vec (:rng tm))
@@ -84,10 +85,18 @@
   (let [params (:params meta)]
     (when-not (map? params)
       (bad! "checkpoint meta missing :params" {}))
+    (when (and (some? (:lru-step meta)) (not (integral? (:lru-step meta))))
+      (bad! "checkpoint :lru-step must be an integer" {:lru-step (:lru-step meta)}))
     (doseq [k [:column-count :cells-per-column :basal-input-size :apical-input-size]]
       (let [v (get params k)]
         (when-not (integral? v)
           (bad! "checkpoint param must be an integer" {:key k :value v}))))
+    (doseq [k [:action-input-size :sensory-basal-input-size :lru-step]]
+      (let [v (or (get params k) (get meta k))]
+        (when (and (some? v) (not (integral? v)))
+          (bad! "checkpoint param must be an integer" {:key k :value v})))
+      (when (neg? (long (or (get params k) (get meta k) 0)))
+        (bad! "checkpoint param must be non-negative" {:key k})))
     (let [cc (long (:column-count params))
           cpc (long (:cells-per-column params))
           mode (:mode params)]
@@ -143,7 +152,7 @@
 
 (defn- expected-conn-length ^long [k scalar]
   (case k
-    (:seg-cell :seg-head :seg-syn-count) (long (:seg-cap scalar))
+    (:seg-cell :seg-head :seg-syn-count :seg-last-used) (long (:seg-cap scalar))
     (:syn-pre :syn-next :syn-seg :syn-pre-next :syn-perm) (long (:syn-cap scalar))
     (:pre-head :mask) (max 1 (long (:input-size scalar)))
     :cell-seg-count (long (:num-cells scalar))
@@ -159,15 +168,16 @@
     (let [ak (conn-array-key side k)
           d (get arrays ak)
           expect (expected-conn-length k (get scalars side))]
-      (let [want-double? (contains? (set conn-double-keys) k)
-            ok? (if want-double?
-                  (instance? double-array-class d)
-                  (instance? long-array-class d))]
-        (when-not ok?
-          (bad! "checkpoint missing connection array" {:key ak})))
-      (when-not (= (alength d) expect)
-        (bad! "checkpoint connection array has wrong length"
-              {:key ak :length (alength d) :expected expect}))))
+      (when (or (some? d) (not= k :seg-last-used))
+        (let [want-double? (contains? (set conn-double-keys) k)
+              ok? (if want-double?
+                    (instance? double-array-class d)
+                    (instance? long-array-class d))]
+          (when-not ok?
+            (bad! "checkpoint missing connection array" {:key ak})))
+        (when-not (= (alength d) expect)
+          (bad! "checkpoint connection array has wrong length"
+                {:key ak :length (alength d) :expected expect})))))
   (let [cc (long (:column-count params))
         cpc (long (:cells-per-column params))
         num-cells (* cc cpc)
@@ -218,8 +228,31 @@
     (when-let [d (get arrays :tm-zombie-permutation)]
       (when-not (= (alength d) num-cells)
         (bad! "checkpoint zombie permutation length mismatch"
-              {:length (alength d) :expected num-cells}))))
+              {:length (alength d) :expected num-cells})))
+    (when-let [d (get arrays :tm-prev-action-input)]
+      (let [action-in (long (or (:action-input-size params) 0))]
+        (when (> (alength d) action-in)
+          (bad! "checkpoint prev-action-input too long"
+                {:length (alength d) :max action-in})))))
   arrays)
+
+(defn- decode-side-conn [side scalars arrays]
+  (let [base (get scalars side)
+        with-longs (into base
+                         (keep (fn [k]
+                                 (when-let [d (get arrays (conn-array-key side k))]
+                                   [k d]))
+                               conn-long-keys))
+        with-longs (if (contains? with-longs :seg-last-used)
+                     with-longs
+                     (assoc with-longs :seg-last-used
+                            (long-array (long (:seg-cap with-longs)))))
+        with-doubles (into with-longs
+                           (keep (fn [k]
+                                   (when-let [d (get arrays (conn-array-key side k))]
+                                     [k d]))
+                                 conn-double-keys))]
+    (assoc with-doubles :gen-cell (long-array [1]))))
 
 (defn decode-tm
   "Rebuild a TM from `meta` and packed `data` produced by `encode-tm`.
@@ -236,19 +269,7 @@
                        tm-long-keys))
         conns (into {}
                     (for [side [:basal :apical]]
-                      [side
-                       (let [base (get scalars side)
-                             with-longs (into base
-                                              (keep (fn [k]
-                                                      (when-let [d (get arrays (conn-array-key side k))]
-                                                        [k d]))
-                                                    conn-long-keys))
-                             with-doubles (into with-longs
-                                                (keep (fn [k]
-                                                        (when-let [d (get arrays (conn-array-key side k))]
-                                                          [k d]))
-                                                      conn-double-keys))]
-                         (assoc with-doubles :gen-cell (long-array [1])))]))
+                      [side (decode-side-conn side scalars arrays)]))
         rng (let [st (long-array (count (:rng meta)))]
               (dotimes [i (count (:rng meta))] (aset st i (long (nth (:rng meta) i))))
               st)
@@ -267,6 +288,8 @@
            :apical (:apical conns)
            :dead dead
            :dead-sorted dead-sorted
+           :lru-step (long (:lru-step meta 0))
+           :prev-action-input (or (get arrays :tm-prev-action-input) (long-array 0))
            :zombie-permutation (get arrays :tm-zombie-permutation)
            :gen-cell (long-array [1]))))
 

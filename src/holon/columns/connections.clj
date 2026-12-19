@@ -77,6 +77,7 @@
      :seg-cell (long-array seg-cap)
      :seg-head (long-array seg-cap)
      :seg-syn-count (long-array seg-cap)
+     :seg-last-used (long-array seg-cap)
      :syn-cap syn-cap
      :syn-count 0
      :syn-pre (long-array syn-cap)
@@ -189,7 +190,8 @@
              :seg-cap new-cap
              :seg-cell (copy-longs (:seg-cell conn) new-cap)
              :seg-head (copy-longs (:seg-head conn) new-cap)
-             :seg-syn-count (copy-longs (:seg-syn-count conn) new-cap)))))
+             :seg-syn-count (copy-longs (:seg-syn-count conn) new-cap)
+             :seg-last-used (copy-longs (:seg-last-used conn) new-cap)))))
 
 (defn- free-synapse-count ^long [conn ^long limit]
   (let [^longs fh (:syn-free-head conn)
@@ -260,22 +262,30 @@
   (let [orig conn
         cells (vec cells)
         k (count cells)
-        start (long (:seg-count conn))
-        conn (ensure-seg-capacity conn (+ start k))
+        n0 (long (:seg-count conn))
+        conn (ensure-seg-capacity conn (+ n0 k))
         ^longs sc (:seg-cell conn)
         ^longs sh (:seg-head conn)
         ^longs ssc (:seg-syn-count conn)
+        ^longs slu (:seg-last-used conn)
         ^longs csc (:cell-seg-count conn)
-        ids (long-array k)]
+        ids (long-array k)
+        found (loop [i 0 f 0]
+                (if (and (< i n0) (< f k))
+                  (if (< (aget sc i) 0)
+                    (do (aset ids f i) (recur (inc i) (inc f)))
+                    (recur (inc i) f))
+                  f))
+        need (- k found) n1 (+ n0 need)]
+    (dotimes [j need] (aset ids (+ found j) (+ n0 j)))
     (dotimes [i k]
-      (let [id (+ start i)
-            cell (long (nth cells i))]
-        (aset ids i id)
+      (let [id (aget ids i) cell (long (nth cells i))]
         (aset sc id cell)
         (aset sh id -1)
         (aset ssc id 0)
+        (aset slu id 0)
         (aset csc cell (+ (aget csc cell) 1))))
-    [(finish-conn orig (assoc conn :seg-count (+ start k))) ids]))
+    [(finish-conn orig (assoc conn :seg-count n1)) ids]))
 
 (defn- remove-synapse!
   "Destroy synapse `e`: unlink it from its presynaptic posting list in O(1)
@@ -958,6 +968,20 @@
               (recur (inc i)))
           a)))))
 
+(defn- fill-growth-candidates
+  "Copy in-range unseen growth candidates into `cand-buf`, returning count.
+  Out-of-range presynaptic ids are skipped for bounds safety."
+  ^long [^longs growth-candidates ^longs mask ^long mlen ^longs cand-buf]
+  (let [n-cands (alength growth-candidates)]
+    (loop [i 0 k 0]
+      (if (< i n-cands)
+        (let [pre (aget growth-candidates i)]
+          (if (or (< pre 0) (>= pre mlen) (= (aget mask pre) -1))
+            (recur (inc i) k)
+            (do (aset cand-buf k pre)
+                (recur (inc i) (inc k)))))
+        k))))
+
 (defn- grow-one
   "Add up to max-new synapses on segment id to distinct growth candidates not
   already present, at initial-permanence. Reuses destroyed synapse slots when
@@ -998,15 +1022,7 @@
                              (recur (aget sn0 e) j)))
                          j))
               n-cands (alength growth-candidates)
-              avail-count (loop [i 0 k 0]
-                            (if (< i n-cands)
-                              (let [pre (aget growth-candidates i)]
-                                (if (and (>= pre 0) (< pre mlen)
-                                         (= (aget mask pre) tmp-stamp))
-                                  (recur (inc i) k)
-                                  (do (aset cand-buf k pre)
-                                      (recur (inc i) (inc k)))))
-                              k))
+              avail-count (fill-growth-candidates growth-candidates mask mlen cand-buf)
               _ (loop [e (aget sh id) j 0]
                   (if (and (>= e 0) (< j marked))
                     (let [pre (aget sp0 e)]
@@ -1059,6 +1075,56 @@
                         (recur (inc i) next-new e))
                       [next-new head]))]
               [(assoc conn :syn-count next-new) k])))))))
+
+(defn touch-segments!
+  "Mark live segments in `seg-ids` as used at `step` for per-cell LRU pruning."
+  [conn seg-ids ^long step]
+  (check-conn! conn)
+  (let [^longs sc (:seg-cell conn) ^longs slu (:seg-last-used conn)
+        seg-ids (as-long-array seg-ids)]
+    (dotimes [i (alength seg-ids)]
+      (let [id (aget seg-ids i)]
+        (when (and (>= id 0) (< id (alength sc)) (>= (aget sc id) 0)) (aset slu id (long step)))))
+    conn))
+
+(defn- collect-cell-segments [^longs sc ^long n cell-filter]
+  (loop [i 0 m {}]
+    (if (< i n)
+      (let [c (aget sc i)]
+        (if (and (>= c 0) (or (nil? cell-filter) (contains? cell-filter c)))
+          (recur (inc i) (update m c (fnil conj []) i)) (recur (inc i) m)))
+      m)))
+
+(defn- lru-victims [^longs slu by-cell cap]
+  (vec (mapcat identity
+               (for [[_ segs] (sort-by key by-cell) :when (> (count segs) cap)]
+                 (vec (take (- (count segs) cap)
+                            (sort-by (fn [id] [(aget slu (long id)) (long id)]) segs)))))))
+
+(defn- evict-lru-segments! [conn max-segments cell-filter]
+  (let [victims (lru-victims (:seg-last-used conn)
+                             (collect-cell-segments (:seg-cell conn) (long (:seg-count conn)) cell-filter)
+                             (max 0 (long max-segments)))]
+    (when (seq victims)
+      (let [spp (pre-prev-array conn)]
+        (doseq [id victims] (destroy-segment-inplace! conn spp (long id)))))
+    victims))
+
+(defn prune-segments-per-cell
+  "Cap each cell (or only `cells` when supplied) to at most `max-segments`
+  segments, destroying least-recently-used segments first. Segment recency is
+  maintained by `touch-segments!` and segment creation; ties evict the oldest
+  segment id. Mutates `conn` in place; returns [conn' evicted-segment-ids]
+  and only the returned connection handle is valid afterwards."
+  ([conn ^long max-segments] (prune-segments-per-cell conn max-segments nil))
+  ([conn ^long max-segments cells]
+   (check-conn! conn)
+   (let [cell-filter (when (some? cells) (set (map long cells)))
+         victims (evict-lru-segments! conn max-segments cell-filter)]
+     (if (empty? victims)
+       [conn []]
+       (do (when-let [^longs c (:gen-cell conn)] (aset c 0 0))
+           [(fresh-conn conn) victims])))))
 
 (defn grow-synapses-to-sample
   "Grow synapses on each segment id in `seg-ids`. `max-news` is either a

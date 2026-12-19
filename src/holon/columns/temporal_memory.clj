@@ -46,9 +46,11 @@
    :sample-size 20
    :permanence-increment 0.1
    :permanence-decrement 0.1
-   :basal-predicted-segment-decrement 0.0
-   :apical-predicted-segment-decrement 0.0
-   :max-synapses-per-segment -1
+   :basal-predicted-segment-decrement 0.01
+   :apical-predicted-segment-decrement 0.01
+   :max-synapses-per-segment 64
+   :max-segments-per-cell 64
+   :action-input-size 0
    :seed 42
    :use-apical-tiebreak true
    :use-apical-modulation-basal-threshold true
@@ -68,17 +70,25 @@
    :apical-potential-overlaps (long-array 0)})
 
 (defn- init-tm [mode opts]
-  (let [p (merge default-params
+  (let [action-size (long (or (:action-input-size opts) 0))
+        _ (when-not (and (integer? (:action-input-size opts 0)) (>= action-size 0))
+            (throw (ex-info "TM :action-input-size must be a non-negative integer"
+                            {:action-input-size (:action-input-size opts)})))
+        p (merge default-params
                  {:mode mode}
                  (when (= mode :sequence)
                    {:basal-input-size nil})
-                 opts)
+                 opts
+                 {:action-input-size action-size})
         cc (long (:column-count p))
         cpc (long (:cells-per-column p))
-        basal-size (if (= mode :sequence)
-                     (* cc cpc)
-                     (long (or (:basal-input-size p) 0)))
-        p (assoc p :basal-input-size basal-size :apical-input-size (long (or (:apical-input-size p) 0)))
+        sensory-basal (if (= mode :sequence)
+                        (* cc cpc)
+                        (long (or (:basal-input-size p) 0)))
+        basal-size (+ sensory-basal action-size)
+        p (assoc p :sensory-basal-input-size sensory-basal
+                 :basal-input-size basal-size
+                 :apical-input-size (long (or (:apical-input-size p) 0)))
         tm (merge
             {:params p
              :rng (rng/make-rng (:seed p))
@@ -87,6 +97,8 @@
              :dead #{}
              :dead-sorted (long-array 0)
              :zombie-permutation nil
+             :lru-step 0
+             :prev-action-input (long-array 0)
              ;; generation cell: 1 while this handle shares the current
              ;; connection arrays, set to 0 when a mutating call allocates a
              ;; fresh cell for its returned TM. Checked once at entry.
@@ -100,13 +112,19 @@
       tm)))
 
 (defn pair-memory
-  "An ApicalTiebreakPairMemory with the given parameter overrides."
+  "An ApicalTiebreakPairMemory with the given parameter overrides. Set
+  :action-input-size > 0 and use compute-pair-action for action-conditioned
+  basal context; defaults include gentle predicted-segment decrement, a
+  bounded max-synapses-per-segment (64) and per-cell max-segments-per-cell
+  LRU cap (64)."
   ([] (pair-memory {}))
   ([opts] (init-tm :pair opts)))
 
 (defn sequence-memory
   "An ApicalTiebreakSequenceMemory with the given parameter overrides.
-  Basal input size is column-count * cells-per-column, as in htmresearch."
+  Basal input size is column-count * cells-per-column, plus
+  :action-input-size when motor efference-copy conditioning is enabled (use
+  compute-action with :action-sdr)."
   ([] (sequence-memory {}))
   ([opts] (init-tm :sequence opts)))
 
@@ -138,9 +156,10 @@
     (merge tm
            (empty-activity)
            {:prev-predicted-cells (long-array 0)
+            :prev-action-input (long-array 0)
             :prev-apical-input (long-array 0)
             :prev-apical-growth-candidates (long-array 0)})
-    (merge tm (empty-activity))))
+    (merge tm (empty-activity) {:prev-action-input (long-array 0)})))
 
 ;; --- helpers --------------------------------------------------------------------------------
 
@@ -203,6 +222,48 @@
   (quot (long cell) (long (get-in tm [:params :cells-per-column]))))
 
 (defn- param [tm k] (get-in tm [:params k]))
+
+(defn- normalize-action-input
+  ^longs [tm action-sdr]
+  (let [n (long (param tm :action-input-size))
+        bits (if (nil? action-sdr)
+               empty-longs
+               (normalize-sorted-unique action-sdr))]
+    (when-not (every? #(and (>= (long %) 0) (< (long %) n)) bits)
+      (throw (ex-info "TM action SDR bit out of bounds"
+                      {:action-input-size n :action-sdr (vec bits)})))
+    bits))
+
+(defn- sort-longs-array
+  ^longs [^longs a]
+  (let [v (vec a)
+        n (alength a)]
+    (if (zero? n)
+      empty-longs
+      (sorted-unique-longs v))))
+
+(defn- merge-basal-context
+  ^longs [tm context action-bits]
+  (let [^longs ctx (as-arr context)
+        ^longs act (normalize-sorted-unique action-bits)
+        na (alength act)]
+    (if (zero? na)
+      ctx
+      (let [offset (long (param tm :sensory-basal-input-size))
+            n1 (alength ctx)
+            out (long-array (+ n1 na))]
+        (System/arraycopy ctx 0 out 0 n1)
+        (dotimes [i na] (aset out (+ n1 i) (+ offset (aget act i))))
+        (sort-longs-array out)))))
+
+(defn- touch-used-segments [tm ^long step]
+  (let [bs (vec (concat (seq (:active-basal-segments tm))
+                        (seq (:matching-basal-segments tm))))
+        as (vec (concat (seq (:active-apical-segments tm))
+                        (seq (:matching-apical-segments tm))))]
+    (-> tm
+        (update :basal conn/touch-segments! bs step)
+        (update :apical conn/touch-segments! as step))))
 
 (defn- asize ^long [^longs a] (alength a))
 (defn- agetl ^long [^longs a ^long i] (aget a i))
@@ -657,22 +718,55 @@
           conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input max-news initial)]
       (assoc tm conn-key conn))))
 
+(defn- prune-before-new [tm conn-key new-cells cap]
+  (let [conn0 (get tm conn-key)
+        ^longs csc (:cell-seg-count conn0)
+        needing (when (pos? cap)
+                  (filterv #(and (>= (long %) 0) (< (long %) (alength csc))
+                                 (>= (aget csc (long %)) cap))
+                           (vec new-cells)))]
+    (if (seq needing)
+      (first (conn/prune-segments-per-cell conn0 (max 0 (dec cap)) needing))
+      conn0)))
+
+(defn- split-growth-candidates [tm growth-input]
+  (let [offset (long (param tm :sensory-basal-input-size))]
+    [(long-array (filter #(>= (long %) offset) growth-input))
+     (long-array (filter #(< (long %) offset) growth-input))]))
+
+(defn- create-split-segments [tm conn-key {:keys [conn new-cells act ctx num-new initial]}]
+  (let [action-n (min (long num-new) (alength ^longs act))]
+    (if (pos? action-n)
+      (let [[conn ids] (conn/create-and-grow-segments
+                        conn (:rng tm) new-cells act action-n initial)
+            conn (if (> (long num-new) action-n)
+                   (conn/grow-synapses-to-sample conn (:rng tm) ids ctx
+                                                 (- (long num-new) action-n) initial)
+                   conn)]
+        [conn ids])
+      (conn/create-and-grow-segments conn (:rng tm) new-cells ctx num-new initial))))
+
 (defn- learn-on-new-segments
   "ApicalTiebreakTemporalMemory._learnOnNewSegments: create a segment on each
-  cell and grow up to sample-size synapses to growth candidates."
+  cell and grow up to sample-size synapses to growth candidates. Action bits
+  are connected preferentially so efference-copy context conditions new
+  sensorimotor segments."
   [tm conn-key new-cells growth-input learn?]
-  (if (or (not learn?)
-          (zero? (asize growth-input))
-          (zero? (asize new-cells)))
+  (if (or (not learn?) (zero? (asize growth-input)) (zero? (asize new-cells)))
     tm
-    (let [conn (get tm conn-key)
-          sample-size (long (param tm :sample-size))
+    (let [sample-size (long (param tm :sample-size))
           max-syn (long (param tm :max-synapses-per-segment))
+          cap (long (param tm :max-segments-per-cell))
           initial (double (param tm :initial-permanence))
+          conn1 (prune-before-new tm conn-key new-cells cap)
           num-new (alength ^longs growth-input)
           num-new (if (= sample-size -1) num-new (min num-new sample-size))
           num-new (if (= max-syn -1) num-new (min num-new max-syn))
-          [conn _] (conn/create-and-grow-segments conn (:rng tm) new-cells growth-input (max 0 num-new) initial)]
+          [act ctx] (split-growth-candidates tm growth-input)
+          [conn ids] (create-split-segments
+                      tm conn-key {:conn conn1 :new-cells new-cells :act act :ctx ctx
+                                   :num-new (max 0 num-new) :initial initial})
+          conn (conn/touch-segments! conn ids (long (:lru-step tm 0)))]
       (assoc tm conn-key conn))))
 
 ;; --- activate -------------------------------------------------------------------------------
@@ -805,6 +899,8 @@
   (if-not learn?
     (activate-inference tm active-columns)
     (let [active-cols (normalize-sorted-unique active-columns)
+        step (inc (long (:lru-step tm 0)))
+        tm (assoc tm :lru-step step)
         basal-rein (as-arr basal-reinforce)
         apical-rein (as-arr apical-reinforce)
         basal-growth (as-arr basal-growth)
@@ -875,6 +971,7 @@
               tm')
         tm' (learn-on-new-segments tm' :basal new-basal-cells basal-growth learn?)
         tm' (learn-on-new-segments tm' :apical new-apical-cells apical-growth learn?)
+        tm' (if learn? (touch-used-segments tm' step) tm')
         res (assoc tm'
                    :active-cells new-active
                    :winner-cells learning-cells
@@ -898,29 +995,72 @@
          tm (depolarize-cells tm basal-in apical-in learn?)]
      (activate-cells tm active-columns basal-in apical-in basal-growth apical-growth learn?))))
 
+(defn compute-pair-action
+  "Action-conditioned pair-memory step. `args` map keys: :active-columns,
+  :basal-input, :apical-input (optional), :action-sdr (bits in the configured
+  :action-input-size range), :basal-growth/:apical-growth (optional), :learn?
+  (default true). Action bits are appended to the basal input/growth context
+  at :sensory-basal-input-size so (basal_context, action) predicts the active
+  columns/next state using the shared action-space efference-copy SDR."
+  [tm args]
+  (check-gen! tm)
+  (let [{:keys [active-columns basal-input apical-input basal-growth apical-growth
+                action-sdr learn?]
+         :or {basal-input [] apical-input [] learn? true}} args
+        act (normalize-action-input tm action-sdr)
+        basal (merge-basal-context tm basal-input act)
+        apical-in (as-arr apical-input)
+        bg (if (contains? args :basal-growth)
+             (when (some? basal-growth) (merge-basal-context tm basal-growth act))
+             nil)]
+    (if (contains? args :basal-growth)
+      (compute-pair tm active-columns basal apical-in bg
+                    (or apical-growth apical-in) learn?)
+      (compute-pair tm active-columns basal apical-in nil nil learn?))))
+
+(defn- sequence-basal-pair [tm]
+  (let [prev-action (normalize-sorted-unique (:prev-action-input tm))]
+    [(merge-basal-context tm (:active-cells tm) prev-action)
+     (merge-basal-context tm (:winner-cells tm) prev-action)]))
+
+(defn- sequence-step [tm {:keys [active-columns apical-input apical-growth
+                                action-sdr learn?]
+                          :or {apical-input [] learn? true}}]
+  (check-gen! tm)
+  (let [active-cols (as-arr active-columns)
+        apical-in (as-arr apical-input)
+        apical-growth (if (nil? apical-growth) apical-in (as-arr apical-growth))
+        action-in (normalize-action-input tm action-sdr)
+        [basal-rein basal-growth] (sequence-basal-pair tm)
+        tm (assoc tm :prev-predicted-cells (:predicted-cells tm))
+        tm (activate-cells tm active-cols basal-rein (:prev-apical-input tm)
+                            basal-growth (:prev-apical-growth-candidates tm)
+                            learn?)
+        current-basal (merge-basal-context tm (:active-cells tm) action-in)
+        tm (depolarize-cells tm current-basal apical-in learn?)]
+    (assoc tm :prev-action-input action-in
+           :prev-apical-input apical-in
+           :prev-apical-growth-candidates apical-growth)))
+
+(defn compute-action
+  "Action-conditioned sequence-memory step. `args` map keys: :active-columns,
+  :apical-input (optional), :apical-growth (optional), :action-sdr (bits in
+  the configured :action-input-size range), :learn? (default true)."
+  [tm args]
+  (sequence-step tm args))
+
 (defn compute
   "One timestep of the sequence memory: activate active-columns using the
-  previous step's predictions, then depolarize from the new active cells and
-  the current apical input (and remember apical input for next learning)."
-  ([tm active-columns] (compute tm active-columns (long-array 0) nil true))
-  ([tm active-columns apical-input] (compute tm active-columns apical-input nil true))
+  previous step's predictions and basal context (previous active/winner cells
+  plus previous action efference copy when :action-input-size > 0), then
+  depolarize from the new active cells plus current action and the current
+  apical input. For action SDRs use `compute-action`."
+  ([tm active-columns] (sequence-step tm {:active-columns active-columns}))
+  ([tm active-columns apical-input]
+   (sequence-step tm {:active-columns active-columns :apical-input apical-input}))
   ([tm active-columns apical-input apical-growth learn?]
-   (check-gen! tm)
-   (let [active-cols (as-arr active-columns)
-         apical-in (as-arr apical-input)
-         apical-growth (if (nil? apical-growth) apical-in (as-arr apical-growth))
-         prev-predicted (:predicted-cells tm)
-         tm (assoc tm :prev-predicted-cells prev-predicted)
-         tm (activate-cells tm active-cols
-                             (:active-cells tm)
-                             (:prev-apical-input tm)
-                             (:winner-cells tm)
-                             (:prev-apical-growth-candidates tm)
-                             learn?)
-         tm (depolarize-cells tm (:active-cells tm) apical-in learn?)]
-     (assoc tm
-            :prev-apical-input apical-in
-            :prev-apical-growth-candidates apical-growth))))
+   (sequence-step tm {:active-columns active-columns :apical-input apical-input
+                      :apical-growth apical-growth :learn? learn?})))
 
 ;; --- getters --------------------------------------------------------------------------------
 

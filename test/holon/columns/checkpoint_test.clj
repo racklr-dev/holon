@@ -160,3 +160,30 @@
               act-b (conn/activity (:basal b) (long-array (vec (range 16))) 0.5)]
           (is (= (vec (:potential act-a)) (vec (:potential act-b))))
           (is (= (vec (:connected act-a)) (vec (:connected act-b)))))))))
+
+(deftest action-conditioned-tm-roundtrip-preserves-lru-and-action-state
+  (let [params {:column-count 8 :cells-per-column 2 :min-threshold 2
+                :activation-threshold 2 :reduced-basal-threshold 2
+                :sample-size 4 :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :max-segments-per-cell 3 :action-input-size 2 :seed 5
+                :apical-input-size 0}
+        step (fn [m pat act]
+               (tm/compute-action m {:active-columns pat :apical-input (long-array 0)
+                                     :action-sdr [act] :learn? true}))
+        m (reduce (fn [m i]
+                    (let [p [(mod (* i 3) 8) (mod (+ (* i 3) 2) 8)]]
+                      (step (step m p 0) [(mod (inc (* i 3)) 8)] 1)))
+                  (tm/sequence-memory params) (range 8))
+        s (store/memory-store)
+        _ (ck/save-tm! s "tm-action" m)
+        back (ck/load-tm s "tm-action")]
+    (is (= (long (:lru-step m)) (long (:lru-step back))))
+    (is (= (vec (:prev-action-input m)) (vec (:prev-action-input back))))
+    (is (= (vec (:seg-last-used (:basal m)))
+           (vec (:seg-last-used (:basal back)))))
+    (let [p [0 1]
+          a (step m p 0)
+          b (step back p 0)]
+      (is (= (vec (tm/get-next-predicted-cells a))
+             (vec (tm/get-next-predicted-cells b)))))))

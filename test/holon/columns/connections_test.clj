@@ -404,3 +404,41 @@
     (is (= 4 (count (set pre-list))))
     (is (= #{1 2 3 4} (set pre-list)))
     (check-posting-invariants! c2)))
+
+(deftest grow-one-skips-out-of-range-candidates
+  (let [c0 (conn/empty-connections 1 4)
+        [c1 segs] (conn/create-segments c0 [0])
+        c2 (conn/grow-synapses-to-sample c1 (rng/make-rng 2) segs
+                                         (long-array [-5 1 9 2]) 4 0.3)
+        pres (for [e (range (:syn-count c2))]
+               (aget ^longs (:syn-pre c2) (long e)))]
+    (is (= #{1 2} (set pres))
+        "out-of-range candidates are skipped, in-range unseen kept")
+    (is (= 2 (:syn-count c2))))
+  (let [c0 (conn/empty-connections 1 4)
+        [c1 segs] (conn/create-segments c0 [0])
+        c2 (conn/grow-synapses-to-sample c1 (rng/make-rng 2) segs
+                                         (long-array [-1 4 100]) 4 0.3)]
+    (is (= 0 (:syn-count c2)))
+    (is (= -1 (aget ^longs (:seg-head c2) (long (first segs)))))))
+
+(deftest segment-cap-lru-pruning
+  (let [c0 (conn/empty-connections 2 4)
+        [c1 ids] (conn/create-segments c0 [0 0 0 1])
+        [s0 s1 s2 s3] (vec ids)
+        c2 (-> c1
+               (conn/touch-segments! [s0] 5)
+               (conn/touch-segments! [s1] 1)
+               (conn/touch-segments! [s2] 3)
+               (conn/touch-segments! [s3] 2))
+        [c3 ev1] (conn/prune-segments-per-cell c2 2 [0])]
+    (is (= [s1] ev1) "least-recently-used segment on cell 0 evicted")
+    (is (= 2 (aget ^longs (:cell-seg-count c3) 0)))
+    (is (= 1 (aget ^longs (:cell-seg-count c3) 1)))
+    (is (= -1 (aget ^longs (:seg-cell c3) (long s1))))
+    (is (>= (aget ^longs (:seg-cell c3) (long s0)) 0))
+    (let [[c4 ev2] (conn/prune-segments-per-cell c3 1)]
+      (is (= [s2] ev2) "next LRU on cell 0 evicted; cell 1 keeps only segment")
+      (is (= 1 (aget ^longs (:cell-seg-count c4) 0)))
+      (is (= 1 (aget ^longs (:cell-seg-count c4) 1)))
+      (is (= -1 (aget ^longs (:seg-cell c4) (long s2)))))))

@@ -559,3 +559,44 @@
           (is (not (contains? final bit))
               (str "inactive synapse " bit " should be depressed to removal, was "
                    (get final bit))))))))
+
+(deftest gentle-homeostatic-defaults-and-room-recovery
+  (let [d sp/defaults]
+    (is (pos? (double (:boost-active-duty-ratio d))))
+    (is (pos? (double (:adjust-overlap-duty-ratio d))))
+    (is (pos? (double (:float-overlap-duty-ratio d))))
+    (is (true? (get-in d [:proximal :grow?])))
+    (let [ys [0.0 0.5 1.0]
+          boosts (sp/boost-factors-global
+                  ys {:boost-active-duty-ratio (:boost-active-duty-ratio d)
+                      :max-boost (:max-boost d)})]
+      (is (> (double (first boosts)) 1.0) "underactive column receives boost")
+      (is (= 1.0 (double (last boosts))) "top-duty column is not boosted")))
+  (let [ncols 32 input-size 64
+        opt (merge sp/defaults
+                   {:column-dimensions [ncols] :input-size input-size
+                    :activation-level 0.1 :ff-potential-radius 1.0
+                    :ff-init-frac 0.25 :duty-cycle-period 20
+                    :boost-active-every 5 :adjust-overlap-every 7
+                    :float-overlap-every 6 :random-seed 11})
+        r (rng/make-rng 31)
+        pat (fn [lo] (sdr/sdr (map #(+ lo %) (rng/sample-indices r 12 32))))
+        room-a (vec (repeatedly 80 #(pat 0)))
+        room-b (vec (repeatedly 120 #(pat 32)))
+        run (fn [p inputs]
+              (reduce (fn [[p acts] in]
+                        (let [[p' info] (sp/step! p in)]
+                          [p' (into acts (:active-columns info))]))
+                      [p #{}] inputs))
+        [p-a acts-a] (run (sp/make-sp opt) room-a)
+        [p-b acts-b] (run p-a room-b)
+        boosts (:boosts p-b)
+        syn-counts (:syn-count (:proximal-sg p-b))
+        init-syns (long (Math/round (* 0.25 input-size)))]
+    (is (seq acts-a))
+    (is (some #(not (contains? acts-a %)) acts-b)
+        "room switch activates different columns")
+    (is (> (reduce max boosts) 1.0)
+        "homeostatic boosting engages across rooms")
+    (is (> (long syn-counts) (* ncols init-syns))
+        "proximal grow? adds synapses beyond initialization")))

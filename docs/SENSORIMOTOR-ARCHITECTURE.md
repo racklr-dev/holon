@@ -116,8 +116,17 @@ Current progress: `holon-d50` implements stages 1-2 (pluggable sensory
 adapters, canonical observations, pipeline/context fusion, shared descriptors/
 feature integration, validated displacement hints). `holon-xlq` has landed the
 shared descriptor/schema interfaces and contract tests
-(`holon.sensorimotor-test`). The executable synthetic vertical slice and
-recording/replay invariants land as `holon-bwo`, `holon-hmf`, `holon-tu2`
-provide stages 3-7/9 and before `holon-rfn` Doom wiring/evaluation. Contract
-fields or stage APIs that conflict with implementations must be updated in
-this document and the relevant beads before building disconnected pieces.
+(`holon.sensorimotor-test`). `holon-bwo` adds the stage-4 action-conditioned
+TM/efference-copy slice: sequence memory (`compute-action` / `compute-action`
+opts `:action-sdr` with `:action-input-size`) and pair memory
+(`compute-pair-action`) condition basal context on action bits appended at
+`:sensory-basal-input-size`, with action bits preferentially connected for new
+segments; `:prev-action-input` is part of TM state/checkpoint. It also lands
+TM safety defaults (nonzero predicted-segment decrement, bounded synapses per
+segment, per-cell LRU segment cap/recycling via connections recency), the
+grow-one out-of-range candidate bounds fix, and gentle SP homeostatic/grow
+defaults. The executable synthetic vertical slice and recording/replay
+invariants continue in `holon-xlq` as `holon-hmf` and `holon-tu2` provide
+stages 3/5-7/9 and before `holon-rfn` Doom wiring/evaluation. Contract fields
+or stage APIs that conflict with implementations must be updated in this
+document and the relevant beads before building disconnected pieces.

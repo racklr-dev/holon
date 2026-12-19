@@ -10,6 +10,7 @@
             [holon.readout-test]
             [holon.columns.temporal-memory-test]
             [holon.columns.connections-test]
+            [holon.columns.spatial-pooler-test]
             [holon.columns.checkpoint-test]
             [holon.columns.metrics-test]
             [holon.sequence-bench-test]
@@ -81,6 +82,7 @@
     holon.readout-test
     holon.columns.temporal-memory-test
     holon.columns.connections-test
+    holon.columns.spatial-pooler-test
     holon.columns.checkpoint-test
     holon.columns.metrics-test
     holon.sequence-bench-test

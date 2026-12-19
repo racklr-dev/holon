@@ -158,12 +158,12 @@
               :perm-init 0.25
               :learn? true
               :punish? false
-              :grow? false}
+              :grow? true}
    :max-boost 1.5
    :duty-cycle-period 1000
-   :boost-active-duty-ratio 0.0
-   :adjust-overlap-duty-ratio 0.0
-   :float-overlap-duty-ratio 0.0
+   :boost-active-duty-ratio 0.02
+   :adjust-overlap-duty-ratio 0.02
+   :float-overlap-duty-ratio 0.02
    :float-overlap-duty-ratio-hi 20.0
    :boost-active-every 100
    :adjust-overlap-every 300
@@ -865,7 +865,7 @@
 (def checkpoint-version 1)
 
 (def conn-long-keys
-  [:seg-cell :seg-head :seg-syn-count :syn-pre :syn-next :syn-seg
+  [:seg-cell :seg-head :seg-syn-count :seg-last-used :syn-pre :syn-next :syn-seg
    :syn-pre-next :pre-head :cell-seg-count :mask :stamp :syn-free-head])
 (def conn-double-keys [:syn-perm])
 (def conn-scalar-keys
