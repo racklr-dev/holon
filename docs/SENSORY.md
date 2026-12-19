@@ -1,0 +1,129 @@
+# Generic sensory encoder/decoder layer
+
+`holon.sensory` is an opt-in, domain-generic layer for turning raw sensory
+streams (frames/images, audio samples, numeric signals, packet/event records
+and custom caller adapters) into canonical, deterministic SDR observations
+that compose into `holon.agent.features` spaces and the shared engine feature
+descriptor. It changes no engine defaults and requires no global registry.
+
+## Adapter specification and lifecycle
+
+An adapter is a plain map returned by a constructor function (or supplied by a
+caller) and passed explicitly to `holon.sensory/open`:
+
+```clojure
+{:id :my-sensor                  ; required keyword
+ :modalities [:custom]
+ :describe {:blocks {:ticks 16}} ; static map or (fn [state] map)
+ :reset (fn [opts] {:n 0})       ; optional initial state factory
+ :observe (fn [state input]      ; required (or :encode)
+            [state' raw-observation])
+ :encode (fn [state input] ...)  ; optional; falls back to :observe
+ :decode (fn [observation] ...)  ; optional decoder
+ :close (fn [state] ...)}        ; optional cleanup callback
+```
+
+`open`, `describe`, `observe`, `encode`, `reset`, `close` and `decode` are the
+lifecycle API. State is immutable data returned from callbacks; `observe` and
+`encode` advance `:step` and return `[instance' observation]`. A closed
+instance rejects `observe`/`encode`/`reset`; `close` is idempotent. Custom
+adapters are first-class: pass any spec into a pipeline and fuse it with
+built-in modalities.
+
+## Observation schema version 1
+
+Every observation is canonicalized by `holon.sensory/canonical-observation`:
+
+```clojure
+{:schema-version 1
+ :sensor :sensor-id
+ :step 1
+ :block-order [:audio/bands :audio/energy]
+ :blocks {:energy {:modality :audio :width 8 :sdr <long-array>}}
+ :sdrs {:energy <long-array>}
+ :scalars {:rms 0.41 :energy 0.41}
+ :events [{:kind :onset :bands [0] :strength 0.41}]
+ :modalities [:audio]
+ :modality-masks {:audio <long-array bitset words>}
+ :metadata {...}}
+```
+
+Blocks are validated descriptors (`:modality` keyword, positive integer
+`:width`, sorted unique active-bit long-array within `[0,width)`). Scalars
+must be finite numbers with keyword keys; events are deterministic vectors;
+metadata is a map. `:modality-masks` are bitset words over `:block-order`
+and `modality-block-ids` decodes them. `validate-observation` rejects wrong
+schema versions and malformed observations.
+
+## Built-in adapters
+
+- `holon.sensory.visual/adapter` — tiled visual/grid/frame encoder. Validates
+  width, height, channels, grid, pooling (`:mean`/`:max`), `:value-range` and
+  buckets. Pools local mean/contrast and computes a per-tile change channel
+  versus the previous frame, emitting sparse deterministic bucket SDRs in
+  blocks `:tile-mean`, `:tile-contrast`, `:tile-change` with motion events
+  above `:event-threshold`. Decoding returns approximate tile grids.
+- `holon.sensory.audio/adapter` — framed mono/multichannel audio encoder with
+  configurable `:frame-size`/`:hop` buffering, deterministic Goertzel spectral
+  band energies (normalized relative shape) and amplitude-weighted onset
+  deltas. Blocks: `:energy` (RMS bucket), `:bands`, `:onset`; events report
+  onset bands/strength. No external dependencies; decoder returns bucket
+  estimates and onset bands.
+- `holon.sensory.network/sample-adapter` — numeric sample/window stream:
+  `:value`, signed `:delta`, `:count`, `:rate` SDRs plus mean/min/max/spread
+  scalars and step-change events.
+- `holon.sensory.network/event-adapter` — packet/event records with
+  configurable field names (`:time-field`, `:bytes-field`, `:kind-field`):
+  `:count`, `:bytes`, `:rate`, `:inter-arrival` histogram, signed
+  `:delta-count`/`:delta-bytes` and optional `:kinds` class histogram; rejects
+  non-finite times, negative bytes and out-of-order stream timestamps.
+
+All built-in blocks use modality `:visual`, `:audio` or `:network`; add any
+custom modality with a custom adapter spec. Doom frame/entity extraction and
+wiring stay under `demos/doom`, not this generic layer.
+
+## Composition, fusion and engine integration
+
+`make-pipeline` opens named sensor entries and `pipeline-observe` /
+`pipeline-encode` fuse their observations into one canonical observation with
+sensor-prefixed block/scalar ids (`:cam/tile-mean`, `:mic/energy`, ...),
+concatenated events tagged with `:sensor`, per-sensor metadata, combined
+modalities and modality masks. `pipeline-reset` and `pipeline-close` cover the
+whole pipeline lifecycle. `fuse-context` merges extra blocks/scalars/events
+(needs, phase, event context) without colliding block ids.
+
+To consume observations with existing engine APIs:
+
+```clojure
+(def space (features/make-space
+             (sensory/observation->feature-blocks
+               fused {:extra-blocks [{:id :need-level :kind :scalar
+                                      :scalar {:min 0.0 :max 1.0 :w 5 :buckets 5}}]})))
+(def phi (sensory/observation->features fused-with-needs space)) ; sorted long-array
+```
+
+`observation->features` validates block/scalar bounds through
+`holon.agent.features` (`encode-bits`/`encode-scalar`/`union`) and produces
+feature indices for policy/Q/TM/region/agent consumers. `observation->flat-sdr`
+packs blocks into disjoint offsets with bounds checks. `sensory/decode` calls
+an adapter's optional decoder.
+
+## Determinism, bounds and performance
+
+Tests in `test/holon/sensory_test.clj` cover schema/bounds rejection, adapter
+lifecycle, custom first-class adapters, visual/audio/network determinism,
+framing/hop, change/onset/event detection, pipeline/context fusion, feature
+space consumption through policy and `holon.agent.loop`, and a performance
+smoke bound. `bench/src/holon/bench/sensory.clj` provides a synthetic
+throughput benchmark (`jolt -M:bench -m holon.bench.sensory`); the bench suite
+runs a smoke test. Long-array SDRs compare by content via `block-sdr`/`vec` or
+`observation->flat-sdr`.
+
+## Spatial displacement hint semantics
+
+`holon.spatial/parse-hints` validates and canonicalizes `:displacement`
+entries (`:from :to :kind :delta :weight`), `displacement-affinity` maps them
+to symmetric affinity edges with weight `w / (1 + ||delta||)`,
+`hint-affinities` exposes `:displacement`, `combine-affinities` accepts it
+with an explicit weight (default 0 keeps the pre-registered S1 source weights),
+and `scramble-hints` permutes endpoints too.

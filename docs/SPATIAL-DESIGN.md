@@ -144,9 +144,16 @@ option is enabled (off by default).
 - **Temporal stats** (built from the training stream only): symmetric
   co-activity within window `W = 8` steps plus adjacent transition counts,
   normalized to [0,1] by max (diagonal 1). This is the temporal-only source.
-- **Per-step `:displacement`** (S2 only; schema frozen now):
-  `{:from id :to id :kind keyword :delta [dx dy dz] :weight w}` optional
-  per-step hints for path integration; S1 ignores this channel.
+- **Per-step `:displacement`** (implemented in `holon.spatial`; S1 default
+  weight 0 preserves frozen layout weights): one map or a sequence of
+  `{:from id :to id :kind keyword :delta [dx dy dz] :weight w}` entries,
+  validated and canonicalized (defaults `:kind :generic`, `:delta [0 0 0]`,
+  `:weight 1.0`; unknown fields/finite checks/negative weights rejected).
+  `displacement-affinity` adds symmetric edges `weight / (1 + ||delta||)`
+  (normalized, diagonal 1); `hint-affinities` exposes `:displacement` and
+  `combine-affinities` accepts an explicit `{:displacement weight}` (default 0,
+  so existing S1 layouts/artifacts are unchanged); `scramble-hints` permutes
+  displacement endpoints with the other hint ids.
 - **Fixed source weights (frozen)**: temporal 1.0, coordinates 1.0,
   relations 1.0, groups 0.5, hierarchy 0.5. Combined affinity
   `A = clamp(sum_s w_s * A_s / max_entry, 0, 1)` with diagonal 1; absent

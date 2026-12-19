@@ -75,6 +75,56 @@
                  (spatial/parse-hints {:hierarchy {:a [:x] :b [:x]}})))
     (is (thrown? Exception (spatial/parse-hints {:unknown 1})))))
 
+(deftest displacement-hints-validated-and-used
+  (let [d {:from :a :to :b :kind :move :delta [3.0 4.0 0.0] :weight 2.0}
+        h {:displacement [d]}
+        canon (spatial/parse-hints h)]
+    (is (= [d] (:displacement canon)))
+    (testing "malformed displacement hints rejected"
+      (is (thrown? Exception (spatial/parse-hints {:displacement {:from :a}})))
+      (is (thrown? Exception (spatial/parse-hints
+                              {:displacement (assoc d :delta [1.0 2.0])})))
+      (is (thrown? Exception (spatial/parse-hints
+                              {:displacement (assoc d :delta [1.0 Double/NaN 0.0])})))
+      (is (thrown? Exception (spatial/parse-hints
+                              {:displacement (assoc d :weight -1.0)})))
+      (is (thrown? Exception (spatial/parse-hints
+                              {:displacement (assoc d :kind "move")})))
+      (is (thrown? Exception (spatial/parse-hints
+                              {:displacement (assoc d :extra 1)}))))
+    (testing "displacement affinity uses weight/(1+norm delta) symmetrically"
+      (let [ids [:a :b :c]
+            h2 {:displacement [d {:from :a :to :c :kind :move
+                                  :delta [0.0 0.0 0.0] :weight 1.0}]}
+            A (spatial/displacement-affinity ids h2)]
+        (is (approx? 1.0 (spatial/affinity-value A 0 2)))
+        (is (approx? (/ 1.0 3.0) (spatial/affinity-value A 0 1)))
+        (is (approx? (/ 1.0 3.0) (spatial/affinity-value A 1 0)))
+        (is (= 1.0 (spatial/affinity-value A 1 1)))
+        (is (= {:displacement A} (spatial/hint-affinities ids h2)))))
+    (testing "displacement source is opt-in via explicit weight"
+      (let [ids [:a :b :c]
+            srcs (spatial/hint-affinities
+                  ids {:displacement [d]
+                       :relations [{:a :a :b :c :weight 1.0}]})
+            none (spatial/combine-affinities ids srcs {})
+            with (spatial/combine-affinities ids srcs {:displacement 2.0})]
+        (is (not ((set (:active-sources none)) :displacement)))
+        (is (contains? (set (:active-sources with)) :displacement))
+        (is (> (spatial/affinity-value (:A with) 0 1)
+               (spatial/affinity-value (:A none) 0 1)))))
+    (testing "scramble-hints scrambles displacement endpoints too"
+      (let [scr (spatial/scramble-hints
+                 {:displacement [d] :coordinates {:a [0.0 0.0 0.0]
+                                                  :b [1.0 0.0 0.0]
+                                                  :c [2.0 0.0 0.0]}}
+                 7)
+            sd (first (:displacement scr))]
+        (is (= 1 (count (:displacement scr))))
+        (is (not= #{(:from d) (:to d)} #{(:from sd) (:to sd)}))
+        (is (= (:delta d) (:delta sd)))
+        (is (approx? (:weight d) (:weight sd)))))))
+
 (deftest affinity-sources-weights-and-shares
   (let [ids [:a :b :c :d]
         hints {:coordinates {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0]

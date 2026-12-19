@@ -149,6 +149,144 @@
 ;; --- hint parsing/validation --------------------------------------------------
 
 (def ^:private hint-keys #{:coordinates :relations :groups :hierarchy :displacement})
+(def ^:private displacement-keys #{:from :to :kind :delta :weight})
+
+(defn- valid-coordinate? [xyz]
+  (and (sequential? xyz) (= 3 (count xyz)) (every? finite-double? xyz)))
+
+(defn- parse-coordinate-entry [[id xyz]]
+  (when (nil? id)
+    (throw (ex-info "coordinate id must not be nil" {})))
+  (when-not (valid-coordinate? xyz)
+    (throw (ex-info "coordinate must be [x y z] finite numbers"
+                    {:id id :value xyz})))
+  [id (mapv double xyz)])
+
+(defn- parse-coordinates [c]
+  (when-not (map? c)
+    (throw (ex-info ":coordinates must be a map id->[x y z]" {:coordinates c})))
+  (into {} (map parse-coordinate-entry c)))
+
+(defn- parse-relation [r]
+  (when-not (map? r)
+    (throw (ex-info "relation entry must be a map" {:relation r})))
+  (when-not (and (some? (:a r)) (some? (:b r)))
+    (throw (ex-info "relation requires :a and :b" {:relation r})))
+  (let [w (double (or (:weight r) 1.0))
+        kind (or (:kind r) :generic)]
+    (when-not (and (finite-double? w) (>= w 0.0))
+      (throw (ex-info "relation :weight must be finite >= 0" {:relation r})))
+    (when-not (keyword? kind)
+      (throw (ex-info "relation :kind must be a keyword" {:relation r})))
+    {:a (:a r) :b (:b r) :weight w :kind kind}))
+
+(defn- parse-relations [rs]
+  (when-not (sequential? rs)
+    (throw (ex-info ":relations must be a sequence" {:relations rs})))
+  (mapv parse-relation rs))
+
+(defn- parse-member-vector [members msg data]
+  (when-not (sequential? members)
+    (throw (ex-info msg data)))
+  (when (some nil? members)
+    (throw (ex-info (str msg " (nil member)") data)))
+  (mapv identity members))
+
+(defn- parse-groups [gs]
+  (when-not (map? gs)
+    (throw (ex-info ":groups must be a map group-id->[ids]" {:groups gs})))
+  (reduce (fn [m [gid members]]
+            (when (nil? gid)
+              (throw (ex-info "group id must not be nil" {})))
+            (assoc m gid
+                   (parse-member-vector members "group members must be sequential"
+                                        {:group gid :members members})))
+          {} gs))
+
+(defn- hierarchy-parents [hs]
+  (when-not (map? hs)
+    (throw (ex-info ":hierarchy must be a map parent->[children]" {:hierarchy hs})))
+  (into {}
+        (for [[p cs] hs]
+          (do
+            (when (nil? p) (throw (ex-info "hierarchy parent nil" {})))
+            [p (parse-member-vector cs "hierarchy children must be sequential"
+                                    {:parent p :children cs})]))))
+
+(defn- hierarchy-child-parent [parents]
+  (reduce (fn [m [p cs]]
+            (reduce (fn [m c]
+                      (when (contains? m c)
+                        (throw (ex-info "duplicate child parent in hierarchy"
+                                        {:child c :parents [(get m c) p]})))
+                      (assoc m c p))
+                    m cs))
+          {} parents))
+
+(defn- hierarchy-cycle [child-parent nodes]
+  (reduce (fn [_ start]
+            (loop [node start path #{}]
+              (cond
+                (contains? path node)
+                (throw (ex-info "hierarchy cycle detected" {:node node}))
+                (nil? (get child-parent node)) nil
+                :else (recur (get child-parent node) (conj path node)))))
+          nil nodes))
+
+(defn- parse-hierarchy [hs]
+  (let [parents (hierarchy-parents hs)
+        child-parent (hierarchy-child-parent parents)
+        nodes (set (concat (keys parents) (mapcat val parents)))]
+    (hierarchy-cycle child-parent nodes)
+    parents))
+
+(defn- displacement-fields [d]
+  (when-not (map? d)
+    (throw (ex-info "displacement entry must be a map" {:displacement d})))
+  (let [bad (set/difference (set (keys d)) displacement-keys)]
+    (when (seq bad)
+      (throw (ex-info "unknown displacement field(s)" {:fields (vec bad)})))))
+
+(defn- displacement-delta [d]
+  (let [delta (:delta d [0.0 0.0 0.0])]
+    (when-not (and (sequential? delta) (= 3 (count delta))
+                   (every? finite-double? delta))
+      (throw (ex-info "displacement :delta must be [dx dy dz] finite numbers"
+                      {:displacement d})))
+    (mapv double delta)))
+
+(defn- canonical-displacement [d]
+  (displacement-fields d)
+  (when-not (and (some? (:from d)) (some? (:to d)))
+    (throw (ex-info "displacement requires :from and :to" {:displacement d})))
+  (let [kind (or (:kind d) :generic)
+        weight (double (or (:weight d) 1.0))]
+    (when-not (keyword? kind)
+      (throw (ex-info "displacement :kind must be a keyword" {:displacement d})))
+    (when-not (and (finite-double? weight) (>= weight 0.0))
+      (throw (ex-info "displacement :weight must be finite >= 0"
+                      {:displacement d})))
+    {:from (:from d) :to (:to d) :kind kind
+     :delta (displacement-delta d) :weight weight}))
+
+(defn- parse-displacement [x]
+  (let [entries (cond
+                  (map? x) [x]
+                  (sequential? x) x
+                  :else (throw (ex-info ":displacement must be a map or sequence"
+                                        {:displacement x})))
+        ds (mapv canonical-displacement entries)]
+    (vec (sort-by (fn [d]
+                    [(pr-str (:from d)) (pr-str (:to d)) (pr-str (:kind d))
+                     (:delta d) (:weight d)])
+                  ds))))
+
+(def ^:private hint-parsers
+  {:coordinates parse-coordinates
+   :relations parse-relations
+   :groups parse-groups
+   :hierarchy parse-hierarchy
+   :displacement parse-displacement})
 
 (defn parse-hints
   "Validate and canonicalize optional exogenous hint channels. Nil -> {}.
@@ -161,94 +299,10 @@
       (when (seq bad)
         (throw (ex-info "unknown spatial hint channel(s)" {:keys (vec bad)})))))
   (let [h (or hints {})]
-    (cond-> {}
-      (contains? h :coordinates)
-      (assoc :coordinates
-             (let [c (:coordinates h)]
-               (when-not (map? c)
-                 (throw (ex-info ":coordinates must be a map id->[x y z]" {:coordinates c})))
-               (into {}
-                     (for [[id xyz] c]
-                       (do
-                         (when (nil? id)
-                           (throw (ex-info "coordinate id must not be nil" {})))
-                         (when-not (and (sequential? xyz) (= 3 (count xyz))
-                                        (every? finite-double? xyz))
-                           (throw (ex-info "coordinate must be [x y z] finite numbers"
-                                           {:id id :value xyz})))
-                         [id (mapv double xyz)])))))
-      (contains? h :relations)
-      (assoc :relations
-             (let [rs (:relations h)]
-               (when-not (sequential? rs)
-                 (throw (ex-info ":relations must be a sequence" {:relations rs})))
-               (mapv
-                (fn [r]
-                  (when-not (map? r)
-                    (throw (ex-info "relation entry must be a map" {:relation r})))
-                  (when-not (and (some? (:a r)) (some? (:b r)))
-                    (throw (ex-info "relation requires :a and :b" {:relation r})))
-                  (let [w (double (or (:weight r) 1.0))
-                        kind (or (:kind r) :generic)]
-                    (when-not (and (finite-double? w) (>= w 0.0))
-                      (throw (ex-info "relation :weight must be finite >= 0"
-                                      {:relation r})))
-                    (when-not (keyword? kind)
-                      (throw (ex-info "relation :kind must be a keyword"
-                                      {:relation r})))
-                    {:a (:a r) :b (:b r) :weight w :kind kind}))
-                rs)))
-      (contains? h :groups)
-      (assoc :groups
-             (let [gs (:groups h)]
-               (when-not (map? gs)
-                 (throw (ex-info ":groups must be a map group-id->[ids]" {:groups gs})))
-               (into {}
-                     (for [[gid members] gs]
-                       (do
-                         (when-not (sequential? members)
-                           (throw (ex-info "group members must be sequential"
-                                           {:group gid :members members})))
-                         (when (some nil? members)
-                           (throw (ex-info "group member id must not be nil" {:group gid})))
-                         [gid (mapv identity members)])))))
-      (contains? h :hierarchy)
-      (assoc :hierarchy
-             (let [hs (:hierarchy h)]
-               (when-not (map? hs)
-                 (throw (ex-info ":hierarchy must be a map parent->[children]" {:hierarchy hs})))
-               (let [parents (into {}
-                                   (for [[p cs] hs]
-                                     (do
-                                       (when (nil? p) (throw (ex-info "hierarchy parent nil" {})))
-                                       (when-not (sequential? cs)
-                                         (throw (ex-info "hierarchy children must be sequential"
-                                                         {:parent p :children cs})))
-                                       (when (some nil? cs)
-                                         (throw (ex-info "hierarchy child id nil" {:parent p})))
-                                       [p (mapv identity cs)])))
-                     child-parent (reduce
-                                   (fn [m [p cs]]
-                                     (reduce (fn [m c]
-                                               (when (contains? m c)
-                                                 (throw (ex-info "duplicate child parent in hierarchy"
-                                                                 {:child c :parents [(get m c) p]})))
-                                               (assoc m c p))
-                                             m cs))
-                                   {} parents)
-                     nodes (set (concat (keys parents) (mapcat val parents)))
-                     _cycle (reduce (fn [_ start]
-                                      (loop [node start path #{}]
-                                        (cond
-                                          (contains? path node)
-                                          (throw (ex-info "hierarchy cycle detected" {:node node}))
-                                          (nil? (get child-parent node)) nil
-                                          :else (recur (get child-parent node)
-                                                       (conj path node)))))
-                                    nil nodes)]
-                 parents)))
-      (contains? h :displacement)
-      (assoc :displacement (:displacement h)))))
+    (into {}
+          (for [k [:coordinates :relations :groups :hierarchy :displacement]
+                :when (contains? h k)]
+            [k ((get hint-parsers k) (get h k))]))))
 
 ;; --- affinity construction ---------------------------------------------------
 
@@ -406,6 +460,28 @@
                           :when (> v 0.0)]
                       [j v]))))))))
 
+(defn- displacement-edge-weight ^double [d]
+  (let [[dx dy dz] (:delta d)
+        norm (Math/sqrt (+ (* dx dx) (* dy dy) (* dz dz)))]
+    (/ (double (:weight d 1.0)) (+ 1.0 norm))))
+
+(defn displacement-affinity
+  "Symmetric affinity from canonical displacement hints: each entry adds
+  weight / (1 + ||delta||) between its :from and :to ids (summed for repeated
+  pairs, self/unknown ids ignored), normalized by max off-diagonal, diagonal 1."
+  [ids hints]
+  (let [n (count ids)
+        idx (into {} (for [i (range n)] [(nth ids i) i]))
+        ds (:displacement (parse-hints hints))
+        rows0 (reduce (fn [rows d]
+                        (if-let [i (get idx (:from d))]
+                          (if-let [j (get idx (:to d))]
+                            (add-sym-edge rows i j (displacement-edge-weight d))
+                            rows)
+                          rows))
+                      (vec (repeat n {})) ds)]
+    (make-affinity (normalize-offdiag rows0))))
+
 (defn temporal-affinity
   "Symmetric temporal co-activity within window 8 steps plus adjacent
   transition counts, normalized by max off-diagonal (diagonal 1)."
@@ -437,7 +513,7 @@
 
 (defn hint-affinities
   "Affinity maps for the hint channels present (keys in
-  #{:coordinates :relations :groups :hierarchy})."
+  #{:coordinates :relations :groups :hierarchy :displacement})."
   [ids hints]
   (let [h (parse-hints hints)
         ids (vec ids)]
@@ -449,7 +525,9 @@
       (contains? h :groups)
       (assoc :groups (groups-affinity ids (:groups h)))
       (contains? h :hierarchy)
-      (assoc :hierarchy (hierarchy-affinity ids (:hierarchy h))))))
+      (assoc :hierarchy (hierarchy-affinity ids (:hierarchy h)))
+      (contains? h :displacement)
+      (assoc :displacement (displacement-affinity ids h)))))
 
 (defn- source-mass [rows]
   (let [n (count rows)]
@@ -465,9 +543,11 @@
   mass (self/diagonal excluded consistently)."
   [ids sources weights]
   (let [n (count ids)
-        order [:temporal :coordinates :relations :groups :hierarchy]
-        active (vec (filter #(contains? sources %) order))
-        wmap (merge source-weights (or weights {}))
+        order [:temporal :coordinates :relations :groups :hierarchy :displacement]
+        wmap (merge {:displacement 0.0} source-weights (or weights {}))
+        active (vec (filter #(and (contains? sources %)
+                                  (not (zero? (double (get wmap % 0.0)))))
+                            order))
         weights-used (into {} (for [s active] [s (double (get wmap s 0.0))]))
         rows0 (vec (repeat n {}))
         add-src (fn [rows s]
@@ -1616,7 +1696,9 @@
                                    (mapcat (fn [r] [(:a r) (:b r)]) (:relations h))
                                    (mapcat val (:groups h))
                                    (keys (:hierarchy h))
-                                   (mapcat val (:hierarchy h))))))
+                                   (mapcat val (:hierarchy h))
+                                   (mapcat (fn [d] [(:from d) (:to d)])
+                                           (:displacement h))))))
         n (count ids)
         r (rng/make-rng (long seed))
         perm (rng/permutation r n)
@@ -1641,4 +1723,7 @@
               (into {} (for [[p cs] (:hierarchy h)]
                          [(get mapping p) (mapv #(get mapping %) cs)])))
        (contains? h :displacement)
-       (assoc :displacement (:displacement h))))))
+       (assoc :displacement
+              (mapv (fn [d] (assoc d :from (get mapping (:from d))
+                                   :to (get mapping (:to d))))
+                    (:displacement h)))))))
