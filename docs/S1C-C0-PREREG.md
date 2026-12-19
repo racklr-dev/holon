@@ -261,8 +261,11 @@ its raw target cell separately from assigned cell so it does not re-trigger.
   active edges `.8` birth_counter49; `region:0`+`region:1` all16 cross edges
   `.8` merge_counter99; `region:2` two size4 cliques `{8..11}`,`{12..15}`
   internal `.8`/cross `.10` split_counter99; all initial placement_valid?
-  false (old target invalid), positions: cols0..7 and8..15 all `[1,0,0]`,
-  cols16..19 `[0,0,1]`, cols12..15 `[0,1,0]`; initial next counters
+  false (old target invalid), exact per-column positions: cols0..7 (merged
+  region0 members: initial region0 cols0..3 and region1 cols4..7) and
+  cols8..11 (region2 survivor component) are `[1,0,0]`; cols12..15 (new
+  sibling region5) are `[0,1,0]`; cols16..19 (new region4) are `[0,0,1]`;
+  cols20..23 (dying region3) are `[0,0,-1]`; initial next counters
   region=4, column=24. Empty event record. Expected at event1 after
   due/pair processing and death>birth>merge>split>placement:
   (1) death: cols20..23 tombstoned (sorted), region:3 members empty dies;
@@ -363,9 +366,14 @@ its raw target cell separately from assigned cell so it does not re-trigger.
   (columns/regions stay alive); fixture position schedule updates member
   positions at t=50,100,150,200,250,300 (at t=50k, k=1..6: rotate positions
   by `π/3*k` about z-axis, renormalize) through deterministic fixture seam
-  `:position-schedule`; placement patience20 commits moves at
-  t=70,120,170,220,270 (and t=320 beyond run); IDs/counters/tombstones never
-  reused; column/region identity sets constant; persistence1.0 retained IDs;
+  `:position-schedule`; exact seam ordering: scheduled position updates apply
+  after event t placement check/commit and before event t+1 (so rotation at
+  end of t=50 first changes candidate at t=51; counter starts1 at t=51 and
+  reaches20 at t=70; rotations at t=50,100,150,200,250 commit at
+  t=70,120,170,220,270; rotation at t=300 would first be seen at t=301 and
+  would commit at t=320 beyond the 300-event run, so no commit occurs after
+  t=270); IDs/counters/tombstones never reused; column/region identity sets
+  constant; persistence1.0 retained IDs;
   address/placement change entries recorded; scope mapping stays independent
   and stale scope epoch rejected; deterministic rerun.
 - **`:stationary-input` (seed 314):** 8 atoms a0..a7 slices0..7, groups A
@@ -438,15 +446,17 @@ anchor metadata (event coactivity/group evidence unchanged);
 `:withheld-self-label` omits evaluation-only self label metadata (engine
 construction input identical to `:full`); `:swapped-self-label` swaps
 evaluation-only self label to another entity (engine construction input and
-state identical to `:full`); `:swapped-action-efference` swaps the two generic
-channel values in every event (construction region/partition identical;
-exact action/efference sufficient-stat difference); `:shuffled-anchors`
+state identical to `:full`); `:swapped-action-efference` sets new event
+action value := old event efference value and new event efference value :=
+old event action value (construction region/partition identical; exact
+action/efference sufficient-stat difference specified in Doom fixture
+below); `:shuffled-anchors`
 deterministically permutes optional evaluation-only coordinate/anchor metadata
 among entities (not relation/group evidence; construction input identical to
 `:full` for columns/regions/hints). All variants validate the generic input
 contract and are deterministic; adapter domain names live only in fixture
-evaluation metadata, never in engine calls/input? (Opaque IDs are used in all
-engine input; original names occur only as fixture labels not passed to engine.)
+evaluation metadata, never in engine construction: opaque IDs are used in all
+engine input; original names occur only as fixture labels not passed to engine.
 
 - **Doom-physics-like synthetic (seed 401, 200 events):** 16 entities e0..e15
   grid cells `(i mod4, i div4)`; generic atom/entity IDs (fixture labels only);
@@ -465,9 +475,15 @@ engine input; original names occur only as fixture labels not passed to engine.)
   event140); exact partition `{col:0..3},{col:4..7},{col:8..11},
   {col:12..15}`; no cross-group active edges/merges; `:withheld-self-label`
   and `:swapped-self-label` state exactly equal to `:full`;
-  `:swapped-action-efference` partition/IDs identical with action/efference
-  histograms exchanged (`action {:a1 66,:a0 134}` ↔ efference values swapped;
-  documented diff only); withheld channel IDs/channel outcomes preserve
+  `:swapped-action-efference` maps each event old action -> new efference
+  and old efference -> new action: full action values (`:a1` when t mod3=0
+  else `:a0`; counts `{:a1 66,:a0 134}`) become new efference values, and
+  full efference values (`:e1` when t mod5=0 else `:e0`; counts
+  `{:e1 40,:e0 160}`) become new action values, so swapped action channel
+  sufficient stats are exactly `{:e1 40,:e0 160}` and swapped efference stats
+  exactly `{:a1 66,:a0 134}`; all observations/columns/regions/IDs/partition
+  identical (documented action/efference channel-stat diff only); withheld
+  channel IDs/channel outcomes preserve
   partition/IDs; deterministic same-seed rerun.
 - **bnm-like world-map/event table (seed 402, 300 events):** 12 city tokens
   c0..c11; countries blocks `{c0..c3},{c4..c7},{c8..c11}`; macro-regions
@@ -523,7 +539,7 @@ engine input; original names occur only as fixture labels not passed to engine.)
   internal all pairs stored affinity `.8` active true; all cross-block pairs
   stored `.10` active false (total66 edges); initial `last_event=1`; 100
   empty events. Lifecycle: internal active components size4 mean `.8*.999^49=
-  .856942007385 >=.30` persist events1..50 -> regions born event50:
+  0.761726228786 >=.30` persist events1..50 -> regions born event50:
   `region:0`={col:0..3}, `region:1`={col:4..7}, `region:2`={col:8..11}
   (sorted canonical column vectors; cross inter `.10` decays `<.35` no merges;
   no splits; stable through100). Direct reference clustering on same explicit
@@ -939,7 +955,8 @@ channels lex region/channel; all pre states valid under contract.
 
 `summary.edn` top-level exact keys (deterministic, no timing):
 `:schema-version 1`, `:c0-prereg-revision 2`, `:contract-revision 4`,
-`:contract-commit "99afc52"`, `:status` (:pass or :fail), `:checks` map of
+`:contract-commit "99afc52"`, `:contract-errata-commit "04bc0a0"`, `:status`
+(:pass or :fail), `:checks` map of
 boolean values with keys `:row-5b :row-8b-affinity :row-8b-lifecycle
 :row-8b-codespace :row-8b-checkpoint :row-8b-cross-domain :row-11b-predicted
 :row-11b-burst :row-11b-anomaly :row-11b-readout :row-11b-interval
