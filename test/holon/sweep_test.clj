@@ -3,6 +3,10 @@
             [holon.sweep :as sweep]
             [holon.telemetry :as tel]))
 
+
+(defn- approx? [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
 (deftest grid-expansion-is-deterministic-and-ordered
   (is (= [{:a 1 :b 10} {:a 1 :b 20} {:a 2 :b 10} {:a 2 :b 20}]
          (sweep/grid-configs (array-map :a [1 2] :b [10 20]))))
@@ -123,3 +127,56 @@
       (is (false? (get (:healthy sum) (pr-str (sorted-map :size 2)))))
       (is (true? (get (:healthy sum) (pr-str (sorted-map :size 1)))))
       (is (not-any? #(= 2 (get-in % [:config :size])) (:candidates sum)))))
+
+(deftest heterogeneous-metric-keys-and-default-seeds
+  (let [results [{:config {:size 1} :seed 1 :metrics {:reward 1.0 :extra 5.0}
+                  :state-bytes 10 :elapsed-ms 1.0}
+                 {:config {:size 2} :seed 1 :metrics {:reward 2.0}
+                  :state-bytes 10 :elapsed-ms 1.0}
+                 {:config {:size 1} :seed 2 :metrics {:reward 1.5 :extra 7.0}
+                  :state-bytes 10 :elapsed-ms 1.0}
+                 {:config {:size 2} :seed 2 :metrics {:reward 2.5}
+                  :state-bytes 10 :elapsed-ms 1.0}]
+        sw {:schema-version 1 :kind :sweep :configs [{:size 1} {:size 2}]
+            :seeds [1 2] :results results}
+        opts {:primary-metric :reward :metrics [:reward :extra]
+              :seed 7 :reps 50}]
+    (testing "a config omitting a metric key does not NPE mean/sd"
+      (let [sum (sweep/summarize-sweep sw opts)
+            k2 (pr-str (sorted-map :size 2))]
+        (is (= 0.0 (get-in sum [:configs k2 :metrics :extra])))
+        (is (approx? 2.25 (get-in sum [:configs k2 :mean]) 1e-12))
+        (is (= 6.0 (get-in sum [:configs (pr-str (sorted-map :size 1)) :metrics :extra])))))
+    (testing "omitted seeds are derived from results, matching explicit seeds"
+      (let [explicit (sweep/summarize-sweep sw opts)
+            omitted (sweep/summarize-sweep (dissoc sw :seeds) opts)
+            pick #(select-keys % [:comparisons :selection-comparisons
+                                  :candidates :configs :best-config])]
+        (is (= (pick explicit) (pick omitted)))
+        (is (seq (:candidates omitted)))
+        (is (not (some #(and (= 0.0 (get-in % [:comparison :diff]))
+                             (not (get-in % [:comparison :baseline?]))
+                             (= [0.0 0.0]
+                                [(get-in % [:comparison :ci :lower])
+                                 (get-in % [:comparison :ci :upper])]))
+                       (:candidates omitted)))
+            "derived seeds produce real CIs, not [0,0] bogus non-inferiority")))))
+
+(deftest sweep-report-runs-use-telemetry-kind-for-missing-snapshots
+  (let [sp {:schema-version 1 :kind :spatial-pooler
+            :config {:columns 16 :input-size 32 :target-active-columns 4}
+            :utilization {:never-active 0 :stalled 0 :always-active-rate 0.0}
+            :proximal {:columns-at-synapse-cap 0}}
+        sw {:schema-version 1 :kind :sweep
+            :seeds [1] :configs [{:size 1 :threshold 0}]
+            :results [{:config {:size 1 :threshold 0} :seed 1
+                       :metrics {:reward 1.0} :state-bytes 10 :elapsed-ms 1.0
+                       :telemetry sp}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 20})
+        runs (sweep/sweep->report-runs sw sum)]
+    (is (= 1 (count runs)))
+    (is (contains? (:snapshots (first runs)) :spatial-pooler))
+    (is (not (contains? (:snapshots (first runs)) :temporal-memory)))
+    (is (contains? (:indicators (first runs)) :spatial-pooler))
+    (is (not (contains? (:indicators (first runs)) :temporal-memory)))))

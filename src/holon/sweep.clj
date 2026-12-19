@@ -71,15 +71,19 @@
 (defn- config-key [config]
   (pr-str (into (sorted-map) (map (fn [[k v]] [k v]) config))))
 
+(defn- numeric-vals [xs]
+  (vec (keep (fn [x] (when (number? x) (double x))) xs)))
+
 (defn- mean [xs]
-  (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
+  (let [vs (numeric-vals xs)]
+    (if (seq vs) (/ (reduce + 0.0 vs) (double (count vs))) 0.0)))
 
 (defn- sd [xs]
-  (let [xs (vec (map double xs))
-        n (count xs)]
+  (let [vs (numeric-vals xs)
+        n (count vs)]
     (if (pos? n)
-      (let [m (mean xs)]
-        (Math/sqrt (/ (reduce + 0.0 (map (fn [x] (let [d (- x m)] (* d d))) xs))
+      (let [m (mean vs)]
+        (Math/sqrt (/ (reduce + 0.0 (map (fn [x] (let [d (- x m)] (* d d))) vs))
                       (double n))))
       0.0)))
 
@@ -113,15 +117,23 @@
 
 (defn- paired-comparison
   [entry base-entry seeds margin seed reps]
-  (let [diffs (vec (for [s seeds]
-                     (- (double (get-in entry [:per-seed s :mean]))
-                        (double (get-in base-entry [:per-seed s :mean])))))
-        boot (calibration/paired-bootstrap diffs seed reps)]
-    {:baseline? false
-     :diff (mean diffs)
-     :ci boot
-     :non-inferior? (>= (double (:lower boot)) (- (double margin)))
-     :superior? (> (double (:lower boot)) 0.0)}))
+  (let [diffs (vec (for [s seeds
+                         :let [a (get-in entry [:per-seed s :mean])
+                               b (get-in base-entry [:per-seed s :mean])]
+                         :when (and (number? a) (number? b))]
+                     (- (double a) (double b))))]
+    (if (empty? diffs)
+      {:baseline? false
+       :diff 0.0
+       :ci {:lower nil :upper nil :mean nil :reps 0}
+       :non-inferior? false
+       :superior? false}
+      (let [boot (calibration/paired-bootstrap diffs seed reps)]
+        {:baseline? false
+         :diff (mean diffs)
+         :ci boot
+         :non-inferior? (>= (double (:lower boot)) (- (double margin)))
+         :superior? (> (double (:lower boot)) 0.0)}))))
 
 (defn- comparisons-for
   [per-config configs base-key seeds margin seed reps]
@@ -147,7 +159,9 @@
    {:keys [metrics primary-metric margin baseline-config
            healthy-fn entry-healthy-fn seed reps]
     :or {primary-metric :reward margin 0.0 seed 20261217 reps 2000}}]
-  (let [configs (or configs (vec (distinct (map :config results))))
+  (let [seeds (vec (or (seq seeds)
+                       (sort (distinct (map :seed results)))))
+        configs (or configs (vec (distinct (map :config results))))
         baseline (or baseline-config (first configs))
         base-key (config-key baseline)
         metric-keys (or metrics
@@ -251,9 +265,10 @@
   (vec (for [[k v] (:configs summary)
              :let [rs (filter #(= k (config-key (:config %))) (:results sweep))
                    last-r (last rs)
+                   tele (:telemetry last-r)
                    snaps (or (:snapshots last-r)
-                             (when (:telemetry last-r)
-                               {:temporal-memory (:telemetry last-r)}))
+                             (when tele
+                               {(:kind tele :temporal-memory) tele}))
                    indicators (when snaps (tel/capacity-indicators snaps))
                    eps (map-indexed (fn [i r]
                                       {:episode i

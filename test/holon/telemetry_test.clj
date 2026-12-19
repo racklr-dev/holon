@@ -532,3 +532,43 @@
                                          :modules {:env {:trace-occupancy 0.4}}}})]})]
         (is (clojure.string/includes? h "Q trace occupancy by module"))
         (is (clojure.string/includes? h ">env<"))))))
+
+(deftest q-snapshot-groups-carry-cap-and-occupancy-for-report
+  (let [qa0 (q/make-q-actor [{:id :g :actions 2}] 4
+                           {:eta 0.1 :epsilon 0.0 :epsilon-min 0.0
+                            :epsilon-decay 1.0 :rng-seed 1 :trace-cap 4})
+        qa1 (q/update qa0 (long-array [0 2]) [1] 1.0 (long-array [1]) false)
+        qs (tel/q-snapshot qa1)
+        g (first (:groups qs))
+        bars (report/q-occupancy-bars qs)
+        run {:label "qrun" :scenario "s" :seed 1
+             :summary {:mean-reward 1.0 :reached 1 :n 1}
+             :snapshots {:q-actor qs}}
+        html (report/html-report {:title "qsnap" :runs [run]})]
+    (is (= 4 (:trace-cap g)))
+    (is (approx? 0.5 (:trace-occupancy g) 1e-12))
+    (is (= 1 (count bars)))
+    (is (= :g (keyword (:label (first bars)))))
+    (is (approx? 0.5 (:value (first bars)) 1e-12))
+    (is (clojure.string/includes? html "Q trace occupancy by module"))
+    (is (clojure.string/includes? html ">g<")))
+  (testing "fallback to snapshot-level trace-cap when group cap absent"
+    (let [bars (report/q-occupancy-bars
+                {:schema-version 1 :kind :q-actor :trace-cap 10
+                 :groups [{:id :x :trace-entries 4}]})]
+      (is (approx? 0.4 (:value (first bars)) 1e-12)))))
+
+(deftest report-trace-bars-not-rendered-for-attention-only
+  (let [base {:label "attn" :scenario "s" :seed 1
+              :summary {:mean-reward 0.0 :reached 0 :n 1}
+              :snapshots {:attention {:schema-version 1 :kind :attention
+                                      :budget 2 :focus [] :focus-count 0
+                                      :item-count 0}}}
+        html (report/html-report {:title "a" :runs [base]})
+        html-pol (report/html-report
+                  {:title "p"
+                   :runs [(assoc-in base [:snapshots :policy]
+                                    {:schema-version 1 :kind :policy
+                                     :trace-occupancy 0.25})]})]
+    (is (not (clojure.string/includes? html "trace occupancy")))
+    (is (clojure.string/includes? html-pol "trace occupancy"))))

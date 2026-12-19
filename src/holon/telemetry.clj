@@ -618,6 +618,8 @@
                    {:id (:id g)
                     :actions (long (:actions g))
                     :trace-entries n
+                    :trace-cap cap
+                    :trace-occupancy (if (pos? cap) (/ (double n) (double cap)) 0.0)
                     :cap-hit? (>= n cap)
                     :trace-keys (count (q/trace-keys qa i))}))
         total (reduce + 0 (map :trace-entries per))

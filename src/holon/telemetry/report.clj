@@ -118,23 +118,33 @@
   :trace-occupancy or nested :traces/:occupancy) and/or a modular learner
   :modules map. Returns [{:label :value} ...]."
   [qa]
-  (let [group-bars (for [g (:groups qa)]
-                     (let [v (or (:trace-occupancy g)
-                                 (get-in g [:traces :occupancy])
-                                 (when (pos? (long (or (:trace-cap g)
-                                                       (get-in g [:traces :capacity]) 0)))
-                                   (/ (double (or (:trace-entries g)
-                                                  (get-in g [:traces :nonzero]) 0))
-                                      (double (or (:trace-cap g)
-                                                  (get-in g [:traces :capacity])))))
-                                 0.0)]
-                       {:label (if (keyword? (:id g)) (name (:id g)) (str (:id g)))
-                        :value (double v)}))
-        module-bars (for [[id sm] (:modules qa)]
+  (let [snapshot-cap (:trace-cap qa)
+        group-bars (for [g (:groups qa)
+                         :let [cap (or (:trace-cap g)
+                                       (get-in g [:traces :capacity])
+                                       snapshot-cap)
+                               v (or (:trace-occupancy g)
+                                     (get-in g [:traces :occupancy])
+                                     (when (and cap (pos? (long cap)))
+                                       (/ (double (or (:trace-entries g)
+                                                      (get-in g [:traces :nonzero]) 0))
+                                          (double cap)))
+                                     0.0)]]
+                     {:label (if (keyword? (:id g)) (name (:id g)) (str (:id g)))
+                      :value (double v)})
+        module-bars (for [[id sm] (:modules qa)
+                          :let [cap (or (:trace-cap sm)
+                                        (get-in sm [:traces :capacity])
+                                        snapshot-cap)
+                                v (or (:trace-occupancy sm)
+                                      (get-in sm [:traces :occupancy])
+                                      (when (and cap (pos? (long cap)))
+                                        (/ (double (or (:trace-entries sm)
+                                                       (get-in sm [:traces :nonzero]) 0))
+                                           (double cap)))
+                                      0.0)]]
                       {:label (if (keyword? id) (name id) (str id))
-                       :value (double (or (:trace-occupancy sm)
-                                          (get-in sm [:traces :occupancy])
-                                          0.0))})]
+                       :value (double v)})]
     (vec (concat group-bars module-bars))))
 
 (defn- latency-percentiles [lat]
@@ -165,15 +175,24 @@
                     :bars (mapv (fn [i c] {:label (str i) :value c})
                                 (range) (get-in tm [:connections :basal :synapses :permanence-histogram :counts]))
                     :threshold nil}))
-        trace-bars (when (or pol (get-in ag [:critic]) ag qa attn)
+        trace-data (vec (keep identity
+                              [(when pol {:label "policy"
+                                          :value (get-in pol [:trace-occupancy])})
+                               (when (get-in ag [:critic])
+                                 {:label "critic"
+                                  :value (get-in ag [:critic :trace-occupancy])})
+                               (when (get-in ag [:q-actor])
+                                 {:label "q"
+                                  :value (get-in ag [:q-actor :trace-occupancy])})
+                               (when qa {:label "q"
+                                         :value (get-in qa [:trace-occupancy])})
+                               (when (get-in ag [:policy])
+                                 {:label "agent-pol"
+                                  :value (get-in ag [:policy :trace-occupancy])})]))
+        trace-bars (when (seq trace-data)
                      (svg-bar-chart
                       {:title (str (:label run) ": trace occupancy")
-                       :bars (vec (keep identity
-                                        [(when pol {:label "policy" :value (get-in pol [:trace-occupancy])})
-                                         (when (get-in ag [:critic]) {:label "critic" :value (get-in ag [:critic :trace-occupancy])})
-                                         (when (get-in ag [:q-actor]) {:label "q" :value (get-in ag [:q-actor :trace-occupancy])})
-                                         (when qa {:label "q" :value (get-in qa [:trace-occupancy])})
-                                         (when (get-in ag [:policy]) {:label "agent-pol" :value (get-in ag [:policy :trace-occupancy])})]))
+                       :bars trace-data
                        :threshold 0.8
                        :threshold-label "high occupancy"}))
         qbars (when qa (q-occupancy-bars qa))
