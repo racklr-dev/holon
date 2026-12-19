@@ -1,0 +1,328 @@
+(ns holon.telemetry-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.arbiter :as arb]
+            [holon.agent.env :as env]
+            [holon.agent.loop :as loop]
+            [holon.agent.q :as q]
+            [holon.agent.state :as state]
+            [holon.columns.checkpoint]
+            [holon.columns.spatial-pooler :as sp]
+            [holon.columns.temporal-memory :as tm]
+            [holon.lattice.model :as lat]
+            [holon.memory.gla :as gla]
+            [holon.region.state :as rst]
+            [holon.sdr :as sdr]
+            [holon.telemetry :as tel]
+            [holon.telemetry.report :as report]))
+
+(defn- approx? [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
+(defn- patterns []
+  (mapv #(sdr/sdr %) [[0 1 2 3] [4 5 6 7] [8 9 10 11]
+                      [0 2 4 6] [1 3 5 7] [8 10 1 5]]))
+
+(defn- trained-tm []
+  (let [params {:column-count 16 :cells-per-column 4 :min-threshold 2
+                :activation-threshold 2 :reduced-basal-threshold 2
+                :sample-size 4 :initial-permanence 0.4
+                :connected-permanence 0.45
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :seed 7 :apical-input-size 0}
+        pats (mapv #(sdr/sdr %) [[0 1 2 3] [4 5 6 7] [8 9 10 11]
+                                 [12 13 14 15] [0 2 4 6] [1 3 5 7]])]
+    (reduce (fn [m _]
+              (reduce (fn [m p] (tm/compute m p nil nil true)) m pats))
+            (tm/sequence-memory params) (range 6))))
+
+(defn- reward-env []
+  (let [i (atom 0)]
+    (reify env/Env
+      (reset-env [_] {:items {:a {:code (long-array [1 3]) :salience 1.0 :novelty 1.0}}
+                      :features (long-array [1 3])
+                      :need-values {}})
+      (step-env [_ _]
+        (let [k (long @i)]
+          (swap! i inc)
+          {:observation {:items {:a {:code (long-array [1 3]) :salience 1.0
+                                     :novelty 1.0}}
+                         :features (long-array [1 3])
+                         :need-values {}}
+           :reward (if (even? k) 1.0 -0.5)
+           :done? false})))))
+
+(defn- small-agent []
+  (loop/make-agent
+   (reward-env)
+   {:groups [{:id :turn :actions 2} {:id :fire :actions 2}]
+    :n-inputs 8 :seed 5
+    :needs [] :attention {:budget 2 :fund 4.0 :sti 0.2}
+    :policy {:eta 0.05 :lambda 0.8 :gamma 0.95 :tau 1.0 :epsilon 0.2}
+    :critic {:alpha 0.1 :gamma 0.95 :lambda 0.8}
+    :credit {:scale-rate 0.05 :scale-floor 1.0}}))
+
+(deftest summary-histogram-entropy-and-bytes
+  (let [s (tel/summary-stats [1 2 3 4 nil Double/NaN 5])]
+    (is (= 5 (:n s)))
+    (is (approx? 1.0 (:min s) 1e-12))
+    (is (approx? 5.0 (:max s) 1e-12))
+    (is (approx? 3.0 (:mean s) 1e-12))
+    (is (approx? 3.0 (:p50 s) 1e-12)))
+  (is (= 0 (:n (tel/summary-stats []))))
+  (let [h (tel/histogram [0.0 0.25 0.5 0.75 1.0 -1.0 2.0] 4)]
+    (is (= [2 1 1 3] (:counts h)))
+    (is (= 4 (:bins h))))
+  (is (approx? 0.0 (tel/binary-entropy 0.0) 1e-12))
+  (is (approx? (Math/log 2.0) (tel/binary-entropy 0.5) 1e-12))
+  (is (approx? 0.0 (tel/distribution-entropy []) 1e-12))
+  (is (approx? (Math/log 2.0) (tel/distribution-entropy [1 1]) 1e-12))
+  (is (= 32 (tel/array-bytes (double-array 4))))
+  (is (= 24 (tel/array-bytes {:x (long-array 3)} 3))))
+
+(deftest temporal-snapshot-and-aggregate
+  (let [tm (trained-tm)
+        enc0 (let [e (holon.columns.checkpoint/encode-tm tm)]
+               [(:meta e) (vec (:data e))])
+        snap (tel/temporal-memory-snapshot tm)
+        enc1 (let [e (holon.columns.checkpoint/encode-tm tm)]
+               [(:meta e) (vec (:data e))])]
+    (testing "schema, structure and read-only identity"
+      (is (= tel/schema-version (:schema-version snap)))
+      (is (= :temporal-memory (:kind snap)))
+      (is (= 16 (get-in snap [:config :columns])))
+      (is (= 4 (get-in snap [:config :cells-per-column])))
+      (is (= 64 (get-in snap [:config :cells])))
+      (is (= enc0 enc1) "snapshot must not mutate TM state")
+      (is (= snap (tel/temporal-memory-snapshot tm)) "deterministic repeat"))
+    (testing "connection utilization and activity values are populated"
+      (is (pos? (get-in snap [:connections :basal :capacities :live-synapses])))
+      (is (pos? (get-in snap [:connections :basal :capacities :live-segments])))
+      (is (pos? (get-in snap [:activity :active-cells])))
+      (is (>= (get-in snap [:activity :burst-rate]) 0.0))
+      (is (<= (get-in snap [:activity :burst-rate]) 1.0))
+      (is (>= (get-in snap [:connections :basal :synapses :connected-fraction]) 0.0))
+      (is (> (:state-bytes snap) 0)))
+    (testing "step telemetry + aggregate"
+      (let [p (first (patterns))
+            m (tm/compute tm p nil nil false)
+            rec (tel/temporal-step-telemetry m 1)
+            agg (tel/temporal-aggregate [rec rec])]
+        (is (= :temporal-memory-step (:kind rec)))
+        (is (= 1 (:step rec)))
+        (is (= 2 (:steps agg)))
+        (is (approx? (get-in rec [:activity :burst-rate])
+                     (get-in agg [:burst-rate :mean]) 1e-12))))))
+
+(deftest spatial-snapshot-and-step-aggregate
+  (let [p (sp/make-sp {:column-dimensions [16] :input-size 32
+                       :activation-level 0.25
+                       :random-seed 3
+                       :proximal {:max-synapse-count 8 :stimulus-threshold 1
+                                  :perm-connected 0.2 :perm-init 0.5}
+                       :duty-cycle-period 10})
+        inputs [(sdr/sdr [0 1 2 3 4]) (sdr/sdr [5 6 7 8 9])
+                (sdr/sdr [10 11 12 13 14])]
+        [p1 recs]
+        (reduce (fn [[p acc] x]
+                  (let [[p' info] (sp/step! p x true)]
+                    [p' (conj acc (tel/spatial-step-telemetry p' info (count acc)))]))
+                [p []] inputs)
+        snap (tel/spatial-pooler-snapshot p1)
+        enc0 (let [e (holon.columns.spatial-pooler/encode-sp p1)]
+               [(:meta e) (vec (:data e))])
+        snap2 (tel/spatial-pooler-snapshot p1)
+        agg (tel/spatial-aggregate recs)]
+    (testing "snapshot schema/config/utilization and read-only"
+      (is (= tel/schema-version (:schema-version snap)))
+      (is (= :spatial-pooler (:kind snap)))
+      (is (= 16 (get-in snap [:config :columns])))
+      (is (= 4 (get-in snap [:config :target-active-columns])))
+      (is (zero? (get-in snap [:utilization :never-active])))
+      ;; initial active duty is activation-level and decays with steps
+      (is (> (get-in snap [:active-duty :stats :mean]) 0.0))
+      (is (= snap2 (tel/spatial-pooler-snapshot p1)))
+      (is (= enc0 (let [e (holon.columns.spatial-pooler/encode-sp p1)]
+                    [(:meta e) (vec (:data e))])))
+      (is (= 3 (:timestep snap))))
+    (testing "step records and aggregate describe patterns"
+      (is (= 3 (count recs)))
+      (is (every? #(= :spatial-pooler-step (:kind %)) recs))
+      (is (pos? (get-in (first recs) [:active-count])))
+      (is (= 3 (:steps agg)))
+      (is (= 3 (:distinct-patterns agg)))
+      (is (approx? 0.0 (:pattern-collision-rate agg) 1e-12))
+      (is (> (:pattern-entropy agg) 0.0)))))
+
+(deftest agent-policy-value-q-attention-arbiter-snapshots
+  (let [a0 (small-agent)
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)
+        snap (tel/agent-snapshot a2)
+        pol-snap (tel/policy-snapshot (:policy a2))
+        val-snap (tel/value-snapshot (:critic a2))
+        att-snap (tel/attention-snapshot (:attention a2))
+        step-rec (tel/agent-step-telemetry a2 i2 2)
+        agg (tel/agent-aggregate [step-rec step-rec])]
+    (testing "agent snapshot covers all layers with schema"
+      (is (= :agent (:kind snap)))
+      (is (= tel/schema-version (:schema-version snap)))
+      (is (= :policy (:kind (:policy snap))))
+      (is (= :value (:kind (:critic snap))))
+      (is (= :attention (:kind (:attention snap))))
+      (is (= :credit (:kind (:credit snap))))
+      (is (= :modulators (:kind (:modulators snap))))
+      (is (= 2 (:step snap))))
+    (testing "policy/value/attention readouts"
+      (is (= 2 (count (:groups pol-snap))))
+      (is (>= (:trace-entries pol-snap) 1))
+      (is (<= 0.0 (:trace-occupancy pol-snap) 1.0))
+      (is (= :value (:kind val-snap)))
+      (is (>= (:trace-count val-snap) 1))
+      (is (> (:trace-norm val-snap) 0.0))
+      (is (pos? (:item-count att-snap)))
+      (is (>= (:total-sti att-snap) 0.0)))
+    (testing "step telemetry captures decision signals"
+      (is (= :agent-step (:kind step-rec)))
+      (is (= 2 (:step step-rec)))
+      (is (seq (:actions step-rec)))
+      (is (>= (:action-entropy step-rec) 0.0))
+      (is (<= 0.0 (:action-confidence step-rec) 1.0))
+      (is (number? (:reward step-rec)))
+      (is (number? (:delta step-rec)))
+      (is (= 2 (:steps agg)))
+      (is (= (:action-entropy step-rec) (get-in agg [:action-entropy :mean]))))
+    (testing "q-actor snapshot"
+      (let [qa0 (q/make-q-actor [{:id :g :actions 2}] 4
+                               {:eta 0.1 :epsilon 0.0 :epsilon-min 0.0
+                                :epsilon-decay 1.0 :rng-seed 1 :trace-cap 4})
+            qa1 (q/update qa0 (long-array [0 2]) [1] 1.0 (long-array [1]) false)
+            qs (tel/q-snapshot qa1)]
+        (is (= :q-actor (:kind qs)))
+        (is (= 2 (:trace-entries qs)))
+        (is (approx? 0.5 (:trace-occupancy qs) 1e-12))
+        (is (pos? (get-in qs [:weights :n])))))
+    (testing "arbiter snapshot"
+      (let [ar0 (-> (arb/make-arbiter {:feature-width 4 :seed 2})
+                    (arb/add-candidate :a)
+                    (arb/add-candidate :b))
+            [ar1 _] (arb/select ar0 {:a [0 1] :b [1 2]})
+            ar2 (arb/observe ar1 :a [0 1] 1.0)
+            as (tel/arbiter-snapshot ar2)]
+        (is (= :arbiter (:kind as)))
+        (is (= [:a :b] (:active-ids as)))
+        (is (= 2 (:active-count as)))
+        (is (pos? (get-in as [:candidates :a :mu-summary :n])))
+        (is (every? number? (get-in as [:candidates :a :mu])))
+        (is (every? number? (get-in as [:candidates :a :precision])))))))
+
+(deftest default-off-bit-identity-and-determinism
+  (testing "taking snapshots between steps never changes RNG/state/behavior"
+    (let [run (fn [telemetry?]
+                (loop [a (small-agent) i 0 infos []]
+                  (if (< i 12)
+                    (let [a (if telemetry?
+                              (do (tel/agent-snapshot a)
+                                  (tel/agent-step-telemetry a {} i)
+                                  a)
+                              a)
+                          [a' info] (loop/step! a)
+                          _ (when telemetry?
+                              (tel/agent-snapshot a')
+                              (tel/agent-step-telemetry a' info i))]
+                      (recur a' (inc i) (conj infos info)))
+                    [a infos])))
+          [a-off infos-off] (run false)
+          [a-on infos-on] (run true)]
+      (is (= (mapv :actions infos-off) (mapv :actions infos-on)))
+      (is (= (mapv :reward infos-off) (mapv :reward infos-on)))
+      (is (= (state/encode (dissoc a-off :env))
+             (state/encode (dissoc a-on :env))))))
+  (testing "seeded snapshots are deterministic"
+    (let [mk #(do (let [a (small-agent)] (loop/step! a)))
+          [a1 i1] (mk)
+          [a2 i2] (mk)]
+      (is (= (tel/agent-snapshot a1) (tel/agent-snapshot a2)))
+      (is (= (tel/agent-step-telemetry a1 i1 1)
+             (tel/agent-step-telemetry a2 i2 1))))))
+
+(deftest event-stream-roundtrip-and-capacity-indicators
+  (let [tm (trained-tm)
+        snaps {:temporal-memory (tel/temporal-memory-snapshot tm)
+               :policy (tel/policy-snapshot (:policy (small-agent)))}
+        ind (tel/capacity-indicators snaps)]
+    (is (= :capacity-indicators (:kind ind)))
+    (is (contains? (:temporal-memory ind) :under-capacity?))
+    (is (contains? (:policy ind) :over-capacity?)))
+  (let [dir (str (System/getProperty "java.io.tmpdir")
+                 "/holon-telemetry-test-" (System/nanoTime))
+        recs [{:schema-version 1 :kind :spatial-pooler-step :step 1 :active-count 3}
+              {:schema-version 1 :kind :temporal-memory-step :step 1
+               :activity {:burst-rate 0.25 :prediction-accuracy 0.75
+                          :misprediction-rate 0.25 :active-cells 4 :winner-cells 2
+                          :predicted-active-cells 3 :active-basal-segments 1
+                          :matching-basal-segments 1}}]
+        edn-path (str dir "/events.edn")
+        json-path (str dir "/events.jsonl")]
+    (try
+      (tel/write-edn-lines! edn-path recs)
+      (is (= recs (tel/read-edn-lines edn-path)))
+      (tel/write-jsonl! json-path recs)
+      (let [js (tel/read-jsonl json-path)]
+        (is (= 2 (count js)))
+        (is (= 1 (:schema-version (first js))))
+        (is (= "temporal-memory-step" (name (:kind (second js))))))
+      (let [agg (tel/aggregate-records recs)]
+        (is (= :telemetry-aggregate (:kind agg)))
+        (is (= 2 (:records agg)))
+        (is (= 1 (get-in agg [:counts :temporal-memory-step])))
+        (is (= 1 (:steps (:temporal agg)))))
+      (finally
+        (.delete (java.io.File. edn-path))
+        (.delete (java.io.File. json-path))
+        (.delete (java.io.File. dir))))))
+
+(deftest structural-model-snapshots
+  (let [lm (lat/create {:nodes [{:id "n" :level 0}]}
+                       {:channels 2 :decays [0.5 0.9] :bottom-up #{"n"}})
+        lma (tel/lattice-model-snapshot lm)]
+    (is (= :lattice-model (:kind lma)))
+    (is (= 1 (:nodes lma)))
+    (is (= 2 (:channels lma))))
+  (let [gm (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3})
+        gma (tel/gla-model-snapshot gm)]
+    (is (= :gla-model (:kind gma)))
+    (is (pos? (:parameter-count gma)))
+    (is (> (:state-bytes gma) 0)))
+  (let [rs (rst/make-state {:seed 1})
+        rsa (tel/region-state-snapshot rs)]
+    (is (= :state-snapshot (:kind rsa)))
+    (is (= 0 (:state-regions rsa)))
+    (is (map? (:codespace rsa)))))
+
+(deftest report-generates-self-contained-html-and-svg
+  (let [tm (trained-tm)
+        snaps {:temporal-memory (tel/temporal-memory-snapshot tm)}
+        html (report/html-report
+              {:title "Telemetry smoke"
+               :runs [{:label "run-a" :scenario "smoke" :seed 1
+                       :summary {:mean-reward 1.5 :reached 3 :n 5}
+                       :episodes [{:episode 0 :reward -1.0 :reached? false}
+                                  {:episode 1 :reward 1.0 :reached? true}
+                                  {:episode 2 :reward 2.0 :reached? true}]
+                       :snapshots snaps
+                       :indicators (tel/capacity-indicators snaps)
+                       :latency-ms [0.4 0.6 0.5]
+                       :state-bytes (:state-bytes (tel/temporal-memory-snapshot tm))}
+                      {:label "run-b" :scenario "smoke" :seed 1
+                       :summary {:mean-reward 0.5 :reached 1 :n 5}
+                       :episodes [{:episode 0 :reward 0.0 :reached? false}]
+                       :snapshots snaps
+                       :indicators (tel/capacity-indicators snaps)}]})]
+    (is (string? html))
+    (is (clojure.string/includes? html "<html"))
+    (is (clojure.string/includes? html "<svg"))
+    (is (clojure.string/includes? html "Telemetry smoke"))
+    (is (clojure.string/includes? html "run-a"))
+    (is (clojure.string/includes? html "temporal-memory"))
+    (is (not (clojure.string/includes? html "http://")))
+    (is (not (clojure.string/includes? html "https://")))))

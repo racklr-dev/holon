@@ -1,0 +1,1016 @@
+(ns holon.telemetry
+  "Generic, domain-free, read-only inspectability snapshots for engine
+  components. Nothing here is called by default execution paths: snapshots
+  are computed only when requested, never mutate their arguments, and do not
+  consume RNG state. All snapshots carry :schema-version 1 and a :kind tag,
+  contain only EDN-safe values (primitive arrays are summarized), and can be
+  written as an EDN or JSONL event stream."
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [holon.agent.attention :as attention]
+            [holon.agent.arbiter :as arbiter]
+            [holon.agent.policy :as policy]
+            [holon.agent.preference :as preference]
+            [holon.agent.q :as q]
+            [holon.agent.value :as value]
+            [holon.columns.temporal-memory :as tm]))
+
+(set! *unchecked-math* true)
+
+(def schema-version 1)
+
+(def ^:private long-arr-class (Class/forName "[J"))
+(def ^:private double-arr-class (Class/forName "[D"))
+(def ^:private int-arr-class (Class/forName "[I"))
+(def ^:private byte-arr-class (Class/forName "[B"))
+
+;; --- numeric/histogram helpers ----------------------------------------------
+
+(defn- finite? [x]
+  (and (number? x)
+       (let [d (double x)] (and (= d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
+
+(defn summary-stats
+  "Numeric summary with nearest-rank quantile indices floor(p*(n-1)).
+  Non-finite values are skipped; empty input yields zeros with :n 0."
+  [xs]
+  (let [v (vec (keep #(when (finite? %) (double %)) xs))
+        n (count v)
+        sorted (vec (sort v))
+        q (fn [p]
+            (if (zero? n)
+              0.0
+              (let [i (max 0 (min (dec n)
+                                  (long (Math/floor (* (double p) (double (dec n)))))))]
+                (double (nth sorted i)))))
+        mean (if (pos? n) (/ (reduce + 0.0 v) (double n)) 0.0)
+        var (if (pos? n)
+              (/ (reduce + 0.0 (map (fn [x] (let [d (- (double x) mean)] (* d d))) v))
+                 (double n))
+              0.0)]
+    {:n n
+     :min (if (pos? n) (double (first sorted)) 0.0)
+     :max (if (pos? n) (double (last sorted)) 0.0)
+     :mean (double mean)
+     :sd (Math/sqrt (max 0.0 (double var)))
+     :p50 (q 0.5)
+     :p90 (q 0.9)
+     :p99 (q 0.99)}))
+
+(defn histogram
+  "Fixed-width count histogram over [lo, hi]; values outside are clamped.
+  Returns {:bins :lo :hi :counts}."
+  ([xs bins] (histogram xs bins 0.0 1.0))
+  ([xs bins lo hi]
+   (let [bins (max 1 (long bins))
+         lo (double lo)
+         hi (double hi)
+         width (/ (- hi lo) (double bins))
+         counts (long-array bins)]
+     (doseq [x xs :when (finite? x)]
+       (let [v (double x)
+             b (if (pos? width)
+                 (long (Math/floor (/ (- v lo) width)))
+                 (if (< v lo) -1 bins))
+             b (max 0 (min (dec bins) b))]
+         (aset counts b (inc (aget counts b)))))
+     {:bins bins
+      :lo lo
+      :hi hi
+      :counts (vec (for [i (range bins)] (aget counts i)))})))
+
+(defn binary-entropy
+  "Bernoulli entropy in nats for SDR occupancy fraction p."
+  ^double [p]
+  (let [p (max 0.0 (min 1.0 (double p)))]
+    (if (or (<= p 0.0) (>= p 1.0))
+      0.0
+      (- (+ (* p (Math/log p)) (* (- 1.0 p) (Math/log (- 1.0 p))))))))
+
+(defn distribution-entropy
+  "Shannon entropy in nats of non-negative frequencies/counts."
+  ^double [freqs]
+  (let [vs (vec (keep (fn [x] (when (pos? (double x)) (double x))) freqs))
+        total (reduce + 0.0 vs)]
+    (if (pos? total)
+      (/ (reduce + 0.0
+                 (map (fn [x] (* (- (double x))
+                                 (Math/log (/ (double x) total))))
+                      vs))
+         total)
+      0.0)))
+
+(defn array-bytes
+  "Logical payload bytes of nested primitive arrays (bounded depth), useful
+  for memory telemetry without serializing or mutating state."
+  ([x] (array-bytes x 12))
+  ([x depth]
+   (cond
+     (<= (long depth) 0) 0
+     (instance? double-arr-class x) (* 8 (alength ^doubles x))
+     (instance? long-arr-class x) (* 8 (alength ^longs x))
+     (instance? int-arr-class x) (* 4 (alength ^ints x))
+     (instance? byte-arr-class x) (alength ^bytes x)
+     (map? x) (reduce + 0 (for [[k v] x]
+                            (+ (array-bytes k (dec (long depth)))
+                               (array-bytes v (dec (long depth))))))
+     (or (vector? x) (set? x) (sequential? x))
+     (reduce + 0 (map #(array-bytes % (dec (long depth))) x))
+     :else 0)))
+
+;; --- connections ------------------------------------------------------------
+
+(defn- live-segment-ids [^longs seg-cell ^long seg-count]
+  (loop [i 0 out (transient [])]
+    (if (< i seg-count)
+      (if (>= (aget seg-cell i) 0)
+        (recur (inc i) (conj! out i))
+        (recur (inc i) out))
+      (persistent! out))))
+
+(defn- segment-permanences [conn ^long seg]
+  (let [^longs sh (:seg-head conn)
+        ^longs sn (:syn-next conn)
+        ^doubles sp (:syn-perm conn)
+        n (alength sn)
+        head (if (and (>= seg 0) (< seg (alength sh))) (aget sh seg) -1)]
+    (loop [e (long head) steps 0 out []]
+      (if (and (>= e 0) (< e (long n)) (< steps (max 1 (long n))))
+        (recur (aget sn e) (inc steps) (conj out (double (aget sp e))))
+        out))))
+
+(defn connection-summary
+  "Read-only structural/utilization snapshot of a connection set. Optional
+  opts :connected-permanence, :max-segments-per-cell,
+  :max-synapses-per-segment enable saturation counts."
+  ([conn] (connection-summary conn {}))
+  ([conn {:keys [connected-permanence max-segments-per-cell
+                 max-synapses-per-segment]
+           :or {connected-permanence 0.5}}]
+   (let [^longs seg-cell (:seg-cell conn)
+         seg-count (long (min (or (:seg-count conn) 0) (alength seg-cell)))
+         seg-cap (long (or (:seg-cap conn) 0))
+         syn-cap (long (or (:syn-cap conn) 0))
+         syn-count-high (long (or (:syn-count conn) 0))
+         live-segs (live-segment-ids seg-cell seg-count)
+         ^longs seg-syn-counts (:seg-syn-count conn)
+         per-seg-counts (mapv #(max 0 (long (aget seg-syn-counts (long %))))
+                              live-segs)
+         perms (vec (mapcat #(segment-permanences conn (long %)) live-segs))
+         total-live (count perms)
+         pcon (double connected-permanence)
+         connected (count (filter #(>= (double %) pcon) perms))
+         ^longs csc (:cell-seg-count conn)
+         cell-counts (vec (for [i (range (alength csc))]
+                            (max 0 (long (aget csc i)))))
+         zero-cells (count (filter zero? cell-counts))
+         maxseg (when (pos? (long (or max-segments-per-cell 0)))
+                  (long max-segments-per-cell))
+         maxsyn (when (pos? (long (or max-synapses-per-segment 0)))
+                  (long max-synapses-per-segment))
+         ^longs fh (:syn-free-head conn)
+         ^longs sn (:syn-next conn)
+         free (loop [e (if (pos? (alength fh)) (aget fh 0) -1)
+                     steps 0 c 0]
+                (if (and (>= e 0) (< e (long syn-cap))
+                         (< steps (max 1 (long syn-cap))))
+                  (recur (aget sn e) (inc steps) (inc c))
+                  c))
+         ^longs sh (:pre-head conn)
+         posting-nonempty (count (filter #(>= (long %) 0)
+                                         (for [i (range (alength sh))] (aget sh i))))]
+     {:schema-version schema-version
+      :kind :connections
+      :capacities {:seg-cap seg-cap
+                   :seg-high-water seg-count
+                   :live-segments (count live-segs)
+                   :syn-cap syn-cap
+                   :syn-high-water syn-count-high
+                   :live-synapses total-live
+                   :free-synapse-slots free
+                   :seg-utilization (if (pos? seg-cap)
+                                      (/ (double (count live-segs)) (double seg-cap))
+                                      0.0)
+                   :syn-utilization (if (pos? syn-cap)
+                                      (/ (double total-live) (double syn-cap))
+                                      0.0)}
+      :segments {:per-cell (assoc (summary-stats cell-counts)
+                                  :zero zero-cells
+                                  :max-segments-per-cell maxseg
+                                  :saturated (if maxseg
+                                               (count (filter #(>= (long %) maxseg)
+                                                              cell-counts))
+                                               0))
+                 :per-segment-synapses (summary-stats per-seg-counts)
+                 :max-synapses-per-segment maxsyn
+                 :saturated-segments (if maxsyn
+                                       (count (filter #(>= (long %) maxsyn)
+                                                      per-seg-counts))
+                                       0)
+                 :saturation-rate (if (and maxsyn (seq per-seg-counts))
+                                    (/ (double (count (filter #(>= (long %) maxsyn)
+                                                              per-seg-counts)))
+                                       (double (count per-seg-counts)))
+                                    0.0)}
+      :synapses {:permanence (summary-stats perms)
+                 :permanence-histogram (histogram perms 10)
+                 :connected connected
+                 :connected-permanence pcon
+                 :connected-fraction (if (pos? total-live)
+                                       (/ (double connected) (double total-live))
+                                       0.0)}
+      :posting-lists {:input-bits (alength sh)
+                      :nonempty-heads posting-nonempty
+                      :empty-heads (- (alength sh) posting-nonempty)}})))
+
+;; --- temporal memory --------------------------------------------------------
+
+(defn- longs->set ^java.util.HashSet [^longs a]
+  (let [s (java.util.HashSet.)]
+    (dotimes [i (alength a)]
+      (.add s (Long/valueOf (aget a i))))
+    s))
+
+(defn- col-set ^java.util.HashSet [^longs a ^long cpc]
+  (let [s (java.util.HashSet.)]
+    (dotimes [i (alength a)]
+      (.add s (Long/valueOf (quot (aget a i) cpc))))
+    s))
+
+(defn- counts-per-col [^longs a ^long ncols ^long cpc]
+  (let [out (long-array ncols)]
+    (dotimes [i (alength a)]
+      (let [c (quot (aget a i) cpc)]
+        (when (and (>= c 0) (< c ncols))
+          (aset out c (inc (aget out c))))))
+    (vec (for [i (range ncols)] (aget out i)))))
+
+(defn temporal-activity
+  "Current-step temporal-memory activity/counts and burst/prediction rates."
+  [tm]
+  (let [p (:params tm)
+        cc (long (:column-count p 0))
+        cpc (long (max 1 (:cells-per-column p 1)))
+        ncells (* cc cpc)
+        ^longs active (:active-cells tm)
+        ^longs winner (:winner-cells tm)
+        pred-cur (tm/get-predicted-cells tm)
+        pred-next (tm/get-next-predicted-cells tm)
+        ^longs pred-active (:predicted-active-cells tm)
+        active-set (longs->set active)
+        active-cols (col-set active cpc)
+        pred-cols (col-set pred-cur cpc)
+        burst-cols (count (remove #(.contains pred-cols %) active-cols))
+        pacols (count (filter #(.contains active-cols %) pred-cols))
+        pred-active-n (loop [i 0 c 0]
+                        (if (< i (alength pred-active))
+                          (recur (inc i)
+                                 (if (.contains active-set (Long/valueOf (aget pred-active i)))
+                                   (inc c) c))
+                          c))
+        active-n (alength active)
+        active-per-col (counts-per-col active cc cpc)
+        winner-per-col (counts-per-col winner cc cpc)
+        total-active (max 1 (reduce + 0 active-per-col))
+        load-freqs (map #(/ (double %) (double total-active)) active-per-col)
+        n-active-cols (count active-cols)]
+    {:columns cc
+     :cells ncells
+     :cells-per-column cpc
+     :active-cells active-n
+     :winner-cells (alength winner)
+     :predicted-current-cells (alength ^longs pred-cur)
+     :predicted-next-cells (alength ^longs pred-next)
+     :predicted-active-cells (alength pred-active)
+     :matched-active-predictions pred-active-n
+     :active-columns n-active-cols
+     :bursted-columns burst-cols
+     :predicted-active-columns pacols
+     :active-basal-segments (alength ^longs (:active-basal-segments tm))
+     :active-apical-segments (alength ^longs (:active-apical-segments tm))
+     :matching-basal-segments (alength ^longs (:matching-basal-segments tm))
+     :matching-apical-segments (alength ^longs (:matching-apical-segments tm))
+     :burst-rate (if (pos? n-active-cols)
+                   (/ (double burst-cols) (double n-active-cols))
+                   0.0)
+     :prediction-accuracy (if (pos? active-n)
+                            (/ (double pred-active-n) (double active-n))
+                            0.0)
+     :misprediction-rate (if (pos? active-n)
+                           (- 1.0 (/ (double pred-active-n) (double active-n)))
+                           0.0)
+     :active-cells-per-column (summary-stats active-per-col)
+     :winner-cells-per-column (summary-stats winner-per-col)
+     :column-load-entropy (distribution-entropy load-freqs)}))
+
+(defn temporal-memory-snapshot
+  "Read-only temporal-memory + basal/apical connection utilization snapshot."
+  [tm]
+  (let [p (:params tm)
+        cc (long (:column-count p 0))
+        cpc (long (max 1 (:cells-per-column p 1)))
+        ncells (* cc cpc)
+        dead (count (:dead tm))
+        basal (:basal tm)
+        apical (:apical tm)
+        pcon (double (:connected-permanence p 0.5))
+        maxsyn (long (:max-synapses-per-segment p -1))
+        basal-snap (connection-summary basal
+                                       {:connected-permanence pcon
+                                        :max-synapses-per-segment maxsyn})
+        apical-snap (connection-summary apical
+                                        {:connected-permanence pcon
+                                         :max-synapses-per-segment maxsyn})
+        ^longs csc (:cell-seg-count basal)
+        cell-segs (vec (for [i (range (alength csc))] (max 0 (long (aget csc i)))))
+        used-cells (count (filter pos? cell-segs))
+        live-cells (max 0 (- ncells dead))
+        unused (max 0 (- live-cells used-cells))
+        col-segs (vec (for [c (range cc)]
+                        (reduce + 0 (for [k (range cpc)]
+                                      (long (nth cell-segs (+ (* c cpc) k) 0))))))
+        maxseg-obs (apply max 0 cell-segs)]
+    {:schema-version schema-version
+     :kind :temporal-memory
+     :config {:mode (:mode p)
+              :columns cc
+              :cells ncells
+              :cells-per-column cpc
+              :activation-threshold (:activation-threshold p)
+              :min-threshold (:min-threshold p)
+              :reduced-basal-threshold (:reduced-basal-threshold p)
+              :sample-size (:sample-size p)
+              :connected-permanence pcon
+              :max-synapses-per-segment maxsyn
+              :apical-input-size (:apical-input-size p 0)
+              :seed (:seed p)}
+     :activity (temporal-activity tm)
+     :dead-cells dead
+     :unused-cells unused
+     :live-cells live-cells
+     :used-cells used-cells
+     :segments-per-cell (assoc (summary-stats cell-segs)
+                               :max-observed maxseg-obs
+                               :zero (count (filter zero? cell-segs)))
+     :segment-load-per-column (summary-stats col-segs)
+     :connections {:basal basal-snap :apical apical-snap}
+     :state-bytes (array-bytes tm)}))
+
+(defn temporal-step-telemetry
+  "Per-step temporal snapshot carrying schema/kind/step."
+  ([tm] (temporal-step-telemetry tm 0))
+  ([tm step]
+   (-> (temporal-memory-snapshot tm)
+       (assoc :kind :temporal-memory-step :step (long step)))))
+
+(defn temporal-aggregate
+  "Aggregate a sequence of temporal-memory step records."
+  [records]
+  (let [rs (vec records)]
+    {:schema-version schema-version
+     :kind :temporal-memory-aggregate
+     :steps (count rs)
+     :burst-rate (summary-stats (map #(get-in % [:activity :burst-rate]) rs))
+     :prediction-accuracy
+     (summary-stats (map #(get-in % [:activity :prediction-accuracy]) rs))
+     :misprediction-rate
+     (summary-stats (map #(get-in % [:activity :misprediction-rate]) rs))
+     :active-cells (summary-stats (map #(get-in % [:activity :active-cells]) rs))
+     :winner-cells (summary-stats (map #(get-in % [:activity :winner-cells]) rs))
+     :predicted-active-cells
+     (summary-stats (map #(get-in % [:activity :predicted-active-cells]) rs))
+     :active-basal-segments
+     (summary-stats (map #(get-in % [:activity :active-basal-segments]) rs))
+     :matching-basal-segments
+     (summary-stats (map #(get-in % [:activity :matching-basal-segments]) rs))}))
+
+;; --- spatial pooler ---------------------------------------------------------
+
+(defn spatial-pooler-snapshot
+  "Read-only spatial-pooler structural/utilization snapshot: active/overlap
+  duty cycles, boosts, dead/stalled/always-active counts, proximal
+  connections and saturation."
+  [sp]
+  (let [p (:params sp)
+        ncols (long (:n-columns sp 0))
+        input-size (long (:n-inputs sp 0))
+        act-level (double (:activation-level p 0.02))
+        target (max 1 (long (Math/round (* act-level (double ncols)))))
+        prox (:proximal p)
+        pcon (double (:perm-connected prox 0.2))
+        maxsyn (long (:max-synapse-count prox 300))
+        maxseg (long (:max-segments prox 1))
+        conn (:proximal-sg sp)
+        conn-snap (connection-summary conn
+                                      {:connected-permanence pcon
+                                       :max-synapses-per-segment maxsyn
+                                       :max-segments-per-cell maxseg})
+        ^doubles boosts (:boosts sp)
+        ^doubles aduty (:active-duty-cycles sp)
+        ^doubles oduty (:overlap-duty-cycles sp)
+        boost-v (vec (for [i (range (alength boosts))] (aget boosts i)))
+        ad-v (vec (for [i (range (alength aduty))] (aget aduty i)))
+        od-v (vec (for [i (range (alength oduty))] (aget oduty i)))
+        ts (long (:timestep sp 0))
+        stalled-thr (* 0.25 act-level)
+        stalled (count (filter #(< (double %) stalled-thr) ad-v))
+        never (count (filter #(<= (double %) 0.0) ad-v))
+        always (count (filter #(>= (double %) 0.9) ad-v))
+        ^longs ssc (:seg-syn-count conn)
+        at-cap (count (filter (fn [c]
+                                (and (>= (long c) 0)
+                                     (< (long c) (alength ssc))
+                                     (>= (long (aget ssc (long c))) maxsyn)))
+                              (range ncols)))]
+    {:schema-version schema-version
+     :kind :spatial-pooler
+     :config {:column-dimensions (:column-dimensions sp)
+              :input-dimensions (:input-dimensions sp)
+              :columns ncols
+              :input-size input-size
+              :activation-level act-level
+              :target-active-columns target
+              :spatial-pooling (:spatial-pooling p)
+              :stimulus-threshold (get-in p [:proximal :stimulus-threshold])
+              :max-synapse-count maxsyn
+              :max-segments-per-cell maxseg
+              :connected-permanence pcon
+              :duty-cycle-period (:duty-cycle-period p)
+              :boost-active-duty-ratio (:boost-active-duty-ratio p)
+              :max-boost (:max-boost p)}
+     :timestep ts
+     :boosts {:stats (summary-stats boost-v)
+              :histogram (histogram boost-v 10 0.0 (max 2.0 (double (:max-boost p 1.5))))}
+     :active-duty {:stats (summary-stats ad-v)
+                   :histogram (histogram ad-v 10)}
+     :overlap-duty {:stats (summary-stats od-v)
+                    :histogram (histogram od-v 10)}
+     :utilization {:never-active never
+                   :stalled stalled
+                   :always-active always
+                   :stalled-threshold stalled-thr
+                   :always-active-threshold 0.9
+                   :stalled-rate (if (pos? ncols) (/ (double stalled) (double ncols)) 0.0)
+                   :never-active-rate (if (pos? ncols) (/ (double never) (double ncols)) 0.0)
+                   :always-active-rate (if (pos? ncols) (/ (double always) (double ncols)) 0.0)}
+     :proximal {:connections conn-snap
+                :synapses-per-column (summary-stats
+                                      (for [c (range ncols)]
+                                        (if (and (>= c 0) (< c (alength ssc)))
+                                          (max 0 (long (aget ssc c))) 0)))
+                :columns-at-synapse-cap at-cap}
+     :state-bytes (array-bytes sp)}))
+
+(defn spatial-step-telemetry
+  "Per-step spatial-pooler record from state `sp` and `step!` info."
+  ([sp info] (spatial-step-telemetry sp info 0))
+  ([sp info step]
+   (let [p (:params sp)
+         ncols (long (:n-columns sp 0))
+         act-level (double (:activation-level p 0.02))
+         target (max 1 (long (Math/round (* act-level (double ncols)))))
+         ^longs active (:active-columns info)
+         ^longs overlaps (:overlaps info)
+         ^doubles boost-arr (:boosts info)
+         nact (alength active)
+         act-vec (vec (for [i (range nact)] (long (aget active i))))
+         pfrac (if (pos? ncols) (/ (double nact) (double ncols)) 0.0)
+         stim (long (get-in p [:proximal :stimulus-threshold] 2))
+         ov-vals (vec (for [i (range (alength overlaps))] (long (aget overlaps i))))
+         overlaps-n (count (filter #(>= (long %) stim) ov-vals))]
+     {:schema-version schema-version
+      :kind :spatial-pooler-step
+      :step (long step)
+      :timestep (long (:timestep sp 0))
+      :active-count nact
+      :active-columns act-vec
+      :active-fraction pfrac
+      :target-active-columns target
+      :selection-saturated? (>= nact target)
+      :stimulus-threshold stim
+      :overlapping-columns overlaps-n
+      :entropy (binary-entropy pfrac)
+      :overlap (summary-stats ov-vals)
+      :boosts (if boost-arr
+                (summary-stats (for [i (range (alength boost-arr))] (aget boost-arr i)))
+                (summary-stats []))})))
+
+(defn spatial-aggregate
+  "Aggregate spatial-pooler step records including distinct SDR patterns,
+  collision rate, pattern entropy, occupancy and saturated-step rate."
+  [records]
+  (let [rs (vec records)
+        patterns (mapv :active-columns rs)
+        freq (frequencies patterns)
+        n (count rs)
+        distinct (count freq)
+        ent (distribution-entropy (vals freq))
+        sat (count (filter :selection-saturated? rs))]
+    {:schema-version schema-version
+     :kind :spatial-pooler-aggregate
+     :steps n
+     :distinct-patterns distinct
+     :pattern-collision-rate (if (pos? n) (- 1.0 (/ (double distinct) (double n))) 0.0)
+     :pattern-entropy (double ent)
+     :active-count (summary-stats (map :active-count rs))
+     :active-fraction (summary-stats (map :active-fraction rs))
+     :entropy (summary-stats (map :entropy rs))
+     :overlap-mean (summary-stats (map #(get-in % [:overlap :mean]) rs))
+     :boosts-mean (summary-stats (map #(get-in % [:boosts :mean]) rs))
+     :overlapping-columns (summary-stats (map :overlapping-columns rs))
+     :saturated-steps sat
+     :saturation-step-rate (if (pos? n) (/ (double sat) (double n)) 0.0)}))
+
+;; --- agent / RL snapshots ---------------------------------------------------
+
+(defn- weights-summary [arrays]
+  (let [vals (mapcat (fn [^doubles a]
+                       (when a
+                         (for [i (range (alength a))] (aget a i))))
+                     arrays)]
+    (summary-stats vals)))
+
+(defn- policy-trace-summary [policy]
+  (let [cap (long (or (:trace-cap policy 4096) 4096))
+        gs (:groups policy)
+        per (vec (for [g gs
+                       :let [id (:id g)
+                             n (long (policy/trace-count policy id))]]
+                   {:id id
+                    :actions (long (or (:actions g) 0))
+                    :trace-entries n
+                    :trace-cap cap
+                    :cap-hit? (>= n cap)}))
+        total (reduce + 0 (map :trace-entries per))
+        cap-total (* cap (max 1 (count per)))]
+    {:trace-cap cap
+     :trace-prune (:trace-prune policy)
+     :groups per
+     :trace-entries total
+     :trace-occupancy (if (pos? cap-total) (/ (double total) (double cap-total)) 0.0)
+     :cap-hit-groups (count (filter :cap-hit? per))}))
+
+(defn policy-snapshot
+  "Read-only policy/weights/trace snapshot."
+  [policy]
+  (let [weights (map :weights (:groups policy))
+        tr (policy-trace-summary policy)]
+    {:schema-version schema-version
+     :kind :policy
+     :n-inputs (:n-inputs policy)
+     :step (:step policy)
+     :eta (:eta policy)
+     :lambda (:lambda policy)
+     :gamma (:gamma policy)
+     :tau (:tau policy)
+     :epsilon (:epsilon policy)
+     :advantage-baseline-enabled? (some? (:advantage-baseline policy))
+     :advantage-scale-enabled? (some? (:advantage-scale policy))
+     :trace-cap (:trace-cap policy)
+     :trace-entries (:trace-entries tr)
+     :trace-occupancy (:trace-occupancy tr)
+     :cap-hit-groups (:cap-hit-groups tr)
+     :groups (:groups tr)
+     :weights (weights-summary weights)}))
+
+(defn value-snapshot
+  "Read-only critic/value snapshot including trace occupancy and weights."
+  [critic]
+  (let [vals (when-let [^doubles w (:weights critic)]
+               (for [i (range (alength w))] (aget w i)))
+        cap 4096
+        tc (long (or (value/trace-count critic) 0))]
+    {:schema-version schema-version
+     :kind :value
+     :n (:n critic)
+     :alpha (:alpha critic)
+     :gamma (:gamma critic)
+     :lambda (:lambda critic)
+     :visit-kappa (:visit-kappa critic)
+     :trace-count tc
+     :trace-cap cap
+     :trace-occupancy (if (pos? cap) (/ (double tc) (double cap)) 0.0)
+     :trace-norm (double (if (and (:traces critic) (seq (:traces critic)))
+                           (value/trace-norm critic)
+                           0.0))
+     :weights (summary-stats vals)}))
+
+(defn q-snapshot
+  "Read-only Q-actor (engine) snapshot with per-group dense weights and
+  sparse traces."
+  [qa]
+  (let [gs (:groups qa)
+        cap (long (or (:trace-cap qa 4096) 4096))
+        per (vec (for [i (range (count gs))
+                       :let [g (nth gs i)
+                             n (long (q/trace-count qa i))]]
+                   {:id (:id g)
+                    :actions (long (:actions g))
+                    :trace-entries n
+                    :cap-hit? (>= n cap)
+                    :trace-keys (count (q/trace-keys qa i))}))
+        total (reduce + 0 (map :trace-entries per))
+        cap-total (* cap (max 1 (count per)))]
+    {:schema-version schema-version
+     :kind :q-actor
+     :n-inputs (:n-inputs qa)
+     :step (:step qa)
+     :lambda (:lambda qa)
+     :gamma (:gamma qa)
+     :eta (:eta qa)
+     :epsilon (:epsilon qa)
+     :trace-cap cap
+     :trace-prune (:trace-prune qa)
+     :trace-entries total
+     :trace-occupancy (if (pos? cap-total) (/ (double total) (double cap-total)) 0.0)
+     :cap-hit-groups (count (filter :cap-hit? per))
+     :groups per
+     :weights (weights-summary (map :w gs))}))
+
+(defn attention-snapshot
+  "Read-only attention/ECAN snapshot: focus, STI/salience distribution and
+  learned/observed source counts."
+  [attn]
+  (when attn
+    (let [items (:items attn {})
+          focus (vec (attention/focus attn {}))
+          vals (fn [k] (for [[_ it] items] (double (get it k 0.0))))]
+      {:schema-version schema-version
+       :kind :attention
+       :budget (:budget attn)
+       :item-count (count items)
+       :fund (double (:fund attn 0.0))
+       :total-sti (double (attention/total-sti attn))
+       :focus focus
+       :focus-count (count focus)
+       :sti (summary-stats (vals :sti))
+       :lti (summary-stats (vals :lti))
+       :salience (summary-stats (vals :salience))
+       :learned-salience (summary-stats (vals :learned-salience))
+       :observed-salience (summary-stats (vals :observed-salience))
+       :novelty (summary-stats (vals :novelty))
+       :learned-items (count (filter #(pos? (double %))
+                                     (vals :learned-salience)))
+       :observed-items (count (filter #(pos? (double %))
+                                      (vals :observed-salience)))
+       :link-pairs (reduce + 0 (for [[_ ls] (:links attn {})] (count ls)))
+       :assoc-pairs (count (:assoc attn {}))})))
+
+(defn arbiter-snapshot
+  "Read-only Bayesian arbiter snapshot with per-candidate posterior
+  mean/variance/precision summaries and active/archived candidate sets."
+  [arb]
+  (when arb
+    (let [ids (arbiter/active-candidates arb)
+          archived (arbiter/archived-candidates arb)
+          cand (into {}
+                     (for [id ids
+                           :let [st (arbiter/candidate-state arb id)
+                                 mu-v (vec (:mu st))
+                                 va-v (vec (:var st))
+                                 pr-v (vec (for [v va-v]
+                                             (/ 1.0 (+ (double v) 1.0e-12))))]]
+                       [id {:mu-summary (summary-stats mu-v)
+                            :var-summary (summary-stats va-v)
+                            :precision-summary (summary-stats pr-v)
+                            :mu mu-v
+                            :var va-v
+                            :precision pr-v}]))]
+      {:schema-version schema-version
+       :kind :arbiter
+       :feature-width (:feature-width arb)
+       :clock (:clock arb)
+       :explore (:explore arb)
+       :tau (:tau arb)
+       :prior-var (:prior-var arb)
+       :sigma2 (:sigma2 arb)
+       :forget (:forget arb)
+       :active-ids ids
+       :archived-ids archived
+       :active-count (count ids)
+       :archived-count (count archived)
+       :candidates cand})))
+
+(defn modulators-snapshot [mods]
+  (when mods
+    {:schema-version schema-version
+     :kind :modulators
+     :values (into {} (for [[k v] mods]
+                        [k (if (number? v) (double v) v)]))}))
+
+(defn credit-snapshot [credit]
+  (when credit
+    {:schema-version schema-version
+     :kind :credit
+     :w-drive (:w-drive credit)
+     :w-env (:w-env credit)
+     :w-feedback (:w-feedback credit)
+     :scale-rate (:scale-rate credit)
+     :scale-floor (:scale-floor credit)
+     :ema (:ema credit)
+     :scale (:scale credit)
+     :last-raw (:last-raw credit)
+     :channel-ema (:channel-ema credit)
+     :reward-centering (:reward-centering credit)}))
+
+(defn agent-snapshot
+  "Read-only snapshot of a loop agent's policy/value/Q/attention/credit/
+  modulator/arbiter state."
+  [a]
+  {:schema-version schema-version
+   :kind :agent
+   :step (:step a)
+   :n-inputs (:n-inputs a)
+   :n-needs (count (:needs a []))
+   :values (into {} (for [[k v] (:values a)]
+                      [k (if (number? v) (double v) v)]))
+   :last-reward (:last-reward a)
+   :episode-reward (:episode-reward a)
+   :total-reward (:total-reward a)
+   :feedback (:feedback a)
+   :policy (when (:policy a) (policy-snapshot (:policy a)))
+   :critic (when (:critic a) (value-snapshot (:critic a)))
+   :q-actor (when (:q-actor a) (q-snapshot (:q-actor a)))
+   :attention (attention-snapshot (:attention a))
+   :modulators (modulators-snapshot (:mods a))
+   :credit (credit-snapshot (:credit a))
+   :arbiter (when (:arbiter a) (arbiter-snapshot (:arbiter a)))})
+
+(defn- probs-vec [p]
+  (if (instance? double-arr-class p)
+    (vec (for [i (range (alength ^doubles p))] (aget ^doubles p i)))
+    (vec p)))
+
+(defn- probs-summary [probs]
+  (let [ps (mapv probs-vec probs)
+        n (count ps)]
+    {:entropy (if (pos? n)
+                (/ (reduce + 0.0 (map preference/entropy ps)) (double n))
+                0.0)
+     :confidence (if (pos? n)
+                   (/ (reduce + 0.0
+                              (map (fn [v]
+                                     (if (seq v) (reduce max 0.0 (map double v)) 0.0))
+                                   ps))
+                      (double n))
+                   0.0)}))
+
+(defn agent-step-telemetry
+  "Per-decision agent record built from post-step agent state and loop info."
+  ([agent info] (agent-step-telemetry agent info 0))
+  ([agent info step]
+   (let [probs (:probs info)
+         ps (probs-summary probs)
+         actions (:actions info)
+         focus (:focus info)]
+     {:schema-version schema-version
+      :kind :agent-step
+      :step (long step)
+      :agent-step (:step agent)
+      :actions (vec actions)
+      :action-count (count actions)
+      :action-entropy (:entropy ps)
+      :action-confidence (:confidence ps)
+      :focus (vec focus)
+      :focus-count (count focus)
+      :phi-count (if-let [^longs phi (:phi info)] (alength phi) 0)
+      :reward (:reward info)
+      :env-reward (:env-reward info)
+      :goal-reward (:goal-reward info)
+      :feedback (:feedback info)
+      :done? (:done? info)
+      :tau (:tau info)
+      :eta (:eta info)
+      :attention-budget (:attention-budget info)
+      :delta (:delta info)
+      :advantage (:advantage info)
+      :update-signal (:update-signal info)
+      :v-s (:v-s info)
+      :v-s2 (:v-s2 info)
+      :critic-trace-norm (:critic-trace-norm info)
+      :critic-alpha-stats (:critic-alpha-stats info)
+      :credit-state (:credit-state info)
+      :group-stats (:group-stats info)
+      :modulators (:mods info)})))
+
+(defn agent-aggregate
+  "Aggregate per-decision agent telemetry records."
+  [records]
+  (let [rs (vec records)]
+    {:schema-version schema-version
+     :kind :agent-aggregate
+     :steps (count rs)
+     :reward (summary-stats (map :reward rs))
+     :env-reward (summary-stats (map :env-reward rs))
+     :goal-reward (summary-stats (map :goal-reward rs))
+     :delta (summary-stats (map :delta rs))
+     :advantage (summary-stats (map :advantage rs))
+     :critic-trace-norm (summary-stats (map :critic-trace-norm rs))
+     :action-entropy (summary-stats (map :action-entropy rs))
+     :action-confidence (summary-stats (map :action-confidence rs))
+     :focus-count (summary-stats (map :focus-count rs))
+     :phi-count (summary-stats (map :phi-count rs))}))
+
+;; --- model/lattice/GLA/region structural snapshots -------------------------
+
+(defn region-state-snapshot
+  "Read-only structural/epoch summary of a region state map."
+  [state]
+  (let [cs (:codespace state)
+        slots (:slots cs)]
+    {:schema-version schema-version
+     :kind :state-snapshot
+     :columns (count (:columns state))
+     :state-regions (count (:regions state))
+     :active-columns (count (:active-columns state))
+     :archived-regions (count (:archived-regions state))
+     :pending (count (:pending state))
+     :ledger-entries (count (:ledger state))
+     :epochs {:observation (:observation-epoch state)
+              :stream (:stream-event-index state)
+              :state-map (get state (keyword "region-map-epoch"))
+              :output (:output-epoch state)}
+     :codespace {:capacity (:capacity cs)
+                 :slots (count slots)
+                 :owners (count (:owners cs))
+                 :version (:version cs)
+                 :tombstones (count (:tombstones cs))}
+     :state-bytes (array-bytes state)}))
+
+(defn lattice-model-snapshot
+  "Read-only structural summary of a lattice model."
+  [model]
+  (let [cfg (:config model)
+        nodes (:nodes model)]
+    {:schema-version schema-version
+     :kind :lattice-model
+     :nodes (count nodes)
+     :channels (:channels cfg)
+     :forecast-mode (:forecast-mode cfg)
+     :order-count (count (:order model []))
+     :decays (vec (:decays cfg))
+     :bottom-up (vec (sort-by str (:bottom-up cfg #{})))
+     :unit (:unit model)
+     :state-bytes (array-bytes model)}))
+
+(defn gla-model-snapshot
+  "Read-only structural summary of a GLA model."
+  [model]
+  (let [params (:params model)
+        sizes (into {} (for [[k v] params]
+                         [k (cond
+                              (instance? double-arr-class v) (alength ^doubles v)
+                              (instance? long-arr-class v) (alength ^longs v)
+                              (instance? int-arr-class v) (alength ^ints v)
+                              :else 0)]))]
+    {:schema-version schema-version
+     :kind :gla-model
+     :vocab (:vocab model)
+     :d-in (:d-in model)
+     :d-k (:d-k model)
+     :d-v (:d-v model)
+     :d-ff (:d-ff model)
+     :swa-window (:swa-window model)
+     :d-swa (:d-swa model)
+     :step (:step model)
+     :param-sizes sizes
+     :parameter-count (reduce + 0 (vals sizes))
+     :state-bytes (array-bytes model)}))
+
+;; --- event streams and aggregation ------------------------------------------
+
+(defn- write-lines! [path records serialize]
+  (let [f (java.io.File. ^String path)]
+    (when-let [parent (.getParentFile f)]
+      (.mkdirs parent))
+    (spit f (str (str/join "\n" (map serialize records)) "\n")))
+  (count records))
+
+(defn- read-lines [path parse]
+  (if (.exists (java.io.File. ^String path))
+    (vec (for [line (str/split-lines (slurp path))
+               :when (not (str/blank? line))]
+           (parse line)))
+    []))
+
+(defn write-edn-lines!
+  "Write records as one EDN map per line; creates parent directories."
+  [path records]
+  (write-lines! path records pr-str))
+
+(defn read-edn-lines
+  "Read EDN-line records written by write-edn-lines!; missing file -> []."
+  [path]
+  (read-lines path edn/read-string))
+
+(defn json-safe
+  "Recursively convert telemetry data to JSON-safe values: keyword keys/values
+  become strings, non-keyword map keys are pr-str'd, sets become vectors."
+  [x]
+  (cond
+    (nil? x) nil
+    (or (string? x) (number? x) (boolean? x)) x
+    (keyword? x) (name x)
+    (symbol? x) (str x)
+    (map? x) (into {}
+                   (for [[k v] x]
+                     [(if (keyword? k) (name k) (pr-str k))
+                      (json-safe v)]))
+    (set? x) (mapv json-safe (sort-by pr-str x))
+    (sequential? x) (mapv json-safe x)
+    :else (str x)))
+
+(defn write-jsonl!
+  "Write records as one JSON object per line after json-safe conversion."
+  [path records]
+  (write-lines! path records #(json/write-str (json-safe %))))
+
+(defn read-jsonl
+  "Read JSONL records; missing file -> []."
+  [path]
+  (read-lines path #(json/read-str % :key-fn keyword)))
+
+(defn aggregate-records
+  "Aggregate a heterogeneous telemetry record vector by kind."
+  [records]
+  (let [rs (vec records)
+        by (group-by :kind rs)]
+    {:schema-version schema-version
+     :kind :telemetry-aggregate
+     :records (count rs)
+     :counts (into {} (for [[k v] by] [k (count v)]))
+     :spatial (when (seq (:spatial-pooler-step by))
+                (spatial-aggregate (:spatial-pooler-step by)))
+     :temporal (when (seq (:temporal-memory-step by))
+                 (temporal-aggregate (:temporal-memory-step by)))
+     :agent (when (seq (:agent-step by))
+              (agent-aggregate (:agent-step by)))}))
+
+(defn timed
+  "Call thunk f and return [result elapsed-ms] for opt-in phase timing."
+  [f]
+  (let [t0 (System/nanoTime)
+        r (f)]
+    [r (/ (double (- (System/nanoTime) t0)) 1.0e6)]))
+
+(defn capacity-indicators
+  "Heuristic informational under/over-capacity indicators derived from
+  snapshots. These are not gates: they flag dead/unused units and saturated
+  capacities for human review."
+  [snaps]
+  (let [sp (:spatial-pooler snaps)
+        tm (:temporal-memory snaps)
+        pol (:policy snaps)
+        value (:value snaps)
+        qa (:q-actor snaps)
+        agent (:agent snaps)
+        attention (:attention snaps)
+        base {:schema-version schema-version :kind :capacity-indicators}
+          base (if sp
+                 (let [u (:utilization sp)]
+                   (assoc base :spatial-pooler
+                          {:under-capacity? (or (pos? (long (:never-active u 0)))
+                                                (pos? (long (:stalled u 0))))
+                           :over-capacity? (or (>= (double (:always-active-rate u 0.0)) 0.2)
+                                               (pos? (long (get-in sp [:proximal :columns-at-synapse-cap] 0))))
+                           :dead-columns (long (:never-active u 0))
+                           :stalled-columns (long (:stalled u 0))
+                           :always-active-columns (long (:always-active u 0))}))
+                 base)
+          base (if tm
+                 (let [a (:activity tm)
+                       b (get-in tm [:connections :basal])]
+                   (assoc base :temporal-memory
+                          {:under-capacity? (or (> (double (:burst-rate a 0.0)) 0.5)
+                                                (pos? (long (:unused-cells tm 0)))
+                                                (pos? (long (:dead-cells tm 0))))
+                           :over-capacity? (or (pos? (long (get-in b [:segments :saturated-segments] 0)))
+                                               (pos? (long (get-in b [:segments :per-cell :saturated] 0))))
+                           :burst-rate (double (:burst-rate a 0.0))
+                           :prediction-accuracy (double (:prediction-accuracy a 0.0))
+                           :unused-cells (long (:unused-cells tm 0))
+                           :dead-cells (long (:dead-cells tm 0))
+                           :live-synapses (long (or (get-in b [:capacities :live-synapses]) 0))
+                           :live-segments (long (or (get-in b [:capacities :live-segments]) 0))}))
+                 base)
+          base (if pol
+                 (assoc base :policy
+                        {:under-capacity? (>= (double (:trace-occupancy pol 0.0)) 0.8)
+                         :over-capacity? (pos? (long (:cap-hit-groups pol 0)))
+                         :trace-occupancy (double (:trace-occupancy pol 0.0))
+                         :cap-hit-groups (long (:cap-hit-groups pol 0))})
+                 base)
+          base (if (or value qa)
+                 (assoc base :rl
+                        {:value-trace-occupancy (double (or (:trace-occupancy value) 0.0))
+                         :q-trace-occupancy (double (or (:trace-occupancy qa) 0.0))
+                         :q-cap-hit-groups (long (or (:cap-hit-groups qa) 0))})
+                 base)
+          base (if agent
+                 (assoc base :agent {:episode-reward (:episode-reward agent)})
+                 base)]
+      (if attention
+        (assoc base :attention {:focus-count (:focus-count attention)
+                                :item-count (:item-count attention)})
+        base)))

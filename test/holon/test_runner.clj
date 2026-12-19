@@ -32,6 +32,8 @@
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
+            [holon.telemetry-test]
+            [holon.sweep-test]
             [holon.agent.features-test]
             [holon.agent.value-test]
             [holon.agent.policy-test]
@@ -99,6 +101,8 @@
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
+    holon.telemetry-test
+    holon.sweep-test
     holon.agent.features-test
     holon.agent.value-test
     holon.agent.policy-test

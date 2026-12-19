@@ -1,0 +1,269 @@
+(ns holon.telemetry.report
+  "Self-contained HTML/SVG report generator for telemetry snapshots and run
+  summaries. No external assets, scripts, or network references: the output
+  is one HTML document with inline CSS and SVG charts suitable for local
+  inspection or committing as an example artifact."
+  (:require [clojure.string :as str]
+            [holon.telemetry :as tel]))
+
+(set! *unchecked-math* true)
+
+(defn- esc [x]
+  (-> (str x)
+      (str/replace "&" "&amp;")
+      (str/replace "<" "&lt;")
+      (str/replace ">" "&gt;")
+      (str/replace "\"" "&quot;")))
+
+(defn- fmt [x & [digits]]
+  (if (number? x)
+    (let [d (or digits 3)
+          v (double x)]
+      (if (= v v)
+        (let [p (Math/pow 10.0 (double d))
+              r (/ (Math/round (* v p)) p)]
+          (str r))
+        "nan"))
+    (str x)))
+
+(defn- svg-line-chart
+  "SVG polyline chart for series [{:label :points [[x y] ...]}]. Returns an
+  inline svg string."
+  [{:keys [title width height series x-label y-label]
+    :or {width 520 height 220}}]
+  (let [pad-l 48 pad-r 16 pad-t 24 pad-b 36
+        w (- width pad-l pad-r)
+        h (- height pad-t pad-b)
+        xs (mapcat #(map first (:points %)) series)
+        ys (mapcat #(map second (:points %)) series)
+        xmin (if (seq xs) (double (apply min xs)) 0.0)
+        xmax (if (seq xs) (double (apply max xs)) 1.0)
+        xmax (if (= xmin xmax) (+ xmin 1.0) xmax)
+        ymin (if (seq ys) (double (apply min ys)) 0.0)
+        ymax (if (seq ys) (double (apply max ys)) 1.0)
+        ymin (if (= ymin ymax) (- ymin 1.0) ymin)
+        ymax (if (= ymin ymax) (+ ymax 1.0) ymax)
+        sx (fn [x] (+ pad-l (* w (/ (- (double x) xmin) (- xmax xmin)))))
+        sy (fn [y] (+ pad-t (* h (- 1.0 (/ (- (double y) ymin) (- ymax ymin))))))
+        colors ["#2563eb" "#dc2626" "#059669" "#7c3aed" "#d97706" "#0891b2"]
+        points-str (fn [pts]
+                     (str/join " " (map (fn [[x y]]
+                                          (str (fmt (sx x) 1) "," (fmt (sy y) 1)))
+                                        pts)))]
+    (str "<svg width=\"" width "\" height=\"" height "\" viewBox=\"0 0 " width " " height "\" role=\"img\" aria-label=\"" (esc title) "\">"
+         "<rect x=\"0\" y=\"0\" width=\"" width "\" height=\"" height "\" fill=\"#ffffff\"/>"
+         "<text x=\"" pad-l "\" y=\"16\" font-size=\"12\" font-weight=\"600\" fill=\"#111827\">" (esc title) "</text>"
+         ;; axes
+         "<line x1=\"" pad-l "\" y1=\"" (+ pad-t h) "\" x2=\"" (+ pad-l w) "\" y2=\"" (+ pad-t h) "\" stroke=\"#9ca3af\"/>"
+         "<line x1=\"" pad-l "\" y1=\"" pad-t "\" x2=\"" pad-l "\" y2=\"" (+ pad-t h) "\" stroke=\"#9ca3af\"/>"
+         "<text x=\"" (+ pad-l (quot w 2)) "\" y=\"" (- height 6) "\" font-size=\"10\" text-anchor=\"middle\" fill=\"#4b5563\">" (esc (or x-label "episode/step")) "</text>"
+         "<text x=\"12\" y=\"" (+ pad-t (quot h 2)) "\" font-size=\"10\" text-anchor=\"middle\" fill=\"#4b5563\" transform=\"rotate(-90 12 " (+ pad-t (quot h 2)) ")\">" (esc (or y-label "value")) "</text>"
+         "<text x=\"" (- pad-l 4) "\" y=\"" (+ pad-t 8) "\" font-size=\"10\" text-anchor=\"end\" fill=\"#4b5563\">" (fmt ymax 2) "</text>"
+         "<text x=\"" (- pad-l 4) "\" y=\"" (+ pad-t h) "\" font-size=\"10\" text-anchor=\"end\" fill=\"#4b5563\">" (fmt ymin 2) "</text>"
+         "<text x=\"" pad-l "\" y=\"" (+ pad-t h 14) "\" font-size=\"10\" text-anchor=\"middle\" fill=\"#4b5563\">" (fmt xmin 1) "</text>"
+         "<text x=\"" (+ pad-l w) "\" y=\"" (+ pad-t h 14) "\" font-size=\"10\" text-anchor=\"middle\" fill=\"#4b5563\">" (fmt xmax 1) "</text>"
+         (apply str
+                (map-indexed
+                 (fn [i {:keys [label points]}]
+                   (str "<polyline fill=\"none\" stroke=\"" (nth colors (mod i (count colors)))
+                        "\" stroke-width=\"2\" points=\"" (points-str points) "\"/>"
+                        "<circle cx=\"" (- (+ pad-l w) 100) "\" cy=\"" (+ pad-t 8 (* i 14))
+                        "\" r=\"3\" fill=\"" (nth colors (mod i (count colors))) "\"/>"
+                        "<text x=\"" (- (+ pad-l w) 92) "\" y=\"" (+ pad-t 11 (* i 14))
+                        "\" font-size=\"10\" fill=\"#374151\">" (esc label) "</text>"))
+                 series))
+         "</svg>")))
+
+(defn- svg-bar-chart
+  "SVG bar chart for labelled values [{:label :value}], optionally with a
+  reference threshold line."
+  [{:keys [title width height bars threshold threshold-label]
+    :or {width 520 height 180}}]
+  (let [pad-l 44 pad-r 12 pad-t 24 pad-b 34
+        w (- width pad-l pad-r)
+        h (- height pad-t pad-b)
+        maxv (max 1.0 (if threshold (double threshold) 1.0)
+                   (reduce max 0.0 (map #(double (or (:value %) 0.0)) bars)))
+        n (max 1 (count bars))
+        bw (max 4.0 (/ (double w) (double n)))]
+    (str "<svg width=\"" width "\" height=\"" height "\" viewBox=\"0 0 " width " " height "\" role=\"img\" aria-label=\"" (esc title) "\">"
+         "<rect x=\"0\" y=\"0\" width=\"" width "\" height=\"" height "\" fill=\"#ffffff\"/>"
+         "<text x=\"" pad-l "\" y=\"16\" font-size=\"12\" font-weight=\"600\" fill=\"#111827\">" (esc title) "</text>"
+         "<line x1=\"" pad-l "\" y1=\"" (+ pad-t h) "\" x2=\"" (+ pad-l w) "\" y2=\"" (+ pad-t h) "\" stroke=\"#9ca3af\"/>"
+         "<line x1=\"" pad-l "\" y1=\"" pad-t "\" x2=\"" pad-l "\" y2=\"" (+ pad-t h) "\" stroke=\"#9ca3af\"/>"
+         "<text x=\"" (- pad-l 4) "\" y=\"" (+ pad-t 8) "\" font-size=\"10\" text-anchor=\"end\" fill=\"#4b5563\">" (fmt maxv 2) "</text>"
+         "<text x=\"" (- pad-l 4) "\" y=\"" (+ pad-t h) "\" font-size=\"10\" text-anchor=\"end\" fill=\"#4b5563\">0</text>"
+         (apply str
+                (map-indexed
+                 (fn [i {:keys [label value]}]
+                   (let [v (max 0.0 (double (or value 0.0)))
+                         bh (* h (/ v maxv))
+                         x (+ pad-l (* (double i) bw) (* 0.15 bw))
+                         bw2 (* 0.7 bw)]
+                     (str "<rect x=\"" (fmt x 1) "\" y=\"" (fmt (- (+ pad-t h) bh) 1)
+                          "\" width=\"" (fmt bw2 1) "\" height=\"" (fmt bh 1)
+                          "\" fill=\"#3b82f6\"/>"
+                          "<text x=\"" (fmt (+ x (* 0.5 bw2)) 1) "\" y=\"" (+ pad-t h 12)
+                          "\" font-size=\"9\" text-anchor=\"middle\" fill=\"#4b5563\">" (esc label) "</text>")))
+                 bars))
+         (when threshold
+           (let [ty (+ pad-t (* h (- 1.0 (/ (double threshold) maxv))))]
+             (str "<line x1=\"" pad-l "\" y1=\"" (fmt ty 1) "\" x2=\"" (+ pad-l w) "\" y2=\"" (fmt ty 1)
+                  "\" stroke=\"#dc2626\" stroke-dasharray=\"4 3\"/>"
+                  "<text x=\"" (+ pad-l w) "\" y=\"" (fmt (- ty 3) 1) "\" font-size=\"9\" text-anchor=\"end\" fill=\"#dc2626\">"
+                  (esc (or threshold-label (str "threshold " (fmt threshold 2)))) "</text>")))
+         "</svg>")))
+
+(defn- snapshot-section [run]
+  (let [snaps (:snapshots run)
+        sp (:spatial-pooler snaps)
+        tm (:temporal-memory snaps)
+        ag (:agent snaps)
+        qa (:q-actor snaps)
+        arb (:arbiter snaps)
+        pol (:policy snaps)
+        attn (:attention snaps)
+        sp-histo (when sp
+                   (svg-bar-chart
+                    {:title (str (:label run) ": active-duty distribution")
+                     :bars (mapv (fn [i c] {:label (str i) :value c})
+                                 (range) (get-in sp [:active-duty :histogram :counts]))
+                     :threshold nil}))
+        tm-perm (when tm
+                  (svg-bar-chart
+                   {:title (str (:label run) ": basal permanence distribution")
+                    :bars (mapv (fn [i c] {:label (str i) :value c})
+                                (range) (get-in tm [:connections :basal :synapses :permanence-histogram :counts]))
+                    :threshold nil}))
+        trace-bars (when (or pol (get-in ag [:critic]) ag qa attn)
+                     (svg-bar-chart
+                      {:title (str (:label run) ": trace occupancy")
+                       :bars (vec (keep identity
+                                        [(when pol {:label "policy" :value (get-in pol [:trace-occupancy])})
+                                         (when (get-in ag [:critic]) {:label "critic" :value (get-in ag [:critic :trace-occupancy])})
+                                         (when (get-in ag [:q-actor]) {:label "q" :value (get-in ag [:q-actor :trace-occupancy])})
+                                         (when qa {:label "q" :value (get-in qa [:trace-occupancy])})
+                                         (when (get-in ag [:policy]) {:label "agent-pol" :value (get-in ag [:policy :trace-occupancy])})]))
+                       :threshold 0.8
+                       :threshold-label "high occupancy"}))
+        qa-bars (when (and qa (seq (:groups qa)))
+                  (svg-bar-chart
+                   {:title (str (:label run) ": Q trace occupancy by module")
+                    :bars (vec (for [g (:groups qa)]
+                                 {:label (str (:id g))
+                                  :value (double (or (:trace-occupancy g)
+                                                     (when (pos? (long (or (:trace-cap g) 0)))
+                                                       (/ (double (or (:trace-entries g) 0))
+                                                          (double (:trace-cap g))))
+                                                     0.0))}))
+                    :threshold 0.8
+                    :threshold-label "high occupancy"}))]
+    (str (when sp sp-histo) (when tm tm-perm)
+         (when trace-bars trace-bars) (when qa-bars qa-bars)
+         (when arb (str "<div style=\"font-size:11px;color:#374151\">arbiter: "
+                        (esc (pr-str (select-keys arb [:active-count :clock :explore :tau])))
+                        "</div>")))))
+
+(defn- run-summary-row [run]
+  (let [s (:summary run)
+        snaps (:snapshots run)
+        ind (:indicators run)
+        lat (:latency-ms run)
+        lat-sorted (vec (sort lat))
+        p50 (when (seq lat-sorted) (nth lat-sorted (quot (count lat-sorted) 2)))
+        p99 (when (seq lat-sorted)
+              (nth lat-sorted (min (dec (count lat-sorted))
+                                   (long (Math/floor (* 0.99 (dec (count lat-sorted))))))))
+        tm (:temporal-memory snaps)
+        sp (:spatial-pooler snaps)]
+    (str "<tr>"
+         "<td>" (esc (:label run)) "</td>"
+         "<td>" (esc (:scenario run)) "</td>"
+         "<td>" (esc (:seed run)) "</td>"
+         "<td>" (fmt (:mean-reward s) 3) "</td>"
+         "<td>" (esc (str (or (:reached s) 0) "/" (or (:n s) 0))) "</td>"
+         "<td>" (esc (or (:state-bytes run) (when tm (:state-bytes tm)) 0)) "</td>"
+         "<td>" (if p50 (fmt p50 3) "-") " / " (if p99 (fmt p99 3) "-") "</td>"
+         "<td>" (esc (str (boolean (get-in ind [:spatial-pooler :under-capacity?])))) " / "
+         (esc (str (boolean (get-in ind [:spatial-pooler :over-capacity?])))) "</td>"
+         "<td>" (esc (str (boolean (get-in ind [:temporal-memory :under-capacity?])))) " / "
+         (esc (str (boolean (get-in ind [:temporal-memory :over-capacity?])))) "</td>"
+         "<td>" (esc (or (when sp (str (get-in sp [:config :columns]) "x"
+                                       (get-in sp [:config :columns])))
+                         (when tm (str (get-in tm [:config :columns]) "x"
+                                       (get-in tm [:config :cells-per-column])))
+                         "-")) "</td>"
+         "</tr>")))
+
+(defn html-report
+  "Render {:title :runs [...] :notes [...]} to a self-contained HTML report
+  with summary tables, learning curves, utilization histograms, capacity
+  indicators and side-by-side comparisons."
+  [{:keys [title runs notes]}]
+  (let [curve-series (vec (for [r runs
+                                :let [eps (:episodes r)]
+                                :when (seq eps)]
+                            {:label (:label r)
+                             :points (mapv (fn [e] [(double (or (:episode e) 0))
+                                                    (double (or (:reward e) 0.0))])
+                                           eps)}))
+        reach-series (vec (for [r runs
+                                :let [eps (:episodes r)]
+                                :when (seq eps)]
+                            {:label (:label r)
+                             :points (mapv (fn [e] [(double (or (:episode e) 0))
+                                                    (double (if (:reached? e) 1.0 0.0))])
+                                           eps)}))
+        curve-svg (when (seq curve-series)
+                    (svg-line-chart {:title "Learning curve: reward"
+                                     :series curve-series
+                                     :x-label "episode" :y-label "reward"}))
+        reach-svg (when (seq reach-series)
+                    (svg-line-chart {:title "Learning curve: reached"
+                                     :series reach-series
+                                     :x-label "episode" :y-label "reached (0/1)"}))]
+    (str "<!doctype html><html><head><meta charset=\"utf-8\">"
+         "<title>" (esc (or title "Holon telemetry report")) "</title>"
+         "<style>body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:24px;color:#111827;background:#f9fafb}"
+         "h1{font-size:20px}h2{font-size:15px;margin-top:24px}table{border-collapse:collapse;font-size:12px;background:#fff}"
+         "th,td{border:1px solid #d1d5db;padding:4px 6px;text-align:left}th{background:#f3f4f6}"
+         ".charts{display:flex;flex-wrap:wrap;gap:16px}.card{background:#fff;border:1px solid #d1d5db;border-radius:4px;padding:8px}"
+         ".note{font-size:12px;color:#374151;background:#fff;border-left:3px solid #2563eb;padding:8px;margin:8px 0}"
+         "</style></head><body>"
+         "<h1>" (esc (or title "Holon telemetry report")) "</h1>"
+         (when (seq notes)
+           (apply str (map #(str "<div class=\"note\">" (esc %) "</div>") notes)))
+         "<h2>Run summary and capacity indicators</h2>"
+         "<table><thead><tr>"
+         "<th>run</th><th>scenario</th><th>seed</th><th>mean reward</th><th>reached</th>"
+         "<th>state bytes</th><th>latency ms p50/p99</th><th>SP under/over</th>"
+         "<th>TM under/over</th><th>grid</th>"
+         "</tr></thead><tbody>"
+         (apply str (map run-summary-row runs))
+         "</tbody></table>"
+         (when (or curve-svg reach-svg)
+           (str "<h2>Learning curves</h2><div class=\"charts\">"
+                (when curve-svg (str "<div class=\"card\">" curve-svg "</div>"))
+                (when reach-svg (str "<div class=\"card\">" reach-svg "</div>"))
+                "</div>"))
+         "<h2>Utilization and traces</h2><div class=\"charts\">"
+         (apply str (map (fn [r] (str "<div class=\"card\">" (snapshot-section r) "</div>"))
+                         runs))
+         "</div>"
+         "<h2>Size / configuration comparison</h2>"
+         "<table><thead><tr><th>run</th><th>config/size</th><th>under/over flags</th></tr></thead><tbody>"
+         (apply str
+                (for [r runs]
+                  (let [ind (:indicators r)
+                        snaps (:snapshots r)
+                        tm (:temporal-memory snaps)
+                        sp (:spatial-pooler snaps)]
+                    (str "<tr><td>" (esc (:label r)) "</td><td>"
+                         (esc (pr-str (or (:config r)
+                                          (select-keys sp [:config])
+                                          (select-keys tm [:config]))))
+                         "</td><td>" (esc (pr-str ind)) "</td></tr>"))))
+         "</tbody></table>"
+         "<p style=\"font-size:11px;color:#6b7280\">Generated by holon.telemetry.report (schema "
+         tel/schema-version "). All assets inline; no network access.</p>"
+         "</body></html>")))
