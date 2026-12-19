@@ -23,3 +23,15 @@
                 s))]
       (dotimes [i n] (aset out i (/ (aget out i) s)))
       out)))
+
+(defn argmax
+  "Index of the maximum value in a non-empty double-array; ties choose the
+  lowest index (first element initialized as best, like the previous agent and
+  unified loops)."
+  ^long [^doubles p]
+  (let [n (alength p)]
+    (loop [i 1 bi 0 bv (aget p 0)]
+      (if (< i n)
+        (let [v (aget p i)]
+          (recur (inc i) (if (> v bv) i bi) (if (> v bv) v bv)))
+        bi))))

@@ -36,7 +36,8 @@
      :vals double-array ; dense action rows, slot-major (* capacity actions)
      :ts   long-array   ; slot -> step timestamp
      :n    long}        ; active slot count"
-  (:require [holon.rng :as rng]
+  (:require [holon.numeric :as numeric]
+            [holon.rng :as rng]
             [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
@@ -503,14 +504,6 @@
                  (into {} (for [g (:groups policy)] [(:id g) {}])))
     (contains? policy :rho-history) (assoc :rho-history {})))
 
-(defn- argmax ^long [^doubles probs]
-  (let [n (alength probs)]
-    (loop [i 1 bi 0 bv (aget probs 0)]
-      (if (< i n)
-        (let [v (aget probs i)]
-          (recur (inc i) (if (> v bv) i bi) (if (> v bv) v bv)))
-        bi))))
-
 (defn- sample-action ^long [^doubles probs ^longs r]
   (let [n (alength probs)
         u (rng/next-double! r)]
@@ -534,7 +527,7 @@
                   _ (logits! logits ^doubles weights phi n)]
               (if soft?
                 (softmax! probs logits tau)
-                (aset probs (argmax logits) 1.0))
+                (aset probs (numeric/argmax logits) 1.0))
               probs))
           (:groups policy))))
 
@@ -805,10 +798,10 @@
               probs (double-array na)
               _ (if soft?
                   (softmax! probs logits tau)
-                  (let [a* (argmax logits)]
+                  (let [a* (numeric/argmax logits)]
                     (aset probs a* 1.0)))
               a* (cond
-                   (nil? rng) (argmax probs)
+                   (nil? rng) (numeric/argmax probs)
                    (and (pos? eps) (< (rng/next-double! rng) eps))
                    (rng/next-int! rng na)
                    :else (sample-action probs rng))

@@ -40,6 +40,7 @@
             [holon.lattice.routing :as routing]
             [holon.memory.gla :as gla]
             [holon.model.hybrid :as hybrid]
+            [holon.numeric :as numeric]
             [holon.sdr :as sdr]
             [holon.scope.discover :as scope]
             [holon.scope.runtime :as srt]))
@@ -124,13 +125,6 @@
     (when (>= C 2) (aset a 1 (double burst)))
     a))
 
-(defn- argmax ^long [^doubles p]
-  (let [n (alength p)]
-    (loop [i 1 bi 0 bv (aget p 0)]
-      (if (< i n)
-        (if (> (aget p i) bv) (recur (inc i) i (aget p i)) (recur (inc i) bi bv))
-        bi))))
-
 (defn- resolve-pending
   "Check pending Monte Carlo forecasts for `node-ids` against the current
   surprise value. Only pending entries for these exact nodes are resolved,
@@ -165,7 +159,7 @@
         ^doubles mix (:mix info)
         p-top (loop [i 0 m 0.0]
                 (if (< i (alength mix)) (recur (inc i) (max m (aget mix i))) m))
-        pred-class (argmax mix)
+        pred-class (numeric/argmax mix)
         correct (long (:correct info))
         ;; forecast ledger + online calibration of top-1 confidence is done in
         ;; the hybrid; the ledger entry records the issued mixture

@@ -30,7 +30,8 @@
      :ts     long-array   ; slot -> step timestamp
      :n      long}        ; active slot count"
   (:refer-clojure :exclude [update])
-  (:require [holon.rng :as rng]))
+  (:require [holon.numeric :as numeric]
+            [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
 
@@ -99,14 +100,6 @@
                         acc)))))
     out))
 
-(defn- argmax-doubles ^long [^doubles qs]
-  (let [na (alength qs)]
-    (loop [a 1 bi 0 bv (aget qs 0)]
-      (if (< a na)
-        (let [v (aget qs a)]
-          (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
-        bi))))
-
 (defn- sum-q ^double [^doubles w ^longs phi ^long n ^long a]
   (let [off (* a n)
         m (alength phi)]
@@ -136,7 +129,7 @@
     (mapv (fn [g]
             (let [na (long (:actions g))
                   qs (q-values g phi n)
-                  best (argmax-doubles qs)
+                  best (numeric/argmax qs)
                   base (/ eps (double na))
                   probs (double-array na)]
               (dotimes [a na]
@@ -161,7 +154,7 @@
              (let [na (long (:actions g))]
                (if (< (rng/next-double! r) eps)
                  (rng/next-int! r na)
-                 (argmax-doubles (q-values g phi n)))))
+                 (numeric/argmax (q-values g phi n)))))
            (:groups q))]))
 
 ;; --- flat primitive sparse trace table helpers -----------------------------------------
