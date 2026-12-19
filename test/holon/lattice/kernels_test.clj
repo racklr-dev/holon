@@ -553,3 +553,132 @@
                              ["ta" (first ta1) (first ta2)] ["obs" (first ob1) (first ob2)]
                              ["frac" fr1 fr2] ["rho" rc1 rc2] ["level" lc1 lc2]]]
           (is (= (bits a) (bits b)) (str "learn " label)))))))
+
+(deftest calib-table-node-native-matches-pure-and-preserves-disp
+  (doseq [calib? [true false]]
+    (let [g (m/rng 107)
+          C 3 K 12
+          y (rand-arr g C 4.0)
+          lam (doto (rand-arr g C 3.0) (aset 1 0.0))
+          disp0 (doto (rand-arr g C 2.0) (aset 0 0.5))
+          frac (double-array [1.0 0.0 1.0])
+          caln0 (rand-arr g (* C K) 4.0)
+          calpos0 (rand-arr g (* C K) 2.0)
+          calscale0 (double-array [0.8 1.0 0.0])
+          edges (double-array [0.02 0.05 0.1 0.15 0.2 0.3 0.4 0.5 0.65 0.8 0.92 1.0])
+          obsc (rand-arr g C 50.0)
+          ip (long-array [C K (if calib? 1 0)])
+          dp (double-array [0.999 0.05 100.0 0.2 0.005 1.0])
+          disp-p (copy disp0) disp-n (copy disp0) disp-ref (copy disp0)
+          caln-p (copy caln0) calpos-p (copy calpos0) calscale-p (copy calscale0)
+          caln-n (copy caln0) calpos-n (copy calpos0) calscale-n (copy calscale0)
+          caln-r (copy caln0) calpos-r (copy calpos0) calscale-r (copy calscale0)]
+      (k/calib-table-node-pure! y lam disp-p frac caln-p calpos-p calscale-p
+                                edges ip dp)
+      (k/calib-table-node! y lam disp-n frac caln-n calpos-n calscale-n
+                           edges ip dp)
+      (k/calib-disp-node-pure! y lam disp-ref frac caln-r calpos-r calscale-r
+                               edges obsc ip dp)
+      (is (= (bits disp-p) (bits disp0)) (str "pure leaves disp untouched " calib?))
+      (is (= (bits disp-n) (bits disp0)) (str "native leaves disp untouched " calib?))
+      (doseq [[label a b] [["caln pure/native" caln-p caln-n]
+                           ["calpos pure/native" calpos-p calpos-n]
+                           ["calscale pure/native" calscale-p calscale-n]
+                           ["caln matches calib-disp" caln-p caln-r]
+                           ["calpos matches calib-disp" calpos-p calpos-r]
+                           ["calscale matches calib-disp" calscale-p calscale-r]]]
+        (is (= (bits a) (bits b)) (str label " calib=" calib?))))))
+
+(defn- run-pnb-chunk-pair
+  [uncertain? has-shocks? calib? paths? horizon]
+  (let [C 2 sc 4 S 2 norder 3 K 4 sims 8 from 0 to 8
+        nslots (* C norder)
+        total-src 5 total-ch 2
+        total-shapes (if uncertain? 16 0)
+        total-bshares (if uncertain? 10 0)
+        lflat (long-array 28)]
+    (dotimes [j 3]
+      (aset lflat j (long (nth [0 16 24] j)))
+      (aset lflat (+ 3 j) (long (nth [0 2 3] j)))
+      (aset lflat (+ 6 j) (long (nth [2 1 2] j)))
+      (aset lflat (+ 9 j) (long (nth [0 0 1] j)))
+      (aset lflat (+ 12 j) (long (nth [0 1 1] j)))
+      (aset lflat (+ 15 j) (long (nth (if uncertain? [0 6 10] [0 0 0]) j)))
+      (aset lflat (+ 18 j) (long (nth (if uncertain? [0 4 6] [0 0 0]) j))))
+    (dotimes [j total-src]
+      (aset lflat (+ 21 j) (long (nth [0 1 1 2 1] j))))
+    (dotimes [j total-ch]
+      (aset lflat (+ 26 j) (long (nth [0 1] j))))
+    (let [pflat (double-array (* 8 nslots))
+          alphaflat (double-array 40)
+          calnflat (double-array (* nslots K))
+          calposflat (double-array (* nslots K))
+          calscale (double-array nslots)
+          auxflat (double-array (+ total-shapes total-bshares))
+          base-hf (double-array (* norder sc))
+          decays (double-array [0.5 0.9])
+          edges (double-array [0.05 0.25 0.6 1.0])
+          dpar (double-array [1.0 20.0 0.15 1.0 0.95])
+          ip (long-array [C sc S norder sims horizon from to
+                          (if calib? 1 0) (if uncertain? 1 0)
+                          (if has-shocks? 1 0) (if paths? 1 0)
+                          K total-src total-shapes total-bshares])]
+      (dotimes [ix nslots]
+        (aset pflat ix (+ 0.2 (* 0.15 ix)))
+        (aset pflat (+ nslots ix) (+ 0.5 (* 0.05 ix)))
+        (aset pflat (+ (* 2 nslots) ix) (+ 0.8 (* 0.03 ix)))
+        (aset pflat (+ (* 3 nslots) ix) (+ 0.7 (* 0.02 ix)))
+        (aset pflat (+ (* 4 nslots) ix) (+ 0.5 (* 0.1 ix)))
+        (aset pflat (+ (* 5 nslots) ix) (+ 0.8 (* 0.25 ix)))
+        (aset pflat (+ (* 6 nslots) ix) (if (odd? ix) 1.0 0.0))
+        (aset pflat (+ (* 7 nslots) ix)
+              (if has-shocks? (+ 0.05 (* 0.01 ix)) 0.0)))
+      (dotimes [i (alength alphaflat)]
+        (aset alphaflat i (+ 0.03 (* 0.01 (mod i 7)))))
+      (dotimes [i (alength calnflat)]
+        (aset calnflat i (+ 0.1 (* 0.02 (mod i 5))))
+        (aset calposflat i (+ 0.05 (* 0.01 (mod i 4)))))
+      (dotimes [i nslots]
+        (aset calscale i (+ 0.6 (* 0.1 i))))
+      (when uncertain?
+        (dotimes [i total-shapes]
+          (aset auxflat i (+ 0.2 (* 0.07 i))))
+        (dotimes [i total-bshares]
+          (aset auxflat (+ total-shapes i)
+                (+ 0.05 (* 0.02 i)))))
+      (dotimes [i (alength base-hf)]
+        (aset base-hf i (+ 0.05 (* 0.02 (mod i 5)))))
+      (let [run (fn [native?]
+                  (let [g (m/rng 123)
+                        gs (m/rng 456)
+                        sim-hf (double-array (* norder sc))
+                        stateflat (double-array (* 3 nslots))
+                        factors (double-array (if uncertain? total-shapes 0))
+                        totalsflat (double-array (* norder sims C))
+                        pathsflat (double-array (if paths? (* norder sims horizon C) 0))]
+                    (if native?
+                      (k/pnb-run-chunk! g gs base-hf sim-hf stateflat pflat alphaflat
+                                        calnflat calposflat calscale auxflat factors
+                                        lflat decays edges totalsflat pathsflat ip dpar)
+                      (k/pnb-run-chunk-pure! g gs base-hf sim-hf stateflat pflat alphaflat
+                                             calnflat calposflat calscale auxflat factors
+                                             lflat decays edges totalsflat pathsflat ip dpar))
+                    {:g (vec g) :gs (vec gs)
+                     :simhf (bits sim-hf) :state (bits stateflat)
+                     :factors (bits factors) :totals (bits totalsflat)
+                     :paths (bits pathsflat)}))
+            a (run false)
+            b (run true)]
+        (doseq [k [:g :gs :simhf :state :factors :totals :paths]]
+          (is (= (get a k) (get b k))
+              (str "pnb chunk " k " uncertain=" uncertain? " shocks=" has-shocks?
+                   " calib=" calib? " paths=" paths? " horizon=" horizon)))))))
+
+(deftest pnb-run-chunk-native-matches-pure-bit-exact
+  (doseq [opts [[false false true false 1]
+                [false false true false 3]
+                [false false true true 2]
+                [false true false true 2]
+                [true true true true 2]
+                [true false false true 1]]]
+    (apply run-pnb-chunk-pair opts)))

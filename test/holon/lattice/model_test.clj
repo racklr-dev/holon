@@ -100,12 +100,10 @@
                                   {:id "dst" :level 0 :neighbors neighbors}]}
                          (cfg {})))
         full (run-online (mk ["src" "noise"]) bins "dst" 0)
-        noise-only (run-online (mk ["noise"]) bins "dst" 0)
         model (:model full)
         w-src (lat/source-weight model "dst" "src" 0 0)
         w-noise (lat/source-weight model "dst" "noise" 0 0)
-        mb-full (mean-brier (:model-brier full) 300 1200)
-        mb-noise (mean-brier (:model-brier noise-only) 300 1200)]
+        mb-full (mean-brier (:model-brier full) 300 1200)]
     (testing "the signal link gets much more weight than the noise link"
       (is (> w-src (* 5.0 (Math/abs (double w-noise))))
           (str "signal " w-src " vs noise " w-noise))
@@ -381,14 +379,14 @@
                                                    {:id "p" :level 1 :children ["c"]}]}
                                           (cfg {}))
                               (map-indexed vector vals))]
-                (aget ^doubles (:kappa (lat/node m "p")) 0)))]
-    (let [constant (vec (repeat 400 2.0))
-          bursty (vec (map (fn [i] (if (zero? (mod i 10)) 20.0 0.0)) (range 400)))
-          outlier (vec (concat (repeat 60 2.0) [690.0] (repeat 139 2.0)))]
-      (doseq [[label vs] [["constant" constant] ["bursty" bursty] ["outlier" outlier]]]
-        (let [k (run vs)]
-          (is (< (Math/abs (- k 1.0)) 1e-9)
-              (str label " kappa " k " should be 1 when parent = child sum")))))))
+                (aget ^doubles (:kappa (lat/node m "p")) 0)))
+        constant (vec (repeat 400 2.0))
+        bursty (vec (map (fn [i] (if (zero? (mod i 10)) 20.0 0.0)) (range 400)))
+        outlier (vec (concat (repeat 60 2.0) [690.0] (repeat 139 2.0)))]
+    (doseq [[label vs] [["constant" constant] ["bursty" bursty] ["outlier" outlier]]]
+      (let [k (run vs)]
+        (is (< (Math/abs (- k 1.0)) 1e-9)
+            (str label " kappa " k " should be 1 when parent = child sum"))))))
 
 (deftest leaf-predictions-are-capped-like-parents-and-forecasts
   (let [m1 (lat/observe! (lat/create {:nodes [{:id "leaf" :level 0}]}
@@ -452,10 +450,10 @@
     (is (= 0.0 (aget ^doubles (:ybar b) 0)))
     (is (thrown? Exception (lat/observe! m1 10 {} {:active ["missing"]})))
     (testing "an observation for a known node outside :active is not silently dropped"
-      (let [m2 (lat/observe! m1 10 {"a" (double-array [1.0])
-                                    "b" (double-array [2.0])} {:active ["a"]})]
-        (is (= 1.0 (aget ^doubles (:obs b) 0)) "b was observed even though not listed in :active")
-        (is (pos? (aget ^doubles (:ybar b) 0)))))))
+      (lat/observe! m1 10 {"a" (double-array [1.0])
+                           "b" (double-array [2.0])} {:active ["a"]})
+      (is (= 1.0 (aget ^doubles (:obs b) 0)) "b was observed even though not listed in :active")
+      (is (pos? (aget ^doubles (:ybar b) 0))))))
 
 (deftest sparse-mode-keeps-child-rates-fresh-like-dense
   (let [struct {:nodes [{:id "c1" :level 0} {:id "c2" :level 0}
@@ -465,15 +463,15 @@
                     step (fn [m vals]
                            (if sparse?
                              (lat/observe! m 0 vals {:active ["p" "c1"]})
-                             (lat/observe! m 0 vals)))]
-                (let [m1 (reduce step m0
-                                 (repeat 5 {"p" (double-array [50.0])
-                                            "c1" (double-array [50.0])
-                                            "c2" (double-array [50.0])}))]
-                  (reduce (fn [m _]
-                            (step m {"p" (double-array [2.0])
-                                     "c1" (double-array [2.0])}))
-                          m1 (range 30)))))
+                             (lat/observe! m 0 vals)))
+                    m1 (reduce step m0
+                               (repeat 5 {"p" (double-array [50.0])
+                                          "c1" (double-array [50.0])
+                                          "c2" (double-array [50.0])}))]
+                (reduce (fn [m _]
+                          (step m {"p" (double-array [2.0])
+                                   "c1" (double-array [2.0])}))
+                        m1 (range 30))))
         ms (run false)
         mp (run true)
         c2-lam-s (aget ^doubles (:lam (lat/node ms "c2")) 0)
@@ -523,7 +521,6 @@
                   m0 (range 30))
         full (lat/predict-rates m)
         sub (lat/predict-rates m ["p"])
-        ffull (lat/forecast m {:sims 20 :seed 5})
         fsub (lat/forecast m {:sims 20 :seed 5 :nodes ["p"]})
         efull (lat/emergent-features m)
         esub (lat/emergent-features m ["p"])]
@@ -658,21 +655,21 @@
                              :cusum-h 8.0 :cusum-forget 0.85 :cusum-disp-power 0.0
                              :share {:mu 0.5 :self-same 0.1 :self-cross 0.0
                                      :parent-same 0.2 :parent-cross 0.0
-                                     :neighbor-same 0.4 :neighbor-cross 0.0}}))]
-    (let [m (reduce (fn [md t]
-                      (let [a (double-array 2)]
-                        (aset a 0 (double (m/poisson! g (if (< t 150) 1.0 8.0))))
-                        (aset a 1 (double (m/poisson! g 2.0)))
-                        (lat/observe! md t {"dst" a})))
-                    m0 (range 200))
-          f0 (lat/regime-flag m "dst" 0)
-          f1 (lat/regime-flag m "dst" 1)]
-      (is (>= f0 150) "shifted channel raised a timestamped alarm")
-      (is (= -1 f1) "stationary channel was not flagged")
-      (is (zero? (double (lat/regime-strength m "dst" 1))))
-      (is (not (lat/regime-active? m "dst" 1)))
-      (is (not (lat/regime-active? m "dst" 0))
-          "alarm adaptation decayed back by the end of the stream"))))
+                                     :neighbor-same 0.4 :neighbor-cross 0.0}}))
+        m (reduce (fn [md t]
+                    (let [a (double-array 2)]
+                      (aset a 0 (double (m/poisson! g (if (< t 150) 1.0 8.0))))
+                      (aset a 1 (double (m/poisson! g 2.0)))
+                      (lat/observe! md t {"dst" a})))
+                  m0 (range 200))
+        f0 (lat/regime-flag m "dst" 0)
+        f1 (lat/regime-flag m "dst" 1)]
+    (is (>= f0 150) "shifted channel raised a timestamped alarm")
+    (is (= -1 f1) "stationary channel was not flagged")
+    (is (zero? (double (lat/regime-strength m "dst" 1))))
+    (is (not (lat/regime-active? m "dst" 1)))
+    (is (not (lat/regime-active? m "dst" 0))
+        "alarm adaptation decayed back by the end of the stream")))
 
 (deftest cusum-sparse-inactive-nodes-decay-lazily
   (let [m0 (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
@@ -1369,14 +1366,11 @@
                     (range 60))
         old-c (lat/node old "C")
         old-b (lat/node old "B")
-        old-a (lat/node old "A")
         old-alpha (arr-vec (:alpha old-c))
         old-ta (arr-vec (:ta old-c))
         old-c-srcs (:sources old-c)
         old-c-idx (zipmap old-c-srcs (range))
         j-b-old (get old-c-idx "B")
-        sa-b-old (vec (for [i (range 2)] ;; channels 1 * k * sc(2 scales); check just full snapshot
-                        (aget ^doubles (:sa old-c) i)))
         old-b-sa (arr-vec (:sa old-b))
         new-struct {:nodes [{:id "C" :kind :country :level 0 :neighbors ["B" "D"]}
                             {:id "B" :kind :country :level 0 :neighbors ["C"]}
@@ -1862,3 +1856,746 @@
                (aget ^doubles (:lo (get learned "a")) 0))
             (- (aget ^doubles (:hi (get no-spread "a")) 0)
                (aget ^doubles (:lo (get no-spread "a")) 0))))))
+
+;; --- direct phase tests for observe! and forecast-multistep helpers ----------------------
+
+(defn- arr-bits [^doubles a]
+  (vec (for [i (range (alength a))]
+         (Double/doubleToLongBits (aget a i)))))
+
+(defn- full-cfg [overrides]
+  (merge lat/defaults (cfg overrides)))
+
+(deftest observe-phase-active-closure-and-cache
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                        {:id "c1" :level 0 :parents ["p"]}
+                        {:id "c2" :level 0 :parents ["p"]}]}
+        m (lat/create struct (cfg {:channels 1}))
+        idx (:index m)
+        dense (#'lat/observe-active-idxs m nil {})
+        sparse1 (#'lat/observe-active-idxs m ["p"] {})]
+    (is (= (vec (range (count (:nodes m)))) dense))
+    (is (= (set [(idx "p") (idx "c1") (idx "c2")]) (set sparse1)))
+    (is (= 3 (count sparse1)))
+    (is (identical? sparse1 (#'lat/observe-active-idxs m ["p"] {}))
+        "cached closure is returned unchanged for the same seed and structure")
+    (let [obs-closure (#'lat/observe-active-idxs
+                       m ["c1"] {"c2" (double-array [1.0])})]
+      (is (= (set [(idx "c1") (idx "c2")]) (set obs-closure))
+          "observed ids seed the active closure"))
+    (let [before (#'lat/observe-active-idxs m ["c1"] {})
+          m2 (lat/link-child! m "c1" "c2")
+          after (#'lat/observe-active-idxs m2 ["c1"] {})]
+      (is (= (set [(idx "c1")]) (set before)))
+      (is (= (set [(idx "c1") (idx "c2")]) (set after))
+          "new link bumps :struct-gen and invalidates the closure cache"))
+    (let [e (try (#'lat/observe-active-idxs m ["missing"] {})
+                 nil
+                 (catch Exception ex ex))]
+      (is (some? e))
+      (is (= {:id "missing"} (ex-data e))))))
+
+(deftest observe-phase-scatter-ys
+  (let [m (lat/create {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                               {:id "c1" :level 0 :parents ["p"]}
+                               {:id "c2" :level 0 :parents ["p"]}]}
+                      (cfg {}))
+        scratch (:scratch m)
+        ys (:ys scratch)
+        idx (:index m)
+        slot (:slot scratch)
+        obs1 {"c1" (double-array [2.0])}
+        active (#'lat/observe-active-idxs m ["p"] obs1)]
+    (#'lat/observe-scatter-ys! m active obs1 true)
+    (let [c1-slot (long (aget ^longs slot (long (idx "c1"))))
+          p-slot (long (aget ^longs slot (long (idx "p"))))]
+      (is (identical? (get obs1 "c1") (aget ^objects ys c1-slot)))
+      (is (identical? (:zero-c scratch) (aget ^objects ys p-slot)))
+      (is (= [0.0] (vec (aget ^doubles (aget ^objects ys p-slot))))))
+    (let [obs2 {"p" (double-array [3.0])}]
+      (#'lat/observe-scatter-ys! m (vec (range (count (:nodes m)))) obs2 false)
+      (is (identical? (get obs2 "p")
+                      (aget ^objects ys (long (idx "p")))))
+      (is (identical? (:zero-c scratch)
+                      (aget ^objects ys (long (idx "c1"))))))))
+
+(deftest observe-phase-pack-flats-cache
+  (let [m0 (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
+                       (cfg {:channels 1}))
+        m (lat/observe! m0 0 {"a" (double-array [1.0])})
+        scratch (:scratch m)
+        active [0]
+        ^longs fg (:flat-gen scratch)
+        m1 (#'lat/observe-pack-flats! m active true)
+        gen1 (aget fg 0)
+        ^doubles hf (:h-flat scratch)
+        ^doubles ha (:h (lat/node m "a"))]
+    (is (= (arr-bits ha) (arr-bits (java.util.Arrays/copyOf hf 2)))
+        "sparse packing copies the active node's histories")
+    (is (= active (:idxs (aget ^objects (:flat-cache scratch) 0))))
+    (is (identical? m1 (#'lat/observe-pack-flats! m1 active true))
+        "cache hit returns the model without repacking")
+    (is (= gen1 (aget fg 0)))
+    (let [m2 (#'lat/observe-pack-flats! m1 [1] true)]
+      (is (some? m2))
+      (is (= (inc gen1) (aget fg 0)) "new active set misses and repacks")
+      (is (= [1] (:idxs (aget ^objects (:flat-cache scratch) 0)))))))
+
+(deftest observe-phase-decay-regimes
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                      (cfg {:channels 2 :cusum-enabled true :cusum-decay 0.5}))
+        node (lat/node m "a")
+        ^doubles rs (:regime-strength node)
+        ^longs lasts (:regime-last node)]
+    (aset rs 0 0.8)
+    (aset rs 1 0.4)
+    (aset lasts 0 2)
+    (aset lasts 1 4)
+    (#'lat/decay-regime-node! node 5 2 0.5)
+    (is (= (* 0.8 0.25) (aget rs 0)) "stale bin decays by decay^gap")
+    (is (= 0.4 (aget rs 1)) "channel seen in the previous bin is unchanged")
+    (is (= [2 4] [(aget lasts 0) (aget lasts 1)])))
+  (let [m (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
+                      (cfg {:channels 1 :cusum-enabled true :cusum-decay 0.5}))
+        a (lat/node m "a")
+        b (lat/node m "b")]
+    (aset ^doubles (:regime-strength a) 0 0.8)
+    (aset ^longs (:regime-last a) 0 0)
+    (aset ^doubles (:regime-strength b) 0 0.6)
+    (aset ^longs (:regime-last b) 0 0)
+    (#'lat/observe-decay-regimes! m [((:index m) "a")] 3)
+    (is (= (* 0.8 0.25) (aget ^doubles (:regime-strength a) 0)))
+    (is (= 0.6 (aget ^doubles (:regime-strength b) 0))
+        "inactive nodes are not decayed by observe-decay-regimes!")))
+
+(deftest observe-phase-predict-dense-sparse-bits
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c1"]}
+                        {:id "c1" :level 0 :parents ["p"]}]}
+        config (cfg {:channels 2})
+        obs (fn [t]
+              {"p" (double-array [(+ 1.0 (double (mod t 3))) 0.5])
+               "c1" (double-array [0.25 (+ 1.0 (double (mod t 2)))])})
+        train (fn []
+                (reduce (fn [mm t] (lat/observe! mm t (obs t)))
+                        (lat/create struct config) (range 4)))
+        md (train)
+        mp (train)
+        mn (train)
+        expected (lat/predict-rates md)
+        active (#'lat/observe-active-idxs mp ["p" "c1"] {})]
+    (#'lat/observe-predict! md (vec (range 2)) false false)
+    (#'lat/observe-pack-flats! mp active true)
+    (#'lat/observe-predict! mp active true true)
+    (#'lat/observe-pack-flats! mn active true)
+    (#'lat/observe-predict! mn active true false)
+    (doseq [id ["p" "c1"]]
+      (let [nd (lat/node md id)
+            np (lat/node mp id)
+            nn (lat/node mn id)
+            want ^doubles (get expected id)]
+        (is (= (arr-bits want) (arr-bits (:calib-pred nd)))
+            (str "dense issued rate for " id))
+        (is (= (arr-bits (:calib-pred nd)) (arr-bits (:calib-pred np)))
+            (str "pure sparse issued rate matches dense for " id))
+        (is (= (arr-bits (:calib-pred nd)) (arr-bits (:calib-pred nn)))
+            (str "native sparse issued rate matches dense for " id))
+        (is (= (arr-bits (:lam-own nd)) (arr-bits (:lam-own np)))
+            (str "pure sparse own rate matches dense for " id))
+        (is (= (arr-bits (:lam nd)) (arr-bits (:lam nn)))
+            (str "native sparse blended rate matches dense for " id))))))
+
+(deftest observe-phase-constant-dispersion-step
+  (doseq [small? [true false]]
+    (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                        (cfg {:channels 2 :disp-update :constant-rate
+                              :disp-rate 0.2 :calib? false}))
+          node (lat/node m "a")
+          ^doubles disp (:disp node)
+          ^doubles lam (:lam node)
+          ^doubles calib-pred (:calib-pred node)
+          y (double-array [5.0 0.0])
+          lctx {:small? small? :const-disp? true :C 2 :unit 0.5
+                :disp-rate 0.2
+                :cal-edges-arr (double-array [0.02 1.0])
+                :cd-ip (long-array [2 2 0])
+                :cd-dp (double-array [0.9 0.05 100.0 0.2 0.005 0.5])}]
+      (aset lam 0 4.0)
+      (aset lam 1 0.0)
+      (aset calib-pred 0 4.0)
+      (aset calib-pred 1 0.0)
+      (aset disp 0 3.0)
+      (aset disp 1 1.0)
+      (#'lat/observe-calibrate-disp! lctx node y)
+      ;; c0: .8*3 + .2*((5-4)^2/(max .5 4)) = 2.45
+      ;; c1: .8*1 + .2*0 = .8 (no floor trigger)
+      (is (= (+ (* 0.8 3.0) (* 0.2 (/ 1.0 4.0))) (aget disp 0))
+          (str "constant-rate formula small?=" small?))
+      (let [l (Math/max 1e-6 0.0)
+            expected (+ (* (- 1.0 0.2) 1.0)
+                        (* 0.2 (/ (* (- 0.0 l) (- 0.0 l))
+                                  (Math/max 0.5 l))))]
+        (is (= expected (aget disp 1))
+            (str "constant-rate zero-dev channel small?=" small?))))
+    (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                        (cfg {:channels 1 :disp-update :constant-rate
+                              :disp-rate 0.2 :calib? false}))
+          node (lat/node m "a")
+          ^doubles disp (:disp node)
+          y (double-array [1.0])
+          lctx {:small? small? :const-disp? true :C 1 :unit 10.0
+                :disp-rate 0.2
+                :cal-edges-arr (double-array [1.0])
+                :cd-ip (long-array [1 1 0])
+                :cd-dp (double-array [0.9 0.05 100.0 0.2 0.005 10.0])}]
+      (aset ^doubles (:lam node) 0 1.0)
+      (aset ^doubles (:calib-pred node) 0 1.0)
+      (aset disp 0 1.0)
+      (#'lat/observe-calibrate-disp! lctx node y)
+      (is (= 10.0 (aget disp 0)) "constant dispersion is floored at unit"))))
+
+(deftest observe-phase-residual-histogram
+  (let [lctx {:cov-nb 4 :cov-elo 0.0 :cov-ehi 1.0 :pnb? true :C 2 :cov-rho 0.5}
+        y0 (double-array [0.0])
+        y1 (double-array [(Math/expm1 0.25)])
+        y2 (double-array [(Math/expm1 10.0)])
+        lam (double-array [0.0])]
+    (is (= 0 (long (#'lat/res-hist-bin lctx y0 lam 0))))
+    (is (= 1 (long (#'lat/res-hist-bin lctx y1 lam 0))))
+    (is (= 3 (long (#'lat/res-hist-bin lctx y2 lam 0)))
+        "bin is clamped to nb-1"))
+  (let [node {:res-hist (double-array [1.0 2.0 3.0 4.0 1.0 2.0 3.0 4.0])
+              :res-scale (double-array [0.5 1.0e-101])}
+        ^doubles hist (:res-hist node)]
+    (is (= 0.25 (#'lat/res-hist-scale! node 0 4 0.5)))
+    (is (= 0.25 (aget ^doubles (:res-scale node) 0)))
+    (is (= 1.0 (aget hist 0)) "normal path leaves hist untouched")
+    (let [s0 (* 0.5 1.0e-101)
+          got (#'lat/res-hist-scale! node 1 4 0.5)]
+      (is (= 1.0 got))
+      (is (= 1.0 (aget ^doubles (:res-scale node) 1)))
+      (doseq [j (range 4)]
+        (is (= (* s0 (+ 1.0 (double j))) (aget hist (+ 4 j)))
+            (str "lazy decay scales hist row entry " j)))))
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]} (cfg {:channels 2}))
+        node (lat/node m "a")
+        ^doubles frac (:frac node)
+        ^doubles lam (:calib-pred node)
+        y (double-array [1.0 (Math/expm1 0.25)])
+        lctx {:C 2 :pnb? true :cov-nb 4 :cov-elo 0.0 :cov-ehi 1.0
+              :cov-rho 0.5}]
+    (aset frac 0 0.0)
+    (aset frac 1 1.0)
+    (aset lam 0 0.0)
+    (aset lam 1 0.0)
+    (#'lat/observe-res-hist! lctx node y)
+    (is (= 0.0 (aget ^doubles (:res-total node) 0))
+        "integer channel skipped in posterior-nb mode")
+    (is (= 1.0 (aget ^doubles (:res-total node) 1)))
+    (is (= (/ 1.0 0.5) (aget ^doubles (:res-hist node) (+ 4 1)))
+        "fractional channel updates its histogram bin at 1/scale weight")
+    (let [lctx2 (assoc lctx :pnb? false)]
+      (#'lat/observe-res-hist! lctx2 node y)
+      (is (= 1.0 (aget ^doubles (:res-total node) 0))
+          "non-pnb mode updates integer channels too"))))
+
+(deftest observe-phase-blend-track-and-se
+  (let [m (lat/create {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                               {:id "c1" :level 0 :parents ["p"]}
+                               {:id "c2" :level 0 :parents ["p"]}]}
+                      (cfg {:channels 2}))
+        node (lat/node m "p")
+        scratch (:scratch m)
+        lctx {:nodes (:nodes m)
+              :obs {"c1" (double-array [1.0 2.0])
+                    "c2" (double-array [3.0 0.5])}
+              :scratch scratch :C 2 :blend-rb 0.5 :wu 2.0}
+        y (double-array [2.0 1.5])]
+    (dotimes [c 2]
+      (aset ^doubles (:rho-c scratch) c 0.5)
+      (aset ^doubles (:loss-own node) c 2.0)
+      (aset ^doubles (:loss-ch node) c 3.0)
+      (aset ^doubles (:sk node) c 4.0)
+      (aset ^doubles (:tk node) c 5.0)
+      (aset ^doubles (:kappa node) c 0.2)
+      (aset ^doubles (:lam-own node) c (if (zero? c) 1.0 2.0))
+      (aset ^doubles (:lam-ch node) c (if (zero? c) 2.0 1.0)))
+    (#'lat/observe-blend-track! lctx node y)
+    (let [^doubles obs-ch (:obs-ch scratch)]
+      (is (= 4.0 (aget obs-ch 0)))
+      (is (= 2.5 (aget obs-ch 1)))
+      (doseq [c (range 2)]
+        (let [yc (aget y c)
+              eo (- (Math/log1p yc)
+                    (Math/log1p (Math/max 0.0 (aget ^doubles (:lam-own node) c))))
+              ec (- (Math/log1p yc)
+                    (Math/log1p (Math/max 0.0 (aget ^doubles (:lam-ch node) c))))
+              rc (aget ^doubles (:rho-c scratch) c)
+              sk (+ (* rc 4.0) yc)
+              tk (+ (* rc 5.0) (aget obs-ch c))
+              kappa (/ (+ 2.0 sk) (+ 2.0 tk))]
+          (is (= (+ (* 0.5 2.0) (* eo eo))
+                 (aget ^doubles (:loss-own node) c)))
+          (is (= (+ (* 0.5 3.0) (* ec ec))
+                 (aget ^doubles (:loss-ch node) c)))
+          (is (= sk (aget ^doubles (:sk node) c)))
+          (is (= tk (aget ^doubles (:tk node) c)))
+          (is (= kappa (aget ^doubles (:kappa node) c))))))
+    (let [own (:lam-own node)
+          d0 (- (Math/log1p 0.0) (Math/log1p 1.0))
+          d1 (- (Math/log1p 1.0) (Math/log1p 2.0))
+          se (+ (* d0 d0) (* d1 d1))]
+      (aset ^doubles own 0 1.0)
+      (aset ^doubles own 1 2.0)
+      (is (= se (#'lat/observe-node-se node (double-array [0.0 1.0]) 2))))))
+
+(deftest observe-phase-history-cache-and-refresh
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                      (cfg {:channels 2 :decays [0.5 0.25]}))
+        node (lat/node m "a")
+        ^doubles h (:h node)
+        y (double-array [4.0 2.0])
+        decays (double-array [0.5 0.25])]
+    (dotimes [i 4] (aset h i (double i)))
+    (#'lat/observe-advance-history! node y decays 2)
+    (is (= (+ (* 0.5 0.0) (* 0.5 4.0)) (aget h 0)))
+    (is (= (+ (* 0.5 1.0) (* 0.5 2.0)) (aget h 1)))
+    (is (= (+ (* 0.25 2.0) (* 0.75 4.0)) (aget h 2)))
+    (is (= (+ (* 0.25 3.0) (* 0.75 2.0)) (aget h 3))))
+  (let [m (lat/create {:nodes [{:id "a" :level 0} {:id "b" :level 0}]}
+                      (cfg {:channels 1 :decays [0.5] :scale-split [1.0]}))
+        ha (:h (lat/node m "a"))
+        hb (:h (lat/node m "b"))
+        ys (object-array [(double-array [2.0]) (double-array [0.0])])]
+    (aset ^doubles ha 0 1.0)
+    (aset ^doubles hb 0 1.0)
+    (#'lat/observe-advance-histories! m [0] ys)
+    (is (= 1.5 (aget ^doubles ha 0)))
+    (is (= 1.0 (aget ^doubles hb 0)) "inactive node history stays unchanged")
+    (let [^doubles hf (:h-flat (:scratch m))]
+      (aset hf 0 9.0)
+      (aset hf 1 9.0)
+      (#'lat/observe-sync-hflat! m [1])
+      (is (= 9.0 (aget hf 0)))
+      (is (= 1.0 (aget hf 1)) "sync copies only active node histories")))
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                      (cfg {:channels 2 :cusum-enabled true :cusum-decay 0.5}))
+        node (lat/node m "a")
+        ^doubles rs (:regime-strength node)
+        ^longs lasts (:regime-last node)]
+    (aset rs 0 0.2)
+    (aset rs 1 0.001)
+    (aset lasts 0 -1)
+    (aset lasts 1 -1)
+    (#'lat/observe-refresh-cusum! node 7 2 (:config m))
+    (is (= 0.1 (aget rs 0)))
+    (is (= 0.0 (aget rs 1)) "below-threshold regime strength drops to zero")
+    (is (= [7 7] [(aget lasts 0) (aget lasts 1)]))))
+
+(deftest observe-phase-refresh-all
+  (let [m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [(double (+ 1 (mod t 3)))])}))
+                  (lat/create {:nodes [{:id "a" :level 0}]}
+                              (cfg {:channels 1 :cusum-enabled true}))
+                  (range 8))
+        node (lat/node m "a")
+        mu-before (arr-bits (:mu node))
+        ^doubles rs (:regime-strength node)
+        ^longs lasts (:regime-last node)]
+    (aset ^doubles (:mu node) 0 0.0)
+    (aset rs 0 0.4)
+    (aset lasts 0 -1)
+    (#'lat/observe-refresh-all! m [((:index m) "a")]
+                               {:small? false :cusum? true :bin 12})
+    (is (= mu-before (arr-bits (:mu node)))
+        "refresh reconstructs mu from sufficient statistics")
+    (is (= (* 0.85 0.4) (aget rs 0))
+        "cusum regime strength decays by :cusum-decay after refresh")
+    (is (= 12 (aget lasts 0)))))
+
+(deftest forecast-phase-noise-options-and-output-idxs
+  (let [base (full-cfg {:shock {:sd 0.3 :volume 12.0} :level-noise 0.4})
+        opts (#'lat/forecast-noise-options base nil nil)
+        op (#'lat/forecast-noise-options base {:sd 0.0 :volume 7.0} 0.0)]
+    (is (= {:shock-sd 0.3 :shock-volume 12.0 :level-noise 0.4} opts))
+    (is (= {:shock-sd 0.0 :shock-volume 7.0 :level-noise 0.0} op))
+    (is (= "forecast :shock must be a map"
+           (try (#'lat/forecast-noise-options base "bad" 0.0)
+                (catch Exception e (ex-message e)))))
+    (is (= "forecast :shock :sd must be non-negative"
+           (try (#'lat/forecast-noise-options base {:sd -0.1} 0.0)
+                (catch Exception e (ex-message e)))))
+    (is (= "forecast :shock :volume must be positive"
+           (try (#'lat/forecast-noise-options base {:volume 0.0} 0.0)
+                (catch Exception e (ex-message e)))))
+    (is (= "forecast :level-noise must be non-negative"
+           (try (#'lat/forecast-noise-options base nil -0.2)
+                (catch Exception e (ex-message e)))))
+    (let [e (try (#'lat/validate-shock-bounds! nil "bad" 0.0 20.0)
+                 nil
+                 (catch Exception ex ex))]
+      (is (= {:shock "bad"} (ex-data e)))))
+  (let [m (lat/create {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                               {:id "c1" :level 0 :parents ["p"]}
+                               {:id "c2" :level 0 :parents ["p"]}]}
+                      (cfg {}))
+        nodes (:nodes m)
+        order (:order m)
+        p-nodes (#'lat/forecast-select-nodes m ["p"])
+        c1-nodes (#'lat/forecast-select-nodes m ["c1"])
+        p-out (#'lat/forecast-output-idxs nodes order p-nodes)
+        c1-out (#'lat/forecast-output-idxs nodes order c1-nodes)
+        p-ids (set (map :id p-nodes))]
+    (is (= (filterv #(contains? p-ids (:id (nth nodes %))) order) p-out))
+    (is (= ["p"] (mapv #(:id (nth nodes %)) p-out)))
+    (is (= ["c1"] (mapv #(:id (nth nodes %)) c1-out)))))
+
+(deftest forecast-phase-fast-table-copy-and-pack
+  (let [m (lat/create {:nodes [{:id "p" :level 1 :children ["c1"]}
+                               {:id "c1" :level 0 :parents ["p"]}]}
+                      (cfg {:channels 2 :decays [0.5 0.93]}))
+        nodes (:nodes m)
+        order (:order m)
+        C 2 K (count (:calib-edges (:config m))) n 2 u 2.0
+        dispflat (double-array (* n C))
+        fracflat (double-array (* n C))
+        calscale (double-array (* n C))
+        calnflat (double-array (* n C K))
+        calposflat (double-array (* n C K))
+        tctx {:nodes nodes :order order :C C :K K :u u
+              :dispflat dispflat :fracflat fracflat :calscale calscale
+              :calnflat calnflat :calposflat calposflat}]
+    (doseq [i (range n)]
+      (let [node (nth nodes i)
+            ^doubles d (:disp node)
+            ^doubles fr (:frac node)
+            ^doubles cs (:cal-scale node)
+            ^doubles cn (:cal-n node)
+            ^doubles cp (:cal-pos node)]
+        (dotimes [c C]
+          (aset d c (+ 1.0 (* i 10.0) c))
+          (aset fr c (+ 0.25 (* c 0.5)))
+          (aset cs c (+ 1.5 (* i 0.25)))
+          (dotimes [k K]
+            (aset cn (+ (* c K) k) (+ 100.0 i (* 10 c) k))
+            (aset cp (+ (* c K) k) (+ 200.0 i (* 10 c) k))))))
+    (#'lat/forecast-copy-fast-tables! tctx)
+    (doseq [i (range n)]
+      (let [b (* i C)
+            kb (* b K)]
+        (dotimes [c C]
+          (is (= (/ (+ 1.0 (* i 10.0) c) u)
+                 (aget ^doubles dispflat (+ b c))))
+          (is (= (+ 0.25 (* c 0.5)) (aget ^doubles fracflat (+ b c))))
+          (is (= (+ 1.5 (* i 0.25)) (aget ^doubles calscale (+ b c))))
+          (dotimes [k K]
+            (is (= (+ 100.0 i (* 10 c) k)
+                   (aget ^doubles calnflat (+ kb (* c K) k))))
+            (is (= (+ 200.0 i (* 10 c) k)
+                   (aget ^doubles calposflat (+ kb (* c K) k))))))))
+    (let [sc (* 2 C)
+          total-alpha (reduce + (for [idx order]
+                                  (* C (long (:k (nth nodes idx))) sc)))
+          total-src (reduce + (for [idx order] (long (:k (nth nodes idx)))))
+          total-ch (reduce + (for [idx order]
+                               (alength ^longs (:child-idx (nth nodes idx)))))
+          pctx {:nodes nodes :order order :C C :sc sc
+                :muflat (double-array (* n C))
+                :kappaflat (double-array (* n C))
+                :loflat (double-array (* n C))
+                :lcflat (double-array (* n C))
+                :alphaflat (double-array total-alpha)
+                :alphaoff (long-array n)
+                :srcflat (long-array total-src)
+                :srcoff (long-array n)
+                :srccnt (long-array n)
+                :chflat (long-array total-ch)
+                :choff (long-array n)
+                :chcnt (long-array n)}]
+      (#'lat/forecast-pack-params! pctx)
+      (doseq [idx order]
+        (let [node (nth nodes idx)
+              b (* idx C)
+              aoff (aget ^longs (:alphaoff pctx) idx)
+              soff (aget ^longs (:srcoff pctx) idx)
+              coff (aget ^longs (:choff pctx) idx)
+              k (long (:k node))
+              alen (* C k sc)
+              nch (alength ^longs (:child-idx node))]
+          (is (= (vec (for [c (range C)]
+                        (aget ^doubles (:mu node) c)))
+                 (vec (for [c (range C)]
+                        (aget ^doubles (:muflat pctx) (+ b c))))))
+          (is (= (vec (for [q (range alen)]
+                        (aget ^doubles (:alpha node) q)))
+                 (vec (for [q (range alen)]
+                        (aget ^doubles (:alphaflat pctx) (+ aoff q))))))
+          (is (= k (aget ^longs (:srccnt pctx) idx)))
+          (is (= (vec (for [q (range k)]
+                        (aget ^longs (:src node) q)))
+                 (vec (for [q (range k)]
+                        (aget ^longs (:srcflat pctx) (+ soff q))))))
+          (is (= nch (aget ^longs (:chcnt pctx) idx)))
+          (is (= (vec (for [q (range nch)]
+                        (aget ^longs (:child-idx node) q)))
+                 (vec (for [q (range nch)]
+                        (aget ^longs (:chflat pctx) (+ coff q)))))))))))
+
+(deftest forecast-phase-shock-level-and-history-steps
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                      (cfg {:channels 2}))
+        levels (object-array [(double-array [7.0 -3.0])])
+        shocks (object-array [(double-array [9.0 9.0])])
+        ctx {:nodes (:nodes m) :C 2 :levels levels :shocks shocks
+             :g (m/rng 11) :shock-sd 0.0 :shock-volume 20.0}]
+    (#'lat/forecast-init-path-node! ctx 0)
+    (is (= [0.0 0.0] (vec (aget ^doubles (aget levels 0)))))
+    (is (= [1.0 1.0] (vec (aget ^doubles (aget shocks 0))))))
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]} (cfg {:channels 2}))
+        node (lat/node m "a")
+        ^doubles yb (:ybar node)]
+    (aset yb 0 4.0)
+    (aset yb 1 0.0)
+    (let [levels (object-array [(double-array [7.0 -3.0])])
+          shocks (object-array [(double-array [9.0 9.0])])
+          ctx {:nodes (:nodes m) :C 2 :levels levels :shocks shocks
+               :g (m/rng 11) :shock-sd 0.4 :shock-volume 20.0}
+          g2 (m/rng 11)
+          sd0 (* 0.4 (Math/sqrt (/ 20.0 (+ 20.0 4.0))))
+          sd1 (* 0.4 (Math/sqrt (/ 20.0 (+ 20.0 0.0))))
+          e0 (Math/exp (- (* sd0 (m/normal! g2)) (* 0.5 sd0 sd0)))
+          e1 (Math/exp (- (* sd1 (m/normal! g2)) (* 0.5 sd1 sd1)))]
+      (#'lat/forecast-init-path-node! ctx 0)
+      (let [^doubles sh (aget shocks 0)]
+        (is (= (Double/doubleToLongBits e0) (Double/doubleToLongBits (aget sh 0))))
+        (is (= (Double/doubleToLongBits e1) (Double/doubleToLongBits (aget sh 1)))))
+      (is (= [0.0 0.0] (vec (aget ^doubles (aget levels 0)))))))
+  (let [levels (object-array [(double-array [1.0 2.0])])
+        ctx {:levels levels :C 2 :g (m/rng 13) :step 0.25 :level-noise 0.5}
+        g2 (m/rng 13)
+        z0 (m/normal! g2)
+        z1 (m/normal! g2)]
+    (#'lat/forecast-level-node! ctx 0)
+    (let [^doubles lv (aget levels 0)]
+      (is (= (+ 1.0 (* 0.25 z0)) (aget lv 0)))
+      (is (= (+ 2.0 (* 0.25 z1)) (aget lv 1)))))
+  (let [levels (object-array [(double-array [1.0 2.0])])
+        ctx {:order [0] :levels levels :C 2 :g (m/rng 13) :step 0.25
+             :level-noise 0.0}
+        g2 (m/rng 13)]
+    (#'lat/forecast-level-step! ctx)
+    (is (= [1.0 2.0] (vec (aget ^doubles (aget levels 0)))))
+    (is (= (m/normal! (:g ctx)) (m/normal! g2))
+        "zero level-noise consumes no RNG draws"))
+  (let [ys (object-array [(double-array [4.0 2.0])])
+        sim-hf (double-array [1.0 2.0 3.0 4.0])
+        ctx {:ys ys :sim-hf sim-hf :decays [0.5 0.25] :C 2 :S 2 :sc 4}]
+    (#'lat/forecast-history-node! ctx 0)
+    (is (= [2.5 2.0 3.75 2.5]
+           (vec (for [i (range 4)] (aget sim-hf i))))
+        "history step matches scale-major, channel-minor decay formula")))
+
+(deftest forecast-phase-accumulate-draw-copy-and-summary
+  (let [C 2 sims 3 horizon 2
+        y (double-array [1.0 0.5])
+        ys (object-array [y])
+        totals (object-array [(object-array [(double-array sims)
+                                             (double-array sims)])])
+        paths (object-array [(object-array [(double-array (* sims horizon))
+                                            (double-array (* sims horizon))])])
+        ctx {:ys ys :totals totals :paths paths :paths? true :C C
+             :horizon horizon}]
+    (aset ^doubles (aget ^objects (aget totals 0) 0) 1 2.0)
+    (#'lat/forecast-accum-node! ctx 0 1 0)
+    (is (= 3.0 (aget ^doubles (aget ^objects (aget totals 0) 0) 1)))
+    (is (= 0.5 (aget ^doubles (aget ^objects (aget totals 0) 1) 1)))
+    (is (= 1.0 (aget ^doubles (aget ^objects (aget paths 0) 0) 2)))
+    (is (= 0.5 (aget ^doubles (aget ^objects (aget paths 0) 1) 2))))
+  (let [m (lat/create {:nodes [{:id "a" :level 0}]}
+                      (cfg {:channels 2}))
+        node (lat/node m "a")
+        ys (object-array [(double-array 2)])
+        shocks (object-array [(double-array [1.5 0.5])])
+        levels (object-array [(double-array [0.2 -0.1])])
+        ratesflat (double-array [2.0 0.5])
+        scratch (:scratch m)
+        edges ^doubles (:cal-edges scratch)
+        sy ^doubles (:pav-y scratch)
+        sw ^doubles (:pav-w scratch)
+        st ^longs (:pav-t scratch)
+        ctx {:model m :nodes (:nodes m) :ys ys :shocks shocks :levels levels
+             :ratesflat ratesflat :g (m/rng 21) :C 2 :level-noise 1.0
+             :edges edges :sy sy :sw sw :st st :u 1.0}
+        g2 (m/rng 21)
+        half-var 0.5
+        expected (double-array 2)]
+    (let [^doubles lv (aget levels 0)]
+      (dotimes [c 2]
+        (let [lf (Math/exp (- (aget lv c) half-var))
+              eff (* (aget ratesflat c) (aget ^doubles (aget shocks 0) c) lf)]
+          (aset expected c
+                (#'lat/draw-sim-count m node c eff g2 edges sy sw st 1.0)))))
+    (#'lat/forecast-draw-node! ctx 0 half-var)
+    (is (= (arr-bits expected) (arr-bits (aget ^doubles (aget ys 0))))
+        "non-fast draw matches draw-sim-count with level/shock effects"))
+  (let [C 2 sims 3 output-idxs [1]
+        totflat (double-array (* (count output-idxs) C sims))
+        ta (double-array sims)
+        tb (double-array sims)
+        totals (object-array [nil (object-array [ta tb])])
+        ctx {:output-idxs output-idxs :totals totals :C C :sims sims
+             :totflat totflat}]
+    (dotimes [i 6] (aset totflat i (+ 1.0 i)))
+    (#'lat/forecast-copy-fast-totals! ctx)
+    (is (= [1.0 2.0 3.0] (vec (for [i (range sims)] (aget ta i)))))
+    (is (= [4.0 5.0 6.0] (vec (for [i (range sims)] (aget tb i))))))
+  (let [sims 10 C 2 horizon 2
+        a0 (double-array (range 10))
+        a1 (double-array (map #(if (even? %) 5.0 0.0) (range 10)))
+        tot (object-array [a0 a1])
+        p0 (double-array (* sims horizon))
+        p1 (double-array (* sims horizon))
+        paths (object-array [(object-array [p0 p1])])
+        totals (object-array [tot])
+        ctx {:index {"a" 0} :totals totals :paths paths :paths? true
+             :samples? true :C C :sims sims :horizon horizon
+             :forecast-nodes [{:id "a"}]}]
+    (let [[id res] (#'lat/forecast-summary-node! ctx {:id "a"})]
+      (is (= "a" id))
+      (is (= 4.5 (aget ^doubles (:mean res) 0)))
+      (is (= 2.5 (aget ^doubles (:mean res) 1)))
+      (is (= (/ 9.0 10.0) (aget ^doubles (:p-any res) 0)))
+      (is (= 0.5 (aget ^doubles (:p-any res) 1)))
+      (is (= 1.0 (aget ^doubles (:lo res) 0)))
+      (is (= 9.0 (aget ^doubles (:hi res) 0)))
+      (is (= 0.0 (aget ^doubles (:lo res) 1)))
+      (is (= 5.0 (aget ^doubles (:hi res) 1)))
+      (is (identical? a0 (first (:samples res))))
+      (is (identical? p0 (first (:paths res)))))
+    (let [out (#'lat/forecast-summarize! ctx)]
+      (is (= #{"a"} (set (keys out))))
+      (is (= 4.5 (aget ^doubles (:mean (get out "a")) 0))))))
+
+(deftest observe-phase-constant-dispersion-updates-calib-table-only
+  (doseq [small? [true false]]
+    (let [cfg0 (cfg {:channels 2 :disp-update :constant-rate :calib? true
+                     :disp-rate 0.2 :disp-rate-min 0.005
+                     :disp-min 0.05 :disp-max 100.0})
+          m (lat/create {:nodes [{:id "a" :level 0}]} cfg0)
+          node (lat/node m "a")
+          K (count (:calib-edges (:config m)))
+          edges (double-array (map double (:calib-edges (:config m))))
+          y (double-array [5.0 0.5])
+          ^doubles frac (:frac node)
+          ^doubles disp (:disp node)
+          ^doubles calibpred (:calib-pred node)
+          ^doubles lam (:lam node)
+          ^doubles caln (:cal-n node)
+          ^doubles calpos (:cal-pos node)
+          ^doubles calscale (:cal-scale node)
+          cd-dp (double-array [0.9 0.05 100.0 0.2 0.005 0.5])
+          cd-ip (long-array [2 K 1])
+          lctx {:small? small? :const-disp? true :calib? true :C 2
+                :unit 0.5 :disp-rate 0.2 :cal-edges-arr edges
+                :cd-ip cd-ip :cd-dp cd-dp}]
+      (aset frac 0 0.0)
+      (aset frac 1 1.0)
+      (aset disp 0 3.0)
+      (aset disp 1 1.0)
+      (aset calibpred 0 4.0)
+      (aset calibpred 1 0.5)
+      (aset lam 0 4.0)
+      (aset lam 1 0.5)
+      (dotimes [i (* 2 K)] (aset caln i 0.0) (aset calpos i 0.0))
+      (aset calscale 0 1.0)
+      (aset calscale 1 1.0)
+      (dotimes [c 2] (aset ^doubles (:obs node) c 10.0))
+      (#'lat/observe-calibrate-disp! lctx node y)
+      (is (= (+ (* (- 1.0 0.2) 3.0)
+                (* 0.2 (/ (* (- 5.0 4.0) (- 5.0 4.0)) (Math/max 0.5 4.0))))
+             (aget disp 0))
+          (str "constant-rate ch0 small?=" small?))
+      (is (= (+ (* (- 1.0 0.2) 1.0)
+                (* 0.2 (/ (* (- 0.5 0.5) (- 0.5 0.5)) (Math/max 0.5 0.5))))
+             (aget disp 1))
+          (str "constant-rate ch1 small?=" small?))
+      (is (zero? (aget caln 0)) "integer channel keeps zero calibration table")
+      (is (zero? (aget calpos 0)))
+      (is (= 1.0 (aget calscale 0)) "skipped channel keeps calibration scale")
+      (let [raw-p (- 1.0 (Math/exp (- (* 0.5 (Math/log 2.0)))))
+            b (loop [i 0]
+                (if (< i K)
+                  (if (<= raw-p (aget edges i)) i (recur (inc i)))
+                  (dec K)))
+            inv (/ 1.0 0.9)]
+        (is (= inv (aget caln (+ K b)))
+            (str "fractional channel updates calib table small?=" small?))
+        (is (= inv (aget calpos (+ K b))))
+        (is (every? zero? (for [i (range K)] (aget caln i)))
+            "integer row remains untouched")
+        (is (= 0.9 (aget calscale 1)))))))
+
+(deftest constant-rate-posterior-nb-skips-unused-calib-and-integer-res-hist
+  (let [m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [(double (mod t 3))])}))
+                  (lat/create {:nodes [{:id "a" :level 0}]}
+                              {:channels 1 :forecast-mode :posterior-nb})
+                  (range 20))
+        node (lat/node m "a")
+        caln (:cal-n node)
+        calpos (:cal-pos node)
+        disp (:disp node)]
+    (is (zero? (reduce + (arr-vec caln)))
+        "constant-rate posterior-nb integer channel skips exceedance table")
+    (is (zero? (reduce + (arr-vec calpos))))
+    (is (every? #(and (>= (double %) 0.0) (< (double %) 1e30))
+                (arr-vec disp)))
+    (let [f1 (lat/forecast m {:sims 48 :seed 7 :samples? true})
+          f2 (lat/forecast m {:sims 48 :seed 7 :samples? true})]
+      (is (= (mapv vec (get-in f1 ["a" :samples]))
+             (mapv vec (get-in f2 ["a" :samples]))))))
+  (let [m (reduce (fn [mm t]
+                    (lat/observe! mm t {"a" (double-array [0.5])}))
+                  (lat/create {:nodes [{:id "a" :level 0}]}
+                              {:channels 1 :forecast-mode :posterior-nb})
+                  (range 12))
+        node (lat/node m "a")]
+    (is (pos? (reduce + (arr-vec (:cal-n node))))
+        "fractional posterior-nb channel still learns exceedance table")
+    (is (pos? (aget ^doubles (:res-total node) 0))
+        "fractional posterior-nb channel still updates residual histogram")))
+
+(deftest posterior-nb-flat-buffer-microbench
+  (let [g (m/rng 9101)
+        struct {:nodes [{:id "c1" :kind :leaf :level 0 :parents ["p"]}
+                        {:id "c2" :kind :leaf :level 0 :parents ["p"]}
+                        {:id "p" :kind :country :level 1 :children ["c1" "c2"]}]}
+        m (reduce (fn [mm t]
+                    (let [c1 (if (zero? (mod (+ t 1) 5))
+                               (+ 0.25 (* 0.5 (mod t 3)))
+                               (double (m/poisson! g (if (< t 20) 1.5 3.0))))
+                          c2 (double (m/poisson! g 1.2))
+                          pv (+ c1 c2 (double (m/poisson! g 0.5)))]
+                      (lat/observe! mm t
+                                    {"c1" (double-array [c1 (+ 0.5 (double (mod t 4)))])
+                                     "c2" (double-array [c2 0.25])
+                                     "p" (double-array [pv (+ 1.0 c1)])})))
+                  (lat/create struct {:channels 2 :forecast-mode :posterior-nb
+                                      :bottom-up #{:country} :cusum-enabled true})
+                  (range 35))
+        opts {:sims 400 :seed 11 :horizon 4 :samples? true :paths? true}
+        bench (fn []
+                (dotimes [_ 3] (lat/forecast m opts))
+                (let [reps 5
+                      t0 (System/nanoTime)]
+                  (dotimes [_ reps] (lat/forecast m opts))
+                  (/ (- (System/nanoTime) t0) 1e6 reps)))
+        ms (bench)]
+    (println (format "posterior-nb 3-node 2ch sims=400 h=4 avg %.2f ms"
+                     (double ms)))
+    ;; Baseline boxed persistent-vector loop measured ~19-21 ms on this
+    ;; workload; flat native kernel measures ~4.5-5 ms (bit-identical draws).
+    ;; Timing is informational by default (CI/load-sensitive), gated with
+    ;; HOLON_PERF_ASSERT=1.
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< ms 15.0)
+          (str "posterior-nb forecast " ms " ms suggests boxed simulation loop")))))

@@ -410,18 +410,20 @@
       (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
       (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
   (let [ksc (* k sc)]
-    (dotimes [j k]
-      (let [soff (* (aget src j) sc)
-            joff (* j sc)]
-        (dotimes [q sc]
-          (let [hq (aget hflat (+ soff q))]
-            (dotimes [c C]
-              (let [rc (aget rho-c c)
-                    i (+ (* c ksc) joff q)]
+    (dotimes [c C]
+      (let [rc (aget rho-c c)
+            rr (aget r c)
+            base (* c ksc)]
+        (dotimes [j k]
+          (let [soff (* (aget src j) sc)
+                joff (* j sc)]
+            (dotimes [q sc]
+              (let [hq (aget hflat (+ soff q))
+                    i (+ base joff q)]
                 (aset ta i (+ (* rc (aget ta i)) hq))
                 (if (not= hq 0.0)
                   (aset sa i (+ (* rc (aget sa i))
-                                (* (* (aget r c) (aget alpha i)) hq)))
+                                (* (* rr (aget alpha i)) hq)))
                   (aset sa i (* rc (aget sa i)))))))))))
   (dotimes [c C]
     (let [rc (aget rho-c c)]
@@ -459,18 +461,20 @@
         (let [lr (aget level-c c)]
           (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
           (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
-      (dotimes [j k]
-        (let [soff (* (aget src j) sc)
-              joff (* j sc)]
-          (dotimes [q sc]
-            (let [hq (aget hflat (+ soff q))]
-              (dotimes [c C]
-                (let [rc (aget rho-c c)
-                      i (+ (* c ksc) joff q)]
+      (dotimes [c C]
+        (let [rc (aget rho-c c)
+              rr (aget r c)
+              base (* c ksc)]
+          (dotimes [j k]
+            (let [soff (* (aget src j) sc)
+                  joff (* j sc)]
+              (dotimes [q sc]
+                (let [hq (aget hflat (+ soff q))
+                      i (+ base joff q)]
                   (aset ta i (+ (* rc (aget ta i)) hq))
                   (if (not= hq 0.0)
                     (aset sa i (+ (* rc (aget sa i))
-                                  (* (* (aget r c) (aget alpha i)) hq)))
+                                  (* (* rr (aget alpha i)) hq)))
                     (aset sa i (* rc (aget sa i))))))))))
       (dotimes [c C]
         (let [rc (aget rho-c c)]
@@ -1289,6 +1293,459 @@
               (aset ratesflat bc res))))))
     nil))
 
+;; --- posterior-NB flat-buffer simulation (chunk kernel) ------------------------------------
+
+(defn pnb-run-chunk-pure!
+  "Pure reference for the flat-buffer posterior-NB chunk simulation. Runs sims
+  [from, to) on the packed stable-parameter buffers and accumulates flat
+  slot-major totals/paths. Mirrors forecast-posterior-nb's RNG call order and
+  floating-point operation order bit-for-bit."
+  [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf ^doubles stateflat
+   ^doubles pflat ^doubles alphaflat ^doubles calnflat ^doubles calposflat
+   ^doubles calscale ^doubles auxflat ^doubles factors ^longs lflat
+   ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
+   ^longs ip ^doubles dpar]
+  (let [C (aget ip 0) sc (aget ip 1) S (aget ip 2) norder (aget ip 3)
+        sims (aget ip 4) horizon (aget ip 5) from (aget ip 6) to (aget ip 7)
+        calib? (= 1 (aget ip 8)) uncertain? (= 1 (aget ip 9))
+        has-shocks? (= 1 (aget ip 10)) paths? (= 1 (aget ip 11))
+        K (aget ip 12) total-src (aget ip 13)
+        total-shapes (aget ip 14)
+        nslots (* norder C)
+        stride (* horizon C)
+        li-aoff 0 li-soff norder li-scnt (* 2 norder)
+        li-coff (* 3 norder) li-ccnt (* 4 norder)
+        li-shoff (* 5 norder) li-boff (* 6 norder)
+        li-src (* 7 norder) li-ch (+ (* 7 norder) total-src)
+        mu-base 0 kappa-base nslots lo-base (* 2 nslots) lc-base (* 3 nslots)
+        ybar-base (* 4 nslots) disp-base (* 5 nslots) frac-base (* 6 nslots)
+        shock-sd-base (* 7 nslots)
+        level-base nslots shock-base (* 2 nslots)
+        bs-base total-shapes
+        u (aget dpar 0) max-growth (aget dpar 1) step (aget dpar 2)
+        shrink (aget dpar 3) max-branching (aget dpar 4)
+        own (double-array C) chsum (double-array C)
+        sy (double-array K) sw (double-array K) st (long-array K)
+        tot-slot (* sims C) path-slot (* sims stride)]
+    (dotimes [ss (- to from)]
+      (let [s (+ from ss)]
+        (when uncertain?
+          (dotimes [slot norder]
+            (let [k (aget lflat (+ li-scnt slot))
+                  cb (* slot C)
+                  sh0 (aget lflat (+ li-shoff slot))
+                  bs0 (aget lflat (+ li-boff slot))
+                  len (+ C (* C k))]
+              (dotimes [i len]
+                (let [a (aget auxflat (+ sh0 i))]
+                  (aset factors (+ sh0 i)
+                        (if (< a 1e-9) 1.0
+                            (rng-gamma-pure! g a (/ 1.0 a))))))
+              (dotimes [c C]
+                (let [n (loop [j 0 acc 0.0]
+                          (if (< j k)
+                            (recur (inc j)
+                                   (+ acc (* (aget factors (+ sh0 C (* c k) j))
+                                             (aget auxflat (+ bs-base bs0 (* c k) j)))))
+                            acc))]
+                  (when (> n max-branching)
+                    (let [scale (/ max-branching n)
+                          muv (aget pflat (+ mu-base cb c))
+                          den (if (> muv 1e-12) muv 1e-12)]
+                      (dotimes [j k]
+                        (let [idx (+ sh0 C (* c k) j)]
+                          (aset factors idx (* scale (aget factors idx)))))
+                      (let [fidx (+ sh0 c)]
+                        (aset factors fidx
+                              (+ (aget factors fidx)
+                                 (/ (* (- n max-branching)
+                                       (aget pflat (+ ybar-base cb c)))
+                                    den)))))))))))
+        (dotimes [slot norder]
+          (let [cb (* slot C) hb (* slot sc)]
+            (dotimes [c C] (aset stateflat (+ level-base cb c) 0.0))
+            (dotimes [q sc] (aset sim-hf (+ hb q) (aget base-hf (+ hb q))))))
+        (when has-shocks?
+          (dotimes [slot norder]
+            (let [cb (* slot C)]
+              (dotimes [c C]
+                (let [idx (+ cb c)
+                      sd (aget pflat (+ shock-sd-base idx))]
+                  (aset stateflat (+ shock-base idx)
+                        (if (> sd 0.0)
+                          (Math/exp (- (* sd (rng-normal-pure! gs))
+                                       (* 0.5 sd sd)))
+                          1.0)))))))
+        (dotimes [t horizon]
+          (let [half-var (* 0.5 step step (inc t))]
+            (dotimes [slot norder]
+              (let [k (aget lflat (+ li-scnt slot))
+                    aoff (aget lflat (+ li-aoff slot))
+                    so (aget lflat (+ li-soff slot))
+                    co (aget lflat (+ li-coff slot))
+                    nch (aget lflat (+ li-ccnt slot))
+                    cb (* slot C)
+                    ksc (* k sc)
+                    sh0 (aget lflat (+ li-shoff slot))]
+                (if uncertain?
+                  (do
+                    (dotimes [c C]
+                      (aset own c (* (aget pflat (+ mu-base cb c))
+                                     (aget factors (+ sh0 c)))))
+                    (dotimes [j k]
+                      (let [sr (aget lflat (+ li-src so j))
+                            hb (* sr sc)]
+                        (dotimes [c C]
+                          (let [dot (loop [q 0 acc 0.0]
+                                      (if (< q sc)
+                                        (recur (inc q)
+                                               (+ acc (* (aget alphaflat
+                                                               (+ aoff (* c ksc) (* j sc) q))
+                                                         (aget sim-hf (+ hb q)))))
+                                        acc))]
+                            (aset own c
+                                  (+ (aget own c)
+                                     (* (aget factors (+ sh0 C (* c k) j))
+                                        dot))))))))
+                  (do
+                    (dotimes [c C]
+                      (aset own c (aget pflat (+ mu-base cb c))))
+                    (dotimes [j k]
+                      (let [sr (aget lflat (+ li-src so j))
+                            hb (* sr sc)]
+                        (dotimes [c C]
+                          (let [dot (loop [q 0 acc 0.0]
+                                      (if (< q sc)
+                                        (recur (inc q)
+                                               (+ acc (* (aget alphaflat
+                                                               (+ aoff (* c ksc) (* j sc) q))
+                                                         (aget sim-hf (+ hb q)))))
+                                        acc))]
+                            (aset own c (+ (aget own c) dot))))))))
+                (when has-shocks?
+                  (dotimes [c C]
+                    (aset own c (* (aget own c)
+                                   (aget stateflat (+ shock-base cb c))))))
+                (when (pos? nch)
+                  (dotimes [c C] (aset chsum c 0.0))
+                  (dotimes [j nch]
+                    (let [cs (aget lflat (+ li-ch co j))
+                          cb2 (* cs C)]
+                      (dotimes [c C]
+                        (aset chsum c (+ (aget chsum c)
+                                         (aget stateflat (+ cb2 c))))))))
+                (when (> step 0.0)
+                  (dotimes [c C]
+                    (aset stateflat (+ level-base cb c)
+                          (+ (aget stateflat (+ level-base cb c))
+                             (* step (rng-normal-pure! g))))))
+                (dotimes [c C]
+                  (let [ix (+ cb c)
+                        lv (aget stateflat (+ level-base ix))
+                        yb (aget pflat (+ ybar-base ix))
+                        own0 (aget own c)
+                        own-pos (if (> own0 0.0) own0 0.0)
+                        cap (* max-growth (+ 1.0 yb))
+                        rpart (* own-pos (Math/exp (- lv half-var)))
+                        rate (if (< rpart cap) rpart cap)
+                        disp (aget pflat (+ disp-base ix))
+                        frac (aget pflat (+ frac-base ix))
+                        d (if (< frac 0.5)
+                            (* u (rng-neg-binomial-pure!
+                                  g (/ rate u)
+                                  (/ (if (> disp u) disp u) u)))
+                            (let [phi0 (/ (if (> disp u) disp u) u)
+                                  phi (if (> phi0 1.0) phi0 1.0)
+                                  raw-p (raw-p-pure rate phi)
+                                  q0 (if calib?
+                                       (calibrated-p-pure
+                                        calnflat calposflat (aget calscale ix)
+                                        (* ix K) edges shrink K raw-p sy sw st)
+                                       raw-p)
+                                  q (if (< q0 1e-6) 1e-6
+                                        (if (> q0 0.999999) 0.999999 q0))
+                                  ur (rng-next-pure! g)]
+                              (if (> ur q)
+                                0.0
+                                (if (<= rate 0.0)
+                                  0.0
+                                  (let [mean-p (/ rate q)
+                                        var-p0 (- (/ (* phi rate) q)
+                                                  (* rate rate (/ (- 1.0 q) (* q q))))
+                                        vmin (* 1e-8 mean-p mean-p)
+                                        var-p (if (> var-p0 vmin) var-p0 vmin)]
+                                    (if (< var-p (* 1e-12 mean-p mean-p))
+                                      mean-p
+                                      (let [shape (/ (* mean-p mean-p) var-p)
+                                            scale (/ var-p mean-p)
+                                            gv (rng-gamma-pure! g shape scale)]
+                                        (if (> gv 0.0) gv 0.0))))))))]
+                    (aset stateflat ix
+                          (if (= nch 0)
+                            d
+                            (let [l1 (aget pflat (+ lo-base ix))
+                                  l2 (aget pflat (+ lc-base ix))
+                                  w (/ l2 (+ l1 l2 1e-12))
+                                  omw (- 1.0 w)
+                                  kp (aget pflat (+ kappa-base ix))]
+                              (+ (* w d) (* (* omw kp) (aget chsum c))))))))))
+            (dotimes [slot norder]
+              (let [cb (* slot C)
+                    hb (* slot sc)
+                    tb (* slot tot-slot)
+                    pb (* slot path-slot)]
+                (dotimes [c C]
+                  (let [yi (aget stateflat (+ cb c))
+                        ti (+ tb (* s C) c)]
+                    (aset totalsflat ti (+ (aget totalsflat ti) yi))
+                    (when paths?
+                      (aset pathsflat (+ pb (* s stride) (* t C) c) yi))))
+                (dotimes [si S]
+                  (let [d (aget decays si)
+                        off (* si C)]
+                    (dotimes [c C]
+                      (let [hi (+ hb off c)]
+                        (aset sim-hf hi
+                              (+ (* d (aget sim-hf hi))
+                                 (* (- 1.0 d) (aget stateflat (+ cb c))))))))))))))))
+  nil)
+
+(defnative n-pnb-own-drawn!
+  [own pflat alphaflat factors sim-hf lflat li-src so aoff sh0 mu-base cb k C sc ksc]
+  (dotimes [c C]
+    (aset own c (* (aget pflat (+ mu-base cb c))
+                   (aget factors (+ sh0 c)))))
+  (dotimes [j k]
+    (let [sr (aget lflat (+ li-src so j))
+          hb (* sr sc)]
+      (dotimes [c C]
+        (let [dot (loop [q 0 acc 0.0]
+                    (if (< q sc)
+                      (recur (inc q)
+                             (+ acc (* (aget alphaflat (+ aoff (* c ksc) (* j sc) q))
+                                       (aget sim-hf (+ hb q)))))
+                      acc))]
+          (aset own c
+                (+ (aget own c)
+                   (* (aget factors (+ sh0 C (* c k) j)) dot)))))))
+  nil)
+
+(defnative n-pnb-factors-slot!
+  [g factors auxflat pflat lflat slot C norder max-branching total-shapes]
+  (let [li-scnt (* 2 norder)
+        li-shoff (* 5 norder)
+        li-boff (* 6 norder)
+        nslots (* norder C)
+        mu-base 0
+        ybar-base (* 4 nslots)
+        k (aget lflat (+ li-scnt slot))
+        cb (* slot C)
+        sh0 (aget lflat (+ li-shoff slot))
+        bs0 (aget lflat (+ li-boff slot))
+        len (+ C (* C k))]
+    (dotimes [i len]
+      (let [a (aget auxflat (+ sh0 i))]
+        (aset factors (+ sh0 i)
+              (if (< a 1e-9) 1.0 (n-gamma! g a (/ 1.0 a))))))
+    (dotimes [c C]
+      (let [n (loop [j 0 acc 0.0]
+                (if (< j k)
+                  (recur (inc j)
+                         (+ acc (* (aget factors (+ sh0 C (* c k) j))
+                                   (aget auxflat (+ total-shapes bs0 (* c k) j)))))
+                  acc))]
+        (when (> n max-branching)
+          (let [scale (/ max-branching n)
+                muv (aget pflat (+ mu-base cb c))
+                den (if (> muv 1e-12) muv 1e-12)]
+            (dotimes [j k]
+              (let [idx (+ sh0 C (* c k) j)]
+                (aset factors idx (* scale (aget factors idx)))))
+            (let [fidx (+ sh0 c)]
+              (aset factors fidx
+                    (+ (aget factors fidx)
+                       (/ (* (- n max-branching)
+                             (aget pflat (+ ybar-base cb c)))
+                          den)))))))))
+  nil)
+
+(defn pnb-run-chunk!
+  [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf ^doubles stateflat
+   ^doubles pflat ^doubles alphaflat ^doubles calnflat ^doubles calposflat
+   ^doubles calscale ^doubles auxflat ^doubles factors ^longs lflat
+   ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
+   ^longs ip ^doubles dpar]
+  (native [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf
+           ^doubles stateflat ^doubles pflat ^doubles alphaflat
+           ^doubles calnflat ^doubles calposflat ^doubles calscale
+           ^doubles auxflat ^doubles factors ^longs lflat ^doubles decays
+           ^doubles edges ^doubles totalsflat ^doubles pathsflat ^longs ip
+           ^doubles dpar]
+    (let [C (aget ip 0) sc (aget ip 1) S (aget ip 2) norder (aget ip 3)
+          sims (aget ip 4) horizon (aget ip 5) from (aget ip 6) to (aget ip 7)
+          calib? (= 1 (aget ip 8)) uncertain? (= 1 (aget ip 9))
+          has-shocks? (= 1 (aget ip 10)) paths? (= 1 (aget ip 11))
+          K (aget ip 12) total-src (aget ip 13)
+          total-shapes (aget ip 14)
+          nslots (* norder C)
+          stride (* horizon C)
+          li-aoff 0 li-soff norder li-scnt (* 2 norder)
+          li-coff (* 3 norder) li-ccnt (* 4 norder)
+          li-shoff (* 5 norder)
+          li-src (* 7 norder) li-ch (+ (* 7 norder) total-src)
+          mu-base 0 kappa-base nslots lo-base (* 2 nslots) lc-base (* 3 nslots)
+          ybar-base (* 4 nslots) disp-base (* 5 nslots) frac-base (* 6 nslots)
+          shock-sd-base (* 7 nslots)
+          level-base nslots shock-base (* 2 nslots)
+          u (aget dpar 0) max-growth (aget dpar 1) step (aget dpar 2)
+          shrink (aget dpar 3) max-branching (aget dpar 4)
+          own (double-array C) chsum (double-array C)
+          sy (double-array K) sw (double-array K) st (long-array K)
+          tot-slot (* sims C) path-slot (* sims stride)]
+      (dotimes [ss (- to from)]
+        (let [s (+ from ss)]
+          (when uncertain?
+            (dotimes [slot norder]
+              (n-pnb-factors-slot! g factors auxflat pflat lflat slot C
+                                   norder max-branching total-shapes)))
+          (dotimes [slot norder]
+            (let [cb (* slot C) hb (* slot sc)]
+              (dotimes [c C] (aset stateflat (+ level-base cb c) 0.0))
+              (dotimes [q sc] (aset sim-hf (+ hb q) (aget base-hf (+ hb q))))))
+          (when has-shocks?
+            (dotimes [slot norder]
+              (let [cb (* slot C)]
+                (dotimes [c C]
+                  (let [idx (+ cb c)
+                        sd (aget pflat (+ shock-sd-base idx))]
+                    (aset stateflat (+ shock-base idx)
+                          (if (> sd 0.0)
+                            (Math/exp (- (* sd (n-normal! gs))
+                                         (* 0.5 sd sd)))
+                            1.0)))))))
+          (dotimes [t horizon]
+            (let [half-var (* 0.5 step step (inc t))]
+              (dotimes [slot norder]
+                (let [k (aget lflat (+ li-scnt slot))
+                      aoff (aget lflat (+ li-aoff slot))
+                      so (aget lflat (+ li-soff slot))
+                      co (aget lflat (+ li-coff slot))
+                      nch (aget lflat (+ li-ccnt slot))
+                      cb (* slot C)
+                      ksc (* k sc)
+                      sh0 (aget lflat (+ li-shoff slot))]
+                  (if uncertain?
+                    (n-pnb-own-drawn! own pflat alphaflat factors sim-hf lflat
+                                      li-src so aoff sh0 mu-base cb k C sc ksc)
+                    (do
+                      (dotimes [c C]
+                        (aset own c (aget pflat (+ mu-base cb c))))
+                      (dotimes [j k]
+                        (let [sr (aget lflat (+ li-src so j))
+                              hb (* sr sc)]
+                          (dotimes [c C]
+                            (let [dot (loop [q 0 acc 0.0]
+                                        (if (< q sc)
+                                          (recur (inc q)
+                                                 (+ acc (* (aget alphaflat
+                                                                 (+ aoff (* c ksc) (* j sc) q))
+                                                           (aget sim-hf (+ hb q)))))
+                                          acc))]
+                              (aset own c (+ (aget own c) dot))))))))
+                  (when has-shocks?
+                    (dotimes [c C]
+                      (aset own c (* (aget own c)
+                                     (aget stateflat (+ shock-base cb c))))))
+                  (when (> nch 0)
+                    (dotimes [c C] (aset chsum c 0.0))
+                    (dotimes [j nch]
+                      (let [cs (aget lflat (+ li-ch co j))
+                            cb2 (* cs C)]
+                        (dotimes [c C]
+                          (aset chsum c (+ (aget chsum c)
+                                           (aget stateflat (+ cb2 c))))))))
+                  (when (> step 0.0)
+                    (dotimes [c C]
+                      (aset stateflat (+ level-base cb c)
+                            (+ (aget stateflat (+ level-base cb c))
+                               (* step (n-normal! g))))))
+                  (dotimes [c C]
+                    (let [ix (+ cb c)
+                          lv (aget stateflat (+ level-base ix))
+                          yb (aget pflat (+ ybar-base ix))
+                          own0 (aget own c)
+                          own-pos (if (> own0 0.0) own0 0.0)
+                          cap (* max-growth (+ 1.0 yb))
+                          rpart (* own-pos (Math/exp (- lv half-var)))
+                          rate (if (< rpart cap) rpart cap)
+                          disp (aget pflat (+ disp-base ix))
+                          frac (aget pflat (+ frac-base ix))
+                          du (if (> disp u) disp u)
+                          d (if (< frac 0.5)
+                              (* u (n-neg-binomial! g (/ rate u) (/ du u)))
+                              (let [phi0 (/ du u)
+                                    phi (if (> phi0 1.0) phi0 1.0)
+                                    raw-p (if (<= rate 0.0)
+                                            0.0
+                                            (let [p (if (> phi (+ 1.0 1e-9))
+                                                      (let [r (/ rate (- phi 1.0))]
+                                                        (- 1.0 (Math/exp (- (* r (Math/log phi))))))
+                                                      (- 1.0 (Math/exp (- rate))))]
+                                              (if (> p 1.0) 1.0
+                                                  (if (< p 0.0) 0.0 p))))
+                                    q0 (if calib?
+                                         (n-calibrated-p
+                                          calnflat calposflat (aget calscale ix)
+                                          (* ix K) edges shrink K raw-p sy sw st)
+                                         raw-p)
+                                    q (if (< q0 1e-6) 1e-6
+                                          (if (> q0 0.999999) 0.999999 q0))
+                                    ur (n-next! g)]
+                                (if (> ur q)
+                                  0.0
+                                  (if (<= rate 0.0)
+                                    0.0
+                                    (let [mean-p (/ rate q)
+                                          var-p0 (- (/ (* phi rate) q)
+                                                    (* rate rate (/ (- 1.0 q) (* q q))))
+                                          vmin (* 1e-8 mean-p mean-p)
+                                          var-p (if (> var-p0 vmin) var-p0 vmin)]
+                                      (if (< var-p (* 1e-12 mean-p mean-p))
+                                        mean-p
+                                        (let [shape (/ (* mean-p mean-p) var-p)
+                                              scale (/ var-p mean-p)
+                                              gv (n-gamma! g shape scale)]
+                                          (if (> gv 0.0) gv 0.0))))))))]
+                      (aset stateflat ix
+                            (if (= nch 0)
+                              d
+                              (let [l1 (aget pflat (+ lo-base ix))
+                                    l2 (aget pflat (+ lc-base ix))
+                                    w (/ l2 (+ l1 l2 1e-12))
+                                    omw (- 1.0 w)
+                                    kp (aget pflat (+ kappa-base ix))]
+                                (+ (* w d) (* (* omw kp) (aget chsum c))))))))))
+              (dotimes [slot norder]
+                (let [cb (* slot C)
+                      hb (* slot sc)
+                      tb (* slot tot-slot)
+                      pb (* slot path-slot)]
+                  (dotimes [c C]
+                    (let [yi (aget stateflat (+ cb c))
+                          ti (+ tb (* s C) c)]
+                      (aset totalsflat ti (+ (aget totalsflat ti) yi))
+                      (when paths?
+                        (aset pathsflat (+ pb (* s stride) (* t C) c) yi))))
+                  (dotimes [si S]
+                    (let [d (aget decays si)
+                          off (* si C)]
+                      (dotimes [c C]
+                        (let [hi (+ hb off c)]
+                          (aset sim-hf hi
+                                (+ (* d (aget sim-hf hi))
+                                   (* (- 1.0 d) (aget stateflat (+ cb c))))))))))))))))
+    nil))
+
 ;; --- coverage residual-histogram quantiles --------------------------------------------------
 
 (defn hist-bounds-pure!
@@ -1462,14 +1919,14 @@
                 off (* c K)
                 o (if (> (aget y c) 0.0) 1.0 0.0)
                 s0 (* rho-cal (aget calscale c))
-                [s snew] (if (< s0 1e-100)
-                           (do
-                             (dotimes [i K]
-                               (aset caln (+ off i) (* s0 (aget caln (+ off i))))
-                               (aset calpos (+ off i) (* s0 (aget calpos (+ off i)))))
-                             (aset calscale c 1.0)
-                             [1.0 1.0])
-                           (do (aset calscale c s0) [s0 s0]))
+                s (if (< s0 1e-100)
+                    (do
+                      (dotimes [i K]
+                        (aset caln (+ off i) (* s0 (aget caln (+ off i))))
+                        (aset calpos (+ off i) (* s0 (aget calpos (+ off i)))))
+                      (aset calscale c 1.0)
+                      1.0)
+                    (do (aset calscale c s0) s0))
                 inv (/ 1.0 s)]
             (aset caln (+ off b) (+ (aget caln (+ off b)) inv))
             (aset calpos (+ off b) (+ (aget calpos (+ off b)) (* o inv)))))))
@@ -1547,3 +2004,93 @@
               nv (let [x (if (< nv dmin) dmin nv)] (if (> x dmax) dmax x))]
           (aset disp c (* u nv)))))
     nil))
+
+(defn calib-table-node-pure!
+  "Exceedance-table portion of calib-disp-node-pure! without the adaptive
+  dispersion update; used by constant-rate observe! paths where that update
+  would be overwritten."
+  [^doubles y ^doubles lam ^doubles disp ^doubles frac ^doubles caln
+   ^doubles calpos ^doubles calscale ^doubles edges
+   ^longs ip ^doubles dp]
+  (let [C (aget ip 0) K (aget ip 1) calib? (= 1 (aget ip 2))
+        rho-cal (aget dp 0)
+        u (if (> (alength dp) 5) (aget dp 5) 1.0)]
+    (when calib?
+      (dotimes [c C]
+        (when (> (aget frac c) 0.5)
+          (let [lam-c (aget lam c)
+                lam-c (if (> lam-c 0.0) lam-c 0.0)
+                phi (/ (aget disp c) u)
+                raw-p (if (<= lam-c 0.0)
+                        0.0
+                        (let [p (if (> phi (+ 1.0 1e-9))
+                                  (let [r (/ lam-c (- phi 1.0))]
+                                    (- 1.0 (Math/exp (- (* r (Math/log phi))))))
+                                  (- 1.0 (Math/exp (- lam-c))))]
+                          (if (> p 1.0) 1.0 (if (< p 0.0) 0.0 p))))
+                b (loop [i 0]
+                    (if (< i K)
+                      (if (<= raw-p (aget edges i)) i (recur (inc i)))
+                      (dec K)))
+                off (* c K)
+                o (if (> (aget y c) 0.0) 1.0 0.0)
+                s0 (* rho-cal (aget calscale c))
+                s (if (< s0 1e-100)
+                    (do
+                      (dotimes [i K]
+                        (aset caln (+ off i) (* s0 (aget caln (+ off i))))
+                        (aset calpos (+ off i) (* s0 (aget calpos (+ off i)))))
+                      (aset calscale c 1.0)
+                      1.0)
+                    (do (aset calscale c s0) s0))
+                inv (/ 1.0 s)]
+            (aset caln (+ off b) (+ (aget caln (+ off b)) inv))
+            (aset calpos (+ off b) (+ (aget calpos (+ off b)) (* o inv)))))))
+    nil))
+
+(defn calib-table-node!
+  [^doubles y ^doubles lam ^doubles disp ^doubles frac ^doubles caln
+   ^doubles calpos ^doubles calscale ^doubles edges
+   ^longs ip ^doubles dp]
+  (native [^doubles y ^doubles lam ^doubles disp ^doubles frac ^doubles caln
+           ^doubles calpos ^doubles calscale ^doubles edges
+           ^longs ip ^doubles dp]
+    (let [C (aget ip 0) K (aget ip 1) calib? (= 1 (aget ip 2))
+          rho-cal (aget dp 0)
+          u (if (> (alength dp) 5) (aget dp 5) 1.0)]
+      (when calib?
+        (dotimes [c C]
+          (when (> (aget frac c) 0.5)
+            (let [lam0 (aget lam c)
+                  lam-c (if (> lam0 0.0) lam0 0.0)
+                  phi (/ (aget disp c) u)
+                  raw-p (if (<= lam-c 0.0)
+                          0.0
+                          (let [p (if (> phi (+ 1.0 1e-9))
+                                    (let [r (/ lam-c (- phi 1.0))]
+                                      (- 1.0 (Math/exp (- (* r (Math/log phi))))))
+                                    (- 1.0 (Math/exp (- lam-c))))]
+                            (if (> p 1.0) 1.0 (if (< p 0.0) 0.0 p))))
+                  b (loop [i 0]
+                      (if (< i K)
+                        (if (<= raw-p (aget edges i)) i (recur (inc i)))
+                        (dec K)))
+                  off (* c K)
+                  o (if (> (aget y c) 0.0) 1.0 0.0)
+                  s0 (* rho-cal (aget calscale c))]
+              (if (< s0 1e-100)
+                (do
+                  (dotimes [i K]
+                    (aset caln (+ off i) (* s0 (aget caln (+ off i))))
+                    (aset calpos (+ off i) (* s0 (aget calpos (+ off i)))))
+                  (aset calscale c 1.0)
+                  (let [inv 1.0]
+                    (aset caln (+ off b) (+ (aget caln (+ off b)) inv))
+                    (aset calpos (+ off b) (+ (aget calpos (+ off b)) (* o inv)))))
+                (do
+                  (aset calscale c s0)
+                  (let [inv (/ 1.0 s0)]
+                    (aset caln (+ off b) (+ (aget caln (+ off b)) inv))
+                    (aset calpos (+ off b) (+ (aget calpos (+ off b)) (* o inv))))))))))
+    nil))
+)
