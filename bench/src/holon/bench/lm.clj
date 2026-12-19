@@ -46,10 +46,9 @@
           (if (< i (long steps))
             (let [res (gla/train-step! m (train-seq) {:lr (double lr)})
                   m (:model res)]
-              (when (and log-every (pos? (mod (inc i) (long log-every))))
-                nil)
               (if (and log-every (zero? (mod (inc i) (long log-every))))
-                (swap! log conj {:step (inc i) :val-loss (:loss (gla/evaluate m val-seqs*))}))
+                (swap! log conj {:step (inc i) :val-loss (:loss (gla/evaluate m val-seqs*))})
+                nil)
               (recur (inc i) m (:loss res)))
             m))
         final (gla/evaluate model val-seqs*)

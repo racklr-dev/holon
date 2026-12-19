@@ -269,17 +269,17 @@
                            [cid (assoc st :var nv)]))))
         st (get active id)
         mu (copy-doubles (:mu st))
-        var (copy-doubles (:var st))]
-    (let [m (loop [i 0 acc 0.0]
-              (if (< i (count fs))
-                (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
-                acc))
-          sum-v (loop [i 0 acc 0.0]
-                  (if (< i (count fs))
-                    (recur (inc i) (+ acc (aget var (long (nth fs i)))))
-                    acc))
-          denom (+ s2 sum-v)
-          err (- yy m)]
+        var (copy-doubles (:var st))
+        m (loop [i 0 acc 0.0]
+            (if (< i (count fs))
+              (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
+              acc))
+        sum-v (loop [i 0 acc 0.0]
+                (if (< i (count fs))
+                  (recur (inc i) (+ acc (aget var (long (nth fs i)))))
+                  acc))
+        denom (+ s2 sum-v)
+        err (- yy m)]
       (doseq [j fs]
         (let [jj (long j)
               v (aget var jj)]
@@ -287,4 +287,4 @@
           (aset var jj (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom))))))
       (-> arb
           (assoc :active active)
-          (assoc-in [:active id] {:mu mu :var var})))))
+          (assoc-in [:active id] {:mu mu :var var}))))

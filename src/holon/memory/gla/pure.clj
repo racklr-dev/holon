@@ -57,9 +57,9 @@
         ^doubles b-lag (when (pos? W) (:b_lag params))
         S (zeros (* dk dv))
         swa-ks (volatile! [])
-        swa-vs (volatile! [])]
-    (let [result
-          (loop [t 0 S S loss 0.0 cache (transient [])]
+        swa-vs (volatile! [])
+        result
+        (loop [t 0 S S loss 0.0 cache (transient [])]
             (if (< t T)
               (let [tok (aget toks t)
                     emb (double-array di)
@@ -250,7 +250,7 @@
                             (recur (inc t) Snew (+ loss step-loss)
                                    (conj! cache step-map)))))))))
               {:cache (persistent! cache) :loss loss :n-pred (max 0 (dec T)) :final-state S}))]
-      result)))
+    result))
 
 (defn backward
   "Pure-Jolt gradients of the mean cross-entropy loss w.r.t. every parameter."

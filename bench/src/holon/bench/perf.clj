@@ -91,10 +91,10 @@
                         (tm/pair-memory params) (range 60))
         cols (long-array (vec (rng/sample-indices r 32 8)))
         bas (long-array (vec (rng/sample-indices r 64 12)))
-        ap (long-array (vec (rng/sample-indices r 64 12)))]
-    (let [st (atom trained)]
-      (row "TM pair compute-pair learn=true 32x4"
-           (bench #(swap! st (fn [m] (tm/compute-pair m cols bas ap true))) 20 200))))
+        ap (long-array (vec (rng/sample-indices r 64 12)))
+        st (atom trained)]
+    (row "TM pair compute-pair learn=true 32x4"
+         (bench #(swap! st (fn [m] (tm/compute-pair m cols bas ap true))) 20 200)))
   (let [params {:column-count 2048 :cells-per-column 32 :min-threshold 15
                 :activation-threshold 15 :reduced-basal-threshold 15
                 :sample-size 40 :basal-predicted-segment-decrement 0.01
@@ -195,10 +195,10 @@
   (let [seqs [[0 1 2 3 4 5 0 1 2 3 4 5]
               [0 1 2 4 5 3 0 1 2 4 5 3]
               [5 4 3 2 1 0 5 4 3 2 1 0]]
-        h6 (hybrid/train (hybrid/make-hybrid {:vocab 6 :seed 61}) seqs 15)]
-    (let [st (atom h6)]
-      (row "hybrid step-token vocab=6 (TM128x8+delta6+pool) learn=true"
-           (bench #(swap! st (fn [hh] (first (hybrid/step-token hh 2 [0 1 2] 3 true)))) 30 300))))
+        h6 (hybrid/train (hybrid/make-hybrid {:vocab 6 :seed 61}) seqs 15)
+        st (atom h6)]
+    (row "hybrid step-token vocab=6 (TM128x8+delta6+pool) learn=true"
+         (bench #(swap! st (fn [hh] (first (hybrid/step-token hh 2 [0 1 2] 3 true)))) 30 300)))
   (let [st (atom (hybrid/make-hybrid {:vocab 256 :seed 61}))]
     (row "hybrid step-token vocab=256 no GLA learn=true"
          (bench #(swap! st (fn [hh] (first (hybrid/step-token hh 2 [0 1 2] 3 true)))) 15 120)))
@@ -216,15 +216,15 @@
                             :scope-opts {:n 128}
                             :lattice-cfg {:channels 2}})
         ur (:unified (u/run u0 seqs 12))
-        u6 (u/reset-sequence ur)]
-    (let [ust (atom u6)
-          r (rng/make-rng 5)
-          stream (vec (repeatedly 3000 (fn [] (rng/next-int! r 6))))
-          idx (atom 0)]
-      (row "unified step! vocab=6 (warmed 12 epochs) learn=true"
-           (bench #(let [k (mod (swap! idx inc) 3000)]
-                     (swap! ust (fn [uu] (first (u/step! uu (nth stream k) true)))))
-                  50 200))))
+        u6 (u/reset-sequence ur)
+        ust (atom u6)
+        r (rng/make-rng 5)
+        stream (vec (repeatedly 3000 (fn [] (rng/next-int! r 6))))
+        idx (atom 0)]
+    (row "unified step! vocab=6 (warmed 12 epochs) learn=true"
+         (bench #(let [k (mod (swap! idx inc) 3000)]
+                   (swap! ust (fn [uu] (first (u/step! uu (nth stream k) true)))))
+                50 200)))
   (let [r (rng/make-rng 7)
         toks (vec (repeatedly 2500 (fn [] (rng/next-int! r 256))))
         u256 (u/reset-sequence

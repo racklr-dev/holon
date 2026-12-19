@@ -602,73 +602,73 @@
         prune (double (:trace-prune policy))
         cap (long (:trace-cap policy))
         rho-hist-all (:rho-history policy)
-        step-scale (Math/abs (* eta signal))]
-    (let [[traces group-stats]
-          (loop [gs (:groups policy)
-                 traces (:traces policy)
-                 stats {}]
-            (if (seq gs)
-              (let [{:keys [id weights] gactions :actions} (first gs)
-                    na (long gactions)
-                    gtraces (get traces id {})
-                    hist (when rho-hist-all (get rho-hist-all id))
-                    feats (vec (sort (keys gtraces)))
-                    m (count feats)]
-                (if (zero? m)
-                  (recur (next gs) traces
-                         (assoc stats id {:trace-norm 0.0 :update-norm 0.0}))
-                  (let [active (long-array m)
-                        flat (double-array (* (long m) na))
-                        infos (loop [i 0 infos []]
-                                (if (< i m)
-                                  (let [f (long (nth feats i))
-                                        entry (get gtraces f)
-                                        ^doubles arr (:v entry)
-                                        s (long (:step entry))
-                                        gap (- t s)
-                                        base (Math/pow decay (double gap))
-                                        rho-gap (if hist
-                                                  (rho-product-between hist s t)
-                                                  1.0)
-                                        factor (* base rho-gap)]
-                                    (when (not= factor 1.0)
-                                      (dotimes [a na]
-                                        (aset arr a (* factor (aget arr a)))))
-                                    (System/arraycopy arr 0 flat (* (long i) na) na)
-                                    (aset active i f)
-                                    (recur (inc i)
-                                           (conj infos [f {:step t :v arr} (max-abs arr)])))
-                                  infos))
-                        trace-sq (loop [i 0 s 0.0]
-                                   (if (< i (alength flat))
-                                     (let [v (aget flat i)]
-                                       (recur (inc i) (+ s (* v v))))
-                                     s))
-                        trace-norm (Math/sqrt trace-sq)
-                        update-norm (* (double step-scale) trace-norm)]
-                    (when (not= signal 0.0)
-                      (weight-update! weights active flat n na eta signal))
-                    (let [kept (filterv (fn [[_ _ mx]] (>= (double mx) prune)) infos)
-                          kept (if (> (count kept) cap)
-                                 (vec (take cap (sort-by (fn [[f _ mx]]
-                                                           [(- (double mx)) (long f)])
-                                                         kept)))
-                                 kept)
-                          nm (into {} (map (fn [[f e _]] [f e])) kept)]
-                      (recur (next gs) (assoc traces id nm)
-                             (assoc stats id {:trace-norm trace-norm
-                                              :update-norm update-norm}))))))
-              [traces stats]))
-          policy' (assoc policy :traces traces)
-          policy' (if (contains? policy :rho-history)
-                    (assoc policy' :rho-history
-                           (compact-rho-history (:rho-history policy) t))
-                    policy')]
-      [policy'
-       {:advantage (double advantage)
-        :update-signal (double signal)
-        :advantage-scale-state scale-state
-        :groups group-stats}])))
+        step-scale (Math/abs (* eta signal))
+        [traces group-stats]
+        (loop [gs (:groups policy)
+               traces (:traces policy)
+               stats {}]
+          (if (seq gs)
+            (let [{:keys [id weights] gactions :actions} (first gs)
+                  na (long gactions)
+                  gtraces (get traces id {})
+                  hist (when rho-hist-all (get rho-hist-all id))
+                  feats (vec (sort (keys gtraces)))
+                  m (count feats)]
+              (if (zero? m)
+                (recur (next gs) traces
+                       (assoc stats id {:trace-norm 0.0 :update-norm 0.0}))
+                (let [active (long-array m)
+                      flat (double-array (* (long m) na))
+                      infos (loop [i 0 infos []]
+                              (if (< i m)
+                                (let [f (long (nth feats i))
+                                      entry (get gtraces f)
+                                      ^doubles arr (:v entry)
+                                      s (long (:step entry))
+                                      gap (- t s)
+                                      base (Math/pow decay (double gap))
+                                      rho-gap (if hist
+                                                (rho-product-between hist s t)
+                                                1.0)
+                                      factor (* base rho-gap)]
+                                  (when (not= factor 1.0)
+                                    (dotimes [a na]
+                                      (aset arr a (* factor (aget arr a)))))
+                                  (System/arraycopy arr 0 flat (* (long i) na) na)
+                                  (aset active i f)
+                                  (recur (inc i)
+                                         (conj infos [f {:step t :v arr} (max-abs arr)])))
+                                infos))
+                      trace-sq (loop [i 0 s 0.0]
+                                 (if (< i (alength flat))
+                                   (let [v (aget flat i)]
+                                     (recur (inc i) (+ s (* v v))))
+                                   s))
+                      trace-norm (Math/sqrt trace-sq)
+                      update-norm (* (double step-scale) trace-norm)]
+                  (when (not= signal 0.0)
+                    (weight-update! weights active flat n na eta signal))
+                  (let [kept (filterv (fn [[_ _ mx]] (>= (double mx) prune)) infos)
+                        kept (if (> (count kept) cap)
+                               (vec (take cap (sort-by (fn [[f _ mx]]
+                                                         [(- (double mx)) (long f)])
+                                                       kept)))
+                               kept)
+                        nm (into {} (map (fn [[f e _]] [f e])) kept)]
+                    (recur (next gs) (assoc traces id nm)
+                           (assoc stats id {:trace-norm trace-norm
+                                            :update-norm update-norm}))))))
+            [traces stats]))
+        policy' (assoc policy :traces traces)
+        policy' (if (contains? policy :rho-history)
+                  (assoc policy' :rho-history
+                         (compact-rho-history (:rho-history policy) t))
+                  policy')]
+    [policy'
+     {:advantage (double advantage)
+      :update-signal (double signal)
+      :advantage-scale-state scale-state
+      :groups group-stats}]))
 
 (defn update!
   "Apply reward/TD `delta` (or its R1 advantage when :advantage-baseline is

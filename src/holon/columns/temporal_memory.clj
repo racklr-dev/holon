@@ -250,38 +250,38 @@
 
 (defn- sorted-intersection ^longs [^longs a ^longs b]
   (let [na (alength a) nb (alength b)
-        out (long-array (min na nb))]
-    (let [k (loop [i 0 j 0 k 0]
-              (if (and (< i na) (< j nb))
-                (let [x (aget a i) y (aget b j)]
-                  (cond
-                    (< x y) (recur (inc i) j k)
-                    (> x y) (recur i (inc j) k)
-                    :else (if (and (pos? k) (= x (aget out (dec k))))
-                            (recur (inc i) (inc j) k)
-                            (do (aset out k x) (recur (inc i) (inc j) (inc k))))))
-                k))]
-      (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k))))))
+        out (long-array (min na nb))
+        k (loop [i 0 j 0 k 0]
+            (if (and (< i na) (< j nb))
+              (let [x (aget a i) y (aget b j)]
+                (cond
+                  (< x y) (recur (inc i) j k)
+                  (> x y) (recur i (inc j) k)
+                  :else (if (and (pos? k) (= x (aget out (dec k))))
+                          (recur (inc i) (inc j) k)
+                          (do (aset out k x) (recur (inc i) (inc j) (inc k))))))
+              k))]
+    (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k)))))
 
 (defn- sorted-difference ^longs [^longs a ^longs b]
   (let [na (alength a) nb (alength b)
-        out (long-array na)]
-    (let [k (loop [i 0 j 0 k 0]
-              (if (< i na)
-                (let [x (aget a i)]
-                  (if (< j nb)
-                    (let [y (aget b j)]
-                      (cond
-                        (< y x) (recur i (inc j) k)
-                        (= y x) (recur (inc i) (inc j) k)
-                        :else (if (and (pos? k) (= x (aget out (dec k))))
-                                (recur (inc i) j k)
-                                (do (aset out k x) (recur (inc i) j (inc k))))))
-                    (if (and (pos? k) (= x (aget out (dec k))))
-                      (recur (inc i) j k)
-                      (do (aset out k x) (recur (inc i) j (inc k))))))
-                k))]
-      (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k))))))
+        out (long-array na)
+        k (loop [i 0 j 0 k 0]
+            (if (< i na)
+              (let [x (aget a i)]
+                (if (< j nb)
+                  (let [y (aget b j)]
+                    (cond
+                      (< y x) (recur i (inc j) k)
+                      (= y x) (recur (inc i) (inc j) k)
+                      :else (if (and (pos? k) (= x (aget out (dec k))))
+                              (recur (inc i) j k)
+                              (do (aset out k x) (recur (inc i) j (inc k))))))
+                  (if (and (pos? k) (= x (aget out (dec k))))
+                    (recur (inc i) j k)
+                    (do (aset out k x) (recur (inc i) j (inc k))))))
+              k))]
+    (if (= k (alength out)) out (java.util.Arrays/copyOf out (int k)))))
 
 (defn- indices-of-cells
   "Segment ids from `seg-ids` whose cell is in cell set."
@@ -300,20 +300,20 @@
               :else (recur lo (dec mid)))))))
 
 (defn- merge-sorted-unique ^longs [^longs a ^longs b]
-  (let [na (alength a) nb (alength b) out (long-array (+ na nb))]
-    (let [k (loop [i 0 j 0 k 0]
-              (if (and (< i na) (< j nb))
-                (let [x (aget a i) y (aget b j)]
-                  (cond (< x y) (do (aset out k x) (recur (inc i) j (inc k)))
-                        (> x y) (do (aset out k y) (recur i (inc j) (inc k)))
-                        :else (do (aset out k x) (recur (inc i) (inc j) (inc k)))))
-                (loop [i i j j k k]
-                  (if (< i na)
-                    (do (aset out k (aget a i)) (recur (inc i) j (inc k)))
-                    (if (< j nb)
-                      (do (aset out k (aget b j)) (recur i (inc j) (inc k)))
-                      k)))))]
-      (if (= k (+ na nb)) out (java.util.Arrays/copyOf out (int k))))))
+  (let [na (alength a) nb (alength b) out (long-array (+ na nb))
+        k (loop [i 0 j 0 k 0]
+            (if (and (< i na) (< j nb))
+              (let [x (aget a i) y (aget b j)]
+                (cond (< x y) (do (aset out k x) (recur (inc i) j (inc k)))
+                      (> x y) (do (aset out k y) (recur i (inc j) (inc k)))
+                      :else (do (aset out k x) (recur (inc i) (inc j) (inc k)))))
+              (loop [i i j j k k]
+                (if (< i na)
+                  (do (aset out k (aget a i)) (recur (inc i) j (inc k)))
+                  (if (< j nb)
+                    (do (aset out k (aget b j)) (recur i (inc j) (inc k)))
+                    k)))))]
+    (if (= k (+ na nb)) out (java.util.Arrays/copyOf out (int k)))))
 
 (defn- predicted-cells
   "Compute predicted cells from basal/apical active segments with the

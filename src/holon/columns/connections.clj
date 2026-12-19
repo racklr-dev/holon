@@ -322,7 +322,8 @@
                         (do
                           (aset pot s (+ (aget pot s) 1))
                           (if (>= (aget syn-perm e) cp)
-                            (aset con s (+ (aget con s) 1)))
+                            (aset con s (+ (aget con s) 1))
+                            nil)
                           (recur (aget syn-pre-next e)))
                         (recur (aget syn-pre-next e))))
                     nil))
@@ -465,24 +466,24 @@
                     w))]
           (if (= w n) s (java.util.Arrays/copyOf s (int w))))))
     (let [n (count cells)
-          a (long-array n)]
-      (let [k (loop [xs (seq cells) i 0]
-                (if xs
-                  (do (aset a i (long (first xs)))
-                      (recur (next xs) (inc i)))
-                  i))]
-        (if (zero? k)
-          (long-array 0)
-          (let [s (java.util.Arrays/copyOf a (int k))
-                _ (sort-longs! s k)]
-            (let [w (loop [i 1 w 1]
-                      (if (< i k)
-                        (let [v (aget s i)]
-                          (if (= v (aget s (- w 1)))
-                            (recur (inc i) w)
-                            (do (aset s w v) (recur (inc i) (inc w)))))
-                        w))]
-              (if (= w k) s (java.util.Arrays/copyOf s (int w))))))))))
+          a (long-array n)
+          k (loop [xs (seq cells) i 0]
+              (if xs
+                (do (aset a i (long (first xs)))
+                    (recur (next xs) (inc i)))
+                i))]
+      (if (zero? k)
+        (long-array 0)
+        (let [s (java.util.Arrays/copyOf a (int k))
+              _ (sort-longs! s k)
+              w (loop [i 1 w 1]
+                  (if (< i k)
+                    (let [v (aget s i)]
+                      (if (= v (aget s (- w 1)))
+                        (recur (inc i) w)
+                        (do (aset s w v) (recur (inc i) (inc w)))))
+                    w))]
+          (if (= w k) s (java.util.Arrays/copyOf s (int w))))))))
 
 (defn filter-segments-by-cell
   "Sorted segment ids whose cell is in `cells`."
@@ -917,27 +918,27 @@
                   ^longs spn (:syn-pre-next conn)
                   ^longs phead (:pre-head conn)
                   ^longs fh (:syn-free-head conn)
-                  head0 (aget sh id)]
-              (let [[next-new head]
-                    (loop [i 0 next-new start head head0]
-                      (if (< i k)
-                        (let [fhv (aget fh 0)
-                              e (if (>= fhv 0)
-                                  (do (aset fh 0 (aget sn fhv)) fhv)
-                                  next-new)
-                              next-new (if (>= fhv 0) next-new (inc next-new))
-                              pre (long (nth pick i))]
-                          (aset sp e pre)
-                          (aset sper e (f32 initial-perm))
-                          (aset sn e head)
-                          (aset sseg e id)
-                          (aset spn e (aget phead pre))
-                          (aset phead pre e)
-                          (aset sh id e)
-                          (aset ssc id (inc (aget ssc id)))
-                          (recur (inc i) next-new e))
-                        [next-new head]))]
-                [(assoc conn :syn-count next-new) k]))))))))
+                  head0 (aget sh id)
+                  [next-new head]
+                  (loop [i 0 next-new start head head0]
+                    (if (< i k)
+                      (let [fhv (aget fh 0)
+                            e (if (>= fhv 0)
+                                (do (aset fh 0 (aget sn fhv)) fhv)
+                                next-new)
+                            next-new (if (>= fhv 0) next-new (inc next-new))
+                            pre (long (nth pick i))]
+                        (aset sp e pre)
+                        (aset sper e (f32 initial-perm))
+                        (aset sn e head)
+                        (aset sseg e id)
+                        (aset spn e (aget phead pre))
+                        (aset phead pre e)
+                        (aset sh id e)
+                        (aset ssc id (inc (aget ssc id)))
+                        (recur (inc i) next-new e))
+                      [next-new head]))]
+              [(assoc conn :syn-count next-new) k])))))))
 
 (defn grow-synapses-to-sample
   "Grow synapses on each segment id in `seg-ids`. `max-news` is either a

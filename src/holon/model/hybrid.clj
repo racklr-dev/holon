@@ -492,15 +492,15 @@
                   (update :n inc))]))
          [nil h0 [] {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0
                      :correct 0 :active 0 :n 0}]
-         (mapv long tokens))]
-    (let [n (max 1 (long (:n acc)))]
-      [h (-> acc
-             (assoc :hybrid-loss (/ (:hybrid-loss acc) (double n)))
-             (assoc :tm-loss (/ (:tm-loss acc) (double n)))
-             (assoc :delta-loss (/ (:delta-loss acc) (double n)))
-             (assoc :gla-loss (/ (:gla-loss acc) (double n)))
-             (assoc :accuracy (/ (double (:correct acc)) (double n)))
-             (assoc :mean-active (/ (double (:active acc)) (double n))))])))
+         (mapv long tokens))
+        n (max 1 (long (:n acc)))]
+    [h (-> acc
+           (assoc :hybrid-loss (/ (:hybrid-loss acc) (double n)))
+           (assoc :tm-loss (/ (:tm-loss acc) (double n)))
+           (assoc :delta-loss (/ (:delta-loss acc) (double n)))
+           (assoc :gla-loss (/ (:gla-loss acc) (double n)))
+           (assoc :accuracy (/ (double (:correct acc)) (double n)))
+           (assoc :mean-active (/ (double (:active acc)) (double n))))]))
 
 (defn evaluate
   "Run sequences without learning; returns mean hybrid/tm/delta/(gla) log

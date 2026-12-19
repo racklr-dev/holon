@@ -74,10 +74,10 @@
                           (>= (:on-score t6b) (:off-score t6b)))
                 :t7 (and (> (:p-best t7) 0.9)
                          (< (:p-worst t7) 0.1))
-                :t8 (> (:accuracy t8) 0.85)})]
-    (let [m {:t1 t1 :t2 t2 :t3 t3 :t4 t4 :t5 t5 :t6 t6 :t6b t6b :t7 t7 :t8 t8}
-          p (pass m)]
-      (assoc m :pass p :all-pass? (every? true? (vals p))))))
+                :t8 (> (:accuracy t8) 0.85)})
+        m {:t1 t1 :t2 t2 :t3 t3 :t4 t4 :t5 t5 :t6 t6 :t6b t6b :t7 t7 :t8 t8}
+        p (pass m)]
+    (assoc m :pass p :all-pass? (every? true? (vals p)))))
 
 (defn report
   ([out-dir] (report out-dir arms))

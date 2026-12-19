@@ -23,15 +23,15 @@
       a
       (let [copy (java.util.Arrays/copyOf a n)
             _ (conn/sort-longs! copy n)
-            out (long-array n)]
-        (let [k (loop [i 0 k 0]
-                  (if (< i n)
-                    (let [v (aget copy i)]
-                      (if (and (pos? k) (= v (aget out (dec k))))
-                        (recur (inc i) k)
-                        (do (aset out k v) (recur (inc i) (inc k)))))
-                    k))]
-          (if (= k n) out (java.util.Arrays/copyOf out (int k))))))))
+            out (long-array n)
+            k (loop [i 0 k 0]
+                (if (< i n)
+                  (let [v (aget copy i)]
+                    (if (and (pos? k) (= v (aget out (dec k))))
+                      (recur (inc i) k)
+                      (do (aset out k v) (recur (inc i) (inc k)))))
+                  k))]
+        (if (= k n) out (java.util.Arrays/copyOf out (int k)))))))
 
 (defn- burst-counts-region ^long
   [^longs active ^longs pred ^long cpc]

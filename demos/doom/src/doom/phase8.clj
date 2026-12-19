@@ -416,7 +416,7 @@
                          [s (mapv (fn [e] [(:seed e) (:episode e) (:reward e)
                                            (:steps e) (:reached? e) (:action-counts e)]) es)]))))
         e1 (proj "E1")]
-    (and (every? #(= e1 (proj %)) (filter #(contains? by-arm %) ["E2" "E3" "E4"])))))
+    (every? #(= e1 (proj %)) (filter #(contains? by-arm %) ["E2" "E3" "E4"]))))
 
 (defn- summarize-arm [arm-res]
   (let [slug (:slug arm-res)]

@@ -153,9 +153,9 @@
         dets (mapv #(detection->allocentric tracker %) detections)
         tracks0 (vec (:tracks tracker))
         next-id0 (long (or (:next-id tracker) 1))
-        radius2 (* association-radius-m association-radius-m)]
-    (let [{:keys [tracks matched-ids next-id]}
-          (reduce
+        radius2 (* association-radius-m association-radius-m)
+        {:keys [tracks matched-ids next-id]}
+        (reduce
            (fn [{:keys [tracks matched-ids next-id]} det]
              (let [cls (:class det)
                    cands (for [t tracks
@@ -188,31 +188,31 @@
                     :next-id (inc next-id)}))))
            {:tracks tracks0 :matched-ids #{} :next-id next-id0}
            dets)
-          max-miss (long (:max-miss-ticks tracker 96))
-          decayed (mapv (fn [t]
-                          (if (contains? matched-ids (:id t))
-                            t
-                            (update t :confidence #(* confidence-decay (double %)))))
-                        tracks)
-          kept (filterv (fn [t]
-                          (and (>= (double (:confidence t)) confidence-min)
-                               (<= (- now (long (:last-seen-tic t 0))) max-miss)))
-                        decayed)
-          per-class (group-by :class kept)
-          pruned (vec (mapcat
-                       (fn [[_ ts]]
-                         (let [ts (vec (sort-by (fn [t]
-                                                 [(double (:confidence t))
-                                                  (long (:last-seen-tic t 0))
-                                                  (long (:id t))])
-                                               ts))]
-                           (if (> (count ts) max-tracks-per-class)
-                             (subvec ts (- (count ts) max-tracks-per-class))
-                             ts)))
-                       per-class))]
-      (assoc tracker
-             :tracks (vec (sort-by :id pruned))
-             :next-id next-id))))
+        max-miss (long (:max-miss-ticks tracker 96))
+        decayed (mapv (fn [t]
+                        (if (contains? matched-ids (:id t))
+                          t
+                          (update t :confidence #(* confidence-decay (double %)))))
+                      tracks)
+        kept (filterv (fn [t]
+                        (and (>= (double (:confidence t)) confidence-min)
+                             (<= (- now (long (:last-seen-tic t 0))) max-miss)))
+                      decayed)
+        per-class (group-by :class kept)
+        pruned (vec (mapcat
+                     (fn [[_ ts]]
+                       (let [ts (vec (sort-by (fn [t]
+                                               [(double (:confidence t))
+                                                (long (:last-seen-tic t 0))
+                                                (long (:id t))])
+                                             ts))]
+                         (if (> (count ts) max-tracks-per-class)
+                           (subvec ts (- (count ts) max-tracks-per-class))
+                           ts)))
+                     per-class))]
+    (assoc tracker
+           :tracks (vec (sort-by :id pruned))
+           :next-id next-id)))
 
 (defn track-step
   "One decision: integrate heading for the action/tics, then update tracks

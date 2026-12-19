@@ -306,23 +306,23 @@
         ^longs sp (:syn-pre conn)
         ^longs sn (:syn-next conn)
         ^doubles sper (:syn-perm conn)
-        n (count (dimensions input-topo))]
-    (let [coords (loop [e (aget sh (long col)) acc []]
-                   (if (>= e 0)
-                     (let [p (aget sper e)]
-                       (recur (aget sn e)
-                              (if (>= p (double pcon))
-                                (conj acc (coordinates-of-index input-topo (aget sp e)))
-                                acc)))
-                     acc))]
-      (if (empty? coords)
-        0.0
-        (if (= 1 n)
-          (- (double (apply max coords)) (double (apply min coords)))
-          (apply max
-                 (for [j (range n)]
-                   (let [cs (map #(nth % j) coords)]
-                     (- (double (apply max cs)) (double (apply min cs)))))))))))
+        n (count (dimensions input-topo))
+        coords (loop [e (aget sh (long col)) acc []]
+                 (if (>= e 0)
+                   (let [p (aget sper e)]
+                     (recur (aget sn e)
+                            (if (>= p (double pcon))
+                              (conj acc (coordinates-of-index input-topo (aget sp e)))
+                              acc)))
+                   acc))]
+    (if (empty? coords)
+      0.0
+      (if (= 1 n)
+        (- (double (apply max coords)) (double (apply min coords)))
+        (apply max
+               (for [j (range n)]
+                 (let [cs (map #(nth % j) coords)]
+                   (- (double (apply max cs)) (double (apply min cs))))))))))
 
 (defn inhibition-radius
   "Column inhibition radius from average receptive field span (comportex)."
@@ -488,9 +488,9 @@
          overlap-duty (double-array ncols)
          act-level (double (:activation-level params))
          _ (dotimes [i ncols]
-             (do (aset boosts i 1.0)
-                 (aset active-duty i act-level)
-                 (aset overlap-duty i act-level)))
+             (aset boosts i 1.0)
+             (aset active-duty i act-level)
+             (aset overlap-duty i act-level))
          sp {:params params
              :column-dimensions col-dims
              :input-dimensions input-dims

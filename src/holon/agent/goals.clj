@@ -19,9 +19,9 @@
   1.0e6)
 
 (defn- need-range [need]
-  (let [sp (double (:setpoint need 0.0))]
-    (let [[lo hi] (or (:range need) [sp sp])]
-      [(min (double lo) (double hi)) (max (double lo) (double hi))])))
+  (let [sp (double (:setpoint need 0.0))
+        [lo hi] (or (:range need) [sp sp])]
+    [(min (double lo) (double hi)) (max (double lo) (double hi))]))
 
 (defn drive
   "Drive of need `need` at homeostatic value `h`. Zero inside :range (and

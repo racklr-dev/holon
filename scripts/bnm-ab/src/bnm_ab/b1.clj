@@ -268,91 +268,91 @@
 (defn stage3-slice
   "Build B1 rows from the archived Stage 3 baseline arm scored rows."
   [baseline-dir]
-  (let [{:keys [summary] rows0 :rows} (read-stage3-baseline baseline-dir)]
-    (let [sha (:slice-sha256 summary)
-          by-series (group-by (juxt :level :id :channel) rows0)
-          sorted-series (into {}
-                              (for [[k rs] by-series]
-                                [k (vec (sort-by :period rs))]))
-          min-period (first (sort (map :period rows0)))
-          ;; edges per channel from the first eval period's pre-eval :last
-          ;; values across series present at that first period
-          edges-by-ch
-          (into {}
-                (for [ch (:escalation-channels la/eval-options)
-                      :let [vals (vec (for [[[lvl id c] rs] sorted-series
-                                            :when (and (= ch c)
-                                                       (= min-period (:period (first rs))))]
-                                        (double (:last (first rs)))))]]
-                  [ch (vec (se/quantile-edges vals))]))
-          ;; exact predicate check against baseline scored labels
-          mismatches (count
-                      (for [r rows0
-                            :let [h (long (or (:horizon r) H))
-                                  lab (se/escalated? (double (:actual r))
-                                                     (double (:last r)) h)]
-                            :when (not= (boolean lab) (boolean (:escalated r)))]
-                        r))
-          seq-probs
-          (into {}
-                (for [[[lvl id ch] sorted] sorted-series
-                      :let [edges (get edges-by-ch ch)
-                            s0 (se/symbolize edges (:last (first sorted)))
-                            [h1 _] (hybrid/step-token (se/make-sequence-expert)
-                                                      nil [] s0 true)
-                            probs
-                            (loop [h h1
-                                   prev s0
-                                   ctx [s0]
-                                   rs sorted
-                                   acc {}]
-                              (if (seq rs)
-                                (let [r (first rs)
-                                      x (se/symbolize edges (:actual r))
-                                      [h2 info] (hybrid/step-token h prev ctx x true)
-                                      p (se/expert-escalation-prob
-                                         ^doubles (:mix info) edges
-                                         (double (:last r)) H)]
-                                  (recur h2 x (conj ctx x) (rest rs)
-                                         (assoc acc (:period r) p)))
-                                acc))]]
-                  [[lvl id ch] probs]))
-          rows
-          (vec
-           (for [[[lvl id ch] sorted] sorted-series
-                 r sorted
-                 :let [h (long (or (:horizon r) H))
-                       actual (double (:actual r))
-                       last-total (double (:last r))
-                       p-lat (double (:p-escalate r))
-                       p-seq (double (get-in seq-probs [[lvl id ch] (:period r)]))]]
-             {:slice :stage3-gdelt
-              :world nil
-              :id id
-              :level lvl
-              :channel ch
-              :period (:period r)
-              :stratum (:stratum r)
-              :last last-total
-              :actual actual
-              :horizon h
-              :p-lattice p-lat
-              :p-seq p-seq
-              :p-clim (double (:p-clim r))
-              :escalated (se/escalated? actual last-total h)}))]
-      {:slice :stage3-gdelt
-       :rows rows
-       :edges edges-by-ch
-       :edge-history {:kind :first-eval-period-last
-                      :period min-period
-                      :rule "nearest-rank p50,p75,p90,p97 pooled across series of the pre-eval :last value per channel"}
-       :label-mismatches mismatches
-       :slice-sha256 sha
-       :baseline-summary summary
-       :distribution {:crps-model (get-in summary [:all :crps-model])
-                      :coverage80 (get-in summary [:all :coverage80])
-                      :n (get-in summary [:all :rows])
-                      :source "Stage 3 baseline arm summary :all"}})))
+  (let [{:keys [summary] rows0 :rows} (read-stage3-baseline baseline-dir)
+        sha (:slice-sha256 summary)
+        by-series (group-by (juxt :level :id :channel) rows0)
+        sorted-series (into {}
+                            (for [[k rs] by-series]
+                              [k (vec (sort-by :period rs))]))
+        min-period (first (sort (map :period rows0)))
+        ;; edges per channel from the first eval period's pre-eval :last
+        ;; values across series present at that first period
+        edges-by-ch
+        (into {}
+              (for [ch (:escalation-channels la/eval-options)
+                    :let [vals (vec (for [[[lvl id c] rs] sorted-series
+                                          :when (and (= ch c)
+                                                     (= min-period (:period (first rs))))]
+                                      (double (:last (first rs)))))]]
+                [ch (vec (se/quantile-edges vals))]))
+        ;; exact predicate check against baseline scored labels
+        mismatches (count
+                    (for [r rows0
+                          :let [h (long (or (:horizon r) H))
+                                lab (se/escalated? (double (:actual r))
+                                                   (double (:last r)) h)]
+                          :when (not= (boolean lab) (boolean (:escalated r)))]
+                      r))
+        seq-probs
+        (into {}
+              (for [[[lvl id ch] sorted] sorted-series
+                    :let [edges (get edges-by-ch ch)
+                          s0 (se/symbolize edges (:last (first sorted)))
+                          [h1 _] (hybrid/step-token (se/make-sequence-expert)
+                                                    nil [] s0 true)
+                          probs
+                          (loop [h h1
+                                 prev s0
+                                 ctx [s0]
+                                 rs sorted
+                                 acc {}]
+                            (if (seq rs)
+                              (let [r (first rs)
+                                    x (se/symbolize edges (:actual r))
+                                    [h2 info] (hybrid/step-token h prev ctx x true)
+                                    p (se/expert-escalation-prob
+                                       ^doubles (:mix info) edges
+                                       (double (:last r)) H)]
+                                (recur h2 x (conj ctx x) (rest rs)
+                                       (assoc acc (:period r) p)))
+                              acc))]]
+                [[lvl id ch] probs]))
+        rows
+        (vec
+         (for [[[lvl id ch] sorted] sorted-series
+               r sorted
+               :let [h (long (or (:horizon r) H))
+                     actual (double (:actual r))
+                     last-total (double (:last r))
+                     p-lat (double (:p-escalate r))
+                     p-seq (double (get-in seq-probs [[lvl id ch] (:period r)]))]]
+           {:slice :stage3-gdelt
+            :world nil
+            :id id
+            :level lvl
+            :channel ch
+            :period (:period r)
+            :stratum (:stratum r)
+            :last last-total
+            :actual actual
+            :horizon h
+            :p-lattice p-lat
+            :p-seq p-seq
+            :p-clim (double (:p-clim r))
+            :escalated (se/escalated? actual last-total h)}))]
+    {:slice :stage3-gdelt
+     :rows rows
+     :edges edges-by-ch
+     :edge-history {:kind :first-eval-period-last
+                    :period min-period
+                    :rule "nearest-rank p50,p75,p90,p97 pooled across series of the pre-eval :last value per channel"}
+     :label-mismatches mismatches
+     :slice-sha256 sha
+     :baseline-summary summary
+     :distribution {:crps-model (get-in summary [:all :crps-model])
+                    :coverage80 (get-in summary [:all :coverage80])
+                    :n (get-in summary [:all :rows])
+                    :source "Stage 3 baseline arm summary :all"}}))
 
 ;; --- metrics and paired period bootstrap ----------------------------------------------------
 

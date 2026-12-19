@@ -52,11 +52,11 @@
       (is (= (vec counts) (vec (spk/decode enc))))
       (is (pos? (spk/firing-rate enc)))))
   (let [r (rng/make-rng 6)
-        counts (signed-counts r 64 15)]
-    (let [enc (spk/ternary-spikes counts)]
-      (is (= (vec counts) (vec (spk/decode enc))))
-      (is (every? (fn [^longs s] (every? #(contains? #{-1 0 1} %) (vec s))) (:spikes enc)))
-      (is (= (aget counts 0) (aget (spk/decode enc) 0)))))
+        counts (signed-counts r 64 15)
+        enc (spk/ternary-spikes counts)]
+    (is (= (vec counts) (vec (spk/decode enc))))
+    (is (every? (fn [^longs s] (every? #(contains? #{-1 0 1} %) (vec s))) (:spikes enc)))
+    (is (= (aget counts 0) (aget (spk/decode enc) 0))))
   (testing "T defaults to max count / max abs and can be given"
     (let [c (long-array [3 -2 0])]
       (is (= 3 (:T (spk/ternary-spikes c))))

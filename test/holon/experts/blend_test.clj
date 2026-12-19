@@ -57,25 +57,25 @@
                        [(one-hot k y)                         ; good
                         (uniform k)                           ; uninformative
                         (one-hot k (mod (inc y) k))])         ; confidently wrong
-        score (fn [probs y] (blend/log-score probs y))]
-    (let [scores
-          (reduce (fn [acc y]
-                    (let [ps (expert-probs y)
-                          mix (blend/observe! pool ps y)]
-                      (-> acc
-                          (update :pool + (Math/log (aget mix y)))
-                          (update :good + (score (first ps) y)))))
-                  {:pool 0.0 :good 0.0} outcomes)
-          n (count outcomes)
-          w (blend/weights pool)
-          pool-avg (/ (:pool scores) n)
-          good-avg (/ (:good scores) n)]
-      (is (> (aget w 0) 0.99) (str "good weight " (aget w 0)))
-      (is (< (aget w 1) 0.01) (str "uniform noise weight " (aget w 1)))
-      (is (< (aget w 2) 0.01) (str "wrong expert weight " (aget w 2)))
-      (testing "the pool's average log score is within 0.02 nats of the good expert"
-        (is (< (Math/abs (- pool-avg good-avg)) 0.02)
-            (str "pool " pool-avg " good " good-avg))))))
+        score (fn [probs y] (blend/log-score probs y))
+        scores
+        (reduce (fn [acc y]
+                  (let [ps (expert-probs y)
+                        mix (blend/observe! pool ps y)]
+                    (-> acc
+                        (update :pool + (Math/log (aget mix y)))
+                        (update :good + (score (first ps) y)))))
+                {:pool 0.0 :good 0.0} outcomes)
+        n (count outcomes)
+        w (blend/weights pool)
+        pool-avg (/ (:pool scores) n)
+        good-avg (/ (:good scores) n)]
+    (is (> (aget w 0) 0.99) (str "good weight " (aget w 0)))
+    (is (< (aget w 1) 0.01) (str "uniform noise weight " (aget w 1)))
+    (is (< (aget w 2) 0.01) (str "wrong expert weight " (aget w 2)))
+    (testing "the pool's average log score is within 0.02 nats of the good expert"
+      (is (< (Math/abs (- pool-avg good-avg)) 0.02)
+          (str "pool " pool-avg " good " good-avg)))))
 
 (deftest discount-adapts-when-the-best-expert-changes
   (let [k 3

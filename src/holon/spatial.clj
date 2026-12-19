@@ -1059,29 +1059,29 @@
         native? (not= :interpreted (:kernels opts))
         F (if native?
             (diffusion-embedding-native (:A (:channels opts)) R A-opts)
-            (diffusion-embedding-interpreted (:A (:channels opts)) R A-opts))]
-    ;; smooth PCA-linear prototype initialization on the dodeca lattice
-    (let [prototypes (spectral-initial-prototypes (:A (:channels opts)) F n d M (:cells tables) rng-obj)
-          E (long som-epochs)]
-      (dotimes [e E]
-        (let [lr (* som-lr-start (Math/pow (/ som-lr-end som-lr-start)
-                                         (/ (double e) (double (dec E)))))
-              sig-scale (Math/pow 2.0 (double (- (long L) 3)))
-              sigma (* (* som-sigma-start sig-scale)
-                       (Math/pow (/ som-sigma-end som-sigma-start)
-                                 (/ (double e) (double (dec E)))))
-              perm (rng/permutation rng-obj n)]
-          (dotimes [pi n]
-            (let [i (long (aget perm pi))
-                  off (* i d)
-                  j* (bmu-index prototypes F off M d native?)
-                  dists (bfs-index-dists neighbors j* M)]
-              (if native?
-                (som-update-native prototypes F off M d dists lr sigma)
-                (som-update-interpreted prototypes F off M d dists lr sigma))))))
-      (vec (for [i (range n)]
-             (let [off (* i d)]
-               (bmu-index prototypes F off M d native?)))))))
+            (diffusion-embedding-interpreted (:A (:channels opts)) R A-opts))
+        ;; smooth PCA-linear prototype initialization on the dodeca lattice
+        prototypes (spectral-initial-prototypes (:A (:channels opts)) F n d M (:cells tables) rng-obj)
+        E (long som-epochs)]
+    (dotimes [e E]
+      (let [lr (* som-lr-start (Math/pow (/ som-lr-end som-lr-start)
+                                       (/ (double e) (double (dec E)))))
+            sig-scale (Math/pow 2.0 (double (- (long L) 3)))
+            sigma (* (* som-sigma-start sig-scale)
+                     (Math/pow (/ som-sigma-end som-sigma-start)
+                               (/ (double e) (double (dec E)))))
+            perm (rng/permutation rng-obj n)]
+        (dotimes [pi n]
+          (let [i (long (aget perm pi))
+                off (* i d)
+                j* (bmu-index prototypes F off M d native?)
+                dists (bfs-index-dists neighbors j* M)]
+            (if native?
+              (som-update-native prototypes F off M d dists lr sigma)
+              (som-update-interpreted prototypes F off M d dists lr sigma))))))
+    (vec (for [i (range n)]
+           (let [off (* i d)]
+             (bmu-index prototypes F off M d native?))))))
 
 (defn- unsigned-cell-sort [cells]
   (fn [a b] (u/unsigned-compare (aget ^longs cells (long a))
@@ -1136,17 +1136,17 @@
   (let [s (pr-str [(long 1) layout-version (:addressing layout)
                    (:layout-kind layout) (:n layout) (:L layout)
                    (:feature-ids layout)
-                   (vec (:addresses layout))])]
-    ;; FNV-1a 32-bit over UTF-8 bytes
-    (let [v (loop [i 0 h 2166136261]
-              (if (< i (count s))
-                (let [c (int (nth s i))]
-                  (recur (inc i)
-                         (bit-and (* (bit-xor (long h) (bit-and c 0xff))
-                                     16777619)
-                                  4294967295)))
-                h))]
-      (format "fnv1a32-%08x" (long v)))))
+                   (vec (:addresses layout))])
+        ;; FNV-1a 32-bit over UTF-8 bytes
+        v (loop [i 0 h 2166136261]
+            (if (< i (count s))
+              (let [c (int (nth s i))]
+                (recur (inc i)
+                       (bit-and (* (bit-xor (long h) (bit-and c 0xff))
+                                   16777619)
+                                4294967295)))
+              h))]
+    (format "fnv1a32-%08x" (long v))))
 
 (defn layout-hash [layout] (or (:layout-hash layout) (layout-hash* layout)))
 
