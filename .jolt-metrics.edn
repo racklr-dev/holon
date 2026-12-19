@@ -1,0 +1,6 @@
+;; Opt-in quality-check config for https://github.com/jlt-commons/jolt-metrics
+;; v0.9.0 (sha 115a84112afa2ad55a24dce0708383856fbe1061). Analyzes the repo
+;; root `.` (all tracked Clojure source). Thresholds and linters stay at the
+;; tool defaults; tests are measured but not queued or reported as dead code.
+{:exclude []
+ :test-paths ["test" "bench/test" "demos/doom/test" "projects/bnm-compat/test"]}

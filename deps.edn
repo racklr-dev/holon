@@ -26,11 +26,28 @@
                   :main-opts ["-m" "holon.test-runner"]}
            :bench {:extra-paths ["bench/src"]}
            :bench-test {:extra-paths ["bench/src" "bench/test"]
-                        :main-opts ["-m" "holon.bench.test-runner"]}}
+                        :main-opts ["-m" "holon.bench.test-runner"]}
+           :metrics {:extra-deps {io.github.jlt-commons/jolt-metrics
+                                  {:git/url "https://github.com/jlt-commons/jolt-metrics"
+                                   :git/tag "v0.9.0"
+                                   :git/sha "115a84112afa2ad55a24dce0708383856fbe1061"}}
+                     :main-opts ["-m" "metrics.cli"]}
+           :quality {:extra-deps {io.github.jlt-commons/jolt-metrics
+                                  {:git/url "https://github.com/jlt-commons/jolt-metrics"
+                                   :git/tag "v0.9.0"
+                                   :git/sha "115a84112afa2ad55a24dce0708383856fbe1061"}}
+                     :extra-paths ["test"]
+                     :main-opts ["-m" "holon.quality"]}}
 
  :tasks {test {:doc "run the engine test suite"
                :task (jolt "-M:test")}
          bench-test {:doc "run the benchmark test suite"
                      :task (jolt "-M:bench-test")}
          test-all {:doc "run the engine and benchmark test suites"
-                   :task (do (jolt "-M:test") (jolt "-M:bench-test"))}}}
+                   :task (do (jolt "-M:test") (jolt "-M:bench-test"))}
+         quality {:doc "run the opt-in jolt-metrics quality gate (not part of test-all)"
+                  :task (jolt "-M:quality" "quality")}
+         metrics-report {:doc "write full jolt-metrics reports to target/metrics"
+                         :task (jolt "-M:quality" "report")}
+         metrics-baseline {:doc "explicitly refresh quality/metrics-baseline.edn"
+                           :task (jolt "-M:quality" "baseline")}}}
