@@ -27,16 +27,17 @@
     :rule rule :level level :message message}))
 
 (defn- result
-  [{:keys [queue lints errors]
+  [{:keys [queue lints errors files]
     :or {queue [] lints [] errors []}}]
-  {:queue queue
-   :lints lints
-   :errors errors
-   :files (vec (distinct (map #(hash-map :path (:path %))
-                              (concat queue lints errors))))
-   :summary {:files (count (distinct (map :path (concat queue lints errors))))
-             :unreadable (count errors)
-             :lints (count lints)}})
+  (let [files (or files (vec (distinct (map #(hash-map :path (:path %))
+                                            (concat queue lints errors)))))]
+    {:queue queue
+     :lints lints
+     :errors errors
+     :files files
+     :summary {:files (count (distinct (map :path (concat queue lints errors))))
+               :unreadable (count errors)
+               :lints (count lints)}}))
 
 (defn- baseline
   ([res] (baseline res "cfg-sha"))
