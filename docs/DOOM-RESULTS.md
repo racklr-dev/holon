@@ -1105,7 +1105,12 @@ per-shard `-tel.edn` streams by the committed
 `doom.telemetry v5-aggregate` CLI; `provenance.edn` records the exact
 commands and deterministic rerun check. Report latency p50/p99 uses the
 nearest-rank quantile definition (`ceil(p*n)`), correcting the earlier
-reversed p50/p99 display.
+reversed p50/p99 display. The report now also includes the compact
+learning-health diagnostics section (progress from pooled per-episode rewards
+and capacity from per-seed telemetry-summary trace occupancy; all arms/scenarios
+report progress `:plateaued`, capacity `:headroom`, informational
+`:change-representation-or-learning-params`) without changing any shard or
+summary numbers; pdt results remain valid.
 
 ### Latency (defend_the_center seed 1, 400 non-reset decisions; ms)
 

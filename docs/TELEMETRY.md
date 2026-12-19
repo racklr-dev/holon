@@ -85,6 +85,85 @@ automatic tuning gates:
   `tel/healthy-snapshots?` over every seed's snapshots, so unhealthy or
   missing snapshots are rejected rather than passing vacuously.
 
+### Learning-health diagnostics
+
+`tel/learning-diagnostics` (schema/version 1, kind `:learning-diagnostics`) is
+generic, read-only, default-off and deterministic. It accepts Doom
+agent-episode-telemetry records, Doom size-sweep `episode-summaries`, v5
+episode telemetry records, or generic rows with `:reward` plus optional
+flat/nested telemetry fields. The result is EDN/JSON-safe and never mutates
+inputs or reads RNG state.
+
+Progress (`:progress`): status is `:insufficient-data`, `:improving`,
+`:plateaued` or `:peaked-declining`. Config defaults:
+`:min-episodes 6`, `:block-size 3`, `:window 6`, `:patience 1`,
+`:min-delta 0.0`, `:noise-k 1.0`.
+
+- Reward series keeps numeric episode rewards; rolling means use the last
+  `:window` rewards; block means use consecutive full blocks of `:block-size`.
+- Noise context: `noise = max(sd(block-means), sd(rewards) * sqrt(2/block-size))`;
+  effective threshold = `max(:min-delta, :noise-k * noise)`.
+- With fewer than `:min-episodes` rewards or fewer than `patience + 1` blocks,
+  status is `:insufficient-data` (`:reason :too-few-episodes-or-blocks`).
+- `:improving`: the last `:patience` block-to-block differences are all above
+  `+threshold`.
+- `:peaked-declining`: the last `:patience` block differences are all below
+  `-threshold` and an earlier block peak exceeds the last block by more than
+  `threshold` (`:peak-gap`).
+- `:plateaued`: otherwise (block differences within noise threshold).
+- Output includes `:block-means`, `:blocks`, `:block-diffs`, `:rolling-means`,
+  `:recent-mean`, `:prior-mean`, `:delta`, `:reward-sd`, `:block-sd`,
+  `:noise`, `:threshold`, `:peak-gap` and `:reason`.
+
+Capacity (`:capacity`): status is `:insufficient-data`, `:headroom`,
+`:pressure` or `:saturated`, derived from per-episode capacity observations
+using `capacity-indicators` semantics (snapshots map, precomputed
+`:indicators`, or flat fields such as Doom size-sweep `:tm-*` and
+policy/critic trace fields). Additional observations can be supplied with
+`:capacity-observations`. Config defaults: `:capacity-window 10`,
+`:min-capacity-observations 2`, `:capacity-rate-threshold 0.5`.
+
+- Only the most recent `:capacity-window` observations are evaluated (sustained
+  over the recent window, not the last snapshot).
+- `:saturation-rate` = fraction with any layer hard saturation (TM bounded cap
+  saturation, SP columns at synapse cap, RL cap hits or >= 95% occupancy).
+- `:pressure-rate` = fraction with any layer `under-capacity?` (includes
+  pressure and saturation); `:headroom-rate` = fraction with any layer
+  `over-capacity?`.
+- Status: `:insufficient-data` if observations < min; `:saturated` if
+  saturation-rate >= threshold; `:pressure` if pressure-rate >= threshold;
+  otherwise `:headroom`.
+- Output includes per-layer under/over/saturation rates, reasons keywords,
+  rates and per-observation series (`:pressure`, `:saturated`, `:headroom`).
+
+Learning-signal `:series` includes reward, rolling-reward,
+prediction-accuracy, burst-rate, action-entropy, trace-occupancy, trace-norm
+and TM used-fraction (utilization), plus policy/critic/Q trace occupancy when
+available. Missing fields are `nil` entries, not fabricated values.
+
+Informational `:recommendation` (`:action`, `:reasons`, `:informational? true`;
+never auto-adjusts defaults), evaluated in this order:
+
+| Condition | Action |
+|---|---|
+| progress `:peaked-declining` | `:reduce-or-regularize` |
+| capacity `:saturated` or `:pressure` | `:increase-capacity` |
+| progress `:insufficient-data`, or `:plateaued` with capacity `:insufficient-data` | `:collect-more-episodes` |
+| progress `:improving` | `:continue-training` |
+| progress `:plateaued` with capacity `:headroom` | `:change-representation-or-learning-params` |
+| fallback | `:collect-more-episodes` |
+
+Report integration: when a run carries `:learning-diagnostics`, the HTML
+report appends a "Learning health diagnostics" table (progress/capacity
+statuses, recommendation, reasons, threshold/noise, pressure/saturation/
+headroom rates) and self-contained SVG trend charts for reward+rolling,
+utilization (TM used fraction), prediction accuracy, burst rate and trace
+occupancy (charts render only for available numeric series). Reports without
+diagnostics are byte-for-byte unchanged. Diagnostics are included in Doom
+size-sweep summaries/runs/telemetry trial records, the default example report
+and the v5 aggregation report (episode rewards with capacity observations
+from per-shard telemetry summaries); pdt shard results are unchanged.
+
 ### Event streams and aggregates
 
 - `tel/write-edn-lines!` / `tel/read-edn-lines` write/read one EDN map per line.
@@ -284,7 +363,11 @@ latency is per-12-episode trial p50/p99 from nearest-rank stats):
 
 All configs are healthy (no dead cells, no bounded saturation, high-burst +
 headroom is not capacity pressure; over-capacity/headroom is reported
-separately). On basic, 256x8 has the highest numerical mean (-13.19 vs -23.58)
+separately). Learning-health diagnostics on the 36 pooled episode summaries
+per config (3 seeds x 12 episodes) report **progress :plateaued**, **capacity
+:headroom**, recommendation **:change-representation-or-learning-params**
+(consistent with the flat reward means and large unused-cell headroom), and
+the reports render reward/utilization/accuracy/burst/trace trends. On basic, 256x8 has the highest numerical mean (-13.19 vs -23.58)
 but is not significantly superior to 64x4 under the paired-seed bootstrap;
 because the baseline is healthy and no config is significantly superior, the
 baseline remains the selection reference and the smallest tied healthy config
