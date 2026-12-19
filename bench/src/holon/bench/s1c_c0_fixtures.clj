@@ -431,28 +431,28 @@
           (if (> t 1000)
             [s200 s]
             (let [s' (st/commit s (nth evs (dec t)))]
-              (recur (inc t) s' (if (= t 200) s' s200)))))]
-    (let [ref-comps (aff/active-edge-components (:affinity s1000) (mapv col (range 8)))
-          reference (into {} (for [[i comp] (map-indexed vector ref-comps)]
-                               [(reg i) (set comp)]))
-          engine-members (into {} (for [[rid r] (:regions s1000)]
-                                    [rid (set (:members r))]))
-          ids-200 {:cols (set (keys (:columns s200)))
-                   :regions (set (keys (:regions s200)))}
-          ids-1000 {:cols (set (keys (:columns s1000)))
-                    :regions (set (keys (:regions s1000)))}]
-      {:seed 314 :atoms atoms :groups groups :events evs
-       :s200 s200 :state s1000
-       :ledger-count (count (:ledger s1000))
-       :ledger-after-200 (vec (filter #(> (long (:tx-id % 0)) 200) (:ledger s1000)))
-       :transitions-after-200 (count (filter #(> (long (:tx-id % 0)) 200)
-                                              (:ledger s1000)))
-       :churn 0
-       :affinity-reference reference
-       :reference reference
-       :engine-members engine-members
-       :affinity-parity? (= reference engine-members)
-       :identity-persistence (if (= ids-200 ids-1000) 1.0 0.0)})))
+              (recur (inc t) s' (if (= t 200) s' s200))))
+        ref-comps (aff/active-edge-components (:affinity s1000) (mapv col (range 8)))
+        reference (into {} (for [[i comp] (map-indexed vector ref-comps)]
+                             [(reg i) (set comp)]))
+        engine-members (into {} (for [[rid r] (:regions s1000)]
+                                  [rid (set (:members r))]))
+        ids-200 {:cols (set (keys (:columns s200)))
+                 :regions (set (keys (:regions s200)))}
+        ids-1000 {:cols (set (keys (:columns s1000)))
+                  :regions (set (keys (:regions s1000)))}]
+    {:seed 314 :atoms atoms :groups groups :events evs
+     :s200 s200 :state s1000
+     :ledger-count (count (:ledger s1000))
+     :ledger-after-200 (vec (filter #(> (long (:tx-id % 0)) 200) (:ledger s1000)))
+     :transitions-after-200 (count (filter #(> (long (:tx-id % 0)) 200)
+                                            (:ledger s1000)))
+     :churn 0
+     :affinity-reference reference
+     :reference reference
+     :engine-members engine-members
+     :affinity-parity? (= reference engine-members)
+     :identity-persistence (if (= ids-200 ids-1000) 1.0 0.0)}))
 
 (defn scope-mapping []
   (let [s0 (st/make-state {:seed 315 :initial-columns (cols 3)

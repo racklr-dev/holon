@@ -1167,19 +1167,19 @@
     {:checks checks :pass? (every? true? (vals checks))}))
 
 (defn row11b []
-  (let [all (attempt-val #(cal/all-calibration))]
-    (let [checks {:predicted (condition-pass all :predicted)
-                  :burst (condition-pass all :burst)
-                  :anomaly (condition-pass all :anomaly)
-                  :readout (condition-pass all :readout)
-                  :interval (condition-pass all :interval)
-                  :cusum (condition-pass all :cusum)}
-          cold (cold-start-check (or all {}))
-          checks (assoc checks :cold-start (:pass? cold))]
-      {:pass? (every? true? (vals checks))
-       :checks checks
-       :cold-start-checks (:checks cold)
-       :data (or all {})})))
+  (let [all (attempt-val #(cal/all-calibration))
+        checks {:predicted (condition-pass all :predicted)
+                :burst (condition-pass all :burst)
+                :anomaly (condition-pass all :anomaly)
+                :readout (condition-pass all :readout)
+                :interval (condition-pass all :interval)
+                :cusum (condition-pass all :cusum)}
+        cold (cold-start-check (or all {}))
+        checks (assoc checks :cold-start (:pass? cold))]
+    {:pass? (every? true? (vals checks))
+     :checks checks
+     :cold-start-checks (:checks cold)
+     :data (or all {})}))
 
 ;; --- Default-off identity probe -------------------------------------------
 

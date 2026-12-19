@@ -198,7 +198,7 @@
             (do (is (= s full-state))
                 (is (= :c1 (:self-label d))))
             :swapped-action-efference
-            (do (is (= s full-state)))
+            (is (= s full-state))
             :shuffled-anchors
             (do (is (= s full-state))
                 (is (not= (:coordinates full) (:coordinates d)))

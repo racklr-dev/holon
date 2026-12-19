@@ -161,7 +161,7 @@
     (is (= (enc (fx/run-events state evs))
            (enc (fx/run-events r evs)))
         (str "deterministic continuation seed " seed))
-    (is (= (cp/exact-restore? state r)))))
+    (is (cp/exact-restore? state r))))
 
 (deftest seeds-316-317-318-full-restore-and-continuation
   (let [f316 (split-fixture-316)
