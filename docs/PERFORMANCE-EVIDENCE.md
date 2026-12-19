@@ -134,5 +134,24 @@ assertions green. Stream-advance workspace reuse is state-metadata local
 (metadata dropped/rebound on restore); concurrent advances of the same state
 object are not locked (documented).
 
-(Additional subsystem rows for region are appended as
-its batch lands.)
+
+## Region commit hot path (c1t.7/85q.18/.37/.38, `6c9fb56` + `31b5eee`)
+
+Degree-cap on both endpoints/init-graph, lazy inactivity death scheduling,
+codespace monotonic cursor/index, local adjacency prune, provenance
+Kosaraju/radj reuse, anomaly ring arrays, pure phase threading, schema
+canonical delegation, uniform active-edge touch fast path with exact fallback,
+validate-event-at fast path, single-pass observation/due bookkeeping, scalar
+calibration/decision/split-settled/merge/finalize fast paths.
+
+| Benchmark (official warmup/timed) | Before | After | Target |
+|---|---:|---:|---:|
+| Singleton commit median / p99 | ~2.332 / 2.990 ms (clean 76799e6) | **0.095 / 0.208 ms** | <=0.1 / <=0.5 PASS |
+| Epoch commit median / p99 | ~2.273 / 5.124 ms | **0.231 / 0.452 ms** | <=0.5 / <=2.0 PASS |
+
+Final singleton timed-step phase breakdown (min/median us): commit 39.0/39.3
+(prepare 20.9/21.2, channels 9.13/9.29, decisions 0.91/0.97, finalize
+0.67/0.69, split 0.23, death 0.33, birth 0.065, merge 0.071); non-commit
+fixture/arbiter work ~46 us. Isolated region 92 tests / 116,049 assertions
+and bench 34 / 2,679 green.
+
