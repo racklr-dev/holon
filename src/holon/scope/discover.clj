@@ -11,7 +11,7 @@
   coarse level (low threshold: similar variants merge), giving an online
   two-level scope path [coarse fine] without a batch clustering pass."
   (:require [holon.arrays :as arrays]
-            [jolt.native :refer [native defnative]]))
+            [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
 

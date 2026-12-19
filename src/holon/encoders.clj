@@ -9,8 +9,7 @@
   - `date-time-encoder`: day-of-week code (union with a `w`-bit block) +
     time-of-day scalar code + weekend flag.
   - SDRs are sorted long-arrays of active bit indices, as in holon.sdr."
-  (:require [holon.rng :as rng]
-            [holon.sdr :as sdr]))
+  (:require [holon.sdr :as sdr]))
 
 (set! *unchecked-math* true)
 

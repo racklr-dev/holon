@@ -133,16 +133,6 @@
          nil))
       out)))
 
-(defn- longs->doubles-n-region [^long n ^longs a ^doubles out]
-  (native ^{:specialize [n] :max-variants 24} [^long n ^longs a ^doubles out]
-    (dotimes [i n]
-      (aset out i (double (aget a i))))))
-
-(defn- doubles->longs-n-region [^long n ^doubles d ^longs out]
-  (native ^{:specialize [n] :max-variants 24} [^long n ^doubles d ^longs out]
-    (dotimes [i n]
-      (aset out i (long (aget d i))))))
-
 (defn- long-array? [a] (instance? (Class/forName "[J") a))
 
 (defn encode-arrays-mixed

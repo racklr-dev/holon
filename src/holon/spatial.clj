@@ -750,13 +750,6 @@
               (recur (inc head) tail2))))
         dists))))
 
-(defn- bfs-index-dists
-  "Bounded BFS hop distances (radius <= 6) over lattice cell-index adjacency
-  vector from start idx; cells beyond radius stay -1 (zero neighborhood
-  weight). Never materializes an all-cells hop table."
-  [neighbors ^long start ^long m]
-  (bfs-index-dists* neighbors start m max-neighborhood-radius))
-
 (defn- bfs-fill!*
   "Fill dists/queue scratch for BFS from start, returning queue tail count.
   Caller must reset visited dists entries back to -1 after use."
@@ -842,26 +835,6 @@
                   acc))]
         (aset out i s)))
     out))
-
-(defn- power-vector ^doubles [^doubles m ^long d ^doubles start ^double iters
-                              orth]
-  (let [init (double-array d)]
-    (dotimes [i d] (aset init i (aget start i)))
-    (loop [v init iter 0]
-      (if (< iter (long iters))
-        (let [w (matvec m d v)
-              _ (when orth
-                  (let [proj (loop [i 0 s 0.0]
-                               (if (< i d) (recur (inc i) (+ s (* (aget w i) (aget orth i)))) s))]
-                    (dotimes [i d]
-                      (aset w i (- (aget w i) (* proj (aget orth i)))))))
-              norm (Math/sqrt (loop [i 0 s 0.0]
-                                (if (< i d) (recur (inc i) (+ s (* (aget w i) (aget w i)))) s)))]
-          (if (pos? norm)
-            (do (dotimes [i d] (aset w i (/ (aget w i) norm)))
-                (recur w (inc iter)))
-            v))
-        v))))
 
 (defn- norm-row-matvec ^doubles [rows n ^doubles v]
   (let [out (double-array n)]
@@ -1161,10 +1134,6 @@
            (let [off (* i d)]
              (bmu-index prototypes F off M d native?))))))
 
-(defn- unsigned-cell-sort [cells]
-  (fn [a b] (u/unsigned-compare (aget ^longs cells (long a))
-                                (aget ^longs cells (long b)))))
-
 (defn- assign-unique-index
   "Resolve a BMU lattice index to an unoccupied cell nearest by hop distance
   (tie lowest unsigned cell id). Returns [assigned-idx displaced?]."
@@ -1236,9 +1205,6 @@
       (let [parent (a5/cell->parent (aget ^longs addresses i) (long P))]
         (aset out i (int (get idx parent)))))
     out))
-
-(defn- coarse-neighbors-vec [P]
-  (:neighbors (get-coarse-tables P)))
 
 (defn- finish-layout
   [ids addresses L opts extra]
