@@ -1,0 +1,54 @@
+# Performance evidence and native-boundary audit (holon-c1t.8)
+
+This file records before/after measurements and parity evidence for the
+ROI-ranked performance plan (`holon-c1t.1`–`.8`). All timings are local probes
+on Apple Silicon (Jolt v0.8.35); exact outputs/hashes were checked to match
+the pre-change implementations unless noted.
+
+## Spatial pooler (c1t.4)
+
+Native `select-global-k!` min-heap + active-columns single primitive
+sort/unique; parity tests cover ties, pre-used flags, stim threshold and k=0.
+
+| Probe | Before | After |
+|---|---:|---:|
+| `select-global-k!` ncols=2000 k=105 | 4.829 ms | 0.351 ms (~13.8x) |
+| `active-columns` 1000/635 standard | 0.859 ms | 0.337 ms (~2.5x) |
+| `step!` 1000/635 learn (100 steps) | 1.172 ms/step | 0.540 ms/step (~2.2x) |
+| `active-columns` local inhibition | 3.462 ms | 3.497 ms (unchanged; inhibition path dominates) |
+
+Ownership: `active-columns` returns independent long-arrays for the
+return value and info `:active-columns` (cloned for info), preserving the old
+non-aliasing contract.
+
+## Spatial affinity/hierarchy/SOM (c1t.5, spatial.clj part)
+
+Sparse edge-linear `combine-affinities`/`source-mass`, one BFS per source in
+`hierarchy-affinity`, and reusable `dists`/`queue` scratch + native update over
+the visited BFS tail in `som-train`.
+
+| Probe (clean HEAD old `09d4554` vs new `1676de0`) | Before | After |
+|---|---:|---:|
+| 80-id hierarchy+relations+groups spectral layout (same hash `fnv1a32-4e43efd8`) | 273.57 ms | 45.59 ms (~6.0x) |
+| `combine-affinities` same fixture | 6.45 ms | 6.47 ms (parity noise) |
+| `som40` L=5 layout (same hash `fnv1a32-4f7e3456`) | 253.03 ms | 269.36 ms (spectral init dominates) |
+
+SOM scratch avoids allocating two `M`-long arrays per item per epoch and
+visits only BFS-tail cells in the update kernel; 40 items x 30 epochs at L=5
+previously allocated ~147 MB of per-item scratch (2 x 15360 longs x 1200).
+Spatial/online primitive occupancy/stamp work remains deferred with parked
+S1b-2 (`holon-85q.7/.8/.16/.38`, `c1t.5` online part).
+
+## Shared native softmax
+
+`holon.numeric/softmax-region` is the identical native body formerly duplicated
+in `holon.readout` and `holon.model.hybrid`; parity verified by readout/hybrid/
+unified/agent loop tests (44 tests / 333 assertions).
+
+## Store codec
+
+Plain and typed slow decoders share one `decode-blob-slow`; store/sqlite tests
+verify tagged/untagged type and error parity (17 tests / 132 assertions).
+
+(Additional subsystem rows for lattice/GLA/TM/agent/region are appended as
+their batches land.)
