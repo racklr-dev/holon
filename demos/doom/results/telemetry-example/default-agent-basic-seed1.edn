@@ -1,0 +1,10 @@
+{:episode 0, :step 1, :action-entropy 0.0, :phi-count 130, :kind :step-telemetry}
+{:episode 0, :step 2, :action-entropy 0.0, :phi-count 125, :kind :step-telemetry}
+{:episode 0, :step 3, :action-entropy 0.0, :phi-count 130, :kind :step-telemetry}
+{:episode 0, :step 4, :action-entropy 0.0, :phi-count 117, :kind :step-telemetry}
+{:episode 0, :step 5, :action-entropy 0.0, :phi-count 117, :kind :step-telemetry}
+{:episode 1, :step 1, :action-entropy 0.0, :phi-count 122, :kind :step-telemetry}
+{:episode 1, :step 2, :action-entropy 0.0, :phi-count 117, :kind :step-telemetry}
+{:episode 1, :step 3, :action-entropy 0.0, :phi-count 122, :kind :step-telemetry}
+{:episode 1, :step 4, :action-entropy 0.0, :phi-count 117, :kind :step-telemetry}
+{:episode 1, :step 5, :action-entropy 0.0, :phi-count 117, :kind :step-telemetry}
