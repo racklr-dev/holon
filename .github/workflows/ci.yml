@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  JOLT_VERSION: v0.8.35
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install jolt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6 libsqlite3-0
+      - name: Install jolt
+        run: |
+          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Engine tests
+        run: jolt -M:test
+      - name: Benchmark tests
+        run: jolt -M:bench-test
+      - name: Demo unit tests (no optional Python sidecar)
+        run: env -u DOOM_PYTHON jolt -M:test
+        working-directory: demos/doom

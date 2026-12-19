@@ -1,0 +1,52 @@
+name: metrics
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  JOLT_VERSION: v0.8.35
+
+permissions:
+  contents: read
+
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # churn, hotspots and unusual changes read git history
+          fetch-depth: 0
+      - name: Install jolt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6 libsqlite3-0
+      - name: Install jolt
+        run: |
+          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Quality selftest
+        run: jolt -M:quality selftest
+      - name: Quality gate
+        id: quality
+        run: jolt quality
+      - name: Full metrics report
+        if: always()
+        run: jolt metrics-report
+      - name: Metrics summary
+        if: always() && hashFiles('target/metrics/report.md') != ''
+        run: |
+          {
+            echo '## Metrics summary'
+            sed -n '/^## Summary/,/^## Refactoring queue/p' target/metrics/report.md | sed '1d;$d'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metrics-report
+          path: target/metrics/
+          if-no-files-found: warn
