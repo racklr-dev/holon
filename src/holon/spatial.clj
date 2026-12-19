@@ -364,7 +364,6 @@
 
 (defn- hierarchy-affinity [ids hierarchy]
   (let [n (count ids)
-        idx (into {} (for [i (range n)] [(nth ids i) i]))
         nodes (set (concat (keys hierarchy) (mapcat val hierarchy)))
         parent (reduce (fn [m [p cs]]
                          (reduce (fn [m c] (assoc m c p)) m cs))
@@ -381,32 +380,31 @@
                                     (update c (fnil conj []) p)))
                               m cs))
                     {} hierarchy)
-        tree-dist (fn [a b]
-                    (if (or (not= (loop [x a] (if-let [p (get parent x)] (recur p) x))
-                                  (loop [x b] (if-let [p (get parent x)] (recur p) x)))
-                            (not (contains? nodes a))
-                            (not (contains? nodes b)))
-                      nil
-                      (loop [frontier [a] visited #{a} d 0]
-                        (if (some #(= % b) frontier)
-                          d
-                          (let [nxt (vec (distinct (for [x frontier
-                                                         y (get adj x [])
-                                                         :when (not (contains? visited y))]
-                                                     y)))]
-                            (if (seq nxt)
-                              (recur nxt (into visited nxt) (inc d))
-                              nil))))))
+        ;; One BFS per source node; distances are reused for all targets.
+        dists-from (fn [a]
+                     (if-not (contains? nodes a)
+                       {}
+                       (loop [frontier [a] visited #{a} d 0 acc {a 0}]
+                         (let [nxt (vec (distinct (for [x frontier
+                                                        y (get adj x [])
+                                                        :when (not (contains? visited y))]
+                                                    y)))]
+                           (if (seq nxt)
+                             (recur nxt (into visited nxt) (inc d)
+                                    (into acc (map (fn [y] [y (inc d)]) nxt)))
+                             acc)))))
+        dists-all (mapv (fn [i] (dists-from (nth ids i))) (range n))
         denom (* 2.0 (double (max 1 max-depth)))]
     (make-affinity
      (vec (for [i (range n)]
-            (into {i 1.0}
-                  (for [j (range n)
-                        :when (not= i j)
-                        :let [d (tree-dist (nth ids i) (nth ids j))
-                              v (if d (max 0.0 (- 1.0 (/ (double d) denom))) 0.0)]
-                        :when (> v 0.0)]
-                    [j v])))))))
+            (let [ds (nth dists-all i)]
+              (into {i 1.0}
+                    (for [j (range n)
+                          :when (not= i j)
+                          :let [d (get ds (nth ids j))
+                                v (if d (max 0.0 (- 1.0 (/ (double d) denom))) 0.0)]
+                          :when (> v 0.0)]
+                      [j v]))))))))
 
 (defn temporal-affinity
   "Symmetric temporal co-activity within window 8 steps plus adjacent
@@ -456,8 +454,10 @@
 (defn- source-mass [rows]
   (let [n (count rows)]
     (reduce + 0.0
-            (for [i (range n) j (range (inc i) n)]
-              (double (get (get rows i) j 0.0))))))
+            (for [i (range n)
+                  [j v] (sort-by key (get rows i))
+                  :when (> (long j) i)]
+              (double v)))))
 
 (defn combine-affinities
   "Weighted sum of source affinities normalized by max entry, diagonal 1;
@@ -478,25 +478,28 @@
                       (reduce
                        (fn [rows i]
                          (reduce
-                          (fn [rows j]
-                            (let [v (* w (double (get (get (:rows A) i) j 0.0)))]
+                          (fn [rows [j av]]
+                            (let [v (* w (double av))]
                               (if (zero? v)
                                 rows
-                                (update rows i #(update % j (fnil + 0.0) v)))))
-                          rows (range n)))
+                                (update rows i (fn [r]
+                                                 (assoc r (long j)
+                                                        (+ (double (get r (long j) 0.0))
+                                                           v)))))))
+                          rows (get (:rows A) i)))
                        rows (range n)))))
         raw (reduce add-src rows0 active)
         mx (double (reduce max 0.0 (for [r raw v (vals r)] (double v))))
         rows (vec (for [i (range n)]
                     (into {i 1.0}
-                          (for [j (range n)
-                                :when (not= i j)
-                                :let [v (double (get (get raw i) j 0.0))
+                          (for [[j v] (sort-by key (get raw i))
+                                :when (not= (long j) i)
+                                :let [v (double v)
                                       nv (if (pos? mx)
                                            (max 0.0 (min 1.0 (/ v mx)))
                                            0.0)]
                                 :when (> nv 0.0)]
-                            [j nv]))))
+                            [(long j) nv]))))
         A (make-affinity rows)
         masses (into {} (for [s active]
                           [s (* (double (get weights-used s 0.0))
@@ -753,6 +756,74 @@
   weight). Never materializes an all-cells hop table."
   [neighbors ^long start ^long m]
   (bfs-index-dists* neighbors start m max-neighborhood-radius))
+
+(defn- bfs-fill!*
+  "Fill dists/queue scratch for BFS from start, returning queue tail count.
+  Caller must reset visited dists entries back to -1 after use."
+  [neighbors ^long start ^long m max-radius ^longs dists ^longs queue]
+  (aset dists start 0)
+  (aset queue 0 start)
+  (loop [head 0 tail 1]
+    (if (< head tail)
+      (let [cur (aget queue head)
+            d (aget dists cur)]
+        (if (and max-radius (>= d (long max-radius)))
+          (recur (inc head) tail)
+          (let [nbrs (get neighbors cur)
+                tail2 (loop [i 0 t tail]
+                        (if (< i (alength ^ints nbrs))
+                          (let [nb (long (aget ^ints nbrs i))]
+                            (if (neg? (aget dists nb))
+                              (do (aset dists nb (inc d))
+                                  (aset queue t nb)
+                                  (recur (inc i) (inc t)))
+                              (recur (inc i) t)))
+                          t))]
+            (recur (inc head) tail2))))
+      tail)))
+
+(defn- som-update-queue-interpreted!
+  [^doubles proto ^doubles f ^long off ^long m ^long d ^longs dists ^longs queue ^long tail
+   ^double lr ^double sigma]
+  (let [denom (* 2.0 sigma sigma)]
+    (dotimes [qi tail]
+      (let [j (aget queue qi)
+            di (aget dists j)]
+        (when (and (>= di 0) (<= di 6))
+          (let [dist (double di)
+                h (Math/exp (- (/ (* dist dist) denom)))
+                step (* lr h)
+                bo (* j d)]
+            (when (not= step 0.0)
+              (dotimes [k d]
+                (let [idx (+ bo k)]
+                  (aset proto idx (+ (aget proto idx)
+                                     (* step (- (aget f (+ off k))
+                                               (aget proto idx)))))))))))))
+  proto)
+
+(defn- som-update-queue-native!
+  [^doubles proto ^doubles f ^long off ^long m ^long d ^longs dists ^longs queue ^long tail
+   ^double lr ^double sigma]
+  (native [^doubles proto ^doubles f ^long off ^long m ^long d ^longs dists
+           ^longs queue ^long tail ^double lr ^double sigma]
+    (let [denom (* 2.0 sigma sigma)]
+      (dotimes [qi tail]
+        (let [j (aget queue qi)
+              di (aget dists j)]
+          (when (and (>= di 0) (<= di 6))
+            (let [dist (double di)
+                  h (Math/exp (- (/ (* dist dist) denom)))
+                  step (* lr h)
+                  bo (* j d)]
+              (when (not= step 0.0)
+                (dotimes [k d]
+                  (let [idx (+ bo k)]
+                    (aset proto idx (+ (aget proto idx)
+                                       (* step (- (aget f (+ off k))
+                                                 (aget proto idx))))))))))))
+      nil))
+  proto)
 
 (defn- bfs-index-dists-full [neighbors ^long start ^long m]
   (bfs-index-dists* neighbors start m nil))
@@ -1062,7 +1133,9 @@
             (diffusion-embedding-interpreted (:A (:channels opts)) R A-opts))
         ;; smooth PCA-linear prototype initialization on the dodeca lattice
         prototypes (spectral-initial-prototypes (:A (:channels opts)) F n d M (:cells tables) rng-obj)
-        E (long som-epochs)]
+        E (long som-epochs)
+        dists-scratch (long-array M -1)
+        queue-scratch (long-array M)]
     (dotimes [e E]
       (let [lr (* som-lr-start (Math/pow (/ som-lr-end som-lr-start)
                                        (/ (double e) (double (dec E)))))
@@ -1075,10 +1148,15 @@
           (let [i (long (aget perm pi))
                 off (* i d)
                 j* (bmu-index prototypes F off M d native?)
-                dists (bfs-index-dists neighbors j* M)]
+                tail (bfs-fill!* neighbors j* M max-neighborhood-radius
+                                 dists-scratch queue-scratch)]
             (if native?
-              (som-update-native prototypes F off M d dists lr sigma)
-              (som-update-interpreted prototypes F off M d dists lr sigma))))))
+              (som-update-queue-native! prototypes F off M d dists-scratch
+                                        queue-scratch tail lr sigma)
+              (som-update-queue-interpreted! prototypes F off M d dists-scratch
+                                             queue-scratch tail lr sigma))
+            (dotimes [qi tail]
+              (aset dists-scratch (aget queue-scratch qi) -1))))))
     (vec (for [i (range n)]
            (let [off (* i d)]
              (bmu-index prototypes F off M d native?))))))
