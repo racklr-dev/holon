@@ -1,11 +1,6 @@
 (ns bnm-ab.report-1b
-  (:require [clojure.edn :as edn]))
-
-(defn fmt [x & [d]]
-  (let [d (or d 5)
-        scale (Math/pow 10.0 d)
-        v (double x)]
-    (format (str "%." (int d) "f") (/ (Math/round (* v scale)) scale))))
+  (:require [bnm-ab.report-util :refer [fmt]]
+            [clojure.edn :as edn]))
 
 (defn -main [& _]
   (let [path (or (System/getenv "BNM_AB_STAGE1B") "stage1b_result.edn")

@@ -8,6 +8,7 @@
   BNM_AB_STAGE3_OUT (default /tmp/stage3-holon-<tag>.edn)."
   (:require [bnm-ab.lattice-adapter :as la]
             [bnm-ab.live :as live]
+            [bnm-ab.report-util :as ru]
             [bnm.model :as bnm]
             [bnm.series :as series]
             [bnm.structure :as structure]
@@ -72,18 +73,6 @@
                            :share :scale-split :max-growth :max-branching
                            :blend-forget :disp-rate :pooling :level-noise
                            :param-uncertainty :shock :bottom-up])))
-
-(defn- add-actual [actual bin]
-  (let [dcls (Class/forName "[D")]
-    (reduce-kv
-     (fn [acc id arr]
-       (let [prev (or (get acc id) (double-array C))]
-         (dotimes [c C]
-           (aset prev c (+ (aget prev c)
-                           (if (instance? dcls arr) (aget ^doubles arr c)
-                               (double (nth arr c 0.0))))))
-         (assoc acc id prev)))
-     actual bin)))
 
 (defn- mean [xs]
   (when (seq xs) (/ (reduce + (map double xs)) (double (count xs)))))
@@ -439,7 +428,7 @@
                            nbin nent 0 kept-dev kept-conf diag-dev diag-conf incomplete))
                   (let [[hm' rm' obs] (live/observe-bin (:model state) rm b by-source {:sparse? false})
                         state (assoc state :model hm')
-                        actual' (add-actual actual obs)]
+                        actual' (ru/add-actual actual obs C)]
                     (recur (next stream) state rm' p (or start b) actual'
                            hist clim pending results (inc nbin) (+ nent (count obs))
                            (inc pbins) kept-dev kept-conf diag-dev diag-conf incomplete))))))

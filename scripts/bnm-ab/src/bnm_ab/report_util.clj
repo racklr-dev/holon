@@ -51,3 +51,18 @@
                                (recur (inc j) (+ s (aget arr c))))
                              s))))]]
             [[id c] vals]))))
+
+(defn add-actual
+  "Accumulate a bin map of column vectors/arrays into per-id double arrays of
+  width C."
+  [actual bin C]
+  (let [dcls (Class/forName "[D"])]
+    (reduce-kv
+     (fn [acc id arr]
+       (let [prev (or (get acc id) (double-array C))]
+         (dotimes [c C]
+           (aset prev c (+ (aget prev c)
+                           (if (instance? dcls arr) (aget ^doubles arr c)
+                               (double (nth arr c 0.0))))))
+         (assoc acc id prev)))
+     actual bin)))

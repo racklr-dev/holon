@@ -7,6 +7,7 @@
   (:require [augur.calibrate :as pcal]
             [augur.math :as m]
             [bnm-ab.lattice-adapter :as la]
+            [bnm-ab.report-util :as ru]
             [bnm-ab.stage1b :as s1b]
             [bnm.calibrate :as bcal]
             [bnm.eval :as beval]
@@ -178,18 +179,6 @@
 
 ;; --- period evaluation workflow -------------------------------------------------------------
 
-(defn- add-actual [actual bin]
-  (let [dcls (Class/forName "[D")]
-    (reduce-kv
-     (fn [acc id arr]
-       (let [prev (or (get acc id) (double-array C))]
-         (dotimes [c C]
-           (aset prev c (+ (aget prev c)
-                           (if (instance? dcls arr) (aget ^doubles arr c)
-                               (double (nth arr c 0.0))))))
-         (assoc acc id prev)))
-     actual bin)))
-
 (defn- mean [xs]
   (when (seq xs) (/ (reduce + (map double xs)) (double (count xs)))))
 
@@ -290,7 +279,7 @@
               bin (nth bins t)
               bm-in (if exposures (assoc bm :exposure {"gdelt" (double (nth exposures t))}) bm)
               bm' (bnm/observe! bm-in t bin)
-              actual' (add-actual actual bin)]
+              actual' (ru/add-actual actual bin C)]
           (recur (inc t) bm' actual' hist clim results pending))))))
 
 (defn- run-holon-workflow [bins structure {:keys [eval-from-bin]}]
@@ -320,7 +309,7 @@
               bin (nth bins t)
               hm' (lat/observe! (:model state) t bin)
               state (assoc state :model hm')
-              actual' (add-actual actual bin)]
+              actual' (ru/add-actual actual bin C)]
           (recur (inc t) state actual' hist clim results pending))))))
 
 ;; --- reporting and modes --------------------------------------------------------------------
