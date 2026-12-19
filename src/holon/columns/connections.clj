@@ -132,6 +132,14 @@
              :seg-head (copy-longs (:seg-head conn) new-cap)
              :seg-syn-count (copy-longs (:seg-syn-count conn) new-cap)))))
 
+(defn- free-synapse-count ^long [conn ^long limit]
+  (let [^longs fh (:syn-free-head conn)
+        ^longs sn (:syn-next conn)]
+    (loop [e (aget fh 0) c 0]
+      (if (and (>= e 0) (< c limit))
+        (recur (aget sn e) (inc c))
+        c))))
+
 (defn- ensure-syn-capacity [conn ^long needed]
   (if (<= needed (long (:syn-cap conn)))
     conn
@@ -803,8 +811,9 @@
 (defn add-synapses
   "Add synapses to segment `id` in `conn` from `pre-ids` with permanences
   `perms` (parallel sequences, same length), skipping any presynaptic id
-  already present on the segment. Mutates arrays in `conn`; returns the
-  updated connections (only the returned value is valid afterwards)."
+  already present on the segment or repeated within `pre-ids`. Mutates arrays
+  in `conn`; returns the updated connections (only the returned value is valid
+  afterwards)."
   [conn id pre-ids perms]
   (check-conn! conn)
   (let [orig conn
@@ -820,18 +829,23 @@
                        (if (>= e 0)
                          (recur (aget sn0 e) (conj s (aget sp0 e)))
                          s))
-            picked (loop [i 0 out []]
+            ;; dedupe against existing synapses and earlier picks in this call
+            picked (loop [i 0 out [] seen existing]
                      (if (< i n)
                        (let [pre (long (nth pre-ids i))]
-                         (if (contains? existing pre)
-                           (recur (inc i) out)
-                           (recur (inc i) (conj out [pre (double (nth perms i))]))))
+                         (if (contains? seen pre)
+                           (recur (inc i) out seen)
+                           (recur (inc i)
+                                  (conj out [pre (double (nth perms i))])
+                                  (conj seen pre))))
                        out))
             k (count picked)]
         (if (zero? k)
           conn
           (let [start (long (:syn-count conn))
-                conn (ensure-syn-capacity conn (+ start k))
+                free-count (free-synapse-count conn (long k))
+                fresh-needed (max 0 (- k free-count))
+                conn (ensure-syn-capacity conn (+ start fresh-needed))
                 ^longs sp (:syn-pre conn)
                 ^doubles sper (:syn-perm conn)
                 ^longs sn (:syn-next conn)
@@ -891,7 +905,9 @@
             [conn 0]
             (let [k (count pick)
                   start (long (:syn-count conn))
-                  conn (ensure-syn-capacity conn (+ start k))
+                  free-count (free-synapse-count conn (long k))
+                  fresh-needed (max 0 (- k free-count))
+                  conn (ensure-syn-capacity conn (+ start fresh-needed))
                   ^longs sp (:syn-pre conn)
                   ^doubles sper (:syn-perm conn)
                   ^longs sn (:syn-next conn)

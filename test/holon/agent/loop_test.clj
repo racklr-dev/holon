@@ -127,7 +127,7 @@
              (loop/make-agent
               (bandit-env)
               {:groups [{:id :act :actions 2}]
-               :n-inputs 1 :seed 11
+               :n-inputs 1 :seed 2
                :policy {:eta 0.1 :lambda 0.5 :gamma 0.95 :tau 1.0}
                :critic {:gamma 0.0 :alpha 0.1}
                :modulators mods}))

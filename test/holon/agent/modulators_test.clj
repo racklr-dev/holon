@@ -87,3 +87,9 @@
                  :emo_securing_rate]]
         (is (<= 0.0 (get mods k) 1.0) (str k " " (get mods k))))
       (is (<= 0.01 (:emo_competence mods) 0.99)))))
+
+
+(deftest activation-clamped-under-extreme-input
+  (let [st (m/step (m/make-modulators {}) {:base_urge_change 1.0e6})]
+    (is (<= 0.0 (double (:emo_activation st)) m/max-activation))
+    (is (not (Double/isNaN (double (:emo_activation st)))))))

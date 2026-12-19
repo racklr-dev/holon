@@ -323,8 +323,10 @@
   ([path level channel]
    (let [want (fn [line]
                 (and (str/starts-with? line "{")
-                     (or (nil? level) (str/includes? line (str ":level " level)))
-                     (or (nil? channel) (str/includes? line (str ":channel " channel)))))]
+                     (or (nil? level)
+                         (str/includes? line (str ":level " (pr-str level))))
+                     (or (nil? channel)
+                         (str/includes? line (str ":channel " (pr-str channel))))))]
      (with-open [r (io/reader path)]
        (into [] (comp (filter want)
                       (map edn/read-string)
@@ -412,18 +414,21 @@
                              (and (scored-kind? (:level r) opts)
                                   (escalation-row? r opts)))
                            rows)
-         order (or (:kind-order opts) (distinct (map :level filtered)))]
+         order (or (:kind-order opts) (distinct (map :level filtered)))
+         ordered (sort-by #(.indexOf ^java.util.List (vec order) %) order)
+         channels (or (:escalation-channels opts)
+                      (distinct (map :channel filtered)))]
      {:periods (mapv :period results)
       :totals (pooled-totals results)
       :escalation (into {}
-                        (for [l (sort-by #(.indexOf ^java.util.List (vec order) %) order)
-                              ch (or (:escalation-channels opts)
-                                     (distinct (map :channel filtered)))]
-                          [(keyword (str l) (str ch))
-                           (pooled-escalation
-                            (filter #(and (= l (:level %)) (= ch (:channel %)))
-                                    filtered)
-                            opts)]))})))
+                        (mapcat (fn [[l ch]]
+                                  (pooled-escalation
+                                   (filter #(and (= l (:level %)) (= ch (:channel %)))
+                                           filtered)
+                                   opts)))
+                        (for [l ordered
+                              ch channels]
+                          [l ch]))})))
 
 (defn slim
   "A scored result without its rows, for keeping over a whole run."

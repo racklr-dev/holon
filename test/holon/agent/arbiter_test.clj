@@ -124,7 +124,7 @@
         (is (approx? (nth (:var st2) 1) exp-v))
         (is (approx? (nth (:mu st2) 0) 0.4) "inactive feature mean unchanged")
         (is (approx? (nth (:var st2) 0) 0.024) "inactive feature var unchanged when forget=1"))))
-  (testing "forget inflates all W variances of observed candidate only"
+  (testing "forget returns variances toward prior for all active candidates"
     (let [a (-> (arb/make-arbiter {:feature-width 3 :prior-var 0.04
                                    :sigma2 0.02 :forget 0.5})
                 (arb/add-candidate 0)
@@ -132,20 +132,82 @@
           a1 (arb/observe a 0 [0 2] 1.0)
           st (arb/candidate-state a1 0)
           other (arb/candidate-state a1 1)
-          infl 0.08
+          infl 0.04
           denom (+ 0.02 infl infl)
           exp-mu (/ infl denom)
           exp-v (- infl (/ (* infl infl) denom))]
       (is (approx? (nth (:mu st) 0) exp-mu))
       (is (approx? (nth (:var st) 0) exp-v))
-      (is (approx? (nth (:var st) 1) 0.08) "inactive feature keeps inflated variance")
+      (is (approx? (nth (:var st) 1) 0.04) "inactive feature returns to prior variance")
       (is (vec-approx? (:var other) [0.04 0.04 0.04])))
     (let [a (-> (arb/make-arbiter {:feature-width 3 :prior-var 0.01
                                    :sigma2 0.02 :forget 0.999})
                 (arb/add-candidate 0))
           a1 (arb/observe a 0 [0] 0.0)
           st (arb/candidate-state a1 0)]
-      (is (approx? (nth (:var st) 1) (/ 0.01 0.999)))))
+      (is (approx? (nth (:var st) 1) 0.01)
+          "unobserved feature variance is bounded by prior variance")))
+  (testing "long runs keep sparse feature variances bounded and finite"
+    (let [prior 0.01
+          a0 (-> (arb/make-arbiter {:feature-width 2 :prior-var prior
+                                    :sigma2 0.02 :forget 0.999
+                                    :explore :greedy})
+                 (arb/add-candidate 0))
+          a (loop [a a0 i 0]
+              (if (< i 10000)
+                (recur (arb/observe a 0 [0] (if (even? i) 1.0 -1.0)) (inc i))
+                a))
+          st (arb/candidate-state a 0)
+          [_ info] (arb/select a {0 [0 1]})]
+      (doseq [v (:var st)]
+        (is (>= (double v) 0.0))
+        (is (<= (double v) (+ prior 1e-12)))
+        (is (not (or (Double/isNaN (double v)) (Double/isInfinite (double v))))))
+      (is (every? #(and (>= (double %) 0.0)
+                        (not (Double/isNaN (double %)))
+                        (not (Double/isInfinite (double %))))
+                  (vals (:sds info))))
+      (is (= 0 (:chosen info)))))
+  (testing "unobserved active candidate uncertainty grows toward prior"
+    (let [prior 0.04
+          a0 (-> (arb/make-arbiter {:feature-width 2 :prior-var prior
+                                    :sigma2 0.02 :forget 0.5
+                                    :explore :greedy})
+                 (arb/add-candidate 0)
+                 (arb/add-candidate 1))
+          a1 (arb/observe a0 1 [0] 0.0)
+          st1 (arb/candidate-state a1 1)
+          v1 (double (nth (:var st1) 0))
+          a2 (arb/observe a1 0 [0] 0.0)
+          st2 (arb/candidate-state a2 1)
+          v2 (double (nth (:var st2) 0))
+          a3 (loop [a a2 i 0]
+               (if (< i 20)
+                 (recur (arb/observe a 0 [0] 0.0) (inc i))
+                 a))
+          v3 (double (nth (:var (arb/candidate-state a3 1)) 0))]
+      (is (< v1 prior))
+      (is (> v2 v1) "unobserved candidate variance grows when forget < 1")
+      (is (<= v2 prior))
+      (is (> v3 v2))
+      (is (<= v3 prior))
+      (is (approx? v3 prior 1e-3))))
+  (testing "variance update cannot cancel negative and sds stay non-NaN"
+    (let [a (-> (arb/make-arbiter {:feature-width 3 :prior-var 1e12
+                                   :sigma2 1e-3 :forget 1.0
+                                   :explore :thompson :seed 7})
+                (arb/add-candidate 0)
+                (arb/observe 0 [0 1 2] 1e6))
+          st (arb/candidate-state a 0)
+          [_ info] (arb/select a {0 [0 1 2]})]
+      (doseq [v (:var st)]
+        (is (>= (double v) 0.0))
+        (is (not (or (Double/isNaN (double v))
+                     (Double/isInfinite (double v))))))
+      (doseq [sd (vals (:sds info))]
+        (is (>= (double sd) 0.0))
+        (is (not (or (Double/isNaN (double sd))
+                     (Double/isInfinite (double sd))))))))
   (testing "invalid observations and feature specs error"
     (let [a (-> (arb/make-arbiter {:feature-width 3})
                 (arb/add-candidate 0))]

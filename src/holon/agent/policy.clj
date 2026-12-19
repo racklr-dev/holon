@@ -5,8 +5,14 @@
   For each action group g:
       logits_g[a] = sum_{i in phi} W_g[a, i]
       pi_g = softmax(logits_g / tau)
-      trace_g[i, a] <- decay^gap * trace_g[i, a] + 1[a = a*_g] - pi_g[a]
+      trace_g[i, a] <- decay^gap * trace_g[i, a] + rho * (1[a = a*_g] - pi_g[a])
       W_g[a, i] += eta * delta * trace_g[i, a]
+
+  With mixed epsilon-greedy behavior b(a)=(1-eps)*pi(a)+eps/|A|, the sampled
+  action's trace increment is importance-weighted by rho=pi(a*)/b(a*) so
+  E_b[rho*(e_a*-pi)] = E_pi[e_a*-pi] and E_b[increment]=0 for any constant
+  advantage (no drift toward uniform). With epsilon 0/absent rho=1 and the
+  update is the usual on-policy softmax policy gradient.
 
   Traces live in a bounded sparse table keyed by (group, feature) with one
   action-sized vector and a timestamp, decayed lazily by gamma*lambda per
@@ -112,6 +118,40 @@
                   g (if (= a a*) 1.0 0.0)]
               (aset traces idx
                     (+ (* f (aget traces idx)) (- g (aget probs a)))))))))
+    nil))
+
+(defn trace-step-scaled-pure!
+  "Update `m` rows of action traces with importance gain:
+  row i <- factors[i] * row + gain * (e_a* - probs)."
+  [^doubles traces ^doubles factors ^doubles probs ^longs chosen ^long m ^long na
+   ^double gain]
+  (let [a* (aget chosen 0)]
+    (dotimes [i m]
+      (let [f (aget factors i)
+            off (* (long i) na)]
+        (dotimes [a na]
+          (let [idx (+ off a)
+                g (if (= a a*) 1.0 0.0)]
+            (aset traces idx
+                  (+ (* f (aget traces idx))
+                     (* gain (- g (aget probs a))))))))))
+  nil)
+
+(defn trace-step-scaled!
+  [^doubles traces ^doubles factors ^doubles probs ^longs chosen ^long m ^long na
+   ^double gain]
+  (native [^doubles traces ^doubles factors ^doubles probs ^longs chosen
+           ^long m ^long na ^double gain]
+    (let [a* (aget chosen 0)]
+      (dotimes [i m]
+        (let [f (aget factors i)
+              off (* i na)]
+          (dotimes [a na]
+            (let [idx (+ off a)
+                  g (if (= a a*) 1.0 0.0)]
+              (aset traces idx
+                    (+ (* f (aget traces idx))
+                       (* gain (- g (aget probs a))))))))))
     nil))
 
 (defn weight-update-pure!
@@ -252,8 +292,9 @@
   (requires :advantage-baseline; default off),
   :epsilon optional mixed epsilon-greedy behavior sampling in act! in [0,1]
   (default off/0; with probability epsilon choose a uniform random action per
-  group, else sample from softmax logits/tau; policy probabilities and traces
-  remain the softmax policy gradient),
+  group, else sample from softmax logits/tau; reported :probs remain the
+  softmax policy probabilities and traces accumulate the importance-weighted
+  policy-gradient increment rho*(e_a*-pi), rho=pi/b, for mixed behavior b),
   :tau-schedule optional {:start :end :decisions} linear tau annealing
   tau(n)=max(end, start-(start-end)*min(1,(n-1)/decisions)) for 1-based
   decision n (default off, fixed :tau)."
@@ -383,7 +424,10 @@
 
 (defn act!
   "Select one action per group for sparse features `phi`. `rng` may be nil
-  for greedy argmax; otherwise actions are sampled from softmax logits/tau.
+  for greedy argmax; otherwise actions are sampled from the mixed behavior
+  distribution (epsilon uniform, else softmax logits/tau). For epsilon > 0
+  and a sampled action the trace increment is importance-weighted by
+  rho = pi(a*)/b(a*) so updates are unbiased for the softmax policy.
   Updates eligibility traces for the active features and returns
   [policy' {:actions [..] :probs [double-array ..] :logits [double-array ..]}]."
   [policy ^longs phi rng]
@@ -420,6 +464,12 @@
                    (and (pos? eps) (< (rng/next-double! rng) eps))
                    (rng/next-int! rng na)
                    :else (sample-action probs rng))
+              rho (if (and rng (pos? eps))
+                    (let [pa (aget probs a*)
+                          b (+ (* (- 1.0 eps) pa)
+                               (/ eps (double na)))]
+                      (if (pos? b) (/ pa b) 0.0))
+                    1.0)
               chosen (long-array [a*])
               old-map (get traces id {})
               new-map (if (pos? m)
@@ -435,7 +485,9 @@
                                   (aset factors i factor)
                                   (System/arraycopy arr 0 trbuf (* (long i) na) na))
                                 (aset factors i 1.0))))
-                          (trace-step! trbuf factors probs chosen m na)
+                          (if (== rho 1.0)
+                            (trace-step! trbuf factors probs chosen m na)
+                            (trace-step-scaled! trbuf factors probs chosen m na rho))
                           (loop [i 0 nm old-map]
                             (if (< i m)
                               (let [f (aget phi i)

@@ -128,17 +128,20 @@
   :stratum :q10 :q50 :q90 :actual), errors taken against the median and kept
   by side."
   [spread rows]
-  (let [decayed (into {} (for [[k s] spread] [k (update-vals s #(* forget (double %)))]))]
+  (let [shock? (fn [k] (and (vector? k) (= :shock (first k))))
+        decayed (into {} (for [[k s] spread]
+                           [k (if (shock? k)
+                                s
+                                (update-vals s #(* forget (double %))))]))]
     (reduce (fn [acc {:keys [level channel stratum q10 q50 q90 actual]}]
               (let [lo (Math/log1p (max 0.0 (double q10)))
                     hi (Math/log1p (max 0.0 (double q90)))]
                 (if (> hi lo)
                   (let [key [level channel stratum]
-                        {:keys [klo khi shift]} (let [{:keys [lo hi shift]} (spread-factors spread key)]
-                                                  {:klo lo :khi hi :shift shift})
+                        {klo :lo khi :hi} (spread-factors spread key)
                         sd (/ (- hi lo) (* z90 (+ (double klo) (double khi))))
                         e (- (Math/log1p (max 0.0 (double actual)))
-                             (- (Math/log1p (max 0.0 (double q50))) (double shift)))
+                             (Math/log1p (max 0.0 (double q50))))
                         up? (pos? e)]
                     (assoc acc key
                            (merge-with +

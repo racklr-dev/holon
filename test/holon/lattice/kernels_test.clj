@@ -1,6 +1,6 @@
 (ns holon.lattice.kernels-test
   (:require [augur.math :as m]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [holon.lattice.kernels :as k]))
 
 (defn- bits [^doubles a]
@@ -129,10 +129,10 @@
           me2 (double-array (* nn C)) gc2 (double-array (* nn C))
           w2 (double-array (* nn C)) om2 (double-array (* nn C))
           ea2 (double-array (* nn C k sc))]
-      (k/rate-step-precompute-pure! ybarflat muf kp lof lcf alphaflat alphaoff
+      (k/rate-step-precompute-pure! ybarflat muf lof lcf alphaflat alphaoff
                                     srcflat srcoff srccnt order norder ip dpar
                                     me1 gc1 w1 om1 ea1)
-      (k/rate-step-precompute! ybarflat muf kp lof lcf alphaflat alphaoff
+      (k/rate-step-precompute! ybarflat muf lof lcf alphaflat alphaoff
                                srcflat srcoff srccnt order norder ip dpar
                                me2 gc2 w2 om2 ea2)
       (is (= (bits me1) (bits me2)) "mueff")
@@ -277,6 +277,100 @@
         (is (= (Double/doubleToLongBits (m/neg-binomial! g1 mean phi))
                (Double/doubleToLongBits (k/rng-neg-binomial-pure! g2 mean phi))))))))
 
+(defn- learn-args
+  "Fresh argument arrays for one learn-pure!/learn-node! call."
+  [k C sc hflat rs y own0]
+  (let [copies (fn [^doubles a] (java.util.Arrays/copyOf a (alength a)))
+        alpha (doto (double-array (* C k sc)) (aset 0 0.7) (aset 5 0.4))
+        sa (double-array (map #(+ 0.1 (* 0.03 %))
+                               (range (* C k sc))))
+        ta (double-array (map #(+ 0.2 (* 0.05 %))
+                               (range (* C k sc))))]
+    {:y y :own own0 :r (double-array C)
+     :alpha (copies alpha) :sa1 (copies sa) :sa2 (copies sa)
+     :ta1 (copies ta) :ta2 (copies ta)
+     :obs1 (double-array C) :obs2 (double-array C)
+     :frac1 (double-array C) :frac2 (double-array C)
+     :rho1 (double-array C) :rho2 (double-array C)
+     :level1 (double-array C) :level2 (double-array C)
+     :mu (double-array (range 1.0 (inc C)))
+     :smu (double-array C) :tmu (double-array C)
+     :ybar (double-array C) :rs rs :hflat hflat
+     :src (long-array [0])
+     :ip (long-array [k C sc])
+     :dp (double-array [0.9 0.96 0.5 0.3])}))
+
+(deftest learn-decays-sa-on-zero-activity-and-ta-per-channel
+  (let [k 1 C 2 sc 4
+        hflat (double-array sc)
+        rs (double-array C)
+        y (double-array C)
+        own (double-array [2.0 2.0])
+        a (learn-args k C sc hflat rs y own)
+        rho0 0.9]
+    (k/learn-pure! y own (:r a) (:alpha a) (:sa1 a) (:ta1 a)
+                   (:obs1 a) (:frac1 a) (:rho1 a) (:level1 a)
+                   (:mu a) (:smu a) (:tmu a) (:ybar a) rs hflat (:src a)
+                   (:ip a) (:dp a))
+    (testing "zero-activity source still decays both sa and ta"
+      (dotimes [c C]
+        (dotimes [jq (* k sc)]
+          (let [i (+ (* c (* k sc)) jq)
+                sa-old (+ 0.1 (* 0.03 i))
+                ta-old (+ 0.2 (* 0.05 i))]
+            (is (< (Math/abs (- (aget ^doubles (:sa1 a) i) (* rho0 sa-old))) 1e-12)
+                (str "sa " i))
+            (is (< (Math/abs (- (aget ^doubles (:ta1 a) i) (* rho0 ta-old))) 1e-12)
+                (str "ta " i))))))
+    (testing "alarmed channel uses its own rho-c for both sa and ta"
+      (let [rs (double-array [0.0 1.0])
+            hflat (double-array [0.0 2.0 0.0 1.0])
+            y (double-array [3.25 1.0])
+            own (double-array [2.0 3.0])
+            b1 (learn-args k C sc hflat rs y own)
+            b2 (learn-args k C sc hflat rs y own)]
+        (k/learn-pure! y own (:r b1) (:alpha b1) (:sa1 b1) (:ta1 b1)
+                       (:obs1 b1) (:frac1 b1) (:rho1 b1) (:level1 b1)
+                       (:mu b1) (:smu b1) (:tmu b1) (:ybar b1) rs hflat
+                       (:src b1) (:ip b1) (:dp b1))
+        (k/learn-node! y own (:r b2) (:alpha b2) (:sa2 b2) (:ta2 b2)
+                       (:obs2 b2) (:frac2 b2) (:rho2 b2) (:level2 b2)
+                       (:mu b2) (:smu b2) (:tmu b2) (:ybar b2) rs hflat
+                       (:src b2) (:ip b2) (:dp b2))
+        (let [rcs (aget ^doubles (:rho1 b1) 1)]
+          (is (< (Math/abs (- rcs 0.5)) 1e-12) "alarmed channel rho-c")
+          (dotimes [c C]
+            (let [rc (aget ^doubles (:rho1 b1) c)
+                  rc-alarm 0.5
+                  rc-exp (if (= c 1) rc-alarm rc)]
+              (is (< (Math/abs (- rc rc-exp)) 1e-12))
+              (dotimes [q sc]
+                (let [i (+ (* c (* k sc)) q)
+                      hq (aget hflat q)
+                      sa-old (+ 0.1 (* 0.03 i))
+                      ta-old (+ 0.2 (* 0.05 i))
+                      r (/ (aget y c) (aget own c))
+                      alpha (aget ^doubles (:alpha b1) i)
+                      sa-exp (if (not= hq 0.0)
+                               (+ (* rc sa-old) (* (* r alpha) hq))
+                               (* rc sa-old))
+                      ta-exp (+ (* rc ta-old) hq)]
+                  (is (< (Math/abs (- (aget ^doubles (:sa1 b1) i) sa-exp)) 1e-12)
+                      (str "alarmed sa c" c " q" q))
+                  (is (< (Math/abs (- (aget ^doubles (:ta1 b1) i) ta-exp)) 1e-12)
+                      (str "alarmed ta c" c " q" q)))))))
+        (doseq [[label a1 a2] [["r" (:r b1) (:r b2)]
+                               ["sa" (:sa1 b1) (:sa2 b2)]
+                               ["ta" (:ta1 b1) (:ta2 b2)]
+                               ["obs" (:obs1 b1) (:obs2 b2)]
+                               ["frac" (:frac1 b1) (:frac2 b2)]
+                               ["rho" (:rho1 b1) (:rho2 b2)]
+                               ["level" (:level1 b1) (:level2 b2)]
+                               ["smu" (:smu b1) (:smu b2)]
+                               ["tmu" (:tmu b1) (:tmu b2)]
+                               ["ybar" (:ybar b1) (:ybar b2)]]]
+          (is (= (bits a1) (bits a2)) (str "learn parity " label)))))))
+
 (deftest native-kernels-match-pure-bit-exact
   (let [g (m/rng 77)
         C 6 sc 12 k 5
@@ -341,7 +435,7 @@
             [h1 h2] (pair-arrays [(rand-arr g sc 3.0)])
             [ms1 ms2] (pair-arrays [(rand-arr g C 0.8)])
             [sa1 sa2] (pair-arrays [(rand-arr g (* C k sc) 2.0)])
-            [ta1 ta2] (pair-arrays [(rand-arr g (* k sc) 2.0)])
+            [ta1 ta2] (pair-arrays [(rand-arr g (* C k sc) 2.0)])
             [pr1 pr2] (pair-arrays [(rand-arr g (* C k sc) 1.0)])
             [yb1 yb2] (pair-arrays [(rand-arr g C 3.0)])
             [ybf1 ybf2] (pair-arrays [(rand-arr g (* 6 C) 3.0)])
@@ -436,7 +530,7 @@
             [ow1 ow2] (pair-arrays [(rand-arr g C 3.0)])
             [al1 al2] (pair-arrays [(rand-arr g (* C k sc) 1.0)])
             [sa1 sa2] (pair-arrays [(rand-arr g (* C k sc) 2.0)])
-            [ta1 ta2] (pair-arrays [(rand-arr g (* k sc) 2.0)])
+            [ta1 ta2] (pair-arrays [(rand-arr g (* C k sc) 2.0)])
             [ob1 ob2] (pair-arrays [(rand-arr g C 5.0)])
             [rs1 rs2] (pair-arrays [(rand-arr g C 0.7)])
             mu (rand-arr g C 2.0)

@@ -666,7 +666,7 @@
                           pdec (double (:perm-dec prox))
                           stable (double (:perm-stable-inc prox))
                           conn (if (pos? (alength active))
-                                 (conn/adjust-synapses conn active input pinc pdec)
+                                 (conn/adjust-synapses conn active input pinc (- pdec))
                                  conn)
                           ;; optional stable-bit extra increment: active bits
                           ;; not distinguished in pure SP unless supplied later

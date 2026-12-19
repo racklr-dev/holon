@@ -2,9 +2,9 @@
   "Homeostatic needs, drives, motives and goal preferences. A need is data:
   setpoint, healthy range, weight, exponent, floor, decay, gain and loss.
   Drives follow Keramati & Gutkin (2014): zero inside :range, weighted
-  setpoint deviation^exponent outside, and aggregate drive is
-  (sum_i drive_i)^(1/m). Goals are the same object as log-preferences
-  C_i = -drive_i for preference scoring."
+  distance-to-range^exponent outside (continuous at the range boundaries),
+  and aggregate drive is (sum_i drive_i)^(1/m). Goals are the same object as
+  log-preferences C_i = -drive_i for preference scoring."
 )
 
 (set! *unchecked-math* true)
@@ -26,8 +26,9 @@
 (defn drive
   "Drive of need `need` at homeostatic value `h`. Zero inside :range (and
   at/above setpoint for a satiating supply need); otherwise
-  weight * |setpoint - h|^exponent, with a dominating floor penalty when
-  h <= :floor."
+  weight * dist(h, :range)^exponent, where dist is 0 inside [lo hi],
+  lo - h below the range, and h - hi above it, with a dominating floor
+  penalty when h <= :floor."
   ^double [need ^double h]
   (let [{:keys [setpoint weight exponent floor satisfaction? satiation?]} need
         sp (double (or setpoint 0.0))
@@ -37,7 +38,10 @@
         inside? (and (>= h lo) (<= h hi))
         satiated? (and (or satisfaction? satiation?)
                        (>= h sp))
-        dev (Math/abs (- sp h))
+        dev (cond
+              (< h lo) (- lo h)
+              (> h hi) (- h hi)
+              :else 0.0)
         base (if (or inside? satiated?)
                0.0
                (* w (Math/pow dev n)))

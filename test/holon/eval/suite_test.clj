@@ -1,7 +1,8 @@
 (ns holon.eval.suite-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.bench.hawkes :as hawkes]
-            [holon.eval.suite :as suite]))
+            [holon.eval.suite :as suite]
+            [holon.lattice.model :as lat]))
 
 (defn- cfg []
   {:channels 1 :decays [0.5 0.93] :forget 0.98 :level-discount 0.95 :prior-weight 0.02
@@ -16,6 +17,31 @@
   (let [n (count bins)
         shifted (mapv (fn [i] (get (nth bins (mod (+ i shift) n)) src-id)) (range n))]
     (mapv (fn [i b] (assoc b "placebo" (nth shifted i))) (range n) bins)))
+
+(deftest bursty-climatology-baseline-is-calibrated
+  (let [n 1000
+        bins (mapv (fn [i]
+                     {"dst" (double-array
+                             [(if (zero? (mod i 10)) 100.0 0.0)])})
+                   (range n))
+        model (lat/create {:nodes [{:id "dst" :level 0}]} (cfg))
+        res (suite/run-online model bins "dst" 0)
+        skip 50
+        mean-of (fn [xs]
+                  (/ (reduce + (drop skip xs)) (double (- n skip))))
+        clim-brier (mean-of (:clim-brier res))
+        const-brier (mean-of
+                     (map (fn [i]
+                            (let [y (if (zero? (mod i 10)) 1.0 0.0)]
+                              (* (- 0.1 y) (- 0.1 y))))
+                          (range n)))
+        skill (- 1.0 (/ const-brier clim-brier))]
+    (is (< (Math/abs (- clim-brier 0.09)) 0.05)
+        (str "bursty baseline brier " clim-brier " should be near the calibrated 0.1 rate"))
+    (is (< clim-brier 0.2)
+        (str "raw-count Poisson baseline returns " clim-brier))
+    (is (< (Math/abs skill) 0.1)
+        (str "constant 0.1 forecast skill vs baseline " skill " should not be inflated"))))
 
 (deftest nested-and-placebo-selection
   (let [spec {:channels 1

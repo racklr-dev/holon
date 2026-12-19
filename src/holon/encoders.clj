@@ -40,7 +40,7 @@
                         (long (Math/round (* (double (dec buckets))
                                              (/ (- v lo) (- hi lo))))))))
         val-of-bucket (fn [i]
-                        (if (= lo hi)
+                        (if (or (= lo hi) (= buckets 1))
                           lo
                           (+ lo (* (double i) (/ (- hi lo) (double (dec buckets)))))))
         encode (fn [v]
@@ -51,8 +51,8 @@
                    (let [lo-bit (aget s 0)
                          hi-bit (aget s (dec (alength s)))
                          lo-b (min (dec buckets) (max 0 (long lo-bit)))
-                         hi-b (min (dec buckets) (max 0 (min lo-b (- (long hi-bit) (dec w)))))
-                         step (if (= lo hi) 0.0 (/ (- hi lo) (double (dec buckets))))
+                         hi-b (min (dec buckets) (max lo-b (- (long hi-bit) (dec w))))
+                         step (if (or (= lo hi) (= buckets 1)) 0.0 (/ (- hi lo) (double (dec buckets))))
                          vlo (max lo (- (val-of-bucket lo-b) (* 0.5 step)))
                          vhi (min hi (+ (val-of-bucket hi-b) (* 0.5 step)))]
                      [vlo vhi])))]
@@ -60,7 +60,7 @@
      :encode encode :decode decode}))
 
 (defn date-time-encoder
-  "Encode [day-of-week hour minute-of-day] (day 0=Monday .. 6=Sunday).
+  "Encode [day-of-week minute-of-day] (day 0=Monday .. 6=Sunday, minute 0..1439).
   The code is the union of a disjoint 40-bit weekday block, a scalar code
   for minute-of-day (0..1439, shifted to time-offset), and a weekend flag
   block (weekend-bits contiguous bits when day >= 5).

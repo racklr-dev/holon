@@ -1,5 +1,6 @@
 (ns holon.agent.goals-test
   (:require [clojure.test :refer [deftest is]]
+            [holon.agent.credit :as credit]
             [holon.agent.goals :as g]))
 
 (def health
@@ -18,9 +19,9 @@
   (is (< (g/drive health 69.0) (g/drive health 60.0)))
   (is (< (g/drive health 60.0) (g/drive health 40.0)))
   (is (= 0.0 (g/drive health 70.0)))
-  (is (= (* 1.5 (Math/pow 31.0 2.0)) (g/drive health 69.0)))
-  (is (= (* 1.5 (Math/pow 40.0 2.0)) (g/drive health 60.0)))
-  (is (= (* 1.5 (Math/abs (- 100.0 60.0))) (g/drive (assoc health :exponent 1) 60.0)))
+  (is (= (* 1.5 (Math/pow 1.0 2.0)) (g/drive health 69.0)))
+  (is (= (* 1.5 (Math/pow 10.0 2.0)) (g/drive health 60.0)))
+  (is (= (* 1.5 (Math/abs (- 70.0 60.0))) (g/drive (assoc health :exponent 1) 60.0)))
   (let [d (g/drives [health ammo] {:health 60.0 :ammo 75.0})
         m 2.0
         expected (Math/pow (+ (get d :health) (get d :ammo)) (/ 1.0 m))]
@@ -48,6 +49,35 @@
   (let [prefs (g/log-preference [health ammo] {:health 60.0 :ammo 75.0})]
     (is (= (- (g/drive health 60.0)) (get prefs :health)))
     (is (= 0.0 (get prefs :ammo)))))
+
+(deftest drive-range-boundary-continuity
+  (let [n {:id :n :setpoint 80.0 :range [60.0 100.0] :weight 1.0 :exponent 2.0}]
+    (is (= 0.0 (g/drive n 60.0)))
+    (is (= 0.0 (g/drive n 80.0)))
+    (is (= 0.0 (g/drive n 100.0)))
+    (is (< (Math/abs (- (g/drive n (- 60.0 1e-6)) (Math/pow 1e-6 2.0))) 1e-18))
+    (is (< (Math/abs (- (g/drive n (+ 100.0 1e-6)) (Math/pow 1e-6 2.0))) 1e-18))
+    (is (= 1.0 (g/drive n 59.0)))
+    (is (= 1.0 (g/drive n 101.0)))
+    (is (= 4.0 (g/drive n 58.0)))
+    (is (= 4.0 (g/drive n 102.0))))
+  (is (= 0.0 (g/drive ammo 120.0)))
+  (is (= 1.0 (g/drive ammo 49.0))))
+
+(deftest boundary-goal-reward-keeps-credit-scale-stable
+  (let [cr0 (credit/make-credit {:scale-rate 0.05 :scale-floor 1.0
+                                 :w-drive 1.0 :w-env 0.0 :w-feedback 0.0})
+        steps 200
+        res (reduce (fn [{:keys [cr rewards]} i]
+                      (let [before {:health (if (even? i) 70.0 69.0)}
+                            after {:health (if (even? i) 69.0 70.0)}
+                            gr (g/goal-reward [health] before after)
+                            [cr' reward] (credit/compose cr {:drive-reduction gr})]
+                        {:cr cr' :rewards (conj rewards (double reward))}))
+                    {:cr cr0 :rewards []} (range steps))]
+    (is (every? #(< (Math/abs (double %)) 4.0) (:rewards res)))
+    (is (< (double (:scale (:cr res))) 5.0))
+    (is (some #(pos? (Math/abs (double %))) (:rewards res)))))
 
 (deftest motive-ordering-and-spec-switch
   (let [needs [health ammo]

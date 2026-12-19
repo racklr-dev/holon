@@ -27,6 +27,11 @@
         _ (p/trace-step-pure! tr0 factors s0 chosen m na)
         _ (p/trace-step! tr1 factors s0 chosen m na)
         _ (is (= (vec tr0) (vec tr1)))
+        tr2 (rand-arr r (* m na) 1.0)
+        tr3 (double-array tr2)
+        _ (p/trace-step-scaled-pure! tr2 factors s0 chosen m na 0.35)
+        _ (p/trace-step-scaled! tr3 factors s0 chosen m na 0.35)
+        _ (is (= (vec tr2) (vec tr3)))
         _ (p/weight-update-pure! w0 active tr0 ni na 0.1 0.3)
         _ (p/weight-update! w1 active tr1 ni na 0.1 0.3)
         _ (is (= (vec w0) (vec w1)))]
@@ -379,3 +384,56 @@
                                (< (Math/abs (- (aget x 0) (aget y 0))) 1e-12))
                              (:probs oa) (:probs ob))))
             (recur (inc i) (p/update! pa' 0.2) (p/update! pb' 0.2))))))))
+
+(defn- mean-epsilon-weight-change
+  "Mean weight change after one constant-advantage act!/update! step under
+  mixed epsilon behavior, averaged over independent seeded RNG draws."
+  [epsilon trials]
+  (let [logits [1.5 0.0 0.0]
+        phi (long-array [0])
+        snapshot (fn [seed]
+                   (let [pol (p/make-policy [{:id :a :actions 3}] 1
+                                          {:eta 0.5 :lambda 0.8 :gamma 0.95
+                                           :tau 1.0 :epsilon epsilon})
+                         w ^doubles (get-in pol [:groups 0 :weights])]
+                     (dotimes [a 3] (aset w a (double (nth logits a))))
+                     (let [[p1 _] (p/act! pol phi (rng/make-rng seed))
+                           p2 (p/update! p1 1.0)
+                           w2 ^doubles (get-in p2 [:groups 0 :weights])]
+                       (vec (for [a (range 3)]
+                              (- (aget w2 a) (aget w a)))))))
+        sums (reduce (fn [acc seed]
+                       (let [d (snapshot (+ 1000 seed))]
+                         (mapv + acc d)))
+                     [0.0 0.0 0.0] (range trials))]
+    (mapv #(/ (double %) (double trials)) sums)))
+
+(deftest epsilon-exploration-zero-advantage-has-no-policy-drift
+  (doseq [eps [0.5 1.0]]
+    (let [mean-d (mean-epsilon-weight-change eps 3000)
+          max-abs (reduce max (map #(Math/abs (double %)) mean-d))]
+      (is (< max-abs 0.025)
+          (str "eps " eps " mean weight drift " mean-d
+               " (mixed behavior must not bias zero-advantage updates)")))))
+
+(deftest epsilon-exploration-importance-weight-does-not-bias-learning
+  (let [pol0 (p/make-policy [{:id :arm :actions 2}] 2
+                             {:eta 0.08 :lambda 0.7 :gamma 0.9 :tau 1.0
+                              :epsilon 0.5})
+        r (rng/make-rng 13)
+        best [0 1]
+        pol (loop [pol pol0 i 0]
+              (if (< i 2500)
+                (let [ctx (rng/next-int! r 2)
+                      phi (long-array [ctx])
+                      [pol' out] (p/act! pol phi r)
+                      a (first (:actions out))
+                      reward (if (= a (best ctx)) 1.0 -1.0)]
+                  (recur (p/update! pol' reward) (inc i)))
+                pol))]
+    (doseq [ctx [0 1]]
+      (let [[_ out] (p/act! pol (long-array [ctx]) nil)
+            probs (first (:probs out))
+            best-a (best ctx)]
+        (is (> (aget ^doubles probs best-a) 0.8)
+            (str "ctx " ctx " " (vec probs)))))))

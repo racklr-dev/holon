@@ -112,10 +112,13 @@
          {:trace-norm 0.0
           :alpha-stats {:n nphi :min alpha0 :mean alpha0 :max alpha0}}])
       (let [nphi (alength phi)
-            active (vec (for [i (range nphi)] (long (aget phi i))))]
+            active (vec (for [i (range nphi)] (long (aget phi i))))
+            active-set (set active)]
         (if (pos? lambda)
           ;; TD(lambda): lazy-decay sparse traces, set active to 1, update
           ;; weights for every trace entry, then prune/cap stored traces.
+          ;; Visits count only features active in the current phi (matching
+          ;; TD(0)), not every decayed trace entry updated this step.
           (let [t (inc (long (or (:step critic) 0)))
                 base (* gamma lambda)
                 old (or (:traces critic) {})
@@ -139,7 +142,7 @@
                     (let [f (long (first xs))
                           e (double (:v (get with-active f)))
                           a (feature-alpha visits alpha0 kappa f)
-                          _ (when visits
+                          _ (when (and visits (contains? active-set f))
                               (aset ^longs visits f (inc (aget ^longs visits f))))
                           _ (aset w f (+ (aget w f) (* a delta e)))
                           acc' (update-alpha-acc acc a)]

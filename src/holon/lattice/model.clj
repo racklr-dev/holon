@@ -438,7 +438,7 @@
               :tmu (double-array C)
               :alpha (double-array (* C k sc))
               :sa (double-array (* C k sc))
-              :ta (double-array (* k sc))
+              :ta (double-array (* C k sc))
               :r (double-array C)
               :lam-own (double-array C)
               :lam (double-array C)
@@ -1655,13 +1655,13 @@
           new-alpha (double-array (* C k1 sc))
           new-sa (double-array (* C k1 sc))
           new-prior (double-array (* C k1 sc))
-          new-ta (double-array (* k1 sc))
+          new-ta (double-array (* C k1 sc))
           ^longs old-src (:src node)
           new-src (long-array k1)]
       (dotimes [c C]
         (System/arraycopy old-alpha (+ (* c old-row)) new-alpha (+ (* c new-row)) old-row)
-        (System/arraycopy old-sa (+ (* c old-row)) new-sa (+ (* c new-row)) old-row))
-      (System/arraycopy old-ta 0 new-ta 0 (alength old-ta))
+        (System/arraycopy old-sa (+ (* c old-row)) new-sa (+ (* c new-row)) old-row)
+        (System/arraycopy old-ta (+ (* c old-row)) new-ta (+ (* c new-row)) old-row))
       (System/arraycopy old-src 0 new-src 0 (alength old-src))
       (aset new-src k0 (long (get (:index model) parent-id)))
       (let [node' (assoc node
@@ -2187,7 +2187,7 @@
                   (vreset! soff (+ so k))
                   (vreset! coff (+ co nch))))))
         _ (when fast?
-            (k/rate-step-precompute! ybarflat muflat kappaflat loflat lcflat
+            (k/rate-step-precompute! ybarflat muflat loflat lcflat
                                      alphaflat alphaoff srcflat srcoff srccnt
                                      order-arr norder rate-ip rate-dpar
                                      mueff gcap widxflat omwflat effalpha))
@@ -2872,7 +2872,7 @@
                         (dotimes [q sc]
                           (let [i (+ base q)
                                 sb (Math/max (aget sybar (rem q C)) floor)
-                                t (aget ta (+ joff q))
+                                t (aget ta i)
                                 wt (/ t (+ t (* w sb)))
                                 g (+ csc q)]
                             (aset ssum g (+ (aget ssum g)
@@ -2960,21 +2960,19 @@
               (let [n (* C k-old sc)]
                 (System/arraycopy ^doubles (:alpha prev) 0 ^doubles (:alpha node) 0 n)
                 (System/arraycopy ^doubles (:sa prev) 0 ^doubles (:sa node) 0 n)
-                (System/arraycopy ^doubles (:ta prev) 0 ^doubles (:ta node) 0 (* k-old sc)))
+                (System/arraycopy ^doubles (:ta prev) 0 ^doubles (:ta node) 0 n))
               (let [old-j (zipmap (:sources prev) (range))
                     new-srcs (:sources node)]
                 (dotimes [j k-new]
                   (when-let [j0 (get old-j (nth new-srcs j))]
                     (let [j0 (long j0)
                           j (long j)]
-                      (doseq [arr [:alpha :sa]]
+                      (doseq [arr [:alpha :sa :ta]]
                         (let [^doubles from (get prev arr)
                               ^doubles to (get node arr)]
                           (dotimes [c C]
                             (System/arraycopy from (+ (* (long c) k-old sc) (* j0 sc))
-                                              to (+ (* (long c) k-new sc) (* j sc)) sc))))
-                      (System/arraycopy ^doubles (:ta prev) (* j0 sc)
-                                        ^doubles (:ta node) (* j sc) sc))))))))))
+                                              to (+ (* (long c) k-new sc) (* j sc)) sc)))))))))))))
     (when (= :constant-rate (:disp-update cfg))
       (let [u (double (or (:unit old) 1.0))]
         (doseq [node new-nodes

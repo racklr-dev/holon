@@ -20,6 +20,8 @@
    :lti-floor 0.02
    :new-lti 0.1
    :hebbian-rate 0.1
+   :hebbian-decay 0.99
+   :hebbian-cap 1.0
    :assoc-rate 0.1
    :salience-rate 0.05
    :bottom-up-rate 0.1
@@ -92,8 +94,8 @@
             attn (:items attn))))
 
 (defn diffuse!
-  "Move :diffusion-rate of each item's STI to its linked neighbours in equal
-  shares; STI is conserved across items."
+  "Move :diffusion-rate of each item's STI to its linked neighbours in shares
+  proportional to positive link weights; STI is conserved across items."
   [attn]
   (let [rate (double (:diffusion-rate attn))
         items (:items attn)
@@ -101,17 +103,21 @@
         ;; sent: id -> amount removed; incoming: id -> amount received
         [sent incoming]
         (reduce (fn [[sent incoming] [id item]]
-                  (let [nbrs (keys (get links id {}))
+                  (let [nbrs (get links id {})
+                        weights (vec (for [[nb w] nbrs
+                                           :let [ww (max 0.0 (double w))]
+                                           :when (pos? ww)]
+                                       [nb ww]))
+                        wsum (reduce + 0.0 (map second weights))
                         out (* rate (max 0.0 (double (:sti item))))]
-                    (if (empty? nbrs)
+                    (if (or (empty? weights) (<= wsum 0.0))
                       [sent incoming]
-                      (let [share (/ out (double (count nbrs)))]
+                      (let [scale (/ out wsum)]
                         [(assoc sent id out)
-                         (reduce (fn [inc-map nb]
-                                   (update inc-map nb (fnil + 0.0) share))
-                                 incoming nbrs)]))))
+                         (reduce (fn [inc-map [nb ww]]
+                                   (update inc-map nb (fnil + 0.0) (* scale ww)))
+                                 incoming weights)]))))
                 [{} {}] items)
-        ;;(println :sent sent :incoming incoming)
         items' (reduce (fn [m [id item]]
                          (assoc m id
                                 (assoc item :sti
@@ -121,18 +127,35 @@
     (assoc attn :items items' :links links)))
 
 (defn hebbian-update!
-  "Strengthen bidirectional Hebbian links between every pair of `focused`
-  items by :hebbian-rate (existing weight + rate)."
+  "Decay all existing link weights by :hebbian-decay (pruning negligible
+  entries), then strengthen bidirectional Hebbian links between every pair of
+  `focused` items by :hebbian-rate, capped at :hebbian-cap."
   [attn focused]
   (let [rate (double (:hebbian-rate attn))
-        fs (vec (distinct focused))]
+        decay (max 0.0 (min 1.0 (double (:hebbian-decay attn 0.99))))
+        cap (max 0.0 (double (:hebbian-cap attn 1.0)))
+        fs (vec (distinct focused))
+        attn (reduce ensure-item attn fs)
+        attn (if (= decay 1.0)
+               attn
+               (update attn :links
+                       (fn [links]
+                         (into {}
+                               (for [[i nbrs] links]
+                                 [i (into {}
+                                          (for [[j w] nbrs
+                                                :let [w' (* decay (double w))]
+                                                :when (> w' 1e-12)]
+                                            [j w']))])))))]
     (reduce (fn [a [i j]]
               (if (= i j)
                 a
                 (-> a
-                    (assoc-in [:links i j] (+ rate (double (get-in a [:links i j] 0.0))))
-                    (assoc-in [:links j i] (+ rate (double (get-in a [:links j i] 0.0)))))))
-            (reduce (fn [a id] (if (contains? a id) a (ensure-item a id))) attn fs)
+                    (assoc-in [:links i j]
+                              (min cap (+ rate (double (get-in a [:links i j] 0.0)))))
+                    (assoc-in [:links j i]
+                              (min cap (+ rate (double (get-in a [:links j i] 0.0))))))))
+            attn
             (for [a (range (count fs)) b (range (inc a) (count fs))]
               [(nth fs a) (nth fs b)]))))
 
@@ -212,20 +235,30 @@
 (defn cycle
   "One attentional cycle.
   Inputs (all optional):
-    :salience / :novelty  maps item id -> observation value
+    :salience / :novelty  maps item id -> observation value. Observation
+                          salience merges by max with existing/learned
+                          salience so a default 0.0 observation cannot wipe
+                          reward-learned salience.
     :drives               map goal id -> drive
     :outcome-goals        map goal id -> valence for association learning
-    :reward               scalar outcome valence (wages/salience/assoc)
+    :reward               scalar outcome valence (wages/salience/assoc).
+                          Reward is credited to the previous cycle's focus
+                          (:prev-focus), not the newly observed focus; on the
+                          first cycle it falls back to the current focus.
   Order: observe bottom-up salience/novelty, compute focus, pay wages from the
   fund for positive reward (or collect aversive wages on negative reward),
-  learn goal associations and salience, collect rent, diffuse STI along
-  links, update Hebbian links among the focus, forget below-floor items, and
-  recompute focus. Returns [attn' info]."
+  learn goal associations and salience for the reward focus, collect rent,
+  diffuse STI along links, update Hebbian links among the current focus,
+  forget below-floor items, recompute focus, and remember it as :prev-focus.
+  Returns [attn' info]."
   [attn {:keys [salience novelty drives outcome-goals reward reward-scale]
          :or {reward 0.0 reward-scale 1.0}}]
-  (let [attn (reduce (fn [a [id v]]
-                       (let [a (ensure-item a id)]
-                         (assoc-in a [:items id :salience] (double v))))
+  (let [prior-focus (vec (or (:prev-focus attn) []))
+        attn (reduce (fn [a [id v]]
+                       (let [a (ensure-item a id)
+                             cur (double (get-in a [:items id :salience] 0.0))]
+                         (assoc-in a [:items id :salience]
+                                   (max cur (double v)))))
                      attn (or salience {}))
         attn (reduce (fn [a [id v]]
                        (let [a (ensure-item a id)]
@@ -246,13 +279,15 @@
                  attn))
         drives (or drives {})
         focused (focus attn drives)
+        reward-focus (if (seq prior-focus)
+                       (filterv #(contains? (:items attn) %) prior-focus)
+                       focused)
         ;; bottom-up weights for wage split: salience * novelty, at least epsilon
-        u (into {} (for [id focused]
+        u (into {} (for [id reward-focus]
                      [id (max 1e-9 (* (max 0.0 (double (get-in attn [:items id :salience] 0.0)))
                                       (max 0.0 (double (get-in attn [:items id :novelty] 1.0)))))]))
         wsum (reduce + 0.0 (vals u))
         reward (double reward)
-        wage-budget (* (double (:wage-rate attn)) (double reward) reward-scale)
         [attn wages]
         (if (and (pos? reward) (pos? (double (:fund attn))) (pos? wsum))
           (let [spend (* (double (:fund attn))
@@ -262,9 +297,9 @@
             (reduce (fn [[a paid] id]
                       (let [[a' p] (pay! a id (* spend (/ (double (get u id)) wsum)))]
                         [a' (assoc paid id p)]))
-                    [attn {}] focused))
+                    [attn {}] reward-focus))
           [attn {}])
-        attn (if (and (neg? reward) (seq focused))
+        attn (if (and (neg? reward) (seq reward-focus))
                (let [take-rate (max 0.0 (min 1.0 (* (double (:wage-rate attn))
                                                     (Math/abs reward) reward-scale)))]
                  (reduce (fn [a id]
@@ -274,7 +309,7 @@
                                  (assoc-in [:items id :sti]
                                            (- (double (:sti item)) take))
                                  (update :fund + take))))
-                         attn focused))
+                         attn reward-focus))
                attn)
         goal-deltas (if (seq outcome-goals)
                       outcome-goals
@@ -283,12 +318,13 @@
                         {}))
         attn (if (not= reward 0.0)
                (-> attn
-                   (learn-goal-assoc! focused goal-deltas)
-                   (learn-salience! focused reward))
+                   (learn-goal-assoc! reward-focus goal-deltas)
+                   (learn-salience! reward-focus reward))
                attn)
         attn (collect-rent! attn)
         attn (diffuse! attn)
         attn (hebbian-update! attn focused)
         [attn forgotten] (forget! attn)
         focus' (focus attn drives)]
-    [attn {:focus focus' :wages wages :forgotten forgotten}]))
+    [(assoc attn :prev-focus focus')
+     {:focus focus' :wages wages :forgotten forgotten}]))

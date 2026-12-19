@@ -1,6 +1,9 @@
 (ns holon.lattice.eval-test
   (:require [augur.calibrate :as pcal]
             [augur.math :as m]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [holon.lattice.calibrate :as cal]
             [holon.lattice.eval :as ev]
@@ -57,10 +60,10 @@
     (let [spread {[:country :violence :active]
                   {:e2 4.0 :v 1.0 :n 4.0 :e2-up 4.0 :v-up 1.0 :n-up 4.0
                    :e2-lo 0.0 :v-lo 1.0 :n-lo 0.0}}
-          {klo :lo khi :hi fshift :shift} (cal/spread-factors spread [:country :violence :active])
+          {klo :lo khi :hi} (cal/spread-factors spread [:country :violence :active])
           sp2 (cal/learn-spread spread [row])
           s2 (get sp2 [:country :violence :active])
-          e2 (- (Math/log1p 12.0) (- (Math/log1p 4.0) (double fshift)))
+          e2 (- (Math/log1p 12.0) (Math/log1p 4.0))
           ;; decayed klo/khi use spread-factors on the undecayed prior, matching bnm
           sd2 (/ (- (Math/log1p 9.0) (Math/log1p 1.0)) (* z90 (+ (double klo) (double khi))))]
       (is (pos? (double klo)))
@@ -311,3 +314,46 @@
       (is (every? #{:a :b} (map :channel out)))
       (is (every? #(= :aggregate (:level %)) out))
       (is (every? #(= "p" (:node %)) out)))))
+
+(deftest aggregate-filtered-shape-and-read-scored-keyword-string
+  (let [dir (java.io.File/createTempFile "holon-eval-test" "")
+        _ (.delete dir)
+        _ (.mkdirs dir)
+        path (str (java.io.File. dir "scored.edn"))
+        kw-rows [{:period 1 :level :country :channel :violence :stratum :active
+                  :p-escalate 0.4 :p-cal 0.4 :p-hist 0.3 :p-clim 0.2
+                  :sims 8 :escalated true}
+                 {:period 1 :level :country :channel :protest :stratum :low
+                  :p-escalate 0.2 :p-cal 0.2 :p-hist 0.1 :p-clim 0.1
+                  :sims 8 :escalated false}]
+        str-rows [{:period 1 :level "country" :channel "violence" :stratum :active
+                   :p-escalate 0.4 :p-cal 0.4 :p-hist 0.3 :p-clim 0.2
+                   :sims 8 :escalated true}]
+        opts {:scored-kinds #{:country "country"}
+              :escalation-channels [:violence :protest "violence"]
+              :kind-order [:country "country"]}]
+    (try
+      (with-open [w (ev/open-scored path)]
+        (ev/write-scored! w (concat kw-rows str-rows)))
+      (testing "read-scored prefilter handles string and keyword filters"
+        (is (= 1 (count (ev/read-scored path :country :violence))))
+        (is (= 1 (count (ev/read-scored path "country" "violence"))))
+        (is (= "country" (:level (first (ev/read-scored path "country" nil)))))
+        (is (= :country (:level (first (ev/read-scored path :country nil))))))
+      (testing "2/3-arity aggregate uses flat readable keys like 1-arity"
+        (let [results [{:period 1 :totals {}}]
+              agg1 (ev/aggregate results)
+              agg3 (ev/aggregate results path opts)
+              esc3 (:escalation agg3)]
+          (is (every? vector? (keys (:escalation agg1))))
+          (is (every? vector? (keys esc3)))
+          (is (contains? esc3 [:country :violence :all]))
+          (is (contains? esc3 ["country" "violence" :all]))
+          (is (= 1 (get-in esc3 [[:country :violence :all] :n])))
+          (is (= 1 (get-in esc3 [["country" "violence" :all] :n])))
+          (is (= esc3 (edn/read-string (pr-str esc3)))
+              "aggregate escalation map is readable EDN")
+          (is (not (str/includes? (pr-str esc3) "::")))))
+      (finally
+        (.delete (io/file path))
+        (.delete dir)))))

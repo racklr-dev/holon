@@ -7,24 +7,227 @@
 
 (set! *unchecked-math* true)
 
+;; --- shared projected-rate / blending helpers ----------------------------------------------
+
+(defn- clip-pure ^double [^double v ^double cap]
+  (if (< v 0.0) 0.0 (if (> v cap) cap v)))
+
+(defnative n-clip [v cap]
+  (if (< v 0.0) 0.0 (if (> v cap) cap v)))
+
+(defn- own-acc-pure ^double
+  [^doubles alpha ^long aoff ^doubles h ^longs src ^long so
+   ^long sc ^long k ^long ksc ^long c ^double f ^double mu0]
+  (loop [j 0 acc mu0]
+    (if (< j k)
+      (let [soff (* (long (aget src (+ so j))) sc)
+            off (+ aoff (* c ksc) (* j sc))]
+        (recur (inc j)
+               (loop [q 0 acc acc]
+                 (if (< q sc)
+                   (recur (inc q)
+                          (+ acc (* (* f (aget alpha (+ off q)))
+                                    (aget h (+ soff q)))))
+                   acc))))
+      acc)))
+
+(defnative n-own-acc [alpha aoff h src so sc k ksc c f mu0]
+  (loop [j 0 acc mu0]
+    (if (< j k)
+      (let [soff (* (aget src (+ so j)) sc)
+            off (+ aoff (* c ksc) (* j sc))]
+        (recur (inc j)
+               (loop [q 0 acc acc]
+                 (if (< q sc)
+                   (recur (inc q)
+                          (+ acc (* (* f (aget alpha (+ off q)))
+                                    (aget h (+ soff q)))))
+                   acc))))
+      acc)))
+
+(defn- proj-total-pure ^double
+  [^doubles alpha ^long aoff ^longs src ^long so ^doubles ybarflat
+   ^long C ^long sc ^long k ^long ksc ^long c]
+  (loop [j 0 acc 0.0]
+    (if (< j k)
+      (let [syoff (* (long (aget src (+ so j))) C)
+            off (+ aoff (* c ksc) (* j sc))]
+        (recur (inc j)
+               (loop [q 0 acc acc]
+                 (if (< q sc)
+                   (recur (inc q)
+                          (+ acc (* (aget alpha (+ off q))
+                                    (aget ybarflat (+ syoff (rem q C))))))
+                   acc))))
+      acc)))
+
+(defnative n-proj-total [alpha aoff src so ybarflat C sc k ksc c]
+  (loop [j 0 acc 0.0]
+    (if (< j k)
+      (let [syoff (* (aget src (+ so j)) C)
+            off (+ aoff (* c ksc) (* j sc))]
+        (recur (inc j)
+               (loop [q 0 acc acc]
+                 (if (< q sc)
+                   (recur (inc q)
+                          (+ acc (* (aget alpha (+ off q))
+                                    (aget ybarflat (+ syoff (rem q C))))))
+                   acc))))
+      acc)))
+
+(defn- branch-share-pure ^double [^double total ^double ybc]
+  (/ total (if (> ybc 1e-9) ybc 1e-9)))
+
+(defnative n-branch-share [total ybc]
+  (/ total (if (> ybc 1e-9) ybc 1e-9)))
+
+(defn- branch-f-pure ^double [^double share ^double max-branching]
+  (if (> share max-branching) (/ max-branching share) 1.0))
+
+(defnative n-branch-f [share max-branching]
+  (if (> share max-branching) (/ max-branching share) 1.0))
+
+(defn- branch-mu-pure ^double
+  [^double mu ^double share ^double ybc ^double max-branching]
+  (if (> share max-branching)
+    (+ mu (* (- share max-branching) ybc))
+    mu))
+
+(defnative n-branch-mu [mu share ybc max-branching]
+  (if (> share max-branching)
+    (+ mu (* (- share max-branching) ybc))
+    mu))
+
+(defn- blend-widx-pure ^double [^double l1 ^double l2]
+  (/ l2 (+ l1 l2 1e-12)))
+
+(defnative n-blend-widx [l1 l2]
+  (/ l2 (+ l1 l2 1e-12)))
+
+(defn- blend-v-pure ^double
+  [^double widx ^double omw ^double own ^double b ^double cap]
+  (clip-pure (+ (* widx own) (* omw b)) cap))
+
+(defnative n-blend-v [widx omw own b cap]
+  (n-clip (+ (* widx own) (* omw b)) cap))
+
+(defn- child-sum-pure ^double
+  [^doubles flat ^longs ch ^long choff ^long nch ^long C ^long c]
+  (loop [j 0 acc 0.0]
+    (if (< j nch)
+      (recur (inc j)
+             (+ acc (aget flat (+ (* (long (aget ch (+ choff j))) C) c))))
+      acc)))
+
+(defnative n-child-sum [flat ch choff nch C c]
+  (loop [j 0 acc 0.0]
+    (if (< j nch)
+      (recur (inc j)
+             (+ acc (aget flat (+ (* (aget ch (+ choff j)) C) c))))
+      acc)))
+
+(defn- proj-issued-channel-pure ^double
+  [^doubles alpha ^doubles h ^longs src ^doubles ybarflat ^doubles ybar
+   ^doubles mu ^doubles kappa ^doubles lo ^doubles lc
+   ^doubles childflat ^longs ch ^long nch
+   ^long C ^long sc ^long k ^long c
+   ^double max-growth ^double max-branching]
+  (let [ksc (* k sc)
+        total (proj-total-pure alpha 0 src 0 ybarflat C sc k ksc c)
+        ybc (aget ybar c)
+        share (branch-share-pure total ybc)
+        f (branch-f-pure share max-branching)
+        mu-c (branch-mu-pure (aget mu c) share ybc max-branching)
+        own0 (own-acc-pure alpha 0 h src 0 sc k ksc c f mu-c)
+        growth-cap (* max-growth (+ 1.0 ybc))
+        own (clip-pure own0 growth-cap)]
+    (if (zero? nch)
+      own
+      (let [cs (child-sum-pure childflat ch 0 nch C c)
+            l1 (aget lo c)
+            l2 (aget lc c)
+            widx (blend-widx-pure l1 l2)
+            b (* (aget kappa c) cs)]
+        (blend-v-pure widx (- 1.0 widx) own b growth-cap)))))
+
+(defnative n-proj-issued-channel
+  [alpha h src ybarflat ybar mu kappa lo lc childflat ch nch
+   C sc k c max-growth max-branching]
+  (let [ksc (* k sc)
+        total (n-proj-total alpha 0 src 0 ybarflat C sc k ksc c)
+        ybc (aget ybar c)
+        share (n-branch-share total ybc)
+        f (n-branch-f share max-branching)
+        mu-c (n-branch-mu (aget mu c) share ybc max-branching)
+        own0 (n-own-acc alpha 0 h src 0 sc k ksc c f mu-c)
+        growth-cap (* max-growth (+ 1.0 ybc))
+        own (n-clip own0 growth-cap)]
+    (if (= nch 0)
+      own
+      (let [cs (n-child-sum childflat ch 0 nch C c)
+            l1 (aget lo c)
+            l2 (aget lc c)
+            widx (n-blend-widx l1 l2)
+            b (* (aget kappa c) cs)]
+        (n-blend-v widx (- 1.0 widx) own b growth-cap)))))
+
+(defn- proj-issued-batch-channel-pure ^double
+  [^doubles alpha ^long aoff ^doubles h ^longs src ^long so
+   ^doubles ybarflat ^doubles mu ^doubles kappa ^doubles lo ^doubles lc
+   ^doubles childflat ^longs ch ^long choff ^long nch
+   ^long C ^long sc ^long k ^long c ^long off ^doubles dpar]
+  (let [ksc (* k sc)
+        max-growth (aget dpar 0)
+        max-branching (aget dpar 1)
+        total (proj-total-pure alpha aoff src so ybarflat C sc k ksc c)
+        ybc (aget ybarflat (+ off c))
+        share (branch-share-pure total ybc)
+        f (branch-f-pure share max-branching)
+        mu-c (branch-mu-pure (aget mu (+ off c)) share ybc max-branching)
+        own0 (own-acc-pure alpha aoff h src so sc k ksc c f mu-c)
+        growth-cap (* max-growth (+ 1.0 ybc))
+        own (clip-pure own0 growth-cap)]
+    (if (zero? nch)
+      own
+      (let [cs (child-sum-pure childflat ch choff nch C c)
+            l1 (aget lo (+ off c))
+            l2 (aget lc (+ off c))
+            widx (blend-widx-pure l1 l2)
+            b (* (aget kappa (+ off c)) cs)]
+        (blend-v-pure widx (- 1.0 widx) own b growth-cap)))))
+
+(defnative n-proj-issued-batch-channel
+  [alpha aoff h src so ybarflat mu kappa lo lc childflat ch choff nch
+   C sc k c off dpar]
+  (let [ksc (* k sc)
+        max-growth (aget dpar 0)
+        max-branching (aget dpar 1)
+        total (n-proj-total alpha aoff src so ybarflat C sc k ksc c)
+        ybc (aget ybarflat (+ off c))
+        share (n-branch-share total ybc)
+        f (n-branch-f share max-branching)
+        mu-c (n-branch-mu (aget mu (+ off c)) share ybc max-branching)
+        own0 (n-own-acc alpha aoff h src so sc k ksc c f mu-c)
+        growth-cap (* max-growth (+ 1.0 ybc))
+        own (n-clip own0 growth-cap)]
+    (if (= nch 0)
+      own
+      (let [cs (n-child-sum childflat ch choff nch C c)
+            l1 (aget lo (+ off c))
+            l2 (aget lc (+ off c))
+            widx (n-blend-widx l1 l2)
+            b (* (aget kappa (+ off c)) cs)]
+        (n-blend-v widx (- 1.0 widx) own b growth-cap)))))
+
 ;; --- own rate (predict-all!) ---------------------------------------------------------------
 
 (defn own-rate-pure!
   [^doubles out ^doubles mu ^doubles alpha ^doubles hflat ^longs src
    ^long k ^long C ^long sc]
-  (dotimes [c C]
-    (let [base (* (long c) k sc)]
-      (loop [j 0 acc (aget mu c)]
-        (if (< j k)
-          (let [soff (* (long (aget src j)) sc)
-                off (+ base (* (long j) sc))]
-            (recur (inc j)
-                   (loop [q 0 acc acc]
-                     (if (< q sc)
-                       (recur (inc q) (+ acc (* (aget alpha (+ off q))
-                                                (aget hflat (+ soff q)))))
-                       acc))))
-          (aset out c (if (> acc 0.0) acc 0.0))))))
+  (let [ksc (* k sc)]
+    (dotimes [c C]
+      (let [acc (own-acc-pure alpha 0 hflat src 0 sc k ksc c 1.0 (aget mu c))]
+        (aset out c (if (> acc 0.0) acc 0.0)))))
   nil)
 
 (defn own-rate!
@@ -34,20 +237,7 @@
            ^long k ^long C ^long sc]
     (let [ksc (* k sc)]
       (dotimes [c C]
-        (let [base (* c ksc)
-              acc0 (aget mu c)
-              acc (loop [j 0 acc acc0]
-                    (if (< j k)
-                      (let [soff (* (aget src j) sc)
-                            off (+ base (* j sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ off q))
-                                                    (aget hflat (+ soff q)))))
-                                   acc))))
-                      acc))]
+        (let [acc (n-own-acc alpha 0 hflat src 0 sc k ksc c 1.0 (aget mu c))]
           (aset out c (if (> acc 0.0) acc 0.0)))))
     nil))
 
@@ -61,25 +251,21 @@
     (dotimes [c C]
       (aset chsum c 0.0)
       (let [cap (* max-growth (+ 1.0 (aget ybar c)))
-            v (aget own c)
-            v (if (> v cap) cap v)]
-        (aset lam c (if (< v 0.0) 0.0 v))
-        (aset lamflat (+ (* idx C) c) (aget lam c))))
+            val (clip-pure (aget own c) cap)]
+        (aset lam c val)
+        (aset lamflat (+ (* idx C) c) val)))
     (dotimes [c C]
-      (let [cs (loop [j 0 acc 0.0]
-                 (if (< j nch)
-                   (recur (inc j) (+ acc (aget lamflat (+ (* (long (aget ch j)) C) c))))
-                   acc))
+      (let [cs (child-sum-pure lamflat ch 0 nch C c)
             l1 (aget lo c)
             l2 (aget lc c)
-            widx (/ l2 (+ l1 l2 1e-12))
+            widx (blend-widx-pure l1 l2)
             b (* (aget kappa c) cs)
-            v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
-            cap (* max-growth (+ 1.0 (aget ybar c)))]
+            cap (* max-growth (+ 1.0 (aget ybar c)))
+            val (blend-v-pure widx (- 1.0 widx) (aget own c) b cap)]
         (aset chsum c cs)
         (aset lam-ch c b)
-        (aset lam c (if (< v 0.0) 0.0 (if (> v cap) cap v)))
-        (aset lamflat (+ (* idx C) c) (aget lam c)))))
+        (aset lam c val)
+        (aset lamflat (+ (* idx C) c) val))))
   nil)
 
 (defn blend!
@@ -93,24 +279,17 @@
       (dotimes [c C]
         (aset chsum c 0.0)
         (let [cap (* max-growth (+ 1.0 (aget ybar c)))
-              v (aget own c)
-              v (if (> v cap) cap v)
-              val (if (< v 0.0) 0.0 v)]
+              val (n-clip (aget own c) cap)]
           (aset lam c val)
           (aset lamflat (+ (* idx C) c) val)))
       (dotimes [c C]
-        (let [cs (loop [j 0 acc 0.0]
-                   (if (< j nch)
-                     (recur (inc j)
-                            (+ acc (aget lamflat (+ (* (aget ch j) C) c))))
-                     acc))
+        (let [cs (n-child-sum lamflat ch 0 nch C c)
               l1 (aget lo c)
               l2 (aget lc c)
-              widx (/ l2 (+ l1 l2 1e-12))
+              widx (n-blend-widx l1 l2)
               b (* (aget kappa c) cs)
-              v (+ (* widx (aget own c)) (* (- 1.0 widx) b))
               cap (* max-growth (+ 1.0 (aget ybar c)))
-              val (if (< v 0.0) 0.0 (if (> v cap) cap v))]
+              val (n-blend-v widx (- 1.0 widx) (aget own c) b cap)]
           (aset chsum c cs)
           (aset lam-ch c b)
           (aset lam c val)
@@ -124,59 +303,12 @@
    ^doubles lo ^doubles lc ^doubles hflat ^doubles ybarflat ^doubles calibflat
    ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
    ^double max-growth ^double max-branching]
-  (let [ksc (* k sc)]
-    (dotimes [c C]
-      (let [total (loop [j 0 acc 0.0]
-                    (if (< j k)
-                      (let [syoff (* (long (aget src j)) C)
-                            off (+ (* (long c) ksc) (* (long j) sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ off q))
-                                                    (aget ybarflat (+ syoff (mod q C))))))
-                                   acc))))
-                      acc))
-            ybc (aget ybar c)
-            share (/ total (if (> ybc 1e-9) ybc 1e-9))
-            over? (> share max-branching)
-            f (if over? (/ max-branching share) 1.0)
-            mu-c (if over?
-                   (+ (aget mu c) (* (- share max-branching) ybc))
-                   (aget mu c))
-            own0 (loop [j 0 acc mu-c]
-                   (if (< j k)
-                     (let [soff (* (long (aget src j)) sc)
-                           off (+ (* (long c) ksc) (* (long j) sc))
-                           ff (* f (aget alpha off))]
-                       (recur (inc j)
-                              (loop [q 0 acc acc]
-                                (if (< q sc)
-                                  (let [i (+ off q)]
-                                    (recur (inc q)
-                                           (+ acc (* (* f (aget alpha i))
-                                                     (aget hflat (+ soff q))))))
-                                  acc))))
-                     acc))
-            growth-cap (* max-growth (+ 1.0 ybc))
-            own (let [v (if (< own0 0.0) 0.0 own0)]
-                  (if (> v growth-cap) growth-cap v))
-            res (if (zero? nch)
-                  own
-                  (let [cs (loop [j 0 acc 0.0]
-                             (if (< j nch)
-                               (recur (inc j)
-                                      (+ acc (aget calibflat (+ (* (aget ch j) C) c))))
-                               acc))
-                        l1 (aget lo c)
-                        l2 (aget lc c)
-                        widx (/ l2 (+ l1 l2 1e-12))
-                        b (* (aget kappa c) cs)
-                        v (+ (* widx own) (* (- 1.0 widx) b))]
-                    (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
-        (aset out c res)
-        (aset calibflat (+ (* idx C) c) res))))
+  (dotimes [c C]
+    (let [res (proj-issued-channel-pure
+               alpha hflat src ybarflat ybar mu kappa lo lc
+               calibflat ch nch C sc k c max-growth max-branching)]
+      (aset out c res)
+      (aset calibflat (+ (* idx C) c) res)))
   nil)
 
 (defn fill-issued!
@@ -188,58 +320,12 @@
            ^doubles lo ^doubles lc ^doubles hflat ^doubles ybarflat ^doubles calibflat
            ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
            ^double max-growth ^double max-branching]
-    (let [ksc (* k sc)]
-      (dotimes [c C]
-        (let [total (loop [j 0 acc 0.0]
-                      (if (< j k)
-                        (let [syoff (* (aget src j) C)
-                              off (+ (* c ksc) (* j sc))]
-                          (recur (inc j)
-                                 (loop [q 0 acc acc]
-                                   (if (< q sc)
-                                     (let [q2 (rem q C)]
-                                       (recur (inc q)
-                                              (+ acc (* (aget alpha (+ off q))
-                                                        (aget ybarflat (+ syoff q2))))))
-                                     acc))))
-                        acc))
-              ybc (aget ybar c)
-              share (/ total (if (> ybc 1e-9) ybc 1e-9))
-              over? (> share max-branching)
-              f (if over? (/ max-branching share) 1.0)
-              mu-c (if over?
-                     (+ (aget mu c) (* (- share max-branching) ybc))
-                     (aget mu c))
-              own0 (loop [j 0 acc mu-c]
-                     (if (< j k)
-                       (let [soff (* (aget src j) sc)
-                             off (+ (* c ksc) (* j sc))]
-                         (recur (inc j)
-                                (loop [q 0 acc acc]
-                                  (if (< q sc)
-                                    (recur (inc q)
-                                           (+ acc (* (* f (aget alpha (+ off q)))
-                                                     (aget hflat (+ soff q)))))
-                                    acc))))
-                       acc))
-              growth-cap (* max-growth (+ 1.0 ybc))
-              own (let [v (if (< own0 0.0) 0.0 own0)]
-                    (if (> v growth-cap) growth-cap v))
-              res (if (= nch 0)
-                    own
-                    (let [cs (loop [j 0 acc 0.0]
-                               (if (< j nch)
-                                 (recur (inc j)
-                                        (+ acc (aget calibflat (+ (* (aget ch j) C) c))))
-                                 acc))
-                          l1 (aget lo c)
-                          l2 (aget lc c)
-                          widx (/ l2 (+ l1 l2 1e-12))
-                          b (* (aget kappa c) cs)
-                          v (+ (* widx own) (* (- 1.0 widx) b))]
-                      (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
-          (aset out c res)
-          (aset calibflat (+ (* idx C) c) res))))
+    (dotimes [c C]
+      (let [res (n-proj-issued-channel
+                 alpha hflat src ybarflat ybar mu kappa lo lc
+                 calibflat ch nch C sc k c max-growth max-branching)]
+        (aset out c res)
+        (aset calibflat (+ (* idx C) c) res)))
     nil))
 
 ;; --- refresh node --------------------------------------------------------------------------
@@ -261,11 +347,11 @@
                 off (+ base (* (long j) sc))]
             (dotimes [q sc]
               (let [i (+ off q)
-                    sb0 (aget ybarflat (+ syoff (mod q C)))
+                    sb0 (aget ybarflat (+ syoff (rem q C)))
                     sb (if (> sb0 floor) sb0 floor)]
                 (aset alpha i
                       (/ (+ (* (aget prior i) yb w) (aget sa i))
-                         (+ (* w sb) (aget ta (+ (* (long j) sc) q)) l1))))))))))
+                         (+ (* w sb) (aget ta i) l1))))))))))
   nil)
 
 (defn refresh-node!
@@ -293,7 +379,7 @@
                       sb (if (> sb0 floor) sb0 floor)]
                   (aset alpha i
                         (/ (+ (* (aget prior i) yb w) (aget sa i))
-                           (+ (* w sb) (aget ta (+ (* j sc) q)) l1))))))))))
+                           (+ (* w sb) (aget ta i) l1))))))))))
     nil))
 
 ;; --- learning E step -----------------------------------------------------------------------
@@ -311,38 +397,35 @@
           s (if (> s0 1.0) 1.0 s0)]
       (aset rho-c c (if (> s 0.0) (- rho0 (* s (- rho0 cusum-forget))) rho0))
       (aset level-c c (if (> s 0.0) (- level0 (* s (- level0 cusum-level))) level0))))
-  (let [rho-max (loop [c 0 mx rho0]
-                  (if (< c C)
-                    (let [rc (aget rho-c c)] (recur (inc c) (if (> rc mx) rc mx)))
-                    mx))]
-    (dotimes [c C]
-      (aset obs-c c (+ (aget obs-c c) 1.0))
-      (let [yc (aget y c)
-            fl (Math/floor (+ yc 0.5))]
-        (when (> (if (> yc fl) (- yc fl) (- fl yc)) 1e-9)
-          (aset frac c 1.0)))
-      (let [den (aget own c)]
-        (aset r c (/ (aget y c) (if (> den 1e-9) den 1e-9)))))
-    (dotimes [c C]
-      (let [lr (aget level-c c)]
-        (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
-        (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
-    (let [ksc (* k sc)]
-      (dotimes [j k]
-        (let [soff (* (aget src j) sc)
-              joff (* j sc)]
-          (dotimes [q sc]
-            (let [hq (aget hflat (+ soff q))]
-              (aset ta (+ joff q) (+ (* rho-max (aget ta (+ joff q))) hq))
-              (when (not= hq 0.0)
-                (dotimes [c C]
-                  (let [rc (aget rho-c c)
-                        i (+ (* c ksc) joff q)]
-                    (aset sa i (+ (* rc (aget sa i))
-                                  (* (* (aget r c) (aget alpha i)) hq)))))))))))
-    (dotimes [c C]
-      (let [rc (aget rho-c c)]
-        (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c)))))))
+  (dotimes [c C]
+    (aset obs-c c (+ (aget obs-c c) 1.0))
+    (let [yc (aget y c)
+          fl (Math/floor (+ yc 0.5))]
+      (when (> (if (> yc fl) (- yc fl) (- fl yc)) 1e-9)
+        (aset frac c 1.0)))
+    (let [den (aget own c)]
+      (aset r c (/ (aget y c) (if (> den 1e-9) den 1e-9)))))
+  (dotimes [c C]
+    (let [lr (aget level-c c)]
+      (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
+      (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
+  (let [ksc (* k sc)]
+    (dotimes [j k]
+      (let [soff (* (aget src j) sc)
+            joff (* j sc)]
+        (dotimes [q sc]
+          (let [hq (aget hflat (+ soff q))]
+            (dotimes [c C]
+              (let [rc (aget rho-c c)
+                    i (+ (* c ksc) joff q)]
+                (aset ta i (+ (* rc (aget ta i)) hq))
+                (if (not= hq 0.0)
+                  (aset sa i (+ (* rc (aget sa i))
+                                (* (* (aget r c) (aget alpha i)) hq)))
+                  (aset sa i (* rc (aget sa i)))))))))))
+  (dotimes [c C]
+    (let [rc (aget rho-c c)]
+      (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c))))))
   nil))
 
 (defn learn-node!
@@ -363,38 +446,35 @@
               s (if (> s0 1.0) 1.0 s0)]
           (aset rho-c c (if (> s 0.0) (- rho0 (* s (- rho0 cusum-forget))) rho0))
           (aset level-c c (if (> s 0.0) (- level0 (* s (- level0 cusum-level))) level0))))
-      (let [rho-max (loop [c 0 mx rho0]
-                      (if (< c C)
-                        (let [rc (aget rho-c c)] (recur (inc c) (if (> rc mx) rc mx)))
-                        mx))]
-        (dotimes [c C]
-          (aset obs-c c (+ (aget obs-c c) 1.0))
-          (let [yc (aget y c)
-                fl (Math/floor (+ yc 0.5))
-                d (if (> yc fl) (- yc fl) (- fl yc))]
-            (when (> d 1e-9)
-              (aset frac c 1.0)))
-          (let [den (aget own c)]
-            (aset r c (/ (aget y c) (if (> den 1e-9) den 1e-9)))))
-        (dotimes [c C]
-          (let [lr (aget level-c c)]
-            (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
-            (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
-        (dotimes [j k]
-          (let [soff (* (aget src j) sc)
-                joff (* j sc)]
-            (dotimes [q sc]
-              (let [hq (aget hflat (+ soff q))]
-                (aset ta (+ joff q) (+ (* rho-max (aget ta (+ joff q))) hq))
-                (when (not= hq 0.0)
-                  (dotimes [c C]
-                    (let [rc (aget rho-c c)
-                          i (+ (* c ksc) joff q)]
-                      (aset sa i (+ (* rc (aget sa i))
-                                    (* (* (aget r c) (aget alpha i)) hq))))))))))
-        (dotimes [c C]
-          (let [rc (aget rho-c c)]
-            (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c))))))))
+      (dotimes [c C]
+        (aset obs-c c (+ (aget obs-c c) 1.0))
+        (let [yc (aget y c)
+              fl (Math/floor (+ yc 0.5))
+              d (if (> yc fl) (- yc fl) (- fl yc))]
+          (when (> d 1e-9)
+            (aset frac c 1.0)))
+        (let [den (aget own c)]
+          (aset r c (/ (aget y c) (if (> den 1e-9) den 1e-9)))))
+      (dotimes [c C]
+        (let [lr (aget level-c c)]
+          (aset smu c (+ (* lr (aget smu c)) (* (aget r c) (aget mu c))))
+          (aset tmu c (+ (* lr (aget tmu c)) 1.0))))
+      (dotimes [j k]
+        (let [soff (* (aget src j) sc)
+              joff (* j sc)]
+          (dotimes [q sc]
+            (let [hq (aget hflat (+ soff q))]
+              (dotimes [c C]
+                (let [rc (aget rho-c c)
+                      i (+ (* c ksc) joff q)]
+                  (aset ta i (+ (* rc (aget ta i)) hq))
+                  (if (not= hq 0.0)
+                    (aset sa i (+ (* rc (aget sa i))
+                                  (* (* (aget r c) (aget alpha i)) hq)))
+                    (aset sa i (* rc (aget sa i))))))))))
+      (dotimes [c C]
+        (let [rc (aget rho-c c)]
+          (aset ybar c (+ (* rc (aget ybar c)) (* (- 1.0 rc) (aget y c)))))))
     nil))
 
 ;; --- CUSUM ---------------------------------------------------------------------------------
@@ -497,55 +577,11 @@
    ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
    ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
    ^double max-growth ^double max-branching]
-  (let [ksc (* k sc)]
-    (dotimes [c C]
-      (let [total (loop [j 0 acc 0.0]
-                    (if (< j k)
-                      (let [syoff (* (long (aget src j)) C)
-                            off (+ (* (long c) ksc) (* (long j) sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ off q))
-                                                    (aget ybarflat (+ syoff (rem q C))))))
-                                   acc))))
-                      acc))
-            share (/ total (if (> (aget ybar c) 1e-9) (aget ybar c) 1e-9))
-            over? (> share max-branching)
-            f (if over? (/ max-branching share) 1.0)
-            mu-c (if over?
-                   (+ (aget mu c) (* (- share max-branching) (aget ybar c)))
-                   (aget mu c))
-            own0 (loop [j 0 acc mu-c]
-                   (if (< j k)
-                     (let [soff (* (long (aget src j)) sc)
-                           off (+ (* (long c) ksc) (* (long j) sc))]
-                       (recur (inc j)
-                              (loop [q 0 acc acc]
-                                (if (< q sc)
-                                  (recur (inc q)
-                                         (+ acc (* (* f (aget alpha (+ off q)))
-                                                   (aget hflat (+ soff q)))))
-                                  acc))))
-                     acc))
-            growth-cap (* max-growth (+ 1.0 (aget ybar c)))
-            own (let [v (if (< own0 0.0) 0.0 own0)]
-                  (if (> v growth-cap) growth-cap v))
-            res (if (zero? nch)
-                  own
-                  (let [cs (loop [j 0 acc 0.0]
-                             (if (< j nch)
-                               (recur (inc j)
-                                      (+ acc (aget ratesflat (+ (* (long (aget ch j)) C) c))))
-                               acc))
-                        l1 (aget lo c)
-                        l2 (aget lc c)
-                        widx (/ l2 (+ l1 l2 1e-12))
-                        b (* (aget kappa c) cs)
-                        v (+ (* widx own) (* (- 1.0 widx) b))]
-                    (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
-        (aset ratesflat (+ (* idx C) c) res))))
+  (dotimes [c C]
+    (let [res (proj-issued-channel-pure
+               alpha hflat src ybarflat ybar mu kappa lo lc
+               ratesflat ch nch C sc k c max-growth max-branching)]
+      (aset ratesflat (+ (* idx C) c) res)))
   nil)
 
 (defn rate-node!
@@ -557,56 +593,11 @@
            ^doubles mu ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
            ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
            ^double max-growth ^double max-branching]
-    (let [ksc (* k sc)]
-      (dotimes [c C]
-        (let [total (loop [j 0 acc 0.0]
-                      (if (< j k)
-                        (let [syoff (* (aget src j) C)
-                              off (+ (* c ksc) (* j sc))]
-                          (recur (inc j)
-                                 (loop [q 0 acc acc]
-                                   (if (< q sc)
-                                     (recur (inc q)
-                                            (+ acc (* (aget alpha (+ off q))
-                                                      (aget ybarflat (+ syoff (rem q C))))))
-                                     acc))))
-                        acc))
-              ybc (aget ybar c)
-              share (/ total (if (> ybc 1e-9) ybc 1e-9))
-              over? (> share max-branching)
-              f (if over? (/ max-branching share) 1.0)
-              mu-c (if over?
-                     (+ (aget mu c) (* (- share max-branching) ybc))
-                     (aget mu c))
-              own0 (loop [j 0 acc mu-c]
-                     (if (< j k)
-                       (let [soff (* (aget src j) sc)
-                             off (+ (* c ksc) (* j sc))]
-                         (recur (inc j)
-                                (loop [q 0 acc acc]
-                                  (if (< q sc)
-                                    (recur (inc q)
-                                           (+ acc (* (* f (aget alpha (+ off q)))
-                                                     (aget hflat (+ soff q)))))
-                                    acc))))
-                       acc))
-              growth-cap (* max-growth (+ 1.0 ybc))
-              own (let [v (if (< own0 0.0) 0.0 own0)]
-                    (if (> v growth-cap) growth-cap v))
-              res (if (= nch 0)
-                    own
-                    (let [cs (loop [j 0 acc 0.0]
-                               (if (< j nch)
-                                 (recur (inc j)
-                                        (+ acc (aget ratesflat (+ (* (aget ch j) C) c))))
-                                 acc))
-                          l1 (aget lo c)
-                          l2 (aget lc c)
-                          widx (/ l2 (+ l1 l2 1e-12))
-                          b (* (aget kappa c) cs)
-                          v (+ (* widx own) (* (- 1.0 widx) b))]
-                      (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
-          (aset ratesflat (+ (* idx C) c) res))))
+    (dotimes [c C]
+      (let [res (n-proj-issued-channel
+                 alpha hflat src ybarflat ybar mu kappa lo lc
+                 ratesflat ch nch C sc k c max-growth max-branching)]
+        (aset ratesflat (+ (* idx C) c) res)))
     nil))
 
 ;; --- RNG samplers (bit-exact ports of augur.math draws) -------------------------------------
@@ -1055,8 +1046,7 @@
    ^longs alphaoff ^longs srcflat ^longs srcoff ^longs srccnt
    ^longs chflat ^longs choff ^longs chcnt ^longs order ^longs ip
    ^doubles dpar]
-  (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)
-        max-growth (aget dpar 0) max-branching (aget dpar 1)]
+  (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)]
     (dotimes [oi norder]
       (let [idx (aget order oi)
             k (aget srccnt idx)
@@ -1066,54 +1056,9 @@
             nch (aget chcnt idx)
             obase (* idx C)]
         (dotimes [c C]
-          (let [own-yb (aget ybarflat (+ obase c))
-                ksc (* k sc)
-                total (loop [j 0 acc 0.0]
-                        (if (< j k)
-                          (let [syoff (* (aget srcflat (+ so j)) C)
-                                off (+ aoff (* c ksc) (* j sc))]
-                            (recur (inc j)
-                                   (loop [q 0 acc acc]
-                                     (if (< q sc)
-                                       (recur (inc q)
-                                              (+ acc (* (aget alphaflat (+ off q))
-                                                        (aget ybarflat (+ syoff (rem q C))))))
-                                       acc))))
-                          acc))
-                share (/ total (if (> own-yb 1e-9) own-yb 1e-9))
-                over? (> share max-branching)
-                f (if over? (/ max-branching share) 1.0)
-                mu-c (if over?
-                       (+ (aget muflat (+ obase c)) (* (- share max-branching) own-yb))
-                       (aget muflat (+ obase c)))
-                own0 (loop [j 0 acc mu-c]
-                       (if (< j k)
-                         (let [soff (* (aget srcflat (+ so j)) sc)
-                               off (+ aoff (* c ksc) (* j sc))]
-                           (recur (inc j)
-                                  (loop [q 0 acc acc]
-                                    (if (< q sc)
-                                      (recur (inc q)
-                                             (+ acc (* (* f (aget alphaflat (+ off q)))
-                                                       (aget sim-hf (+ soff q)))))
-                                      acc))))
-                         acc))
-                growth-cap (* max-growth (+ 1.0 own-yb))
-                own (let [v (if (< own0 0.0) 0.0 own0)]
-                      (if (> v growth-cap) growth-cap v))
-                res (if (zero? nch)
-                      own
-                      (let [cs (loop [j 0 acc 0.0]
-                                 (if (< j nch)
-                                   (recur (inc j)
-                                          (+ acc (aget ratesflat (+ (* (aget chflat (+ co j)) C) c))))
-                                   acc))
-                            l1 (aget loflat (+ obase c))
-                            l2 (aget lcflat (+ obase c))
-                            widx (/ l2 (+ l1 l2 1e-12))
-                            b (* (aget kappaflat (+ obase c)) cs)
-                            v (+ (* widx own) (* (- 1.0 widx) b))]
-                        (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
+          (let [res (proj-issued-batch-channel-pure
+                     alphaflat aoff sim-hf srcflat so ybarflat muflat kappaflat
+                     loflat lcflat ratesflat chflat co nch C sc k c obase dpar)]
             (aset ratesflat (+ obase c) res))))))
   nil)
 
@@ -1128,8 +1073,7 @@
            ^doubles alphaflat ^longs alphaoff ^longs srcflat ^longs srcoff
            ^longs srccnt ^longs chflat ^longs choff ^longs chcnt
            ^longs order ^longs ip ^doubles dpar]
-    (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)
-          max-growth (aget dpar 0) max-branching (aget dpar 1)]
+    (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)]
       (dotimes [oi norder]
         (let [idx (aget order oi)
               k (aget srccnt idx)
@@ -1139,54 +1083,9 @@
               nch (aget chcnt idx)
               obase (* idx C)]
           (dotimes [c C]
-            (let [own-yb (aget ybarflat (+ obase c))
-                  ksc (* k sc)
-                  total (loop [j 0 acc 0.0]
-                          (if (< j k)
-                            (let [syoff (* (aget srcflat (+ so j)) C)
-                                  off (+ aoff (* c ksc) (* j sc))]
-                              (recur (inc j)
-                                     (loop [q 0 acc acc]
-                                       (if (< q sc)
-                                         (recur (inc q)
-                                                (+ acc (* (aget alphaflat (+ off q))
-                                                          (aget ybarflat (+ syoff (rem q C))))))
-                                         acc))))
-                            acc))
-                  share (/ total (if (> own-yb 1e-9) own-yb 1e-9))
-                  over? (> share max-branching)
-                  f (if over? (/ max-branching share) 1.0)
-                  mu-c (if over?
-                         (+ (aget muflat (+ obase c)) (* (- share max-branching) own-yb))
-                         (aget muflat (+ obase c)))
-                  own0 (loop [j 0 acc mu-c]
-                         (if (< j k)
-                           (let [soff (* (aget srcflat (+ so j)) sc)
-                                 off (+ aoff (* c ksc) (* j sc))]
-                             (recur (inc j)
-                                    (loop [q 0 acc acc]
-                                      (if (< q sc)
-                                        (recur (inc q)
-                                               (+ acc (* (* f (aget alphaflat (+ off q)))
-                                                         (aget sim-hf (+ soff q)))))
-                                        acc))))
-                           acc))
-                  growth-cap (* max-growth (+ 1.0 own-yb))
-                  own (let [v (if (< own0 0.0) 0.0 own0)]
-                        (if (> v growth-cap) growth-cap v))
-                  res (if (= nch 0)
-                        own
-                        (let [cs (loop [j 0 acc 0.0]
-                                   (if (< j nch)
-                                     (recur (inc j)
-                                            (+ acc (aget ratesflat (+ (* (aget chflat (+ co j)) C) c))))
-                                     acc))
-                              l1 (aget loflat (+ obase c))
-                              l2 (aget lcflat (+ obase c))
-                              widx (/ l2 (+ l1 l2 1e-12))
-                              b (* (aget kappaflat (+ obase c)) cs)
-                              v (+ (* widx own) (* (- 1.0 widx) b))]
-                          (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
+            (let [res (n-proj-issued-batch-channel
+                       alphaflat aoff sim-hf srcflat so ybarflat muflat kappaflat
+                       loflat lcflat ratesflat chflat co nch C sc k c obase dpar)]
               (aset ratesflat (+ obase c) res))))))
     nil))
 
@@ -1254,7 +1153,7 @@
 ;; --- precomputed projected rates for repeated forecast steps -------------------------------
 
 (defn rate-step-precompute-pure!
-  [^doubles ybarflat ^doubles muflat ^doubles kappaflat ^doubles loflat
+  [^doubles ybarflat ^doubles muflat ^doubles loflat
    ^doubles lcflat ^doubles alphaflat ^longs alphaoff ^longs srcflat
    ^longs srcoff ^longs srccnt ^longs order ^long norder ^longs ip
    ^doubles dpar ^doubles mueff ^doubles gcap ^doubles widxflat
@@ -1269,44 +1168,32 @@
             obase (* idx C)]
         (dotimes [c C]
           (let [bc (+ obase c)
-                total (loop [j 0 acc 0.0]
-                        (if (< j k)
-                          (let [syoff (* (aget srcflat (+ so j)) C)
-                                off (+ aoff (* c k sc) (* j sc))]
-                            (recur (inc j)
-                                   (loop [q 0 acc acc]
-                                     (if (< q sc)
-                                       (recur (inc q)
-                                              (+ acc (* (aget alphaflat (+ off q))
-                                                        (aget ybarflat (+ syoff (rem q C))))))
-                                       acc))))
-                          acc))
+                ksc (* k sc)
+                total (proj-total-pure
+                       alphaflat aoff srcflat so ybarflat C sc k ksc c)
                 yb (aget ybarflat bc)
-                share (/ total (if (> yb 1e-9) yb 1e-9))
-                over? (> share max-branching)
-                f (if over? (/ max-branching share) 1.0)
-                mu-c (if over?
-                       (+ (aget muflat bc) (* (- share max-branching) yb))
-                       (aget muflat bc))
+                share (branch-share-pure total yb)
+                f (branch-f-pure share max-branching)
+                mu-c (branch-mu-pure (aget muflat bc) share yb max-branching)
                 l1 (aget loflat bc)
                 l2 (aget lcflat bc)
-                w (/ l2 (+ l1 l2 1e-12))]
+                w (blend-widx-pure l1 l2)]
             (aset mueff bc mu-c)
             (aset gcap bc (* max-growth (+ 1.0 yb)))
             (aset widxflat bc w)
             (aset omwflat bc (- 1.0 w))
-            (let [base (+ aoff (* c k sc))]
+            (let [base (+ aoff (* c ksc))]
               (dotimes [q (* k sc)]
                 (aset effalpha (+ base q) (* f (aget alphaflat (+ base q)))))))))))
   nil)
 
 (defn rate-step-precompute!
-  [^doubles ybarflat ^doubles muflat ^doubles kappaflat ^doubles loflat
+  [^doubles ybarflat ^doubles muflat ^doubles loflat
    ^doubles lcflat ^doubles alphaflat ^longs alphaoff ^longs srcflat
    ^longs srcoff ^longs srccnt ^longs order ^long norder ^longs ip
    ^doubles dpar ^doubles mueff ^doubles gcap ^doubles widxflat
    ^doubles omwflat ^doubles effalpha]
-  (native [^doubles ybarflat ^doubles muflat ^doubles kappaflat ^doubles loflat
+  (native [^doubles ybarflat ^doubles muflat ^doubles loflat
            ^doubles lcflat ^doubles alphaflat ^longs alphaoff ^longs srcflat
            ^longs srcoff ^longs srccnt ^longs order ^long norder ^longs ip
            ^doubles dpar ^doubles mueff ^doubles gcap ^doubles widxflat
@@ -1321,36 +1208,24 @@
               obase (* idx C)]
           (dotimes [c C]
             (let [bc (+ obase c)
-                  total (loop [j 0 acc 0.0]
-                          (if (< j k)
-                            (let [syoff (* (aget srcflat (+ so j)) C)
-                                  off (+ aoff (* c k sc) (* j sc))]
-                              (recur (inc j)
-                                     (loop [q 0 acc acc]
-                                       (if (< q sc)
-                                         (recur (inc q)
-                                                (+ acc (* (aget alphaflat (+ off q))
-                                                          (aget ybarflat (+ syoff (rem q C))))))
-                                         acc))))
-                            acc))
+                  ksc (* k sc)
+                  total (n-proj-total
+                         alphaflat aoff srcflat so ybarflat C sc k ksc c)
                   yb (aget ybarflat bc)
-                  share (/ total (if (> yb 1e-9) yb 1e-9))
-                  over? (> share max-branching)
-                  f (if over? (/ max-branching share) 1.0)
-                  mu-c (if over?
-                         (+ (aget muflat bc) (* (- share max-branching) yb))
-                         (aget muflat bc))
+                  share (n-branch-share total yb)
+                  f (n-branch-f share max-branching)
+                  mu-c (n-branch-mu (aget muflat bc) share yb max-branching)
                   l1 (aget loflat bc)
                   l2 (aget lcflat bc)
-                  w (/ l2 (+ l1 l2 1e-12))]
+                  w (n-blend-widx l1 l2)]
               (aset mueff bc mu-c)
               (aset gcap bc (* max-growth (+ 1.0 yb)))
               (aset widxflat bc w)
               (aset omwflat bc (- 1.0 w))
-              (let [base (+ aoff (* c k sc))]
+              (let [base (+ aoff (* c ksc))]
                 (dotimes [q (* k sc)]
-                  (aset effalpha (+ base q) (* f (aget alphaflat (+ base q))))))))))))
-    nil)
+                  (aset effalpha (+ base q) (* f (aget alphaflat (+ base q)))))))))))
+    nil))
 
 (defn rate-step-pre-pure!
   [^doubles ratesflat ^doubles sim-hf ^doubles mueff ^doubles gcap
@@ -1368,31 +1243,16 @@
             obase (* idx C)]
         (dotimes [c C]
           (let [bc (+ obase c)
-                own0 (loop [j 0 acc (aget mueff bc)]
-                       (if (< j k)
-                         (let [soff (* (aget srcflat (+ so j)) sc)
-                               off (+ aoff (* c k sc) (* j sc))]
-                           (recur (inc j)
-                                  (loop [q 0 acc acc]
-                                    (if (< q sc)
-                                      (recur (inc q)
-                                             (+ acc (* (aget effalpha (+ off q))
-                                                       (aget sim-hf (+ soff q)))))
-                                      acc))))
-                         acc))
+                own0 (own-acc-pure effalpha aoff sim-hf srcflat so sc k
+                                   (* k sc) c 1.0 (aget mueff bc))
                 gc (aget gcap bc)
-                own0 (if (< own0 0.0) 0.0 own0)
-                own (if (> own0 gc) gc own0)
-                res (if (= nch 0)
+                own (clip-pure own0 gc)
+                res (if (zero? nch)
                       own
-                      (let [cs (loop [j 0 acc 0.0]
-                                 (if (< j nch)
-                                   (recur (inc j)
-                                          (+ acc (aget ratesflat (+ (* (aget chflat (+ co j)) C) c))))
-                                   acc))
-                            b (* (aget kappaflat bc) cs)
-                            v (+ (* (aget widxflat bc) own) (* (aget omwflat bc) b))]
-                        (if (< v 0.0) 0.0 (if (> v gc) gc v))))]
+                      (let [cs (child-sum-pure ratesflat chflat co nch C c)
+                            b (* (aget kappaflat bc) cs)]
+                        (blend-v-pure (aget widxflat bc) (aget omwflat bc)
+                                      own b gc)))]
             (aset ratesflat bc res))))))
   nil)
 
@@ -1416,31 +1276,16 @@
               obase (* idx C)]
           (dotimes [c C]
             (let [bc (+ obase c)
-                  own0 (loop [j 0 acc (aget mueff bc)]
-                         (if (< j k)
-                           (let [soff (* (aget srcflat (+ so j)) sc)
-                                 off (+ aoff (* c k sc) (* j sc))]
-                             (recur (inc j)
-                                    (loop [q 0 acc acc]
-                                      (if (< q sc)
-                                        (recur (inc q)
-                                               (+ acc (* (aget effalpha (+ off q))
-                                                         (aget sim-hf (+ soff q)))))
-                                        acc))))
-                           acc))
+                  own0 (n-own-acc effalpha aoff sim-hf srcflat so sc k
+                                  (* k sc) c 1.0 (aget mueff bc))
                   gc (aget gcap bc)
-                  own0 (if (< own0 0.0) 0.0 own0)
-                  own (if (> own0 gc) gc own0)
+                  own (n-clip own0 gc)
                   res (if (= nch 0)
                         own
-                        (let [cs (loop [j 0 acc 0.0]
-                                   (if (< j nch)
-                                     (recur (inc j)
-                                            (+ acc (aget ratesflat (+ (* (aget chflat (+ co j)) C) c))))
-                                     acc))
-                              b (* (aget kappaflat bc) cs)
-                              v (+ (* (aget widxflat bc) own) (* (aget omwflat bc) b))]
-                          (if (< v 0.0) 0.0 (if (> v gc) gc v))))]
+                        (let [cs (n-child-sum ratesflat chflat co nch C c)
+                              b (* (aget kappaflat bc) cs)]
+                          (n-blend-v (aget widxflat bc) (aget omwflat bc)
+                                     own b gc)))]
               (aset ratesflat bc res))))))
     nil))
 
@@ -1513,97 +1358,33 @@
         ksc (* k sc)]
     ;; own rate (predict-all! own-rate!)
     (dotimes [c C]
-      (let [acc0 (aget mu c)
-            acc (loop [j 0 acc acc0]
-                  (if (< j k)
-                    (let [soff (* (aget src j) sc)
-                          off (+ (* c ksc) (* j sc))]
-                      (recur (inc j)
-                             (loop [q 0 acc acc]
-                               (if (< q sc)
-                                 (recur (inc q)
-                                        (+ acc (* (aget alpha (+ off q))
-                                                  (aget hflat (+ soff q)))))
-                                 acc))))
-                    acc))]
+      (let [acc (own-acc-pure alpha 0 hflat src 0 sc k ksc c 1.0 (aget mu c))]
         (aset lamown c (if (> acc 0.0) acc 0.0))))
     ;; blend (predict-all! blend!)
-    (if (= nch 0)
+    (if (zero? nch)
       (dotimes [c C]
         (aset chsum c 0.0)
         (let [cap (* max-growth (+ 1.0 (aget ybar c)))
-              v0 (aget lamown c)
-              v (if (> v0 cap) cap v0)
-              val (if (< v 0.0) 0.0 v)]
+              val (clip-pure (aget lamown c) cap)]
           (aset lam c val)
           (aset lamflat (+ (* idx C) c) val)))
       (dotimes [c C]
-        (let [cs (loop [j 0 acc 0.0]
-                   (if (< j nch)
-                     (recur (inc j)
-                            (+ acc (aget lamflat (+ (* (aget ch j) C) c))))
-                     acc))
+        (let [cs (child-sum-pure lamflat ch 0 nch C c)
               l1 (aget lo c)
               l2 (aget lc c)
-              widx (/ l2 (+ l1 l2 1e-12))
+              widx (blend-widx-pure l1 l2)
               b (* (aget kappa c) cs)
-              v (+ (* widx (aget lamown c)) (* (- 1.0 widx) b))
               cap (* max-growth (+ 1.0 (aget ybar c)))
-              val (if (< v 0.0) 0.0 (if (> v cap) cap v))]
+              val (blend-v-pure widx (- 1.0 widx) (aget lamown c) b cap)]
           (aset chsum c cs)
           (aset lamch c b)
           (aset lam c val)
           (aset lamflat (+ (* idx C) c) val))))
     ;; projected issued rate (fill-issued!)
     (dotimes [c C]
-      (let [total (loop [j 0 acc 0.0]
-                    (if (< j k)
-                      (let [syoff (* (aget src j) C)
-                            off (+ (* c ksc) (* j sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (let [q2 (rem q C)]
-                                     (recur (inc q)
-                                            (+ acc (* (aget alpha (+ off q))
-                                                      (aget ybarflat (+ syoff q2))))))
-                                   acc))))
-                      acc))
-            ybc (aget ybar c)
-            share (/ total (if (> ybc 1e-9) ybc 1e-9))
-            over? (> share max-branching)
-            f (if over? (/ max-branching share) 1.0)
-            mu-c (if over?
-                   (+ (aget mu c) (* (- share max-branching) ybc))
-                   (aget mu c))
-            own0 (loop [j 0 acc mu-c]
-                   (if (< j k)
-                     (let [soff (* (aget src j) sc)
-                           off (+ (* c ksc) (* j sc))]
-                       (recur (inc j)
-                              (loop [q 0 acc acc]
-                                (if (< q sc)
-                                  (recur (inc q)
-                                         (+ acc (* (* f (aget alpha (+ off q)))
-                                                   (aget hflat (+ soff q)))))
-                                  acc))))
-                     acc))
-            growth-cap (* max-growth (+ 1.0 ybc))
-            own (let [v (if (< own0 0.0) 0.0 own0)]
-                  (if (> v growth-cap) growth-cap v))
-            res (if (= nch 0)
-                  own
-                  (let [cs (loop [j 0 acc 0.0]
-                             (if (< j nch)
-                               (recur (inc j)
-                                      (+ acc (aget calibflat (+ (* (aget ch j) C) c))))
-                               acc))
-                        l1 (aget lo c)
-                        l2 (aget lc c)
-                        widx (/ l2 (+ l1 l2 1e-12))
-                        b (* (aget kappa c) cs)
-                        v (+ (* widx own) (* (- 1.0 widx) b))]
-                    (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
+      (let [res (proj-issued-channel-pure
+                 alpha hflat src ybarflat ybar mu kappa lo lc
+                 calibflat ch nch C sc k c max-growth max-branching)]
         (aset calibpred c res)
         (aset calibflat (+ (* idx C) c) res)))
     nil))
@@ -1622,95 +1403,31 @@
           max-growth (aget dp 0) max-branching (aget dp 1)
           ksc (* k sc)]
       (dotimes [c C]
-        (let [acc0 (aget mu c)
-              acc (loop [j 0 acc acc0]
-                    (if (< j k)
-                      (let [soff (* (aget src j) sc)
-                            off (+ (* c ksc) (* j sc))]
-                        (recur (inc j)
-                               (loop [q 0 acc acc]
-                                 (if (< q sc)
-                                   (recur (inc q)
-                                          (+ acc (* (aget alpha (+ off q))
-                                                    (aget hflat (+ soff q)))))
-                                   acc))))
-                      acc))]
+        (let [acc (n-own-acc alpha 0 hflat src 0 sc k ksc c 1.0 (aget mu c))]
           (aset lamown c (if (> acc 0.0) acc 0.0))))
       (if (= nch 0)
         (dotimes [c C]
           (aset chsum c 0.0)
           (let [cap (* max-growth (+ 1.0 (aget ybar c)))
-                v0 (aget lamown c)
-                v (if (> v0 cap) cap v0)
-                val (if (< v 0.0) 0.0 v)]
+                val (n-clip (aget lamown c) cap)]
             (aset lam c val)
             (aset lamflat (+ (* idx C) c) val)))
         (dotimes [c C]
-          (let [cs (loop [j 0 acc 0.0]
-                     (if (< j nch)
-                       (recur (inc j)
-                              (+ acc (aget lamflat (+ (* (aget ch j) C) c))))
-                       acc))
+          (let [cs (n-child-sum lamflat ch 0 nch C c)
                 l1 (aget lo c)
                 l2 (aget lc c)
-                widx (/ l2 (+ l1 l2 1e-12))
+                widx (n-blend-widx l1 l2)
                 b (* (aget kappa c) cs)
-                v (+ (* widx (aget lamown c)) (* (- 1.0 widx) b))
                 cap (* max-growth (+ 1.0 (aget ybar c)))
-                val (if (< v 0.0) 0.0 (if (> v cap) cap v))]
+                val (n-blend-v widx (- 1.0 widx) (aget lamown c) b cap)]
             (aset chsum c cs)
             (aset lamch c b)
             (aset lam c val)
             (aset lamflat (+ (* idx C) c) val))))
       (dotimes [c C]
-        (let [total (loop [j 0 acc 0.0]
-                      (if (< j k)
-                        (let [syoff (* (aget src j) C)
-                              off (+ (* c ksc) (* j sc))]
-                          (recur (inc j)
-                                 (loop [q 0 acc acc]
-                                   (if (< q sc)
-                                     (let [q2 (rem q C)]
-                                       (recur (inc q)
-                                              (+ acc (* (aget alpha (+ off q))
-                                                        (aget ybarflat (+ syoff q2))))))
-                                     acc))))
-                        acc))
-              ybc (aget ybar c)
-              share (/ total (if (> ybc 1e-9) ybc 1e-9))
-              over? (> share max-branching)
-              f (if over? (/ max-branching share) 1.0)
-              mu-c (if over?
-                     (+ (aget mu c) (* (- share max-branching) ybc))
-                     (aget mu c))
-              own0 (loop [j 0 acc mu-c]
-                     (if (< j k)
-                       (let [soff (* (aget src j) sc)
-                             off (+ (* c ksc) (* j sc))]
-                         (recur (inc j)
-                                (loop [q 0 acc acc]
-                                  (if (< q sc)
-                                    (recur (inc q)
-                                           (+ acc (* (* f (aget alpha (+ off q)))
-                                                     (aget hflat (+ soff q)))))
-                                    acc))))
-                       acc))
-              growth-cap (* max-growth (+ 1.0 ybc))
-              own (let [v (if (< own0 0.0) 0.0 own0)]
-                    (if (> v growth-cap) growth-cap v))
-              res (if (= nch 0)
-                    own
-                    (let [cs (loop [j 0 acc 0.0]
-                               (if (< j nch)
-                                 (recur (inc j)
-                                        (+ acc (aget calibflat (+ (* (aget ch j) C) c))))
-                                 acc))
-                          l1 (aget lo c)
-                          l2 (aget lc c)
-                          widx (/ l2 (+ l1 l2 1e-12))
-                          b (* (aget kappa c) cs)
-                          v (+ (* widx own) (* (- 1.0 widx) b))]
-                      (if (< v 0.0) 0.0 (if (> v growth-cap) growth-cap v))))]
+        (let [res (n-proj-issued-channel
+                   alpha hflat src ybarflat ybar mu kappa lo lc
+                   calibflat ch nch C sc k c max-growth max-branching)]
           (aset calibpred c res)
           (aset calibflat (+ (* idx C) c) res))))
     nil))

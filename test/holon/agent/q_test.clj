@@ -12,6 +12,9 @@
                                             (aget ^doubles b (long i)))) 1e-12))
                           (range (alength ^doubles a))))))
 
+(defn- tr-val [q group-idx a f]
+  (double (or (get-in q [:groups group-idx :tr [a f] :v]) 0.0)))
+
 (deftest q-actor-creation-validation-and-epsilon
   (let [groups [{:id :turn :actions 3} {:id :fire :actions 2}]]
     (is (thrown? Exception (q/make-q-actor groups 8 {:epsilon 1.5})))
@@ -47,23 +50,81 @@
         g-turn (first (:groups q1))
         g-fire (second (:groups q1))
         w-turn ^doubles (:w g-turn)
-        w-fire ^doubles (:w g-fire)
-        tr-turn ^doubles (:tr g-turn)]
+        w-fire ^doubles (:w g-fire)]
+    (is (= 1 (:step q1)))
     (is (< (Math/abs (- 0.2 (aget w-turn (+ (* 1 4) 0)))) 1e-12))
     (is (< (Math/abs (- 0.2 (aget w-turn (+ (* 1 4) 2)))) 1e-12))
     (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 0)))) 1e-12))
     (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 2)))) 1e-12))
-    (is (< (Math/abs (- 1.0 (aget tr-turn (+ (* 1 4) 0)))) 1e-12))
-    (let [q2 (q/update q1 phi2 [0 1] 1.0 (long-array [3]) false)
-          ;; traces decay by gamma*lambda then active features on chosen actions set 1
-          tr-turn2 ^doubles (:tr (first (:groups q2)))
-          tr-fire2 ^doubles (:tr (second (:groups q2)))]
-      (is (< (Math/abs (- 0.76 (aget tr-turn2 (+ (* 1 4) 2)))) 1e-12))
-      (is (< (Math/abs (- 1.0 (aget tr-fire2 (+ (* 1 4) 2)))) 1e-12)))
+    (is (< (Math/abs (- 1.0 (tr-val q1 0 1 0))) 1e-12))
+    (is (= #{[1 0] [1 2]} (set (keys (:tr g-turn))))
+        "sparse trace table stores only chosen action active features")
+    (is (= #{[0 0] [0 2]} (set (keys (:tr g-fire)))))
+    (let [q2 (q/update q1 phi2 [1 0] 1.0 (long-array [3]) false)]
+      ;; both chosen actions are greedy at phi2, so traces decay by gamma*lambda
+      ;; and active feature 2 on chosen actions gets +1
+      (is (< (Math/abs (- 1.76 (tr-val q2 0 1 2))) 1e-12))
+      (is (< (Math/abs (- 1.76 (tr-val q2 1 0 2))) 1e-12))
+      (is (= 2 (:step q2))))
     (let [qclr (q/clear-traces q1)]
-      (doseq [g (:groups qclr)
-              x (:tr g)]
-        (is (zero? (double x)))))))
+      (doseq [g (:groups qclr)]
+        (is (= {} (:tr g)))))))
+
+(deftest q-actor-watkins-trace-cut-on-exploratory-action
+  (let [groups [{:id :a :actions 2}]
+        opts {:eta 0.01 :lambda 0.8 :gamma 0.9 :epsilon 0.0
+              :epsilon-min 0.0 :epsilon-decay 1.0 :rng-seed 1}
+        phi (long-array [0])
+        qa0 (q/make-q-actor groups 1 opts)
+        w0 ^doubles (get-in qa0 [:groups 0 :w])]
+    (aset w0 1 10.0) ; action 1 is strongly greedy
+    (let [qa1 (q/update qa0 phi [1] 0.0 phi false)
+          qa2 (q/update qa1 phi [1] 0.0 phi false)
+          w2 ^doubles (get-in qa2 [:groups 0 :w])
+          w2-snap [(aget w2 0) (aget w2 1)]
+          qa3 (q/update qa2 phi [0] 0.0 phi false)
+          w3 ^doubles (get-in qa3 [:groups 0 :w])]
+      (is (= #{[1 0]} (set (keys (get-in qa1 [:groups 0 :tr])))))
+      (is (< (Math/abs (- 1.72 (tr-val qa2 0 1 0))) 1e-9)
+          "greedy action keeps decayed trace plus active feature")
+      (is (= #{[0 0]} (set (keys (get-in qa3 [:groups 0 :tr]))))
+          "non-greedy action cuts all prior traces")
+      (is (< (Math/abs (- 1.0 (tr-val qa3 0 0 0))) 1e-12))
+      (is (= (nth w2-snap 1) (aget w3 1))
+          "cut trace no longer updates the previous greedy action weight")
+      (is (not= (nth w2-snap 0) (aget w3 0))))))
+
+(deftest q-actor-sparse-trace-storage-bounds-work
+  (let [groups [{:id :a :actions 3}]
+        qa (q/make-q-actor groups 10000 {:eta 0.1 :rng-seed 1})
+        q1 (q/update qa (long-array [7]) [0] 1.0 (long-array [9]) false)]
+    (is (= 1 (count (get-in q1 [:groups 0 :tr])))
+        "trace table grows with visited features, not na*n-inputs")))
+
+(deftest q-actor-seed-alias-and-eta-override
+  (let [groups [{:id :a :actions 2}]
+        q-seed (q/make-q-actor groups 2 {:rng-seed 7 :epsilon 1.0 :epsilon-min 1.0
+                                         :epsilon-decay 1.0})
+        q-alias (q/make-q-actor groups 2 {:seed 7 :epsilon 1.0 :epsilon-min 1.0
+                                          :epsilon-decay 1.0})
+        draws (fn [q n]
+                (loop [q q i 0 out []]
+                  (if (< i n)
+                    (let [[q' acts] (q/act q (long-array [0]))]
+                      (recur q' (inc i) (conj out acts)))
+                    out)))]
+    (is (= (draws q-seed 20) (draws q-alias 20))
+        ":seed is accepted as a seed alias")
+    (let [mk #(q/make-q-actor groups 1 {:eta 0.01 :epsilon 0.0 :epsilon-min 0.0
+                                        :rng-seed 1})
+          phi (long-array [0])
+          q-base (q/update (mk) phi [1] 1.0 phi false)
+          q-fast (q/update (mk) phi [1] 1.0 phi false {:eta 0.2})
+          w-base ^doubles (get-in q-base [:groups 0 :w])
+          w-fast ^doubles (get-in q-fast [:groups 0 :w])]
+      (is (< (Math/abs (- 0.01 (aget w-base 1))) 1e-12))
+      (is (< (Math/abs (- 0.2 (aget w-fast 1))) 1e-12)
+          "update accepts an effective eta override"))))
 
 (deftest q-actor-epsilon-mixing-ties-and-probabilities
   (let [groups [{:id :a :actions 3} {:id :b :actions 2}]
@@ -124,22 +185,23 @@
               :feature-fn (fn [_ _] (long-array [0]))}
         a0 (loop/make-agent (const-env 100.0 false) opts)
         [a1 i1] (loop/step! a0)
-        g (first (:groups (:q-actor a1)))
-        w ^doubles (:w g)
-        tr ^doubles (:tr g)]
+        q1 (:q-actor a1)
+        g (first (:groups q1))
+        w ^doubles (:w g)]
     (testing "Q target uses composed credit-scaled reward, not raw env reward"
       (is (< (Math/abs (- 100.0 (double (:env-reward i1)))) 1e-12))
       (is (< (Math/abs (- 20.0 (double (:reward i1)))) 1e-12))
       (is (< (Math/abs (- 2.0 (aget w 0))) 1e-12))
       (is (< (Math/abs (aget w 1)) 1e-12))
-      (is (< (Math/abs (- 1.0 (aget tr 0))) 1e-12)))
+      (is (< (Math/abs (- 1.0 (or (get-in q1 [:groups 0 :tr [0 0] :v]) 0.0)))
+             1e-12)))
     (testing "terminal step clears Q traces while retaining weights"
       (let [ad (loop/make-agent (const-env 1.0 true) opts)
             [ad1 id1] (loop/step! ad)
             gd (first (:groups (:q-actor ad1)))]
         (is (:done? id1))
         (is (some #(not (zero? (double %))) (:w gd)))
-        (is (every? zero? (map double (:tr gd))))))))
+        (is (= {} (:tr gd)))))))
 
 (deftest q-actor-default-off-bit-identical
   (let [base {:groups [{:id :act :actions 2}] :n-inputs 1 :seed 5 :needs []

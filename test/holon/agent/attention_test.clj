@@ -37,7 +37,8 @@
       (is (some #{:d} focus)))))
 
 (deftest diffusion-conserves-sti
-  (let [attn (-> (a/make-attention [:a :b :c] {:sti 1.0 :fund 5.0})
+  (let [attn (-> (a/make-attention [:a :b :c] {:sti 1.0 :fund 5.0
+                                               :hebbian-decay 1.0})
                  (a/hebbian-update! [:a :b])
                  (a/hebbian-update! [:b :c]))
         total (a/total-sti attn)
@@ -78,7 +79,7 @@
     (is (some #{:x} (:focus info)))))
 
 (deftest hebbian-update-adds-rate-once-symmetrically
-  (let [attn (a/make-attention [:a :b] {:hebbian-rate 0.1})
+  (let [attn (a/make-attention [:a :b] {:hebbian-rate 0.1 :hebbian-decay 1.0})
         a1 (a/hebbian-update! attn [:a :b])]
     (is (< (Math/abs (- 0.1 (double (get-in a1 [:links :a :b])))) 1e-12))
     (is (< (Math/abs (- 0.1 (double (get-in a1 [:links :b :a])))) 1e-12))
@@ -87,4 +88,91 @@
         "links are symmetric")
     (let [a2 (a/hebbian-update! a1 [:a :b])]
       (is (< (Math/abs (- 0.2 (double (get-in a2 [:links :a :b])))) 1e-12)
-          "second update adds one more rate"))))
+          "second update adds one more rate with decay disabled"))))
+
+(deftest hebbian-links-decay-and-cap
+  (let [attn (a/make-attention [:a :b] {:hebbian-rate 0.1
+                                        :hebbian-decay 0.5
+                                        :hebbian-cap 0.15})
+        a1 (a/hebbian-update! attn [:a :b])
+        a2 (a/hebbian-update! a1 [:a :b])
+        a3 (a/hebbian-update! a2 [:a :b])
+        a4 (a/hebbian-update! a3 [:c])]
+    (is (approx 0.1 (get-in a1 [:links :a :b])))
+    (is (approx 0.15 (get-in a2 [:links :a :b])))
+    (is (approx 0.15 (get-in a3 [:links :a :b])) "link weight is capped")
+    (is (approx 0.075 (get-in a4 [:links :a :b])) "unfocused links decay")
+    (is (approx 0.075 (get-in a4 [:links :b :a])))
+    (let [a-default (reduce (fn [a _] (a/hebbian-update! a [:a :b]))
+                            (a/make-attention [:a :b])
+                            (range 100))]
+      (is (<= (double (get-in a-default [:links :a :b]))
+              (double (:hebbian-cap a-default)))
+          "default hebbian links stay bounded")
+      (is (pos? (double (get-in a-default [:links :a :b])))))))
+
+(deftest diffuse-splits-by-link-weights
+  (let [attn (-> (a/make-attention [:a :b :c] {:sti 0.0 :diffusion-rate 1.0})
+                 (assoc-in [:items :a :sti] 1.0)
+                 (assoc-in [:links :a] {:b 0.75 :c 0.25}))
+        d (a/diffuse! attn)]
+    (is (approx 0.75 (get-in d [:items :b :sti])))
+    (is (approx 0.25 (get-in d [:items :c :sti])))
+    (is (approx 0.0 (get-in d [:items :a :sti])))
+    (is (approx (a/total-sti attn) (a/total-sti d)))
+    (let [attn0 (assoc-in attn [:links :a] {:b 0.0 :c 0.0})
+          d0 (a/diffuse! attn0)]
+      (is (approx 1.0 (get-in d0 [:items :a :sti]))
+          "zero-weight links carry no STI"))))
+
+(deftest hebbian-collision-safe-item-ensure
+  (let [attn (a/make-attention [] {:fund 5.0 :budget 2})
+        a1 (a/hebbian-update! attn [:fund :budget])]
+    (is (contains? (:items a1) :fund))
+    (is (contains? (:items a1) :budget))
+    (is (approx 0.1 (get-in a1 [:links :fund :budget])))
+    (is (approx 0.1 (get-in a1 [:links :budget :fund])))))
+
+(deftest learned-salience-survives-next-cycle-observation
+  (let [attn (a/make-attention [:x] {:sti 1.0 :fund 10.0 :salience-rate 0.1
+                                     :rent-rate 0.0 :diffusion-rate 0.0
+                                     :lti-decay 0.0 :hebbian-rate 0.0})
+        learned (a/learn-salience! attn [:x] 1.0)
+        [a1 _] (a/cycle learned {:salience {:x 0.0} :novelty {:x 1.0}})
+        [a2 _] (a/cycle a1 {:salience {:x 0.02} :novelty {:x 1.0}})
+        [a3 _] (a/cycle a2 {:salience {:x 0.5} :novelty {:x 1.0}})]
+    (is (approx 0.1 (get-in learned [:items :x :salience])))
+    (is (approx 0.1 (get-in a1 [:items :x :salience]))
+        "zero observation salience does not wipe learned salience")
+    (is (approx 0.1 (get-in a2 [:items :x :salience]))
+        "lower observation salience does not wipe learned salience")
+    (is (approx 0.5 (get-in a3 [:items :x :salience]))
+        "higher observation salience still raises salience")))
+
+(deftest reward-credits-prior-focus-not-current-observation-focus
+  (let [attn (a/make-attention [:a :b]
+                               {:sti 1.0 :fund 10.0 :budget 1
+                                :wage-rate 0.5 :salience-rate 0.1 :assoc-rate 0.1
+                                :rent-rate 0.0 :diffusion-rate 0.0
+                                :hebbian-rate 0.0 :bottom-up-rate 0.0
+                                :lti-floor 0.0})
+        [attn1 info1] (a/cycle attn {:salience {:a 0.0 :b 0.0}
+                                     :novelty {:a 1.0 :b 1.0}})
+        attn1 (assoc attn1 :assoc {[:b :goal] 1.0})
+        [attn2 info2] (a/cycle attn1
+                               {:salience {:b 0.0}
+                                :novelty {:b 1.0}
+                                :drives {:goal 10.0}
+                                :reward 1.0
+                                :outcome-goals {:goal 1.0}})]
+    (is (= [:a] (:focus info1)))
+    (is (= [:b] (:focus info2)) "current focus moved to driven item :b")
+    (is (contains? (:wages info2) :a)
+        "reward wages credit prior focus even though :a is absent from current obs")
+    (is (not (contains? (:wages info2) :b)))
+    (is (approx 0.1 (get-in attn2 [:items :a :salience])))
+    (is (approx 0.0 (get-in attn2 [:items :b :salience])))
+    (is (pos? (double (get-in attn2 [:assoc [:a :goal]])))
+        "outcome association learned for prior focus")
+    (is (approx 1.0 (get-in attn2 [:assoc [:b :goal]]))
+        "current focus did not receive prior reward association")))

@@ -71,15 +71,20 @@
      :utilities (into {} scored)}))
 
 (defn allocate-sweeps
-  "Number of internal sweeps for a token: 1 when uncertainty is below
-  :sweep-threshold, otherwise scales up to :max-sweeps with uncertainty."
+  "Number of internal sweeps for a token: 1 when uncertainty is at or below
+  :sweep-threshold, otherwise scales up to :max-sweeps with uncertainty
+  rescaled over (threshold, 1]: extra = floor((max-sweeps - 1) *
+  (u - threshold) / (1 - threshold)). Threshold is clamped to [0, 1] and
+  uncertainty to [0, 1]; threshold 1 yields 1 sweep for every uncertainty."
   ^long [{:keys [max-sweeps sweep-threshold]} uncertainty]
-  (let [u (double (or uncertainty 0.0))
-        ms (long max-sweeps)]
-    (if (or (<= ms 1) (< u (double sweep-threshold)))
+  (let [u (Math/min 1.0 (Math/max 0.0 (double (or uncertainty 0.0))))
+        ms (long max-sweeps)
+        t (Math/min 1.0 (Math/max 0.0 (double (or sweep-threshold 0.0))))]
+    (if (or (<= ms 1) (<= u t))
       1
       (let [span (- ms 1)
-            extra (long (Math/floor (* span (Math/min 1.0 (Math/max 0.0 u)))))]
+            scaled (/ (- u t) (- 1.0 t))
+            extra (long (Math/floor (* (double span) scaled)))]
         (max 1 (min ms (+ 1 extra)))))))
 
 (defn note-surprise!

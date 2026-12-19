@@ -8,6 +8,40 @@
 (defn- uniform [k]
   (let [p (double-array k) u (/ 1.0 k)] (dotimes [i k] (aset p i u)) p))
 
+(deftest observe-rejects-out-of-range-outcomes-without-mutation
+  (let [pool (blend/make-pool 3 {:discount 0.9 :temper 0.5
+                                 :initial-log-weights (double-array [0.2 -0.3 0.7])})
+        exps [(one-hot 3 0) (one-hot 3 1) (one-hot 3 2)]
+        lw0 (vec (:log-weights pool))]
+    (doseq [bad [-1 3 -100 1000000000000]]
+      (is (thrown? clojure.lang.ExceptionInfo (blend/observe! pool exps bad))
+          (str "outcome " bad " must be rejected"))
+      (is (= lw0 (vec (:log-weights pool)))
+          (str "rejected outcome " bad " must not mutate log-weights")))
+    (is (some? (blend/observe! pool exps 2)))
+    (is (not= lw0 (vec (:log-weights pool))))))
+
+(deftest read-paths-do-not-mutate-log-weights
+  (let [pool (blend/make-pool 3 {:initial-log-weights (double-array [0.2 -0.3 0.7])})
+        exps [(one-hot 3 0) (double-array [0.2 0.3 0.5]) (double-array [0.4 0.1 0.5])]
+        before (vec (:log-weights pool))
+        w1 (vec (blend/weights pool))
+        after-w1 (vec (:log-weights pool))
+        w2 (vec (blend/weights pool))
+        mix1 (vec (blend/pool-probs pool exps))
+        after-mix1 (vec (:log-weights pool))
+        mix2 (vec (blend/pool-probs pool exps))]
+    (is (= before after-w1) "weights must not mutate log-weights")
+    (is (= before after-mix1) "pool-probs must not mutate log-weights")
+    (is (= w1 w2))
+    (is (= mix1 mix2))
+    (let [mx (apply max before)
+          z (reduce + (map #(Math/exp (- (double %) mx)) before))]
+      (doseq [i (range 3)]
+        (is (< (Math/abs (- (nth w1 i)
+                            (/ (Math/exp (- (nth before i) mx)) z)))
+               1e-12))))))
+
 (deftest weights-start-uniform-and-normalize
   (let [pool (blend/make-pool 3)
         w (blend/weights pool)]

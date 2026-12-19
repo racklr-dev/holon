@@ -48,21 +48,40 @@
 (defn is-le-zero ^double [^double v] (if (<= v 0.0) 1.0 0.0))
 
 (defn geometric-mean
-  "Geometric mean of one or more non-negative values."
+  "Geometric mean of one or more non-negative values, computed in log space
+  so long vectors do not overflow or underflow the running product."
   ^double [values]
-  (when (empty? values)
-    (throw (ex-info "geometric mean needs at least one value" {:values values})))
-  (when (some neg? values)
-    (throw (ex-info "geometric mean values cannot be negative" {:values values})))
-  (Math/pow (reduce * (map double values)) (/ 1.0 (double (count values)))))
+  (let [vs (vec (map double values))
+        n (count vs)]
+    (when (zero? n)
+      (throw (ex-info "geometric mean needs at least one value" {:values values})))
+    (when (some neg? vs)
+      (throw (ex-info "geometric mean values cannot be negative" {:values vs})))
+    (if (some zero? vs)
+      0.0
+      (Math/exp (/ (reduce + 0.0 (map #(Math/log (double %)) vs))
+                   (double n))))))
+
+(defn- collapse-duplicate-xs [sorted-points]
+  (loop [xs (seq sorted-points) out []]
+    (if xs
+      (let [p (first xs)
+            xv (double (first p))]
+        (if (and (seq out)
+                 (== xv (double (first (peek out)))))
+          (recur (next xs) (conj (pop out) p))
+          (recur (next xs) (conj out p))))
+      out)))
 
 (defn keyframe
   "Piecewise smoothstep keyframe curve over sorted [x y] control points;
-  values outside the point range clamp to the endpoint values."
+  values outside the point range clamp to the endpoint values. Duplicate x
+  control points are collapsed deterministically, keeping the last point
+  supplied for that x (no zero-width intervals)."
   ^double [points ^double x]
   (when (empty? points)
     (throw (ex-info "keyframe curve needs at least one point" {:points points})))
-  (let [ps (vec (sort-by first points))]
+  (let [ps (collapse-duplicate-xs (sort-by first points))]
     (if (<= (count ps) 1)
       (double (second (first ps)))
       (cond

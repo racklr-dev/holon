@@ -7,6 +7,7 @@
 
 (set! *unchecked-math* true)
 
+(def max-activation 4.0)
 (def competence-decay-factor 0.1)
 (def joy-decay-factor 0.01)
 
@@ -62,10 +63,10 @@
         base-sum-of-urges (g :base_sum_of_urges)
         competence-prev (g :emo_competence)
         sustaining-joy-prev (g :emo_sustaining_joy)
-        activation (max 0.0
+        activation (max 0.0 (min max-activation
                         (+ (/ (+ base-sum-importance base-sum-urgency)
                               (+ (* base-number-active-motives 2.0) 1.0))
-                           base-urge-change))
+                           base-urge-change)))
         unexpectedness (max 0.0
                             (min 1.0
                                  (+ base-unexpectedness-prev

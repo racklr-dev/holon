@@ -83,7 +83,7 @@
         obs (env/reset-env env-instance)
         attn (when attention (attention/make-attention [] attention))
         q-actor (when (:q-actor policy-opts)
-                  (q/make-q-actor groups n-inputs policy-opts))]
+                  (q/make-q-actor groups n-inputs (assoc policy-opts :rng-seed seed)))]
     (cond-> {:env env-instance
      :obs obs
      :policy (policy/make-policy groups n-inputs policy-opts)
@@ -138,8 +138,9 @@
                    (double (or (:base-tau agent) (:tau pol0 1.0))))
         base-eta (double (or (:base-eta agent) (:eta (:policy agent) 0.08)))
         tau-mod (if modulated?
-                  (* (max 0.25 (min 2.0 (double (:emo_resolution mods-before 1.0))))
-                     (+ 1.0 (* 0.5 (max 0.0 (double (:emo_activation mods-before 0.0))))))
+                  (max 0.25 (min 3.0
+                    (* (max 0.25 (min 2.0 (double (:emo_resolution mods-before 1.0))))
+                       (+ 1.0 (* 0.5 (max 0.0 (double (:emo_activation mods-before 0.0))))))))
                   1.0)
         eta-mod (if modulated?
                   (max 0.25 (min 2.0 (* 2.0 (double (:emo_competence mods-before 0.5)))))
@@ -204,11 +205,16 @@
         v-s2 (when diagnostics?
                (if done? 0.0 (value/estimate (:critic agent) phi2)))
         [critic-updated delta critic-stats]
-        (value/learn-with-stats! (:critic agent) phi reward phi2 done?)
-        critic'' (if done? (value/clear-traces critic-updated) critic-updated)
+        (if q-state
+          [(:critic agent) nil nil]
+          (value/learn-with-stats! (:critic agent) phi reward phi2 done?))
+        critic'' (if q-state (:critic agent)
+                     (if done? (value/clear-traces critic-updated) critic-updated))
         [pol-updated update-stats q-updated]
         (if q'
-          (let [q-new (q/update q' phi actions reward phi2 done?)
+          (let [q-new (if q-state
+                        (q/update q' phi actions reward phi2 done? {:eta eff-eta})
+                        (q/update q' phi actions reward phi2 done?))
                 q-new (if done? (q/clear-traces q-new) q-new)]
             [(:policy agent) nil q-new])
           (if diagnostics?
@@ -242,7 +248,7 @@
                 :base_number_of_active_motives (double active-motives)
                 :base_number_of_expected_events (if (>= reward 0.0) 1.0 0.0)
                 :base_number_of_unexpected_events (if (< reward 0.0) 1.0 0.0)
-                :base_urge_change reward
+                :base_urge_change (- reward)
                 :base_sum_of_urges drive-sum})
         outcome-goals (if (or (seq drives) (seq (:last-outcome-goals agent)))
                         (into {} (for [g (distinct (concat (keys drives)
@@ -262,8 +268,8 @@
                         :values values-next
                         :mods mods'
                         :step (inc (long (:step agent)))
-                        :last-reward reward
-                        :last-outcome-goals outcome-goals
+                        :last-reward (if done? 0.0 reward)
+                        :last-outcome-goals (if done? {} outcome-goals)
                         :feedback 0.0
                         :episode-reward episode-reward
                         :total-reward (+ (double (:total-reward agent)) reward)))

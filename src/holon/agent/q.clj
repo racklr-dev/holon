@@ -1,9 +1,11 @@
 (ns holon.agent.q
   "Generic per-group linear Q(lambda) actor option for holon.agent:
-  dense eligibility traces, full Q(lambda) update, epsilon-greedy argmax with
-  decaying epsilon, tie lowest action index. Targets use the composed learning
-  reward passed by the loop/credit layer (needs/event shaping/credit apply).
-  Opt-in; no defaults changed when unused."
+  Watkins' Q(lambda) with sparse eligibility traces, epsilon-greedy argmax
+  with decaying epsilon, tie lowest action index. Traces live in bounded
+  per-group sparse tables keyed [action feature] with lazy decay by
+  gamma*lambda; non-greedy (exploratory) actions cut the group's traces.
+  Targets use the composed learning reward passed by the loop/credit layer
+  (needs/event shaping/credit apply). Opt-in; no defaults changed when unused."
   (:refer-clojure :exclude [update])
   (:require [holon.rng :as rng]))
 
@@ -13,9 +15,12 @@
   {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1
    :epsilon-min 0.02 :epsilon-decay 0.9995 :rng-seed 17})
 
+(def ^:private trace-prune 1e-12)
+
 (defn make-q-actor
   [groups n-inputs opts]
-  (let [opts (merge defaults opts)
+  (let [seed (long (or (:rng-seed opts) (:seed opts) 17))
+        opts (merge defaults opts)
         n (long n-inputs)
         eps (double (:epsilon opts))
         eps-min (double (:epsilon-min opts))
@@ -41,14 +46,14 @@
                          (throw (ex-info "q-actor group needs positive :actions" {:group g})))
                        {:id id :actions na
                         :w (double-array (* na n))
-                        :tr (double-array (* na n))}))
+                        :tr {}}))
                    groups))]
       (when-not (= (count gs) (count (distinct (map :id gs))))
         (throw (ex-info "duplicate q-actor group ids" {:ids (mapv :id gs)})))
       {:n-inputs n :groups gs
-       :rng (rng/make-rng (long (or (:rng-seed opts) 17)))
-       :steps 0 :epsilon eps :epsilon-min eps-min :epsilon-decay eps-dec
-       :eta eta :lambda lam :gamma gam :rng-seed (long (or (:rng-seed opts) 17))})))
+       :rng (rng/make-rng seed)
+       :steps 0 :step 0 :epsilon eps :epsilon-min eps-min :epsilon-decay eps-dec
+       :eta eta :lambda lam :gamma gam :rng-seed seed})))
 
 (defn- q-values ^doubles [g ^longs phi n]
   (let [na (long (:actions g))
@@ -61,6 +66,14 @@
                         (recur (inc i) (+ acc (aget w (+ off (aget phi i)))))
                         acc)))))
     out))
+
+(defn- argmax-doubles ^long [^doubles qs]
+  (let [na (alength qs)]
+    (loop [a 1 bi 0 bv (aget qs 0)]
+      (if (< a na)
+        (let [v (aget qs a)]
+          (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
+        bi))))
 
 (defn- max-q ^double [g ^longs phi n]
   (let [qs (q-values g phi n)]
@@ -78,11 +91,7 @@
     (mapv (fn [g]
             (let [na (long (:actions g))
                   qs (q-values g phi n)
-                  best (loop [a 1 bi 0 bv (aget qs 0)]
-                         (if (< a na)
-                           (let [v (aget qs a)]
-                             (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
-                           bi))
+                  best (argmax-doubles qs)
                   base (/ eps (double na))
                   probs (double-array na)]
               (dotimes [a na]
@@ -105,52 +114,74 @@
              (let [na (long (:actions g))]
                (if (< (rng/next-double! r) eps)
                  (rng/next-int! r na)
-                 (let [qs (q-values g phi n)]
-                   (loop [a 1 bi 0 bv (aget qs 0)]
-                     (if (< a na)
-                       (let [v (aget qs a)]
-                         (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
-                       bi))))))
+                 (argmax-doubles (q-values g phi n)))))
            (:groups q))]))
 
 (defn update
-  "Full Q(lambda) update: decay all traces by gamma*lambda, add current
-  features on chosen action, then W += eta*delta*trace over all nonzero trace
-  entries across all actions/features. Returns q'."
-  [q ^longs phi action-indices reward next-phi done?]
-  (let [gamma (double (:gamma q))
-        lam (double (:lambda q))
-        eta (double (:eta q))
-        dec (* gamma lam)
-        n (long (:n-inputs q))
-        m (alength phi)]
-    (doseq [[g a] (map vector (:groups q) action-indices)]
-      (let [na (long (:actions g))
-            ^doubles w (:w g)
-            ^doubles tr (:tr g)
-            next-max (if done? 0.0 (max-q g next-phi n))
-            qsa (loop [i 0 s 0.0]
-                  (if (< i m)
-                    (recur (inc i) (+ s (aget w (+ (* (long a) n) (aget phi i)))))
-                    s))
-            delta (+ (double reward) (* gamma next-max) (- qsa))]
-        (dotimes [x (alength tr)] (aset tr x (* dec (aget tr x))))
-        (let [off (* (long a) n)]
-          (dotimes [i m]
-            (let [idx (+ off (aget phi i))]
-              (aset tr idx (+ (aget tr idx) 1.0)))))
-        (when (not= delta 0.0)
-          (let [step (* eta delta)
-                total (alength tr)]
-            (dotimes [x total]
-              (let [tv (aget tr x)]
-                (when (not= tv 0.0)
-                  (aset w x (+ (aget w x) (* step tv))))))))))
-    q))
+  "Watkins' Q(lambda) update: lazily decay sparse traces by gamma*lambda,
+  cut all traces for a group when the chosen action is not greedy there,
+  add current active features on the chosen action, then W += eta*delta*trace
+  over nonzero trace entries across all actions/features. Optional `opts` map
+  may carry {:eta effective-eta} to override the actor's :eta for this update.
+  Returns q'."
+  ([q ^longs phi action-indices reward next-phi done?]
+   (update q phi action-indices reward next-phi done? nil))
+  ([q ^longs phi action-indices reward next-phi done? opts]
+   (let [gamma (double (:gamma q))
+         lam (double (:lambda q))
+         eta (double (if (and opts (number? (:eta opts)))
+                       (:eta opts)
+                       (:eta q)))
+         dec (* gamma lam)
+         n (long (:n-inputs q))
+         m (alength phi)
+         t (inc (long (or (:step q) 0)))
+         active (vec (for [i (range m)] (long (aget phi i))))
+         groups' (loop [gs (:groups q) acts action-indices out []]
+                   (if (seq gs)
+                     (let [g (first gs)
+                           a (long (first acts))
+                           ^doubles w (:w g)
+                           old-tr (or (:tr g) {})
+                           qs (q-values g phi n)
+                           qsa (aget qs a)
+                           greedy (argmax-doubles qs)
+                           next-max (if done? 0.0 (max-q g next-phi n))
+                           delta (+ (double reward) (* gamma next-max) (- qsa))
+                           cut? (not= a greedy)
+                           decayed (if cut?
+                                     {}
+                                     (into {}
+                                           (for [[k e] old-tr
+                                                 :let [gap (- t (long (:step e 0)))
+                                                       factor (if (zero? gap) 1.0
+                                                                  (Math/pow dec (double gap)))
+                                                       v (* factor (double (:v e 0.0)))]
+                                                 :when (> (Math/abs v) trace-prune)]
+                                             [k {:step t :v v}])))
+                           updated (reduce (fn [tr f]
+                                             (let [k [a f]
+                                                   v (+ 1.0 (double (or (:v (get tr k)) 0.0)))]
+                                               (assoc tr k {:step t :v v})))
+                                           decayed active)]
+                       (when (not= delta 0.0)
+                         (let [step (* eta delta)]
+                           (doseq [[k e] (sort-by (fn [[k _]]
+                                                    [(long (nth k 0))
+                                                     (long (nth k 1))])
+                                                  updated)]
+                             (let [aa (long (nth k 0))
+                                   ff (long (nth k 1))
+                                   idx (+ (* aa n) ff)]
+                               (aset w idx (+ (aget w idx)
+                                              (* step (double (:v e)))))))))
+                       (recur (next gs) (rest acts)
+                              (conj out (assoc g :tr updated))))
+                     out))]
+     (assoc q :step t :groups groups'))))
 
 (defn clear-traces
-  "Zero eligibility traces at episode boundaries; weights/epsilon unchanged."
+  "Empty sparse eligibility traces at episode boundaries; weights/epsilon/
+  update step unchanged."
   [q]
-  (doseq [g (:groups q)]
-    (java.util.Arrays/fill ^doubles (:tr g) 0.0))
-  q)
+  (assoc q :groups (mapv #(assoc % :tr {}) (:groups q))))

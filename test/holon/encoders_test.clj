@@ -53,3 +53,20 @@
         (is (>= (sdr/overlap a c) 0))))
     (testing "all bits are in range"
       (is (every? #(<= % (:n e)) (sdr/bits (code 6 1439)))))))
+
+
+(deftest scalar-encoder-decode-edge-cases
+  (let [e (enc/scalar-encoder {:min 0.0 :max 100.0 :w 5 :buckets 10})
+        union (long-array (distinct (sort (concat (vec ((:encode e) 20.0))
+                                                    (vec ((:encode e) 80.0))))))
+        [ulo uhi] ((:decode e) union)]
+    (is (<= ulo 20.0))
+    (is (>= uhi 80.0)))
+  (let [e (enc/scalar-encoder {:min 0.0 :max 100.0 :w 21 :buckets 22})
+        [lo hi] ((:decode e) (long-array [10 11 12]))]
+    (is (<= lo hi)))
+  (let [e (enc/scalar-encoder {:min 0.0 :max 10.0 :w 5 :buckets 1})
+        [lo hi] ((:decode e) ((:encode e) 5.0))]
+    (is (not (Double/isNaN (double lo))))
+    (is (not (Double/isInfinite (double lo))))
+    (is (<= lo hi))))

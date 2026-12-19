@@ -38,6 +38,32 @@
   (is (thrown? clojure.lang.ExceptionInfo (c/exponential 0.5 1.0)))
   (let [n (c/clamped ##NaN)] (is (not= n n))))
 
+(deftest geometric-mean-large-small-and-zero-vectors
+  (let [rel-close? (fn [a b] (< (Math/abs (- (/ (double a) (double b)) 1.0)) 1e-9))]
+    (is (rel-close? (c/geometric-mean (repeat 400 1.0e100)) 1.0e100))
+    (is (rel-close? (c/geometric-mean (repeat 400 1.0e-100)) 1.0e-100))
+    (is (rel-close? (c/geometric-mean (concat (repeat 199 1.0e100)
+                                               (repeat 199 1.0e-100)
+                                               [1.0]))
+                     1.0)))
+  (is (= 0.0 (c/geometric-mean [0.0])))
+  (is (= 0.0 (c/geometric-mean [0.0 0.5 2.0])))
+  (is (approx (c/geometric-mean [0.25 4.0]) 1.0))
+  (is (thrown? clojure.lang.ExceptionInfo (c/geometric-mean [0.0 -1.0]))))
+
+(deftest keyframe-duplicate-x-is-deterministic
+  (let [pts [[0.0 0.1] [0.5 0.2] [0.5 0.8] [1.0 0.9]]]
+    (is (approx (c/keyframe pts 0.5) 0.8)
+        "duplicate x keeps the last point at that x")
+    (is (approx (c/keyframe pts 0.25) (+ 0.1 (* 0.5 (- 0.8 0.1)))))
+    (is (approx (c/keyframe pts 0.75) (+ 0.8 (* 0.5 (- 0.9 0.8)))))
+    (doseq [x [0.0 0.25 0.5 0.75 1.0]]
+      (let [v (c/keyframe pts x)] (is (= v v)))))
+  (is (approx (c/keyframe [[0.5 0.2] [0.5 0.8]] 0.5) 0.8))
+  (is (approx (c/keyframe [[0.0 0.1] [0.0 0.3] [1.0 0.9]] 0.0) 0.3))
+  (is (approx (c/keyframe [[0.0 0.1] [0.0 0.3] [1.0 0.9]] 0.5)
+              (+ 0.3 (* 0.5 (- 0.9 0.3))))))
+
 (deftest keyframe-curve-golden
   (let [pts [[0.0 0.1] [0.3 0.7] [0.6 0.2] [1.0 0.9]]]
     (doseq [[x y] [[0.0 0.1] [0.15 0.4] [0.3 0.7] [0.45 0.44999999999999996]

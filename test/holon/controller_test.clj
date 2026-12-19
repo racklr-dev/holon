@@ -30,9 +30,41 @@
   (let [c (ctl/make-controller {:max-sweeps 4 :sweep-threshold 0.4})]
     (is (= 1 (ctl/allocate-sweeps c 0.0)))
     (is (= 1 (ctl/allocate-sweeps c 0.2)))
-    (is (= 2 (ctl/allocate-sweeps c 0.5)))
+    (is (= 1 (ctl/allocate-sweeps c 0.4)))
+    (is (= 1 (ctl/allocate-sweeps c 0.5)))
+    (is (= 2 (ctl/allocate-sweeps c 0.7)))
+    (is (= 3 (ctl/allocate-sweeps c 0.8)))
     (is (= 4 (ctl/allocate-sweeps c 1.0)))
     (is (<= (ctl/allocate-sweeps c 0.6) (ctl/allocate-sweeps c 0.9)))))
+
+(deftest sweeps-rescale-threshold-bands
+  (let [c (ctl/make-controller {:max-sweeps 4 :sweep-threshold 0.4})]
+    (is (= 1 (ctl/allocate-sweeps c 0.4)) "at threshold is 1 sweep")
+    (is (= 1 (ctl/allocate-sweeps c 0.55))
+        "just above threshold stays in the first rescaled band")
+    (is (= 2 (ctl/allocate-sweeps c 0.7)))
+    (is (= 3 (ctl/allocate-sweeps c 0.8)))
+    (is (= 4 (ctl/allocate-sweeps c 1.0)) "u=1 reaches max-sweeps")
+    (is (= 4 (ctl/allocate-sweeps c 1.5)) "above 1 clamps to max-sweeps"))
+  (testing "default max-sweeps 3 threshold 0.35"
+    (let [c (ctl/make-controller)]
+      (is (= 1 (ctl/allocate-sweeps c 0.35)))
+      (is (= 2 (ctl/allocate-sweeps c 0.675)))
+      (is (= 3 (ctl/allocate-sweeps c 1.0)))))
+  (testing "threshold 0 uses the full range"
+    (let [c (ctl/make-controller {:max-sweeps 3 :sweep-threshold 0.0})]
+      (is (= 1 (ctl/allocate-sweeps c 0.0)))
+      (is (= 2 (ctl/allocate-sweeps c 0.5)))
+      (is (= 3 (ctl/allocate-sweeps c 1.0)))))
+  (testing "threshold 1 never exceeds 1 sweep"
+    (let [c (ctl/make-controller {:max-sweeps 3 :sweep-threshold 1.0})]
+      (is (= 1 (ctl/allocate-sweeps c 0.0)))
+      (is (= 1 (ctl/allocate-sweeps c 0.5)))
+      (is (= 1 (ctl/allocate-sweeps c 1.0)))
+      (is (= 1 (ctl/allocate-sweeps c 2.0)))))
+  (testing "max-sweeps 1 always returns 1"
+    (let [c (ctl/make-controller {:max-sweeps 1 :sweep-threshold 0.1})]
+      (is (= 1 (ctl/allocate-sweeps c 1.0))))))
 
 (deftest growth-triggers-only-on-persistent-surprise-and-budget
   (let [c (ctl/make-controller {:surprise-threshold 0.7 :growth-streak 3 :growth-budget 2})

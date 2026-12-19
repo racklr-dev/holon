@@ -196,10 +196,11 @@
                        (if (< i (count fs))
                          (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
                          acc))
-                   pv (loop [i 0 acc 0.0]
-                        (if (< i (count fs))
-                          (recur (inc i) (+ acc (aget var (long (nth fs i)))))
-                          acc))
+                   pv (max 0.0
+                           (loop [i 0 acc 0.0]
+                             (if (< i (count fs))
+                               (recur (inc i) (+ acc (aget var (long (nth fs i)))))
+                               acc)))
                    sd (Math/sqrt (max pv 1.0e-12))
                    z (if thompson? (box-muller! r) 0.0)
                    score (if thompson? (+ m (* tau sd z)) m)]
@@ -216,7 +217,7 @@
           {:chosen chosen
            :means (into {} (map (fn [e] [(nth e 0) (double (nth e 1))]) entries))
            :vars (into {} (map (fn [e] [(nth e 0) (double (nth e 2))]) entries))
-           :sds (into {} (map (fn [e] [(nth e 0) (Math/sqrt (double (nth e 2)))]) entries))
+           :sds (into {} (map (fn [e] [(nth e 0) (Math/sqrt (max 0.0 (double (nth e 2))))]) entries))
            :precisions (into {}
                              (map (fn [e]
                                     [(nth e 0)
@@ -230,24 +231,45 @@
     (System/arraycopy a 0 o 0 (alength a))
     o))
 
+(defn- forget-var
+  "Forget one feature variance toward the prior variance by precision
+  interpolation: tau' = gamma*tau + (1-gamma)/prior, v' = 1/tau'. Bounded by
+  prior (v' in [v, prior] when v <= prior and prior > 0)."
+  ^double [^double v ^double gamma ^double prior]
+  (cond
+    (== gamma 1.0) v
+    (<= prior 0.0) 0.0
+    (<= v 0.0) 0.0
+    :else (/ (* v prior)
+             (+ (* gamma prior) (* (- 1.0 gamma) v)))))
+
 (defn observe
   "Observe reward y for active candidate id on its sparse active features.
-  If forget != 1, first inflate all W variances of that candidate by 1/forget;
-  then exact diagonal Gaussian linear update. Other candidates are unchanged."
+  If forget != 1, first apply prior-returning precision forgetting to every
+  feature variance of every active candidate (neglected candidates regain
+  uncertainty; variances stay bounded by :prior-var); then exact diagonal
+  Gaussian linear update on the observed candidate's active features."
   [arb id features y]
   (when-not (contains? (:active arb) id)
     (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
   (let [w (long (:feature-width arb))
         fs (sparse-features features w)
-        st (get-in arb [:active id])
-        mu (copy-doubles (:mu st))
-        var (copy-doubles (:var st))
         forget (double (:forget arb))
+        prior (double (:prior-var arb))
         s2 (double (:sigma2 arb))
-        yy (double y)]
-    (when (not (== forget 1.0))
-      (dotimes [j w]
-        (aset var j (/ (aget var j) forget))))
+        yy (double y)
+        active (if (== forget 1.0)
+                 (:active arb)
+                 (into {}
+                       (for [[cid st] (:active arb)]
+                         (let [^doubles oldv (:var st)
+                               nv (double-array w)]
+                           (dotimes [j w]
+                             (aset nv j (forget-var (aget oldv j) forget prior)))
+                           [cid (assoc st :var nv)]))))
+        st (get active id)
+        mu (copy-doubles (:mu st))
+        var (copy-doubles (:var st))]
     (let [m (loop [i 0 acc 0.0]
               (if (< i (count fs))
                 (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
@@ -262,5 +284,7 @@
         (let [jj (long j)
               v (aget var jj)]
           (aset mu jj (+ (aget mu jj) (* (/ v denom) err)))
-          (aset var jj (- v (/ (* v v) denom)))))
-      (assoc-in arb [:active id] {:mu mu :var var}))))
+          (aset var jj (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom))))))
+      (-> arb
+          (assoc :active active)
+          (assoc-in [:active id] {:mu mu :var var})))))
