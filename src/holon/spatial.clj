@@ -808,23 +808,21 @@
                         acc)))))
     out))
 
-(defn- orth-against! [^doubles w vectors]
-  (doseq [^doubles orth vectors]
-    (when orth
-      (let [n (alength w)
-            proj (loop [i 0 s 0.0]
-                   (if (< i n)
-                     (recur (inc i) (+ s (* (aget w i) (aget orth i))))
-                     s))]
-        (dotimes [i n]
-          (aset w i (- (aget w i) (* proj (aget orth i))))))))
+(defn- orth-against! [^doubles w orth-vecs ^long n]
+  (doseq [^doubles u orth-vecs]
+    (let [p (loop [i 0 s 0.0]
+              (if (< i n)
+                (recur (inc i) (+ s (* (aget w i) (aget u i))))
+                s))]
+      (dotimes [i n]
+        (aset w i (- (aget w i) (* p (aget u i)))))))
   w)
 
 (defn- spectral-vector ^doubles [rows n start orth iters]
   (loop [v start iter 0]
     (if (< iter (long iters))
       (let [w (norm-row-matvec rows n v)
-            _ (orth-against! w orth)
+            _ (orth-against! w orth n)
             norm (Math/sqrt (loop [i 0 s 0.0]
                               (if (< i n)
                                 (recur (inc i) (+ s (* (aget w i) (aget w i))))
@@ -974,13 +972,6 @@
       (do (dotimes [i n] (aset v i (/ (aget v i) norm)))
           true)
       false)))
-
-(defn- orth-against! [^doubles w orth-vecs ^long n]
-  (doseq [^doubles u orth-vecs]
-    (let [p (vec-dot w u n)]
-      (dotimes [i n]
-        (aset w i (- (aget w i) (* p (aget u i)))))))
-  w)
 
 (defn- spectral-right-eigenvectors
   "Top three non-trivial right eigenvectors of Ahat = D^-1 A via symmetric

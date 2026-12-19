@@ -119,91 +119,7 @@
          nil))
       out)))
 
-(defn- decode-arrays-slow [^bytes data]
-  (let [bb (java.nio.ByteBuffer/wrap data)]
-    (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
-    (when-not (= (.getInt bb) (unchecked-int blob-magic))
-      (throw (ex-info "not a holon node blob" {})))
-    (let [n (.getInt bb)]
-      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
-        (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
-      (let [out (loop [i 0 out {}]
-                  (if (< i n)
-                    (do
-                      (when (< (.remaining bb) 4)
-                        (throw (ex-info "truncated array header in holon node blob" {:index i})))
-                      (let [nlen (.getInt bb)]
-                        (when (or (neg? nlen) (> (long nlen) (long (.remaining bb))))
-                          (throw (ex-info "invalid array name length in holon node blob"
-                                          {:index i :name-length nlen :remaining (.remaining bb)})))
-                        (let [nb (byte-array nlen)]
-                          (.get bb nb)
-                          (when (< (.remaining bb) 4)
-                            (throw (ex-info "truncated array length in holon node blob" {:index i})))
-                          (let [k (keyword (String. nb "UTF-8"))
-                                alen (.getInt bb)]
-                            (when (or (neg? alen)
-                                      (> (long alen) (quot (long (.remaining bb)) 8)))
-                              (throw (ex-info "array length exceeds holon node blob payload"
-                                              {:index i :key k :length alen :remaining (.remaining bb)})))
-                            (let [a (get-doubles! bb alen)]
-                              (recur (inc i) (assoc out k a)))))))
-                    out))]
-        (when (pos? (.remaining bb))
-          (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
-        out))))
-
-(defn decode-arrays
-  "Decode bytes made by `encode-arrays` or `encode-arrays-mixed` into a map of
-  keyword -> double-array. Throws when the magic does not match or lengths are
-  truncated/overlarge."
-  [^bytes data]
-  (when-not (bytes? data)
-    (throw (ex-info "holon node blob must be bytes" {:type (some-> data type)})))
-  (when (< (alength data) 8)
-    (throw (ex-info "truncated holon node blob" {:length (alength data)})))
-  (if-not little-endian?
-    (decode-arrays-slow data)
-    (let [bb (java.nio.ByteBuffer/wrap data)]
-      (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
-      (when-not (= (.getInt bb) (unchecked-int blob-magic))
-        (throw (ex-info "not a holon node blob" {})))
-      (let [n (.getInt bb)]
-        (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
-          (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
-        (ffi/with-byte-array-pointer
-         data
-         (fn [p _]
-           (let [out (loop [i 0 out {}]
-                       (if (< i n)
-                         (do
-                           (when (< (.remaining bb) 4)
-                             (throw (ex-info "truncated array header in holon node blob" {:index i})))
-                           (let [nlen (.getInt bb)]
-                             (when (or (neg? nlen) (> (long nlen) (long (.remaining bb))))
-                               (throw (ex-info "invalid array name length in holon node blob"
-                                               {:index i :name-length nlen :remaining (.remaining bb)})))
-                             (let [nb (byte-array nlen)]
-                               (.get bb nb)
-                               (when (< (.remaining bb) 4)
-                                 (throw (ex-info "truncated array length in holon node blob" {:index i})))
-                               (let [k (keyword (String. nb "UTF-8"))
-                                     alen (.getInt bb)]
-                                 (when (or (neg? alen)
-                                           (> (long alen) (quot (long (.remaining bb)) 8)))
-                                   (throw (ex-info "array length exceeds holon node blob payload"
-                                                   {:index i :key k :length alen :remaining (.remaining bb)})))
-                                 (let [off (long (.position bb))
-                                       a (double-array alen)]
-                                   (ffi/read-into! p :double a off)
-                                   (.position bb (+ off (* 8 (long alen))))
-                                   (recur (inc i) (assoc out k a)))))))
-                         out))]
-             (when (pos? (.remaining bb))
-               (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
-             out)))))))
-
- (defn- longs->doubles-n-region [^long n ^longs a ^doubles out]
+(defn- longs->doubles-n-region [^long n ^longs a ^doubles out]
   (native ^{:specialize [n] :max-variants 24} [^long n ^longs a ^doubles out]
     (dotimes [i n]
       (aset out i (double (aget a i))))))
@@ -213,7 +129,7 @@
     (dotimes [i n]
       (aset out i (long (aget d i))))))
 
- (defn- long-array? [a] (instance? (Class/forName "[J") a))
+(defn- long-array? [a] (instance? (Class/forName "[J") a))
 
 (defn encode-arrays-mixed
   "Encode a map of keyword -> (double-array or long-array) into the same
