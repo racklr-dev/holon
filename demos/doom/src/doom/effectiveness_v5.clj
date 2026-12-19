@@ -358,6 +358,41 @@
   (io/make-parents path)
   (spit path (str (pr-str v) "\n")))
 
+(defn telemetry-enabled?
+  "True when either CLI telemetry output flag is present (EDN and/or JSONL)."
+  [opts]
+  (boolean (or (:telemetry-out opts) (:telemetry-jsonl opts))))
+
+(defn write-cli-telemetry!
+  "Write collected v5 episode telemetry records to the requested CLI outputs:
+  EDN vector at :telemetry-out and/or JSONL at :telemetry-jsonl."
+  [opts records]
+  (when-let [tout (:telemetry-out opts)]
+    (let [f (io/file tout)]
+      (when-let [p (.getParentFile f)] (.mkdirs p))
+      (spit f (str (pr-str records) "\n"))))
+  (when-let [jout (:telemetry-jsonl opts)]
+    (holon.telemetry/write-jsonl! jout records))
+  records)
+
+(defn cli-telemetry-sink
+  "Build a shared telemetry sink for arm and curve-arm CLI commands. Returns
+  nil when neither output flag is given, otherwise {:callback :write!}.
+  Both commands use this so EDN/JSONL-only flag handling stays identical."
+  [opts]
+  (when (telemetry-enabled? opts)
+    (let [tlog (atom [])
+          callback (fn [ev]
+                     (when (= :episode-end (:event ev))
+                       (let [row (:row ev)
+                             learner (:learner ev)]
+                         (swap! tlog conj
+                                (telemetry/v5-telemetry-record
+                                 learner row (:action-counts row)
+                                 (:module-ids ev))))))]
+      {:callback callback
+       :write! (fn [] (write-cli-telemetry! opts @tlog))})))
+
 (defn -main [& args]
   (let [cmd (first args)
         opts (parse-args (rest args))]
@@ -367,54 +402,22 @@
             arm (:arm opts)
             seed (parse-long (str (:seed opts)))
             eps (parse-long (str (:episodes opts)))
-            tlog (atom [])
-            telemetry? (boolean (:telemetry-out opts))
+            sink (cli-telemetry-sink opts)
             res (run-v5-arm-seed sid arm seed eps block-size
-                                 (when telemetry?
-                                   {:telemetry-fn
-                                    (fn [ev]
-                                      (when (= :episode-end (:event ev))
-                                        (let [row (:row ev)
-                                              learner (:learner ev)]
-                                          (swap! tlog conj
-                                                 (telemetry/v5-telemetry-record
-                                                  learner row
-                                                  (:action-counts row)
-                                                  (:module-ids ev))))))}))]
+                                 (when sink {:telemetry-fn (:callback sink)}))]
         (write-edn! (:out opts) res)
-        (when telemetry?
-          (let [tout (:telemetry-out opts)
-                f (io/file tout)]
-            (when-let [p (.getParentFile f)] (.mkdirs p))
-            (spit f (str (pr-str @tlog) "\n"))
-            (when-let [jout (:telemetry-jsonl opts)]
-              (holon.telemetry/write-jsonl! jout @tlog))))
+        (when sink ((:write! sink)))
         (println "v5 arm" arm sid seed "episodes" (count (:episodes res))))
       "curve-arm"
       (let [sid (keyword (:scenario opts))
             arm (:arm opts)
             seed (parse-long (str (:seed opts)))
             eps (parse-long (str (:episodes opts)))
-            tlog (atom [])
-            telemetry? (boolean (:telemetry-out opts))
+            sink (cli-telemetry-sink opts)
             res (run-v5-curve-seed sid arm seed eps curve-block-size
-                                   (when telemetry?
-                                     {:telemetry-fn
-                                      (fn [ev]
-                                        (when (= :episode-end (:event ev))
-                                          (let [row (:row ev)
-                                                learner (:learner ev)]
-                                            (swap! tlog conj
-                                                   (telemetry/v5-telemetry-record
-                                                    learner row
-                                                    (:action-counts row)
-                                                    (:module-ids ev))))))}))]
+                                   (when sink {:telemetry-fn (:callback sink)}))]
         (write-edn! (:out opts) res)
-        (when telemetry?
-          (let [tout (:telemetry-out opts)
-                f (io/file tout)]
-            (when-let [p (.getParentFile f)] (.mkdirs p))
-            (spit f (str (pr-str @tlog) "\n"))))
+        (when sink ((:write! sink)))
         (println "v5 curve" arm sid seed "episodes" (count (:episodes res))))
       "latency"
       (let [res (measure-all-latency

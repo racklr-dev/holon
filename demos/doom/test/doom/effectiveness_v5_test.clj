@@ -1,10 +1,12 @@
 (ns doom.effectiveness-v5-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [doom.effectiveness-v5 :as v5]
             [doom.env :as denv]
-            [doom.scenarios :as sc]))
+            [doom.scenarios :as sc]
+            [holon.telemetry :as tel]))
 
 (defn- mk [m r]
   {:mean-reward (double m)
@@ -134,6 +136,47 @@
         (is (= [:env :threat :aim :explore] (:modules crow)))
         (is (contains? (:module-counts crow) :explore))
         (is (= 5 (reduce + 0 (vals (:module-counts crow)))))))))
+
+(deftest v5-cli-telemetry-sink-parity-for-edn-and-jsonl-flags
+  (let [dir (str (System/getProperty "java.io.tmpdir")
+                 "/v5-cli-telemetry-test-" (System/nanoTime))
+        learner (v5/make-arm-learner (sc/load-scenario :basic)
+                                     "arbiter-needs-env" 1)
+        ev {:event :episode-end :learner learner
+            :module-ids [:env :threat :aim]
+            :row {:scenario :basic :arm "arbiter-needs-env" :seed 1
+                  :episode 0 :reward 1.0 :steps 1 :reached? true
+                  :action-counts {}}}
+        run-sink (fn [opts tag]
+                   (let [sink (v5/cli-telemetry-sink
+                               (cond-> {}
+                                 (:telemetry-out opts)
+                                 (assoc :telemetry-out (str dir "/" tag ".edn"))
+                                 (:telemetry-jsonl opts)
+                                 (assoc :telemetry-jsonl (str dir "/" tag ".jsonl"))))]
+                     (is (some? sink))
+                     ((:callback sink) ev)
+                     ((:write! sink))
+                     sink))]
+    (try
+      (.mkdirs (java.io.File. dir))
+      (testing "both flags write EDN vector and JSONL"
+        (run-sink {:telemetry-out :edn :telemetry-jsonl :jsonl} "both")
+        (is (= 1 (count (edn/read-string (slurp (str dir "/both.edn"))))))
+        (is (= 1 (count (tel/read-jsonl (str dir "/both.jsonl"))))))
+      (testing "jsonl-only flag alone activates telemetry and writes JSONL"
+        (run-sink {:telemetry-jsonl :jsonl} "jsonl")
+        (is (not (.exists (java.io.File. (str dir "/jsonl.edn")))))
+        (is (= 1 (count (tel/read-jsonl (str dir "/jsonl.jsonl"))))))
+      (testing "edn-only flag writes EDN only"
+        (run-sink {:telemetry-out :edn} "edn")
+        (is (= 1 (count (edn/read-string (slurp (str dir "/edn.edn"))))))
+        (is (not (.exists (java.io.File. (str dir "/edn.jsonl"))))))
+      (testing "no flags returns nil sink"
+        (is (nil? (v5/cli-telemetry-sink {}))))
+      (finally
+        (doseq [f (reverse (file-seq (java.io.File. dir)))]
+          (.delete ^java.io.File f))))))
 
 (deftest v5-adoption-rule-branches-floors-tiebreak-and-control-finding
   (let [pass-basic (mk 50.0 260)

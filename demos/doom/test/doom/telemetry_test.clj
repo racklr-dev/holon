@@ -13,6 +13,9 @@
             [holon.columns.temporal-memory :as tm]
             [holon.telemetry :as tel]))
 
+(defn- approx-val [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
 (deftest tm-size-parameterization-preserves-default-and-scales-opt-in
   (testing "default feature space/context unchanged"
     (is (= 627 (:n (agent/make-space))))
@@ -177,6 +180,88 @@
         (finally
           (doseq [ff (reverse (file-seq (io/file dir)))]
             (.delete ^java.io.File ff)))))))
+
+(defn- fake-v5-rec [episode occ]
+  {:schema-version 1 :kind :v5-episode-telemetry
+   :scenario :basic :arm "arbiter-needs-env" :seed 1 :episode episode
+   :reward 1.0 :steps 5 :reached? true :module-ids [:env] :action-entropy 0.5
+   :indicators {:schema-version 1 :kind :capacity-indicators
+                :rl {:q-trace-occupancy occ :q-cap-hit-groups 0}}
+   :learner {:schema-version 1 :kind :modular-learner :feature-width 627
+             :module-ids [:env] :trace-capacity 100 :trace-nonzero (* occ 100)
+             :trace-occupancy occ :trace-norm 10.0
+             :modules {:env {:trace-capacity 100 :trace-nonzero (long (* occ 100))
+                             :trace-occupancy occ :trace-norm 10.0
+                             :group-weights [{:mean 1.0 :n 10} {:mean 3.0 :n 10}]}}
+             :arbiter {:schema-version 1 :kind :arbiter :active-count 1 :clock 10
+                       :candidates {:env {:mu-summary {:max 0.1 :mean 0.05}
+                                          :var-summary {:mean 0.007 :max 0.01}}}}}})
+
+(deftest v5-telemetry-aggregation-and-report-reproducible
+  (let [dir (str (System/getProperty "java.io.tmpdir")
+                 "/v5-aggregate-test-" (System/nanoTime))
+        raw-dir (str dir "/raw")
+        res-dir (str dir "/results")
+        shards-dir (str res-dir "/shards")]
+    (try
+      (.mkdirs (java.io.File. raw-dir))
+      (.mkdirs (java.io.File. shards-dir))
+      (tel/write-edn-lines! (str raw-dir "/arm-basic-arbiter-needs-env-1-tel.edn")
+                            [(fake-v5-rec 0 0.05) (fake-v5-rec 1 0.10)])
+      (tel/write-edn-lines! (str raw-dir "/arm-basic-arbiter-needs-env-2-tel.edn")
+                            [(assoc (fake-v5-rec 0 0.10) :seed 2)
+                             (assoc (fake-v5-rec 1 0.15) :seed 2)])
+      (let [summaries (telemetry/aggregate-v5-telemetry raw-dir)]
+        (is (= 2 (count summaries)))
+        (is (every? #(= :v5-telemetry-shard-summary (:kind %)) summaries))
+        (is (= [:basic "arbiter-needs-env"] 
+               ((juxt :scenario :arm) (first summaries))))
+        (let [s (first summaries)]
+          (is (= 2 (:episodes s)))
+          (is (approx-val 0.075 (get-in s [:trace-occupancy :mean]) 1e-12))
+          (is (approx-val 2.0 (get-in s [:modules :env :weight-mean :mean]) 1e-12))
+          (is (= 1 (get-in s [:arbiter :active-count])))
+          (is (approx-val 0.10 (get-in s [:arbiter :posterior-mu-max-mean :mean]) 1e-12)))
+        (is (= summaries (telemetry/aggregate-v5-telemetry raw-dir)))
+        (testing "results-dir artifacts are deterministic and report runs render"
+          (let [summary {:arms {:summary {"arbiter-needs-env"
+                                          {:basic {:mean-reward 1.0 :reached 1 :n 2}
+                                           :health_gathering {:mean-reward 1.0 :reached 1 :n 2}
+                                           :defend_the_center {:mean-reward 1.0 :reached 1 :n 2}}}}
+                         :adoption {:adopted-arm nil :adopted? false}}
+                latency {"arbiter-needs-env" {:end-to-end {:median-ms 0.4 :p99-ms 0.8}}}
+                shard {:episodes [{:episode 0 :reward 1.0 :reached? true}]}]
+            (spit (str res-dir "/summary.edn") (str (pr-str summary) "\n"))
+            (spit (str res-dir "/latency.edn") (str (pr-str latency) "\n"))
+            (doseq [s [1 2 3 4 5]
+                    scenario ["basic" "health_gathering" "defend_the_center"]
+                    arm ["arbiter-needs-env" "arbiter-needs-env-greedy"
+                         "arbiter-needs-env-explore" "modular-fixed"]]
+              (spit (str shards-dir "/arm-" scenario "-" arm "-" s ".edn")
+                    (str (pr-str shard) "\n")))
+            (let [runs (telemetry/v5-report-runs summaries summary latency shards-dir)
+                  run (first runs)
+                  out1 (telemetry/write-v5-telemetry-report!
+                        summaries res-dir {:title "v5 telemetry test"})
+                  a (slurp (str res-dir "/telemetry-summary.edn"))
+                  b (slurp (str res-dir "/report.html"))]
+              (is (= 12 (count runs)))
+              (is (= :run-entry (:kind run)))
+              (is (= "arbiter-needs-env / basic" (:label run)))
+              (is (seq (get-in run [:snapshots :q-actor :groups])))
+              (is (contains? (:indicators run) :rl))
+              (is (= [0.4 0.8] (:latency-ms run)))
+              (is (= 1 (count (tel/read-edn-lines (str res-dir "/telemetry-summary.edn"))))
+                  "aggregation writes summaries as EDN lines")
+              (is (= 2 (count (tel/read-jsonl (str res-dir "/telemetry-summary.jsonl")))))
+              (is (.exists (io/file (str res-dir "/report.html"))))
+              (telemetry/write-v5-telemetry-report! summaries res-dir {:title "v5 telemetry test"})
+              (is (= a (slurp (str res-dir "/telemetry-summary.edn"))))
+              (is (= b (slurp (str res-dir "/report.html"))))
+              (is (= 2 (:written out1)))))))
+      (finally
+        (doseq [f (reverse (file-seq (io/file dir)))]
+          (.delete ^java.io.File f))))))
 
 (deftest sweep-artifacts-persist-episode-summaries
   (let [snap {:temporal-memory {:kind :temporal-memory
