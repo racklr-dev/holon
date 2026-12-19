@@ -22,7 +22,7 @@
 
 (defn- obs
   [& {:keys [health ammo threat prox aim-error phase events items]
-      :or {health 100.0 ammo 1.0 threat 0.0 prox 0.0 aim-error 0.0
+      :or {health 80.0 ammo 0.6 threat 0.0 prox 0.0 aim-error 0.0
            phase :none events #{} items {}}}]
   {:scalars {:health health :ammo-frac ammo :threat threat
              :enemy-prox prox :aim-error aim-error}
@@ -101,7 +101,8 @@
           (doseq [g (:groups m)]
             (is (every? zero? (map double (:w g))))
             (is (every? zero? (map double (:tr g)))))))
-      (is (= [:env :health :ammo :aim] (arb/active-candidates arb)))
+      (is (= [:aim :ammo :env :health] (arb/active-candidates arb))
+          "arbiter inspection sorts IDs; add order is module order")
       (let [st (arb/candidate-state arb :health)]
         (is (= 40 (count (:mu st))))
         (is (every? zero? (:mu st)))
@@ -200,7 +201,7 @@
         [rewards seen']
         (mod/module-rewards scenario
                             [:env :health :ammo :aim :explore]
-                            obs1 obs2 res #{:old})]
+                            obs1 obs2 res #{:old :seen1})]
     (is (approx? 1.25 (:env rewards)))
     (is (approx? (- (goals/drive (needs :health) 100.0)
                     (goals/drive (needs :health) 50.0))
@@ -379,7 +380,8 @@
                 modules)))
     (testing "eps schedule uses pre-update epsilon and increments steps"
       (is (= 0 (:steps (:exploration l0))))
-      (is (approx? 0.1 (:epsilon (:exploration l1))))
+      (is (approx? 0.1 (:epsilon info)))
+      (is (approx? 0.1 (:epsilon (:exploration l0))))
       (is (= 1 (:steps (:exploration l1))))
       (is (approx? (* 0.1 0.9995) (:epsilon (:exploration l1)))))
     (testing "fixed sum control proposes argmax of summed module Qs"
