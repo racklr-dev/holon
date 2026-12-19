@@ -248,3 +248,12 @@
     (is (= (runner/canonical affa) (runner/canonical affb)))
     (is (:pass? r5a))
     (is (:pass? affa))))
+
+(deftest scaling-guard-accepts-sparse-arbiter-and-linear-bounds
+  (let [r8 (bench/scaling-case 8 16 8 800)]
+    (is (true? (:pass? r8))
+        "R=8 scaling fixture satisfies sparse-arbiter, cap, linear-memory and final-state guards")
+    (is (= 256 (:edge-count r8)))
+    (is (= 24 (:slot-count r8)))
+    (is (pos? (long (:state-bytes r8))))))
+

@@ -499,20 +499,41 @@
         a2 (arb/observe a1 chosen (get fs chosen) y)]
     [s1 a2]))
 
+(defn- sparse-arbiter-state?
+  "True when arbiter candidates use sparse per-feature posterior maps bounded
+  by the feature width W (no dense W-vector copies or pair tables)."
+  [arb M]
+  (let [W (max 40 (* 4 M))]
+    (and (= M (count (:active arb)))
+         (empty? (:archived arb))
+         (every? (fn [[_ st]]
+                   (let [feat (:feat st)]
+                     (and (map? feat)
+                          (not (contains? st :mu))
+                          (not (contains? st :var))
+                          (<= (count feat) W)
+                          (every? (fn [[f e]]
+                                    (and (integer? f)
+                                         (<= 0 (long f) (dec W))
+                                         (vector? e)
+                                         (= 3 (count e))
+                                         (number? (nth e 0))
+                                         (number? (nth e 1))
+                                         (number? (nth e 2))))
+                                  feat))))
+                 (:active arb)))))
+
 (defn- no-m2-tables?
   "Structural guard that state/arbiter storage has no quadratic pair tables:
-  fixed two-option decision heads, diagonal per-candidate feature vectors of
-  width W, linear edge/slot/region/channel tables and no accumulated
-  candidate/region pair counter tables."
+  fixed two-option decision heads, sparse per-candidate diagonal posterior
+  feature maps bounded by W, linear edge/slot/region/channel tables and no
+  accumulated candidate/region pair counter tables."
   [state arb R C M]
-  (let [R (long R) C (long C) M (long M) W (max 40 (* 4 M))]
+  (let [R (long R) C (long C) M (long M)]
     (and (every? (fn [[_ h]] (= 2 (count (:option-values h))))
                  (:candidates state))
          (= M (count (:candidates state)))
-         (= M (count (:active arb)))
-         (every? (fn [[_ st]] (and (= W (alength ^doubles (:mu st)))
-                                   (= W (alength ^doubles (:var st)))))
-                 (:active arb))
+         (sparse-arbiter-state? arb M)
          (empty? (:archived arb))
          (empty? (:birth-counters state))
          (empty? (:merge-counters state))
@@ -555,11 +576,7 @@
         expected-edges (* 32 R)
         expected-slots (+ R C)
         arb-ok (and (= M (count (:active final-arb)))
-                    (every? (fn [[_ s]]
-                              (let [W (max 40 (* 4 M))]
-                                (and (= W (alength ^doubles (:mu s)))
-                                     (= W (alength ^doubles (:var s))))))
-                            (:active final-arb)))
+                    (sparse-arbiter-state? final-arb M))
         max-deg (max (max-affinity-degree state)
                      (max-affinity-degree final-state))
         cap-ok (and (<= max-deg (long aff/degree-cap))
