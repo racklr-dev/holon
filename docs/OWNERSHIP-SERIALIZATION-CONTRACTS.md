@@ -14,10 +14,9 @@ the live state.
   `long[]`, `int[]`. Snapshot/restore paths that need an in-memory copy use
   this instead of hand-rolled per-namespace clone loops.
 - `holon.canonical` (`src/holon/canonical.clj`): canonical EDN serialization
-  and pure-Clojure SHA-256 currently used by the quality runner. Pending
-  follow-up: `region.schema` will alias the same helpers (dedup tracked under
-  `holon-85q.28`) once the active region work lands, preventing drift between
-  report/config hashes and region schema/decision digests.
+  and pure-Clojure SHA-256 shared by the quality runner and `region.schema`
+  (which preserves its public wrappers/digest values), preventing drift
+  between report/config hashes and region schema/decision digests.
 - `holon.store` (`src/holon/store.clj`): canonical byte codec
   `encode-arrays-mixed` / `decode-arrays-typed` for typed primitive arrays,
   plus memory/file/sqlite part stores. `store/key-name` preserves keyword
@@ -46,8 +45,8 @@ the live state.
   it now. Region checkpoint keeps its EDN long-array serialization format, to
   evaluate after active region work.
 - Canonical EDN/SHA consolidated in `holon.canonical`; quality runner config
-  hash uses it now. Region schema alias is pending follow-up after active region
-  work, preserving existing digest values and config SHA provenance.
+  hash and region schema/decision digests share it, preserving existing digest
+  values and config SHA provenance (`6c9fb56`).
 - Agent policy/value/q sparse trace tables and arbiter closed-form forgetting
   landed in `5bca6a6` with policy/value/q/arbiter differential parity, long-run
   and ownership/read-purity tests; agent read paths are non-mutating.

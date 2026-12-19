@@ -53,8 +53,8 @@ copying it.
   `holon.canonical/canonical-edn` and `holon.canonical/sha256` (also exposed as
   `holon.region.schema/canonical-edn`, `sha256`, and `digest`) for
   deterministic canonical text/hashing rather than writing another
-  sorter/hash inline. The quality runner aliases the shared helpers; region
-  schema dedup is tracked under holon-85q.28.
+  sorter/hash inline. The quality runner and region schema delegate to the
+  shared helpers with their public wrappers/digest values preserved.
 - **Serialization/store codecs** — use the shared codec in `holon.store`
   (`encode-arrays`, `encode-arrays-mixed`, `decode-arrays`,
   `decode-arrays-typed`) and the existing typed/value serialization helpers in
