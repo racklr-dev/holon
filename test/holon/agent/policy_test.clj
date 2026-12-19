@@ -114,11 +114,12 @@
                             {:eta 0.1 :lambda 0.8 :gamma 0.9 :tau 1.0})
         [pol1 out] (p/act! pol (long-array [1 3]) (rng/make-rng 1))
         pol2 (p/update! pol1 0.5)
-        entry (get-in pol2 [:traces :act 1])]
+        entry (p/trace-entry pol2 :act 1)]
     (is (= 1 (:step pol2)))
     (is (some? entry))
     (is (= (:step pol2) (:step entry)))
-    (is (every? number? (vec (:v entry))))))
+    (is (every? number? (vec (:v entry))))
+    (is (= 2 (p/trace-count pol2 :act)))))
 
 (deftest update-prunes-decayed-entries
   (let [pol (p/make-policy [{:id :act :actions 2}] 4
@@ -127,14 +128,14 @@
         r (rng/make-rng 2)
         [p1 o1] (p/act! pol (long-array [0]) r)
         p2 (p/update! p1 0.4)]
-    (is (contains? (get-in p2 [:traces :act]) 0))
-    (is (some? (:v (get-in p2 [:traces :act 0]))))
+    (is (p/trace-contains? p2 :act 0))
+    (is (some? (p/trace-entry p2 :act 0)))
     (let [[p3 _] (p/act! p2 (long-array [1]) r)
           p4 (p/update! p3 0.4)]
       ;; feature 0 was not active at step 2 and its trace (0.5 * decay)
       ;; fell below trace-prune 0.3
-      (is (not (contains? (get-in p4 [:traces :act]) 0)))
-      (is (contains? (get-in p4 [:traces :act]) 1)))))
+      (is (not (p/trace-contains? p4 :act 0)))
+      (is (p/trace-contains? p4 :act 1)))))
 
 (deftest update-caps-and-bounds-trace-table
   (let [pol (p/make-policy [{:id :act :actions 2}] 16
@@ -145,7 +146,7 @@
                        (let [[pol' _] (p/act! pol (long-array [f]) r)]
                          (p/update! pol' 0.2)))
                      pol [0 1 2 3 4])]
-    (is (= 2 (count (get-in pol2 [:traces :act])))))
+    (is (= 2 (p/trace-count pol2 :act))))
   (let [pol (p/make-policy [{:id :act :actions 3}] 4096
                             {:eta 0.05 :lambda 0.8 :gamma 0.9 :tau 1.0
                              :trace-prune 1e-5 :trace-cap 4096})
@@ -157,7 +158,7 @@
                                                 (+ (* step 4) 2)
                                                 (+ (* step 4) 3)]) r)
               pol'' (p/update! pol' 0.1)
-              cnt (count (get-in pol'' [:traces :act]))]
+              cnt (p/trace-count pol'' :act)]
           (recur pol'' (inc step) (max max-count cnt)))
         (is (< max-count 300) (str "trace table grew to " max-count))))))
 
@@ -527,3 +528,360 @@
     (is (< (Math/abs (- exp11 (aget w2 3))) 1e-9))
     (is (> (Math/abs (- (aget w2 0) (* 0.5 decay rho1 (- pi0)))) 1e-4)
         "inactive carried trace is attenuated by rho rather than fully carried")))
+
+;; --- differential parity vs the original persistent-map policy reference ---------------
+
+(defn- ref-rho-cum [hist step]
+  (or (get hist (long step)) {:log 0.0 :zero 0}))
+
+(defn- ref-rho-product [hist s e]
+  (let [s (long s) e (long e)]
+    (if (>= s e)
+      1.0
+      (let [a (ref-rho-cum hist s)
+            b (get hist e)]
+        (if (nil? b)
+          1.0
+          (if (not= (long (:zero a)) (long (:zero b)))
+            0.0
+            (Math/exp (- (double (:log b)) (double (:log a))))))))))
+
+(defn- ref-append-rho [hist t ^double rho]
+  (let [t (long t)
+        prev (ref-rho-cum hist (dec t))
+        zero? (<= rho 0.0)]
+    (assoc hist t
+           {:log (if zero? (double (:log prev))
+                     (+ (double (:log prev)) (Math/log rho)))
+            :zero (if zero? (inc (long (:zero prev))) (long (:zero prev)))})))
+
+(defn- ref-compact-rho [rh t]
+  (when rh
+    (into {}
+          (for [[gid hist] rh]
+            [gid (if-let [cum (get hist (long t))]
+                   {(long t) cum}
+                   hist)]))))
+
+(defn- ref-make-policy [groups n opts]
+  (let [pol (p/make-policy groups n opts)]
+    (cond-> (assoc pol :traces
+                   (into {} (for [g (:groups pol)] [(:id g) {}])))
+      (contains? pol :rho-history) (assoc :rho-history {}))))
+
+(defn- ref-argmax ^long [^doubles probs]
+  (let [n (alength probs)]
+    (loop [i 1 bi 0 bv (aget probs 0)]
+      (if (< i n)
+        (let [v (aget probs i)]
+          (recur (inc i) (if (> v bv) i bi) (if (> v bv) v bv)))
+        bi))))
+
+(defn- ref-sample-action ^long [^doubles probs ^longs r]
+  (let [n (alength probs)
+        u (rng/next-double! r)]
+    (loop [i 0 acc 0.0]
+      (let [acc2 (+ acc (aget probs i))]
+        (if (or (= i (dec n)) (< u acc2))
+          i
+          (recur (inc i) acc2))))))
+
+(defn- ref-act! [policy ^longs phi r]
+  (let [t (inc (long (:step policy)))
+        n (long (:n-inputs policy))
+        tau (p/effective-tau policy t)
+        eps (double (or (:epsilon policy) 0.0))
+        track? (pos? eps)
+        rho-hist0 (when track? (or (:rho-history policy) {}))
+        decay (* (double (:lambda policy)) (double (:gamma policy)))
+        m (alength phi)
+        soft? (> tau 0.0)]
+    (loop [gs (:groups policy)
+           traces (:traces policy)
+           rho-hist rho-hist0
+           actions-out [] probs-out [] logits-out []]
+      (if (seq gs)
+        (let [{:keys [id weights] gactions :actions} (first gs)
+              na (long gactions)
+              ^doubles w weights
+              logits (double-array na)
+              _ (p/logits-pure! logits w phi n)
+              probs (double-array na)
+              _ (if soft?
+                  (p/softmax-pure! probs logits tau)
+                  (let [a* (ref-argmax logits)] (aset probs a* 1.0)))
+              a* (cond
+                   (nil? r) (ref-argmax probs)
+                   (and (pos? eps) (< (rng/next-double! r) eps))
+                   (rng/next-int! r na)
+                   :else (ref-sample-action probs r))
+              rho (if (and r (pos? eps))
+                    (let [pa (aget probs a*)
+                          b (+ (* (- 1.0 eps) pa) (/ eps (double na)))]
+                      (if (pos? b) (/ pa b) 0.0))
+                    1.0)
+              hist-g (when track? (get rho-hist id {}))
+              chosen (long-array [a*])
+              old-map (get traces id {})
+              new-map (if (pos? m)
+                        (let [trbuf (double-array (* (long m) na))
+                              factors (double-array m)]
+                          (dotimes [i m]
+                            (let [f (long (aget phi i))
+                                  entry (get old-map f)]
+                              (if entry
+                                (let [^doubles arr (:v entry)
+                                      s (long (:step entry))
+                                      gap (- t s)
+                                      base (if (zero? gap) 1.0
+                                               (Math/pow decay (double gap)))
+                                      rho-gap (if track?
+                                                (ref-rho-product hist-g s (dec t))
+                                                1.0)]
+                                  (aset factors i (* base rho-gap))
+                                  (System/arraycopy arr 0 trbuf (* (long i) na) na))
+                                (aset factors i 1.0))))
+                          (if (== rho 1.0)
+                            (p/trace-step-pure! trbuf factors probs chosen m na)
+                            (p/trace-step-scaled-pure! trbuf factors probs chosen
+                                                       m na rho))
+                          (loop [i 0 nm old-map]
+                            (if (< i m)
+                              (let [f (long (aget phi i))
+                                    entry (get old-map f)
+                                    ^doubles arr (if entry (:v entry)
+                                                     (double-array na))]
+                                (System/arraycopy trbuf (* (long i) na) arr 0 na)
+                                (recur (inc i) (assoc nm f {:step t :v arr})))
+                              nm)))
+                        old-map)
+              rho-hist' (if track?
+                          (assoc rho-hist id (ref-append-rho hist-g t rho))
+                          rho-hist)]
+          (recur (next gs)
+                 (assoc traces id new-map)
+                 rho-hist'
+                 (conj actions-out a*)
+                 (conj probs-out probs)
+                 (conj logits-out logits)))
+        [(cond-> (assoc policy :step t :traces traces)
+           track? (assoc :rho-history rho-hist))
+         {:actions actions-out :probs probs-out :logits logits-out}]))))
+
+(defn- max-abs-pure-ref ^double [^doubles a]
+  (let [n (alength a)]
+    (loop [i 0 mx 0.0]
+      (if (< i n)
+        (let [v (Math/abs (aget a i))]
+          (recur (inc i) (if (> v mx) v mx)))
+        mx))))
+
+(defn- ref-update! [policy delta]
+  (let [t (long (:step policy))
+        decay (* (double (:lambda policy)) (double (:gamma policy)))
+        eta (double (:eta policy))
+        n (long (:n-inputs policy))
+        prune (double (:trace-prune policy))
+        cap (long (:trace-cap policy))
+        rho-hist-all (:rho-history policy)
+        step-scale (Math/abs (* eta delta))
+        [traces group-stats]
+        (loop [gs (:groups policy) traces (:traces policy) stats {}]
+          (if (seq gs)
+            (let [{:keys [id weights] gactions :actions} (first gs)
+                  na (long gactions)
+                  gtraces (get traces id {})
+                  hist (when rho-hist-all (get rho-hist-all id))
+                  feats (vec (sort (keys gtraces)))
+                  m (count feats)]
+              (if (zero? m)
+                (recur (next gs) traces
+                       (assoc stats id {:trace-norm 0.0 :update-norm 0.0}))
+                (let [active (long-array m)
+                      flat (double-array (* (long m) na))
+                      infos (loop [i 0 infos []]
+                              (if (< i m)
+                                (let [f (long (nth feats i))
+                                      entry (get gtraces f)
+                                      ^doubles arr (:v entry)
+                                      s (long (:step entry))
+                                      gap (- t s)
+                                      base (Math/pow decay (double gap))
+                                      rho-gap (if hist
+                                                (ref-rho-product hist s t)
+                                                1.0)
+                                      factor (* base rho-gap)]
+                                  (when (not= factor 1.0)
+                                    (dotimes [a na]
+                                      (aset arr a (* factor (aget arr a)))))
+                                  (System/arraycopy arr 0 flat (* (long i) na) na)
+                                  (aset active i f)
+                                  (recur (inc i)
+                                         (conj infos [f {:step t :v arr}
+                                                      (max-abs-pure-ref arr)])))
+                                infos))
+                      trace-sq (loop [i 0 s 0.0]
+                                 (if (< i (alength flat))
+                                   (let [v (aget flat i)]
+                                     (recur (inc i) (+ s (* v v))))
+                                   s))
+                      trace-norm (Math/sqrt trace-sq)
+                      update-norm (* (double step-scale) trace-norm)]
+                  (when (not= delta 0.0)
+                    (p/weight-update-pure! weights active flat n na eta delta))
+                  (let [kept (filterv (fn [[_ _ mx]] (>= (double mx) prune)) infos)
+                        kept (if (> (count kept) cap)
+                               (vec (take cap (sort-by (fn [[f _ mx]]
+                                                         [(- (double mx)) (long f)])
+                                                       kept)))
+                               kept)
+                        nm (into {} (map (fn [[f e _]] [f e])) kept)]
+                    (recur (next gs) (assoc traces id nm)
+                           (assoc stats id {:trace-norm trace-norm
+                                            :update-norm update-norm}))))))
+            [traces stats]))
+        policy' (assoc policy :traces traces)
+        policy' (if (contains? policy :rho-history)
+                  (assoc policy' :rho-history
+                         (ref-compact-rho (:rho-history policy) t))
+                  policy')]
+    [policy' group-stats]))
+
+(defn- trace-snapshot-table [pol]
+  (into {}
+        (for [g (:groups pol)
+              :let [gid (:id g)
+                    t (get (:traces pol) gid)]]
+          [gid (into {}
+                     (for [f (p/trace-features pol gid)]
+                       (let [e (p/trace-entry pol gid f)]
+                         [(long f) {:step (long (:step e))
+                                    :v (vec (:v e))}])))])))
+
+(defn- trace-snapshot-ref [pol]
+  (into {}
+        (for [g (:groups pol)
+              :let [gid (:id g)
+                    tr (get (:traces pol) gid)]]
+          [gid (into {}
+                     (for [[f e] tr]
+                       [(long f) {:step (long (:step e))
+                                  :v (vec (:v e))}]))])))
+
+(deftest sparse-traces-match-map-reference-parity
+  (let [groups [{:id :g0 :actions 3} {:id :g1 :actions 2}]
+        n 12
+        opts {:eta 0.15 :lambda 0.8 :gamma 0.9 :tau 0.8
+              :trace-cap 5 :trace-prune 1e-4 :epsilon 0.35
+              :tau-schedule {:start 1.0 :end 0.5 :decisions 60}}
+        real (p/make-policy groups n opts)
+        ref (ref-make-policy groups n opts)
+        r1 (rng/make-rng 123)
+        r2 (rng/make-rng 123)
+        fr (rng/make-rng 55)]
+    (loop [i 0 real real ref ref]
+      (when (< i 120)
+        (let [k (+ 1 (rng/next-int! fr 4))
+              raw (vec (repeatedly k #(rng/next-int! fr n)))
+              phi (long-array (sort (distinct raw)))
+              [real1 out1] (p/act! real phi r1)
+              [ref1 out-ref] (ref-act! ref phi r2)
+              _ (is (= (:actions out1) (:actions out-ref)) (str "actions step " i))
+              _ (is (every? true?
+                            (map (fn [^doubles a ^doubles b]
+                                   (= (vec a) (vec b)))
+                                 (:probs out1) (:probs out-ref)))
+                    (str "probs step " i))
+              _ (is (every? true?
+                            (map (fn [^doubles a ^doubles b]
+                                   (= (vec a) (vec b)))
+                                 (:logits out1) (:logits out-ref)))
+                    (str "logits step " i))
+              delta (- (* 2.0 (rng/next-double! fr)) 1.0)
+              [real2 st] (p/update-with-stats! real1 delta)
+              [ref2 st-ref] (ref-update! ref1 delta)
+              _ (is (= (mapv #(vec (:weights %)) (:groups real2))
+                       (mapv #(vec (:weights %)) (:groups ref2)))
+                    (str "weights step " i))
+              _ (is (= (trace-snapshot-table real2) (trace-snapshot-ref ref2))
+                    (str "traces step " i))
+              _ (is (< (Math/abs (- (double (get-in st [:groups :g0 :trace-norm]))
+                                    (double (get-in st-ref [:g0 :trace-norm]))))
+                       1e-12)
+                    (str "trace norm step " i))
+              _ (is (< (Math/abs (- (double (get-in st [:groups :g1 :update-norm]))
+                                    (double (get-in st-ref [:g1 :update-norm]))))
+                       1e-12)
+                    (str "update norm step " i))]
+          (recur (inc i) real2 ref2))))))
+
+(deftest capping-keeps-highest-trace-deterministically
+  (let [run (fn [pol ops]
+              (reduce (fn [pol [f delta]]
+                        (let [[pol1 _] (p/act! pol (long-array [f]) nil)]
+                          (p/update! pol1 delta)))
+                      pol ops))
+        mk (fn [lambda gamma cap]
+            (p/make-policy [{:id :a :actions 2}] 8
+                           {:eta 0.1 :lambda lambda :gamma gamma :tau 1.0
+                            :trace-prune 0.0 :trace-cap cap}))]
+    (testing "equal max-|trace| ties drop higher feature ids deterministically"
+      (doseq [order [[0 1 2 3 4] [4 3 2 1 0]]]
+        (let [pol (run (mk 1.0 1.0 3) (mapv (fn [f] [f 1.0]) order))]
+          (is (= 3 (p/trace-count pol :a)))
+          (is (= #{0 1 2} (set (p/trace-features pol :a)))))))
+    (testing "decayed traces below cap are evicted before larger active traces"
+      (let [pol (run (mk 0.5 0.5 2) [[0 0.0] [1 0.0] [2 0.0]])]
+        (is (= 2 (p/trace-count pol :a)))
+        (is (= #{1 2} (set (p/trace-features pol :a))))))))
+
+;; --- read purity / ownership contract tests --------------------------------------------
+
+(defn- snapshot-policy-state [pol]
+  {:weights (mapv #(vec (:weights %)) (:groups pol))
+   :traces (into {}
+                 (for [g (:groups pol)
+                       :let [gid (:id g)
+                             t (get (:traces pol) gid)]]
+                   [gid (if (contains? t :n)
+                          {:ids (vec (:ids t))
+                           :slot (vec (:slot t))
+                           :vals (vec (:vals t))
+                           :ts (vec (:ts t))
+                           :n (long (:n t))}
+                          {})]))
+   :step (long (:step pol))
+   :rho-history (:rho-history pol)})
+
+(deftest policy-read-functions-are-pure
+  (let [pol (p/make-policy [{:id :a :actions 3}] 8
+                           {:eta 0.1 :lambda 0.8 :gamma 0.9 :tau 0.7
+                            :epsilon 0.2})
+        r (rng/make-rng 3)
+        [p1 _] (p/act! pol (long-array [1 3]) r)
+        p1 (p/update! p1 0.4)
+        before (snapshot-policy-state p1)
+        phi (long-array [0 2 5])
+        phi-before (vec phi)]
+    (is (some? (p/probabilities p1 phi)))
+    (is (pos? (p/trace-count p1 :a)) "trace count readable")
+    (is (p/trace-contains? p1 :a 1))
+    (is (some? (p/trace-entry p1 :a 1)))
+    (is (seq (p/trace-features p1 :a)))
+    (is (= (p/effective-tau p1 3) (p/effective-tau p1 3)))
+    (is (= before (snapshot-policy-state p1))
+        "probabilities/trace inspection must not mutate weights/traces/step")
+    (is (= phi-before (vec phi)) "read functions must not mutate phi")
+    (testing "clear-traces returns fresh empty tables without mutating old tables"
+      (let [cleared (p/clear-traces p1)]
+        (is (zero? (p/trace-count cleared :a)))
+        (is (= before (snapshot-policy-state p1)))
+        (is (= (p/trace-count p1 :a) (p/trace-count p1 :a)))))
+    (testing "documented single-owner aliasing: weights mutate in place"
+      (let [pol (p/make-policy [{:id :a :actions 2}] 2
+                               {:eta 0.5 :lambda 0.8 :gamma 0.9 :tau 1.0})
+            w ^doubles (get-in pol [:groups 0 :weights])
+            [pol1 _] (p/act! pol (long-array [0]) nil)
+            pol2 (p/update! pol1 1.0)]
+        (is (identical? w (get-in pol2 [:groups 0 :weights])))
+        (is (some #(not (zero? (aget w (long %)))) (range (alength w))))))))

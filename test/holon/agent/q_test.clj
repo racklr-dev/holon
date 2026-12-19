@@ -14,7 +14,7 @@
                           (range (alength ^doubles a))))))
 
 (defn- tr-val [q group-idx a f]
-  (double (or (get-in q [:groups group-idx :tr [a f] :v]) 0.0)))
+  (double (or (:v (q/trace-entry q group-idx a f)) 0.0)))
 
 (deftest q-actor-creation-validation-and-epsilon
   (let [groups [{:id :turn :actions 3} {:id :fire :actions 2}]]
@@ -58,9 +58,9 @@
     (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 0)))) 1e-12))
     (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 2)))) 1e-12))
     (is (< (Math/abs (- 1.0 (tr-val q1 0 1 0))) 1e-12))
-    (is (= #{[1 0] [1 2]} (set (keys (:tr g-turn))))
+    (is (= #{[1 0] [1 2]} (set (q/trace-keys q1 0)))
         "sparse trace table stores only chosen action active features")
-    (is (= #{[0 0] [0 2]} (set (keys (:tr g-fire)))))
+    (is (= #{[0 0] [0 2]} (set (q/trace-keys q1 1))))
     (let [q2 (q/update q1 phi2 [1 0] 1.0 (long-array [3]) false)]
       ;; both chosen actions are greedy at phi2, so traces decay by gamma*lambda
       ;; and active feature 2 on chosen actions gets +1
@@ -80,15 +80,19 @@
         w0 ^doubles (get-in qa0 [:groups 0 :w])]
     (aset w0 1 10.0) ; action 1 is strongly greedy
     (let [qa1 (q/update qa0 phi [1] 0.0 phi false)
+          qa1-keys (set (q/trace-keys qa1 0))
           qa2 (q/update qa1 phi [1] 0.0 phi false)
+          qa2-tr12 (tr-val qa2 0 1 0)
           w2 ^doubles (get-in qa2 [:groups 0 :w])
           w2-snap [(aget w2 0) (aget w2 1)]
           qa3 (q/update qa2 phi [0] 0.0 phi false)
           w3 ^doubles (get-in qa3 [:groups 0 :w])]
-      (is (= #{[1 0]} (set (keys (get-in qa1 [:groups 0 :tr])))))
-      (is (< (Math/abs (- 1.72 (tr-val qa2 0 1 0))) 1e-9)
+      ;; Trace tables are single-owner mutable state: snapshot values before
+      ;; the next update (older q maps share trace table arrays).
+      (is (= #{[1 0]} qa1-keys))
+      (is (< (Math/abs (- 1.72 qa2-tr12)) 1e-9)
           "greedy action keeps decayed trace plus active feature")
-      (is (= #{[0 0]} (set (keys (get-in qa3 [:groups 0 :tr]))))
+      (is (= #{[0 0]} (set (q/trace-keys qa3 0)))
           "non-greedy action cuts all prior traces")
       (is (< (Math/abs (- 1.0 (tr-val qa3 0 0 0))) 1e-12))
       (is (= (nth w2-snap 1) (aget w3 1))
@@ -99,7 +103,7 @@
   (let [groups [{:id :a :actions 3}]
         qa (q/make-q-actor groups 10000 {:eta 0.1 :rng-seed 1})
         q1 (q/update qa (long-array [7]) [0] 1.0 (long-array [9]) false)]
-    (is (= 1 (count (get-in q1 [:groups 0 :tr])))
+    (is (= 1 (q/trace-count q1 0))
         "trace table grows with visited features, not na*n-inputs")))
 
 (deftest q-actor-seed-alias-and-eta-override
@@ -194,8 +198,7 @@
       (is (< (Math/abs (- 20.0 (double (:reward i1)))) 1e-12))
       (is (< (Math/abs (- 2.0 (aget w 0))) 1e-12))
       (is (< (Math/abs (aget w 1)) 1e-12))
-      (is (< (Math/abs (- 1.0 (or (get-in q1 [:groups 0 :tr [0 0] :v]) 0.0)))
-             1e-12)))
+      (is (< (Math/abs (- 1.0 (tr-val q1 0 0 0))) 1e-12)))
     (testing "terminal step clears Q traces while retaining weights"
       (let [ad (loop/make-agent (const-env 1.0 true) opts)
             [ad1 id1] (loop/step! ad)
@@ -242,17 +245,17 @@
         g2 (get-in q2 [:groups 0])
         w2 ^doubles (:w g2)
         decay (* 0.9 0.8)]
-    (is (= #{[0 0]} (set (keys (get-in q1 [:groups 0 :tr])))))
-    (is (contains? (:tr g2) [0 0])
+    (is (= #{[0 0]} (set (q/trace-keys q1 0))))
+    (is (contains? (set (q/trace-keys q2 0)) [0 0])
         "choosing a different tied action (qsa == max Q) does not cut traces")
-    (is (contains? (:tr g2) [2 0]))
+    (is (contains? (set (q/trace-keys q2 0)) [2 0]))
     (is (approx-q (* decay 1.0) (tr-val q2 0 0 0)))
     (is (approx-q 1.0 (tr-val q2 0 2 0)))
     (is (approx-q (* 0.1 1.0 decay) (aget w2 (+ (* 0 1) 0)))
         "prior greedy action trace still contributes on an exact tie")
     (is (approx-q 0.1 (aget w2 (+ (* 2 1) 0))))
     (let [q4 (q/update q2 phi [1] 0.0 phi false)]
-      (is (= #{[1 0]} (set (keys (get-in q4 [:groups 0 :tr]))))
+      (is (= #{[1 0]} (set (q/trace-keys q4 0)))
           "strict suboptimal action still cuts all prior traces"))))
 
 (deftest q-actor-trace-table-capped-under-greedy-unit-decay
@@ -268,10 +271,10 @@
                            (q/update q (long-array [f]) [0] 0.0
                                      (long-array [f]) false))
                          qa (range 50))]
-      (is (= 8 (count (get-in qfinal [:groups 0 :tr])))
+      (is (= 8 (q/trace-count qfinal 0))
           "gamma=lambda=1 greedy updates keep the sparse trace table capped")
       (is (every? (fn [[a f]] (= 1.0 (tr-val qfinal 0 a f)))
-                  (keys (get-in qfinal [:groups 0 :tr])))))))
+                  (q/trace-keys qfinal 0))))))
 
 (defn- q-loop-opts [extra-policy extra]
   (merge {:groups [{:id :act :actions 2}]
@@ -321,7 +324,7 @@
         run1 (fn [a]
                (let [[a' info] (loop/step! a)
                      w ^doubles (get-in a' [:q-actor :groups 0 :w])]
-                 [(aget w 0) (get-in a' [:q-actor :groups 0 :tr [0 0] :v])
+                 [(aget w 0) (or (:v (q/trace-entry (:q-actor a') 0 0 0)) 0.0)
                   (:eta info)]))
         [w-full tr-full eta-full] (run1 (mk 0.5))
         [w-low tr-low eta-low] (run1 (mk 0.05))]
@@ -351,3 +354,245 @@
     (is (= 0.0 (double (:critic-trace-norm i1))))
     (is (= 0.0 (double (:critic-trace-norm i2))))
     (is (some? (:q-actor a2)))))
+
+;; --- differential parity vs the original persistent-map Q reference --------------------
+
+(defn- ref-q-values [g ^longs phi n]
+  (let [na (long (:actions g))
+        ^doubles w (:w g)
+        out (double-array na)]
+    (dotimes [a na]
+      (let [off (* a n)]
+        (aset out a (loop [i 0 acc 0.0]
+                      (if (< i (alength phi))
+                        (recur (inc i) (+ acc (aget w (+ off (aget phi i)))))
+                        acc)))))
+    out))
+
+(defn- ref-q-trace-sort-key [[k e]]
+  (let [aa (long (first k))
+        ff (long (second k))]
+    [(- (Math/abs (double (:v e 0.0)))) aa ff]))
+
+(defn- ref-q-cap-traces [tr cap]
+  (let [n (count tr)
+        cap (long cap)]
+    (if (<= n cap)
+      tr
+      (let [excess (- n cap)]
+        (if (<= excess 4)
+          (loop [m tr k (long excess)]
+            (if (zero? k)
+              m
+              (let [worst (reduce (fn [best entry]
+                                    (if (pos? (compare (ref-q-trace-sort-key entry)
+                                                       (ref-q-trace-sort-key best)))
+                                      entry
+                                      best))
+                                  (first m) m)]
+                (recur (dissoc m (first worst)) (dec k)))))
+          (into {} (take cap (sort-by ref-q-trace-sort-key tr))))))))
+
+(defn- ref-q-update
+  ([q phi action-indices reward next-phi done?]
+   (ref-q-update q phi action-indices reward next-phi done? nil))
+  ([q ^longs phi action-indices reward ^longs next-phi done? opts]
+   (let [gamma (double (:gamma q))
+         lam (double (:lambda q))
+         eta (double (if (and opts (number? (:eta opts)))
+                       (:eta opts)
+                       (:eta q)))
+         dec (* gamma lam)
+         n (long (:n-inputs q))
+         m (alength phi)
+         t (inc (long (or (:step q) 0)))
+         prune (double (or (:trace-prune q) 1e-12))
+         cap (long (or (:trace-cap q) 4096))
+         active (vec (distinct (for [i (range m)] (long (aget phi i)))))
+         groups' (loop [gs (:groups q) acts action-indices out []]
+                   (if (seq gs)
+                     (let [g (first gs)
+                           a (long (first acts))
+                           ^doubles w (:w g)
+                           old-tr (or (:tr g) {})
+                           qs (ref-q-values g phi n)
+                           qsa (aget qs a)
+                           maxq (loop [ai 1 mx (aget qs 0)]
+                                  (if (< ai (alength qs))
+                                    (recur (inc ai) (Math/max mx (aget qs ai)))
+                                    mx))
+                           next-max (if done? 0.0
+                                        (let [qs2 (ref-q-values g next-phi n)]
+                                          (loop [ai 1 mx (aget qs2 0)]
+                                            (if (< ai (alength qs2))
+                                              (recur (inc ai) (Math/max mx (aget qs2 ai)))
+                                              mx))))
+                           delta (+ (double reward) (* gamma next-max) (- qsa))
+                           cut? (< qsa maxq)
+                           decayed (cond
+                                     cut? {}
+                                     (== dec 1.0) old-tr
+                                     :else
+                                     (into {}
+                                           (for [[k e] old-tr
+                                                 :let [gap (- t (long (:step e 0)))
+                                                       factor (if (zero? gap) 1.0
+                                                                  (Math/pow dec (double gap)))
+                                                       v (* factor (double (:v e 0.0)))]
+                                                 :when (> (Math/abs v) prune)]
+                                             [k {:step t :v v}])))
+                           updated (reduce (fn [tr f]
+                                             (let [k [a f]
+                                                   v (+ 1.0 (double (or (:v (get tr k)) 0.0)))]
+                                               (assoc tr k {:step t :v v})))
+                                           decayed active)]
+                       (when (not= delta 0.0)
+                         (let [step (* eta delta)]
+                           (doseq [[k e] updated]
+                             (let [aa (long (nth k 0))
+                                   ff (long (nth k 1))
+                                   idx (+ (* aa n) ff)]
+                               (aset w idx (+ (aget w idx)
+                                              (* step (double (:v e)))))))))
+                       (let [stored (ref-q-cap-traces updated cap)]
+                         (recur (next gs) (rest acts)
+                                (conj out (assoc g :tr stored)))))
+                     out))]
+     (assoc q :step t :groups groups'))))
+
+(defn- trace-snapshot-q [q group-idx]
+  (into {}
+        (for [k (q/trace-keys q group-idx)]
+          (let [[a f] k
+                e (q/trace-entry q group-idx a f)]
+            [[(long a) (long f)] {:step (long (:step e)) :v (double (:v e))}]))))
+
+(defn- ref-trace-snapshot-q [q group-idx]
+  (let [tr (get-in q [:groups group-idx :tr])]
+    (into {}
+          (for [[[a f] e] tr]
+            [[(long a) (long f)] {:step (long (:step e))
+                                  :v (double (:v e 0.0))}]))))
+
+(deftest sparse-traces-match-map-reference-parity
+  (doseq [[label opts]
+          [["qlambda+epsilon"
+            {:eta 0.02 :lambda 0.8 :gamma 0.9 :epsilon 0.4 :epsilon-min 0.05
+             :epsilon-decay 0.99 :rng-seed 31 :trace-cap 5 :trace-prune 1e-4}]
+           ["unit-decay"
+            {:eta 0.05 :lambda 1.0 :gamma 1.0 :epsilon 0.0 :epsilon-min 0.0
+             :epsilon-decay 1.0 :rng-seed 7 :trace-cap 3 :trace-prune 0.0}]
+           ["prune-cut"
+            {:eta 0.1 :lambda 0.5 :gamma 0.5 :epsilon 0.2 :epsilon-min 0.1
+             :epsilon-decay 1.0 :rng-seed 3 :trace-cap 4 :trace-prune 0.2}]]]
+    (testing label
+      (let [groups [{:id :a :actions 3} {:id :b :actions 2}]
+            n 8
+            real0 (q/make-q-actor groups n opts)
+            ref0 (q/make-q-actor groups n opts)
+            fr (rng/make-rng 404)]
+        (loop [i 0 real real0 ref ref0]
+          (when (< i 90)
+            (let [k (+ 1 (rng/next-int! fr 4))
+                  phi (long-array (sort (distinct (repeatedly k #(rng/next-int! fr n)))))
+                  next-phi (long-array (sort (distinct (repeatedly k #(rng/next-int! fr n)))))
+                  [real1 acts1] (q/act real phi)
+                  [ref1 acts2] (q/act ref phi)
+                  _ (is (= acts1 acts2) (str label " acts step " i))
+                  _ (is (= (double (:epsilon real1)) (double (:epsilon ref1))))
+                  _ (is (= (long (:steps real1)) (long (:steps ref1))))
+                  reward (- (* 2.0 (rng/next-double! fr)) 1.0)
+                  done? (zero? (mod (inc i) 17))
+                  eta-override (when (zero? (mod i 3)) {:eta (+ 0.01 (* 0.02 (mod i 5)))})
+                  real2 (q/update real1 phi acts1 reward next-phi done? eta-override)
+                  ref2 (ref-q-update ref1 phi acts1 reward next-phi done? eta-override)]
+              (is (= (vec (:w (first (:groups real2))))
+                     (vec (:w (first (:groups ref2)))))
+                  (str label " weights a step " i))
+              (is (= (vec (:w (second (:groups real2))))
+                     (vec (:w (second (:groups ref2)))))
+                  (str label " weights b step " i))
+              (is (= (trace-snapshot-q real2 0)
+                     (ref-trace-snapshot-q ref2 0))
+                  (str label " traces a step " i))
+              (is (= (trace-snapshot-q real2 1)
+                     (ref-trace-snapshot-q ref2 1))
+                  (str label " traces b step " i))
+              (recur (inc i) real2 ref2))))))))
+
+(deftest q-cap-eviction-parity-both-paths
+  (let [opts {:eta 0.01 :lambda 1.0 :gamma 1.0 :epsilon 0.0 :epsilon-min 0.0
+              :epsilon-decay 1.0 :rng-seed 1 :trace-cap 2 :trace-prune 0.0}
+        groups [{:id :a :actions 2}]
+        real0 (q/make-q-actor groups 10 opts)
+        ref0 (q/make-q-actor groups 10 opts)
+        cases [[[0 1 2 3 4 5 6 7] [0] 1.0]   ; excess 6 > 4 fallback sort
+               [[0 1] [0] 0.5]               ; excess 0 / small
+               [[2 3] [0] 0.0]]]             ; excess 2 <= 4 remove-worst
+    (reduce (fn [[real ref] [fs acts reward]]
+              (let [phi (long-array fs)
+                    next-phi (long-array [9])
+                    [real1 _] (q/act real phi)
+                    [ref1 _] (q/act ref phi)
+                    real2 (q/update real1 phi acts reward next-phi false)
+                    ref2 (ref-q-update ref1 phi acts reward next-phi false)]
+                (is (= (trace-snapshot-q real2 0)
+                       (ref-trace-snapshot-q ref2 0)))
+                (is (= (vec (:w (first (:groups real2))))
+                       (vec (:w (first (:groups ref2))))))
+                [real2 ref2]))
+            [real0 ref0] cases)))
+
+;; --- read purity / ownership contract tests --------------------------------------------
+
+(defn- snapshot-q-state [q]
+  {:weights (mapv #(vec (:w %)) (:groups q))
+   :traces (into {}
+                 (for [g (:groups q)
+                       :let [t (:tr g)]]
+                   [(:id g)
+                    (if (contains? t :n)
+                      {:ids (vec (:ids t))
+                       :lookup (vec (:lookup t))
+                       :vals (vec (:vals t))
+                       :ts (vec (:ts t))
+                       :n (long (:n t))}
+                      {})]))
+   :rng (rng/state (:rng q))
+   :steps (long (:steps q))
+   :step (long (:step q))
+   :epsilon (double (:epsilon q))})
+
+(deftest q-read-functions-are-pure
+  (let [q0 (q/make-q-actor [{:id :a :actions 3}] 8
+                           {:eta 0.05 :lambda 0.8 :gamma 0.9
+                            :epsilon 0.3 :rng-seed 5})
+        phi (long-array [1 3])
+        next-phi (long-array [2])
+        [q1 acts] (q/act q0 phi)
+        q2 (q/update q1 phi acts 0.5 next-phi false)
+        before (snapshot-q-state q2)
+        phi-before (vec phi)]
+    (let [[[ka kf]] (q/trace-keys q2 0)]
+      (is (some? (q/action-probabilities q2 phi)))
+      (is (pos? (q/trace-count q2 0)))
+      (is (q/trace-contains? q2 0 ka kf))
+      (is (some? (q/trace-entry q2 0 ka kf))))
+    (is (seq (q/trace-keys q2 0)))
+    (is (= before (snapshot-q-state q2))
+        "action-probabilities/trace inspection must not mutate q/weights/traces/rng")
+    (is (= phi-before (vec phi)))
+    (testing "clear-traces returns empty tables without mutating prior table"
+      (let [q3 (q/clear-traces q2)]
+        (is (zero? (q/trace-count q3 0)))
+        (is (= before (snapshot-q-state q2)))
+        (is (= (mapv #(vec (:w %)) (:groups q2))
+               (mapv #(vec (:w %)) (:groups q3))))
+        (is (= (:step q2) (:step q3)))
+        (is (= (:epsilon q2) (:epsilon q3)))))
+    (testing "documented single-owner aliasing: weights/traces arrays are shared"
+      (let [w0 ^doubles (get-in q0 [:groups 0 :w])
+            w2 ^doubles (get-in q2 [:groups 0 :w])]
+        (is (identical? w0 w2) "weights array is single-owner mutable state")
+        (is (= (rng/state (:rng q0)) (rng/state (:rng q2)))
+            "act advances shared RNG state in place")))))

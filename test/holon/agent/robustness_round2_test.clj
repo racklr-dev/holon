@@ -97,12 +97,12 @@
                        (first (v/learn-with-state! c (long-array [7]) 0.0
                                                    (long-array [7]) false)))
                      c1 (range 20))]
-      (is (not (contains? (:traces c2) 0))
-          (str "old trace 0 should be pruned: " (keys (:traces c2)))))
+      (is (not (v/trace-contains? c2 0))
+          (str "old trace 0 should be pruned: " (v/trace-features c2))))
     (let [c0 (v/make-critic 5000 {:alpha 0.01 :gamma 1.0 :lambda 1.0})
           [c1 _] (v/learn-with-state! c0 (long-array (range 4097)) 0.0
                                       (long-array []) false)]
-      (is (= 4096 (count (:traces c1))))))
+      (is (= 4096 (v/trace-count c1)))))
   (testing "clear-traces empties trace table; terminal step clears critic traces"
     (let [e (let [n (atom 0)]
               (reify env/Env
@@ -370,7 +370,9 @@
     (is (contains? (:credit a1) :channel-ema))
     (is (seq (:traces (:critic a2))))
     (is (= (vec (:visits (:critic a1))) (vec (:visits (:critic a2)))))
-    (is (= (:traces (:critic a1)) (:traces (:critic a2))))
+    (is (= (state/encode (:traces (:critic a1)))
+           (state/encode (:traces (:critic a2))))
+        "critic trace tables match after state round-trip")
     (is (= (get-in a1 [:policy :advantage-scale])
            (get-in a2 [:policy :advantage-scale])))
     (is (= (get-in a1 [:credit :channel-ema])

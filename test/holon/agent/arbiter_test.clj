@@ -256,3 +256,325 @@
                    (arb/add-candidate :a))]
         (is (= [:a :b] (arb/active-candidates ak)))
         (is (= :a (:chosen (second (arb/select ak {:a [0] :b [0]})))))))))
+
+;; --- differential parity vs the original dense-array arbiter reference ----------------
+
+(defn- ref-forget-var [v gamma prior]
+  (cond
+    (== gamma 1.0) (double v)
+    (<= prior 0.0) 0.0
+    (<= v 0.0) 0.0
+    :else (/ (* v prior)
+             (+ (* gamma prior) (* (- 1.0 gamma) v)))))
+
+(defn- ref-fresh [arb]
+  (let [w (long (:feature-width arb))
+        pv (double (:prior-var arb))
+        mu (double-array w)
+        var (double-array w)]
+    (dotimes [j w] (aset var j pv))
+    {:mu mu :var var}))
+
+(defn- ref-make [opts]
+  (let [o (merge arb/defaults opts)]
+    {:feature-width (long (:feature-width o))
+     :prior-var (double (:prior-var o))
+     :sigma2 (double (:sigma2 o))
+     :forget (double (:forget o))
+     :explore (:explore o)
+     :tau (double (:tau o))
+     :seed (long (:seed o))
+     :rng (rng/make-rng (long (:seed o)))
+     :active {} :archived {}}))
+
+(defn- ref-add [arb id]
+  (if-let [st (get (:archived arb) id)]
+    (-> arb
+        (assoc-in [:active id] st)
+        (update :archived dissoc id))
+    (assoc-in arb [:active id] (ref-fresh arb))))
+
+(defn- ref-retire [arb id]
+  (let [st (get-in arb [:active id])]
+    (-> arb
+        (update :active dissoc id)
+        (assoc-in [:archived id] st))))
+
+(defn- ref-observe [arb id features y]
+  (let [w (long (:feature-width arb))
+        fs (vec features)
+        forget (double (:forget arb))
+        prior (double (:prior-var arb))
+        s2 (double (:sigma2 arb))
+        yy (double y)
+        active (if (== forget 1.0)
+                 (:active arb)
+                 (into {}
+                       (for [[cid st] (:active arb)]
+                         (let [^doubles oldv (:var st)
+                               nv (double-array w)]
+                           (dotimes [j w]
+                             (aset nv j (ref-forget-var (aget oldv j) forget prior)))
+                           [cid (assoc st :var nv)]))))
+        st (get active id)
+        ^doubles mu (:mu st)
+        ^doubles var (:var st)
+        mu (double-array mu)
+        var (double-array var)
+        m (loop [i 0 acc 0.0]
+            (if (< i (count fs))
+              (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
+              acc))
+        sum-v (loop [i 0 acc 0.0]
+                (if (< i (count fs))
+                  (recur (inc i) (+ acc (aget var (long (nth fs i)))))
+                  acc))
+        denom (+ s2 sum-v)
+        err (- yy m)]
+    (doseq [j fs]
+      (let [jj (long j)
+            v (aget var jj)]
+        (aset mu jj (+ (aget mu jj) (* (/ v denom) err)))
+        (aset var jj (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom))))))
+    (-> arb
+        (assoc :active active)
+        (assoc-in [:active id] {:mu mu :var var}))))
+
+(defn- ref-candidate-state [arb id]
+  (let [active? (contains? (:active arb) id)
+        st (or (get (:active arb) id) (get (:archived arb) id))]
+    {:id id
+     :active? active?
+     :mu (vec (:mu st))
+     :var (vec (:var st))}))
+
+(defn- cand-state-approx? [a b tol]
+  (and (= (:id a) (:id b))
+       (= (:active? a) (:active? b))
+       (every? true? (map #(approx? %1 %2 tol) (:mu a) (:mu b)))
+       (every? true? (map #(approx? %1 %2 tol) (:var a) (:var b)))))
+
+(defn- ref-means-vars [arb id fs]
+  (let [st (get-in arb [:active id])
+        ^doubles mu (:mu st)
+        ^doubles var (:var st)
+        m (reduce + 0.0 (map (fn [f] (aget mu (long f))) fs))
+        pv (max 0.0 (reduce + 0.0 (map (fn [f] (aget var (long f))) fs)))]
+    [m pv]))
+
+(deftest lazy-forgetting-matches-dense-reference-parity
+  (doseq [[label forget] [["forget-0999" 0.999] ["forget-05" 0.5]
+                          ["forget-09" 0.9]]]
+    (testing label
+      (let [opts {:feature-width 6 :prior-var 0.04 :sigma2 0.02
+                  :forget forget :explore :greedy :tau 1.0 :seed 9}
+            a0 (reduce arb/add-candidate (arb/make-arbiter opts) [0 1 2])
+            r0 (reduce ref-add (ref-make opts) [0 1 2])
+            fr (rng/make-rng 321)]
+        (loop [i 0 a a0 r r0]
+          (when (< i 80)
+            (let [phase (mod i 17)
+                  [a r]
+                  (cond
+                    (= phase 5)
+                    (let [a' (arb/retire-candidate a 1)
+                          r' (ref-retire r 1)]
+                      (is (cand-state-approx? (arb/candidate-state a' 1)
+                                              (ref-candidate-state r' 1) 1e-9))
+                      [a' r'])
+                    (= phase 11)
+                    (let [a' (arb/add-candidate a 1)
+                          r' (ref-add r 1)]
+                      (is (cand-state-approx? (arb/candidate-state a' 1)
+                                              (ref-candidate-state r' 1) 1e-9))
+                      [a' r'])
+                    :else [a r])
+                  _ (if (contains? (:active a) 1) nil (is (not (contains? (:active r) 1))))
+                  ids (arb/active-candidates a)
+                  nid (nth ids (mod i (count ids)))
+                  fs (vec (sort (distinct (repeatedly 2 #(rng/next-int! fr 6)))))
+                  y (- (* 2.0 (rng/next-double! fr)) 1.0)
+                  a2 (arb/observe a nid fs y)
+                  r2 (ref-observe r nid fs y)]
+              (doseq [cid (concat (arb/active-candidates a2)
+                                  (arb/archived-candidates a2))]
+                (let [ra (arb/candidate-state a2 cid)
+                      rr (ref-candidate-state r2 cid)]
+                  (is (= (:active? ra) (:active? rr))
+                      (str label " active flag step " i " cand " cid))
+                  (is (every? true?
+                              (map (fn [x z] (approx? x z 1e-9))
+                                   (:mu ra) (:mu rr)))
+                      (str label " mu step " i " cand " cid))
+                  (is (every? true?
+                              (map (fn [x z] (approx? x z 1e-9))
+                                   (:var ra) (:var rr)))
+                      (str label " var step " i " cand " cid))))
+              (when (contains? (:active a2) nid)
+                (let [[m pv] (ref-means-vars r2 nid fs)
+                      fby (into {} (for [cid (arb/active-candidates a2)]
+                                     [cid fs]))
+                      info (second (arb/select a2 fby))]
+                  (is (approx? (get-in info [:means nid]) m 1e-9))
+                  (is (approx? (get-in info [:vars nid]) pv 1e-9))))
+              (recur (inc i) a2 r2))))))))
+
+(deftest closed-form-lazy-forgetting-tracks-repeated-transform
+  (let [prior 0.01
+        gamma 0.5
+        a0 (-> (arb/make-arbiter {:feature-width 4 :prior-var prior
+                                  :sigma2 0.02 :forget gamma :explore :greedy})
+               (arb/add-candidate 0)
+               (arb/add-candidate 1))
+        a1 (arb/observe a0 0 [0] 1.0)
+        v0 (first (:var (arb/candidate-state a1 0)))
+        ;; Advance clock with candidate 1 untouched-feature observes while
+        ;; candidate 0 feature 0 is not touched.
+        a2 (loop [a a1 i 0]
+             (if (< i 25)
+               (recur (arb/observe a 1 [1] 0.0) (inc i))
+               a))
+        v-closed (first (:var (arb/candidate-state a2 0)))
+        v-repeat (loop [i 0 v v0]
+                   (if (< i 25)
+                     (recur (inc i) (ref-forget-var v gamma prior))
+                     v))]
+    (is (< v0 prior))
+    (is (> v-closed v0))
+    (is (<= v-closed prior))
+    (is (approx? v-closed v-repeat 1e-12))
+    (testing "huge dt stays bounded/finite (pow underflow -> prior)"
+      (let [a3 (loop [a a1 i 0]
+                 (if (< i 2000)
+                   (recur (arb/observe a 1 [1] 0.0) (inc i))
+                   a))
+            st (arb/candidate-state a3 0)]
+        (doseq [v (:var st)]
+          (is (>= (double v) 0.0))
+          (is (<= (double v) (+ prior 1e-12)))
+          (is (not (or (Double/isNaN (double v))
+                       (Double/isInfinite (double v))))))))))
+
+(deftest arbiter-lazy-forgetting-long-run-bounded
+  (doseq [[label opts]
+          [["default" {:feature-width 64 :prior-var 0.01 :sigma2 0.02
+                       :forget 0.999 :explore :greedy}]
+           ["fast-forget" {:feature-width 32 :prior-var 1e-9 :sigma2 1e-3
+                           :forget 0.5 :explore :thompson :seed 4}]
+           ["no-forget" {:feature-width 32 :prior-var 0.04 :sigma2 0.02
+                         :forget 1.0 :explore :greedy}]
+           ["zero-prior" {:feature-width 8 :prior-var 0.0 :sigma2 0.02
+                          :forget 0.9 :explore :greedy}]
+           ["tiny-forget" {:feature-width 16 :prior-var 0.01 :sigma2 0.02
+                           :forget 1e-6 :explore :greedy}]
+           ["wide-lazy" {:feature-width 4096 :prior-var 0.01 :sigma2 0.02
+                         :forget 0.999 :explore :greedy}]]]
+    (testing label
+      (let [a0 (reduce arb/add-candidate (arb/make-arbiter opts) [0 1 2])
+            w (long (:feature-width a0))
+            prior (double (:prior-var a0))
+            steps (if (> w 1000) 300 1200)
+            a (loop [a a0 i 0]
+                (if (< i steps)
+                  (let [cid (mod i 3)
+                        fs [(mod (* i 3) (min w 12))
+                            (mod (+ (* i 5) 7) (min w 12))]
+                        y (if (even? i) 1.0 -1.0)]
+                    (recur (arb/observe a cid fs y) (inc i)))
+                  a))]
+        (doseq [cid [0 1 2]]
+          (let [st (arb/candidate-state a cid)]
+            (doseq [v (:var st)]
+              (is (>= (double v) 0.0))
+              (is (<= (double v) (+ prior 1e-12)))
+              (is (not (or (Double/isNaN (double v))
+                           (Double/isInfinite (double v))))))
+            (doseq [m (:mu st)]
+              (is (not (or (Double/isNaN (double m))
+                           (Double/isInfinite (double m))))))))
+        (let [[_ info] (arb/select a {0 [0 1] 1 [2 3] 2 [4 5]})]
+          (doseq [sd (vals (:sds info))]
+            (is (>= (double sd) 0.0))
+            (is (not (or (Double/isNaN (double sd))
+                         (Double/isInfinite (double sd)))))))))))
+
+;; --- read purity / immutability / aliasing contract tests ------------------------------
+
+(deftest arbiter-read-purity-and-immutability
+  (let [a0 (-> (arb/make-arbiter {:feature-width 4 :prior-var 0.04
+                                  :sigma2 0.02 :forget 0.5
+                                  :explore :thompson :tau 1.0 :seed 19})
+               (arb/add-candidate 0)
+               (arb/add-candidate 1))
+        a1 (arb/observe a0 0 [0 2] 1.0)
+        st0 (arb/candidate-state a1 0)
+        st1 (arb/candidate-state a1 1)
+        rng1 (rng/state (:rng a1))
+        [a2 _] (arb/select a1 {0 [0 2] 1 [1 2]})
+        rng2 (rng/state (:rng a2))
+        [a-greedy info-g] (arb/select (assoc a1 :explore :greedy)
+                                      {0 [0 2] 1 [1 2]})]
+    (is (= st0 (arb/candidate-state a1 0))
+        "select must not mutate input candidate state")
+    (is (= st1 (arb/candidate-state a1 1)))
+    (is (= rng1 (rng/state (:rng a1)))
+        "select must not mutate input arbiter RNG array")
+    (is (not= rng1 rng2) "Thompson select returns advanced RNG state")
+    (is (= (assoc a1 :explore :greedy) a-greedy)
+        "greedy select returns the input arbiter state unchanged")
+    (is (= a1 (assoc a2 :rng (:rng a1))) "select preserves candidate maps")
+    (is (= st0 (arb/candidate-state a1 0))
+        "observed/returned arbiter is independent of old snapshot")
+    (testing "observe returns a new arbiter; old arbs remain valid snapshots"
+      (let [a3 (arb/observe a1 0 [0] -1.0)
+            a4 (arb/observe a3 1 [1] 2.0)]
+        (is (= st0 (arb/candidate-state a1 0)))
+        (is (= st1 (arb/candidate-state a1 1)))
+        (is (not= st0 (arb/candidate-state a4 0)))
+        (is (not= st1 (arb/candidate-state a4 1)))
+        (is (= (arb/candidate-state a3 0) (arb/candidate-state a3 0)))))
+    (testing "archived candidates freeze at retirement and restore exactly"
+      (let [b1 (arb/retire-candidate a1 1)
+            arch-before (arb/candidate-state b1 1)
+            b2 (loop [a b1 i 0]
+                 (if (< i 40)
+                   (recur (arb/observe a 0 [0 2] 0.5) (inc i))
+                   a))
+            arch-after (arb/candidate-state b2 1)
+            b3 (arb/add-candidate b2 1)]
+        (is (false? (:active? arch-before)))
+        (is (= arch-before arch-after)
+            "archived state is frozen while other candidates observe")
+        (is (= (:var arch-before) (:var (arb/candidate-state b2 1))))
+        (is (= (select-keys arch-before [:mu :var])
+               (select-keys (arb/candidate-state b3 1) [:mu :var]))
+            "re-adding archived candidate restores frozen state exactly")
+        (is (true? (:active? (arb/candidate-state b3 1))))
+        (let [react (arb/add-candidate b2 1)]
+          (is (= (arb/candidate-state (arb/observe react 1 [1] 0.25) 1)
+                 (arb/candidate-state (arb/observe b3 1 [1] 0.25) 1))
+              "reactivated forgetting resumes identically"))))))
+
+(deftest arbiter-internal-state-stays-sparse
+  (let [a (-> (arb/make-arbiter {:feature-width 10000 :prior-var 0.01
+                                 :sigma2 0.02 :forget 0.5 :explore :greedy})
+              (arb/add-candidate 0)
+              (arb/add-candidate 1)
+              (arb/observe 0 [3 7] 1.0)
+              (arb/observe 1 [2] -1.0)
+              (arb/observe 0 [3] 0.5))
+        st0 (get-in a [:active 0])
+        st1 (get-in a [:active 1])]
+    (is (<= (count (:feat st0)) 2)
+        "candidate stores only features touched by observations")
+    (is (<= (count (:feat st1)) 1))
+    (is (not (contains? st0 :mu))
+        "no dense W-length state arrays in candidate maps")
+    (is (not (contains? st0 :var)))
+    (let [[_ info] (arb/select a {0 [3 7] 1 [2]})]
+      (is (number? (get-in info [:means 1])))
+      (is (every? #(and (number? %) (>= (double %) 0.0)
+                        (<= (double %) (+ 0.02 1e-12))
+                        (not (Double/isNaN (double %))))
+                  (vals (:vars info))))
+      (is (= [0 1] (arb/active-candidates a))))))

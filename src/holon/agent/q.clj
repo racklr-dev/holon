@@ -2,12 +2,33 @@
   "Generic per-group linear Q(lambda) actor option for holon.agent:
   Watkins' Q(lambda) with sparse eligibility traces, epsilon-greedy argmax
   with decaying epsilon, tie lowest action index. Traces live in bounded
-  per-group sparse tables keyed [action feature] with lazy decay by
-  gamma*lambda; strictly suboptimal (exploratory) actions cut the group's
-  traces while tied actions do not. Traces are bounded per group by
-  :trace-cap (dropping smallest max-|trace| entries) and :trace-prune.
-  Targets use the composed learning reward passed by the loop/credit layer
-  (needs/event shaping/credit apply). Opt-in; no defaults changed when unused."
+  per-group flat primitive sparse tables keyed by (action * n-inputs +
+  feature) with lazy decay by gamma*lambda; strictly suboptimal
+  (exploratory) actions cut the group's traces while tied actions do not.
+  Traces are bounded per group by :trace-cap (dropping smallest max-|trace|
+  entries) and :trace-prune. Targets use the composed learning reward passed
+  by the loop/credit layer (needs/event shaping/credit apply). Opt-in; no
+  defaults changed when unused.
+
+  Ownership / read-purity contract:
+  - Q actor maps are single-owner mutable handles for `update`: weights and
+    sparse trace table arrays mutate in place, so older q maps sharing the
+    actor's weights/traces are stale after an update. `act` advances the shared
+    RNG state array in place (seeded stream semantics unchanged) and returns
+    q' with updated counters/epsilon.
+  - Read functions (`action-probabilities`, `trace-count`, `trace-entry`,
+    `trace-contains?`, `trace-keys`) never mutate q, its weights/traces/RNG,
+    or the supplied feature array.
+  - `clear-traces` replaces each group's trace table with `{}` without
+    mutating the previous table arrays; weights/epsilon/update step stay
+    unchanged.
+
+  Trace table layout (empty table is `{}`):
+    {:ids    long-array   ; slot -> key (action * n-inputs + feature)
+     :lookup long-array   ; key -> slot+1 (0 = absent), width actions*n-inputs
+     :vals   double-array ; slot -> trace value
+     :ts     long-array   ; slot -> step timestamp
+     :n      long}        ; active slot count"
   (:refer-clojure :exclude [update])
   (:require [holon.rng :as rng]))
 
@@ -86,16 +107,29 @@
           (recur (inc a) (if (> v bv) a bi) (if (> v bv) v bv)))
         bi))))
 
-(defn- max-q ^double [g ^longs phi n]
-  (let [qs (q-values g phi n)]
-    (loop [a 1 m (aget qs 0)]
-      (if (< a (alength qs))
-        (recur (inc a) (Math/max m (aget qs a)))
-        m))))
+(defn- sum-q ^double [^doubles w ^longs phi ^long n ^long a]
+  (let [off (* a n)
+        m (alength phi)]
+    (loop [i 0 acc 0.0]
+      (if (< i m)
+        (recur (inc i) (+ acc (aget w (+ off (aget phi i)))))
+        acc))))
+
+(defn- max-q-direct ^double [^doubles w ^longs phi ^long n ^long na]
+  (let [m (alength phi)
+        q0 (loop [i 0 acc 0.0]
+             (if (< i m)
+               (recur (inc i) (+ acc (aget w (aget phi i))))
+               acc))]
+    (loop [a 1 mx q0]
+      (if (< a na)
+        (recur (inc a) (Math/max mx (sum-q w phi n a)))
+        mx))))
 
 (defn action-probabilities
   "Behavior probabilities per group for epsilon-greedy argmax (ties lowest
-  index): epsilon/na uniform plus (1-epsilon) on the greedy action."
+  index): epsilon/na uniform plus (1-epsilon) on the greedy action. Read-only:
+  does not mutate q, weights/traces/RNG, or phi."
   [q ^longs phi]
   (let [n (long (:n-inputs q))
         eps (double (:epsilon q))]
@@ -111,7 +145,9 @@
           (:groups q))))
 
 (defn act
-  "Epsilon-greedy argmax action selection; returns [q' action-indices]."
+  "Epsilon-greedy argmax action selection; returns [q' action-indices].
+  Advances the shared RNG state array in place (seeded stream semantics);
+  does not mutate weights or traces."
   [q ^longs phi]
   (let [eps (double (:epsilon q))
         r (:rng q)
@@ -128,40 +164,182 @@
                  (argmax-doubles (q-values g phi n)))))
            (:groups q))]))
 
-(defn- trace-sort-key [[k e]]
-  (let [aa (long (first k))
-        ff (long (second k))]
-    [(- (Math/abs (double (:v e 0.0)))) aa ff]))
+;; --- flat primitive sparse trace table helpers -----------------------------------------
 
-(defn- cap-traces [tr cap]
-  (let [n (count tr)
-        cap (long cap)]
-    (if (<= n cap)
-      tr
-      (let [excess (- n cap)]
+(defn- table? [t]
+  (contains? t :n))
+
+(defn- new-table [^long na ^long n-inputs]
+  {:ids (long-array 8)
+   :lookup (long-array (* na n-inputs))
+   :vals (double-array 8)
+   :ts (long-array 8)
+   :n 0})
+
+(defn- grow-table [table ^long need]
+  (let [^longs ids (:ids table)
+        cap (alength ids)]
+    (if (<= need cap)
+      table
+      (let [newcap (loop [c (* cap 2)]
+                     (if (< c need) (recur (* c 2)) c))
+            n (long (:n table))
+            nids (long-array newcap)
+            nvals (double-array newcap)
+            nts (long-array newcap)]
+        (System/arraycopy ids 0 nids 0 n)
+        (System/arraycopy ^doubles (:vals table) 0 nvals 0 n)
+        (System/arraycopy ^longs (:ts table) 0 nts 0 n)
+        (assoc table :ids nids :vals nvals :ts nts)))))
+
+(defn- clear-table! [table]
+  (when (table? table)
+    (let [^longs ids (:ids table)
+          ^longs lookup (:lookup table)
+          n (long (:n table))]
+      (loop [i 0]
+        (if (< i n)
+          (do (aset lookup (aget ids i) 0)
+              (recur (inc i)))
+          nil))))
+  (if (table? table) (assoc table :n 0) table))
+
+(defn- lookup-slot ^long [table ^long key]
+  (if (and table (table? table) (>= key 0))
+    (let [^longs lookup (:lookup table)]
+      (if (< key (alength lookup))
+        (let [lp (aget lookup key)]
+          (if (pos? lp) (dec lp) -1))
+        -1))
+    -1))
+
+(defn- trace-entry-slot [table ^long key]
+  (let [slot (long (lookup-slot table key))]
+    (if (>= slot 0)
+      (let [^longs ids (:ids table)
+            ^doubles vals (:vals table)
+            ^longs ts (:ts table)]
+        (when (= (aget ids slot) key)
+          {:step (long (aget ts slot))
+           :v (double (aget vals slot))}))
+      nil)))
+
+(defn trace-count
+  "Number of stored sparse trace entries for group index `group-idx`."
+  ^long [q group-idx]
+  (let [g (nth (:groups q) (long group-idx))
+        t (:tr g)]
+    (if (and t (table? t)) (long (:n t)) 0)))
+
+(defn trace-contains?
+  "True when [action feature] has a stored trace in group `group-idx`."
+  [q group-idx action feature]
+  (let [g (nth (:groups q) (long group-idx))
+        n (long (:n-inputs q))
+        key (+ (* (long action) n) (long feature))
+        t (:tr g)]
+    (>= (long (lookup-slot t key)) 0)))
+
+(defn trace-entry
+  "Read-only snapshot `{:step t :v value}` for [action feature] in group
+  `group-idx`, or nil when absent."
+  [q group-idx action feature]
+  (let [g (nth (:groups q) (long group-idx))
+        n (long (:n-inputs q))
+        key (+ (* (long action) n) (long feature))
+        t (:tr g)]
+    (trace-entry-slot t key)))
+
+(defn trace-keys
+  "Vector of stored [action feature] keys for group `group-idx` (slot order)."
+  [q group-idx]
+  (let [g (nth (:groups q) (long group-idx))
+        n (long (:n-inputs q))
+        t (:tr g)]
+    (if (and t (table? t))
+      (let [^longs ids (:ids t)
+            m (long (:n t))]
+        (vec (for [i (range m)
+                   :let [key (aget ids i)]]
+               [(quot key n) (mod key n)])))
+      [])))
+
+(defn- q-worse?
+  "True when slot i is worse for cap eviction than slot j under ascending
+  trace sort key [(- |v|) action feature] (worst is smallest |v|, then
+  largest action/feature key)."
+  [^double vi ^long ki ^double vj ^long kj]
+  (or (< vi vj) (and (== vi vj) (> ki kj))))
+
+(defn- cap-table [table ^long cap]
+  (let [n0 (long (:n table))]
+    (if (<= n0 cap)
+      table
+      (let [^longs ids (:ids table)
+            ^doubles vals (:vals table)
+            ^longs ts (:ts table)
+            ^longs lookup (:lookup table)
+            excess (- n0 cap)]
         (if (<= excess 4)
-          (loop [m tr k (long excess)]
-            (if (zero? k)
-              m
-              (let [worst (reduce (fn [best entry]
-                                    (if (pos? (compare (trace-sort-key entry)
-                                                       (trace-sort-key best)))
-                                      entry
-                                      best))
-                                  (first m) m)]
-                (recur (dissoc m (first worst)) (dec k)))))
-          (into {} (take cap (sort-by trace-sort-key tr))))))))
+          (let [n (loop [n n0 k excess]
+                    (if (zero? k)
+                      n
+                      (let [wi (loop [i 1 wi 0
+                                      wabs (Math/abs (aget vals 0))
+                                      wkey (aget ids 0)]
+                                 (if (< i n)
+                                   (let [ab (Math/abs (aget vals i))
+                                         key (aget ids i)]
+                                     (if (q-worse? ab key wabs wkey)
+                                       (recur (inc i) i ab key)
+                                       (recur (inc i) wi wabs wkey)))
+                                   wi))
+                            removed (aget ids wi)
+                            last (dec n)]
+                        (aset lookup removed 0)
+                        (when (not= wi last)
+                          (let [moved (aget ids last)]
+                            (aset ids wi moved)
+                            (aset vals wi (aget vals last))
+                            (aset ts wi (aget ts last))
+                            (aset lookup moved (inc wi))))
+                        (recur last (dec k)))))]
+            (if (zero? n) {} (assoc table :n n)))
+          (let [order (sort-by (fn [slot]
+                                 [(- (Math/abs (aget vals (long slot))))
+                                  (aget ids (long slot))])
+                               (range n0))
+                kept (vec (take cap order))
+                mark (long-array n0)]
+            (doseq [slot kept] (aset mark (long slot) 1))
+            (let [write (loop [read 0 write 0]
+                          (if (< read n0)
+                            (if (pos? (aget mark read))
+                              (let [key (aget ids read)]
+                                (when (not= write read)
+                                  (aset ids write key)
+                                  (aset vals write (aget vals read))
+                                  (aset ts write (aget ts read)))
+                                (aset lookup key (inc write))
+                                (recur (inc read) (inc write)))
+                              (do
+                                (aset lookup (aget ids read) 0)
+                                (recur (inc read) write)))
+                            write))]
+              (if (zero? write) {} (assoc table :n write)))))))))
 
 (defn update
   "Watkins' Q(lambda) update: lazily decay sparse traces by gamma*lambda,
   cut all traces for a group only when the chosen action is strictly
   suboptimal there (qsa < max Q, so tied actions do not cut), add current
-  active features on the chosen action, then W += eta*delta*trace over
+  active features on the chosen action, then W += eta*delta*trace over all
   nonzero trace entries across all actions/features. Sparse trace tables are
   pruned below :trace-prune and capped at :trace-cap entries per group
   (dropping smallest max-|trace| entries deterministically). Optional `opts`
   map may carry {:eta effective-eta} to override the actor's :eta for this
-  update. Returns q'."
+  update. Weight updates are independent per [action feature] entry and run
+  in flat slot order (no per-step key sort). Mutates weights and trace table
+  arrays in place (single-owner contract); older q maps are stale. Returns q'."
   ([q ^longs phi action-indices reward next-phi done?]
    (update q phi action-indices reward next-phi done? nil))
   ([q ^longs phi action-indices reward next-phi done? opts]
@@ -170,64 +348,125 @@
          eta (double (if (and opts (number? (:eta opts)))
                        (:eta opts)
                        (:eta q)))
-         dec (* gamma lam)
+         decay (* gamma lam)
          n (long (:n-inputs q))
          m (alength phi)
          t (inc (long (or (:step q) 0)))
          prune (double (or (:trace-prune q) trace-prune))
          cap (long (or (:trace-cap q) 4096))
-         active (vec (distinct (for [i (range m)] (long (aget phi i)))))
+         ;; Distinct active feature ids, primitive, first-occurrence order.
+         active (let [a (long-array m)]
+                  (loop [i 0 k 0]
+                    (if (< i m)
+                      (let [f (long (aget phi i))
+                            seen? (loop [j 0]
+                                    (if (< j k)
+                                      (if (= f (aget a j)) true (recur (inc j)))
+                                      false))]
+                        (if seen?
+                          (recur (inc i) k)
+                          (do (aset a k f) (recur (inc i) (inc k)))))
+                      (if (= k m) a (java.util.Arrays/copyOf a k)))))
+         km (alength active)
          groups' (loop [gs (:groups q) acts action-indices out []]
                    (if (seq gs)
                      (let [g (first gs)
                            a (long (first acts))
+                           na (long (:actions g))
                            ^doubles w (:w g)
-                           old-tr (or (:tr g) {})
-                           qs (q-values g phi n)
-                           qsa (aget qs a)
-                           maxq (loop [ai 1 mx (aget qs 0)]
-                                  (if (< ai (alength qs))
-                                    (recur (inc ai) (Math/max mx (aget qs ai)))
-                                    mx))
-                           next-max (if done? 0.0 (max-q g next-phi n))
+                           qsa (sum-q w phi n a)
+                           maxq (max-q-direct w phi n na)
+                           next-max (if done? 0.0
+                                        (max-q-direct w next-phi n na))
                            delta (+ (double reward) (* gamma next-max) (- qsa))
                            cut? (< qsa maxq)
-                           decayed (cond
-                                     cut? {}
-                                     (== dec 1.0) old-tr
-                                     :else
-                                     (into {}
-                                           (for [[k e] old-tr
-                                                 :let [gap (- t (long (:step e 0)))
+                           old-tr (or (:tr g) {})
+                           table0 (if (table? old-tr)
+                                    old-tr
+                                    (new-table na n))
+                           table1 (cond
+                                    cut? (clear-table! table0)
+                                    (== decay 1.0) table0
+                                    :else
+                                    (let [^longs ids (:ids table0)
+                                          ^doubles vals (:vals table0)
+                                          ^longs ts (:ts table0)
+                                          ^longs lookup (:lookup table0)
+                                          n0 (long (:n table0))
+                                          nw (loop [read 0 write 0]
+                                               (if (< read n0)
+                                                 (let [key (aget ids read)
+                                                       gap (- t (aget ts read))
                                                        factor (if (zero? gap) 1.0
-                                                                  (Math/pow dec (double gap)))
-                                                       v (* factor (double (:v e 0.0)))]
-                                                 :when (> (Math/abs v) prune)]
-                                             [k {:step t :v v}])))
-                           updated (reduce (fn [tr f]
-                                             (let [k [a f]
-                                                   v (+ 1.0 (double (or (:v (get tr k)) 0.0)))]
-                                               (assoc tr k {:step t :v v})))
-                                           decayed active)]
-                       (when (not= delta 0.0)
-                         (let [step (* eta delta)]
-                           (doseq [[k e] (sort-by (fn [[k _]]
-                                                    [(long (nth k 0))
-                                                     (long (nth k 1))])
-                                                  updated)]
-                             (let [aa (long (nth k 0))
-                                   ff (long (nth k 1))
-                                   idx (+ (* aa n) ff)]
-                               (aset w idx (+ (aget w idx)
-                                              (* step (double (:v e)))))))))
-                       (let [stored (cap-traces updated cap)]
-                         (recur (next gs) (rest acts)
-                                (conj out (assoc g :tr stored)))))
+                                                                  (Math/pow decay (double gap)))
+                                                       v (* factor (aget vals read))]
+                                                   (if (> (Math/abs v) prune)
+                                                     (do
+                                                       (when (not= write read)
+                                                         (aset ids write key))
+                                                       (aset vals write v)
+                                                       (aset ts write t)
+                                                       (aset lookup key (inc write))
+                                                       (recur (inc read) (inc write)))
+                                                     (do
+                                                       (aset lookup key 0)
+                                                       (recur (inc read) write))))
+                                                 write))]
+                                      (assoc table0 :n nw)))
+                           ;; Add current active features on the chosen action.
+                           table2 (loop [table table1
+                                         i 0]
+                                    (if (< i km)
+                                      (let [f (aget active i)
+                                            key (+ (* a n) f)
+                                            ^longs lookup (:lookup table)
+                                            lp (aget lookup key)]
+                                        (if (pos? lp)
+                                          (let [slot (dec lp)
+                                                ^doubles vals (:vals table)
+                                                ^longs ts (:ts table)]
+                                            (aset vals slot (+ 1.0 (aget vals slot)))
+                                            (aset ts slot t)
+                                            (recur table (inc i)))
+                                          (let [n0 (long (:n table))
+                                                table (grow-table table (inc n0))
+                                                slot n0
+                                                ^longs ids (:ids table)
+                                                ^longs lookup (:lookup table)
+                                                ^doubles vals (:vals table)
+                                                ^longs ts (:ts table)]
+                                            (aset ids slot key)
+                                            (aset lookup key (inc slot))
+                                            (aset vals slot 1.0)
+                                            (aset ts slot t)
+                                            (recur (assoc table :n (inc n0))
+                                                   (inc i)))))
+                                      table))
+                           ;; Weight update over every stored trace entry.
+                           _ (when (not= delta 0.0)
+                               (let [step (* eta delta)
+                                     ^longs ids (:ids table2)
+                                     ^doubles vals (:vals table2)
+                                     m2 (long (:n table2))]
+                                 (loop [i 0]
+                                   (if (< i m2)
+                                     (let [idx (aget ids i)]
+                                       (aset w idx (+ (aget w idx)
+                                                      (* step (aget vals i))))
+                                       (recur (inc i)))
+                                     nil))))
+                           stored (let [tbl (assoc table2 :n (long (:n table2)))]
+                                    (if (zero? (long (:n tbl)))
+                                      {}
+                                      (cap-table tbl cap)))]
+                       (recur (next gs) (rest acts)
+                              (conj out (assoc g :tr stored))))
                      out))]
      (assoc q :step t :groups groups'))))
 
 (defn clear-traces
   "Empty sparse eligibility traces at episode boundaries; weights/epsilon/
-  update step unchanged."
+  update step unchanged. Replaces each group's trace table with `{}` without
+  mutating prior trace table arrays."
   [q]
   (assoc q :groups (mapv #(assoc % :tr {}) (:groups q))))

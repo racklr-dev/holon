@@ -6,7 +6,25 @@
   mean mu_j and variance v_j. Candidates can be added and retired dynamically
   with stable IDs and retained/restorable state; there is no fixed-K
   assumption. Existing engine defaults are untouched when the arbiter is not
-  used."
+  used.
+
+  Ownership / read-purity contract:
+  - Arbiter maps are immutable values. `select` (Thompson advances a fresh RNG
+    array and returns arb') and `observe` return new arbiter maps without
+    mutating the input arbiter or shared candidate maps; old arbs remain valid
+    snapshots. `candidate-state`, `active-candidates`, `archived-candidates`
+    are read-only and never mutate the arbiter.
+  - Posterior state is stored sparsely per candidate:
+    `{:feat {feature [mu variance timestamp]} :offset active-clock-offset}`
+    for active candidates and `{:feat ... :local frozen-local-time}` for
+    archived candidates. Features never touched have mean 0 and variance
+    prior-var.
+  - Forgetting is lazy and exact in closed form. Precision interpolation
+    tau' = gamma*tau + (1-gamma)/prior applied dt times has closed form
+    tau_dt = gamma^dt*tau + (1-gamma^dt)/prior, equivalently
+    v_dt = v*prior / (gamma^dt*prior + (1-gamma^dt)*v). It is evaluated only
+    for touched features at observe/select/candidate-state, never by scanning
+    or copying all feature-width arrays per observe."
   (:require [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
@@ -39,12 +57,7 @@
   (vec (sort compare-ids ids)))
 
 (defn- fresh-state [arb]
-  {:mu (double-array (long (:feature-width arb)))
-   :var (let [w (long (:feature-width arb))
-              pv (double (:prior-var arb))
-              a (double-array w)]
-          (dotimes [i w] (aset a i pv))
-          a)})
+  {:feat {} :offset (long (:clock arb 0))})
 
 (defn make-arbiter
   "Create an arbiter. Options: :feature-width (required positive integer),
@@ -89,49 +102,107 @@
      :tau (double tau)
      :seed (long seed)
      :rng (rng/make-rng (long seed))
+     :clock 0
      :active {}
      :archived {}}))
 
 (defn active-candidates
-  "Active candidate ids in deterministic lowest-id order."
+  "Active candidate ids in deterministic lowest-id order. Read-only."
   [arb]
   (sort-ids (keys (:active arb))))
 
 (defn archived-candidates
-  "Archived candidate ids in deterministic lowest-id order."
+  "Archived candidate ids in deterministic lowest-id order. Read-only."
   [arb]
   (sort-ids (keys (:archived arb))))
+
+(defn- forget-var
+  "Forget one feature variance toward the prior variance by precision
+  interpolation: tau' = gamma*tau + (1-gamma)/prior, v' = 1/tau'. Bounded by
+  prior (v' in [v, prior] when v <= prior and prior > 0)."
+  ^double [^double v ^double gamma ^double prior]
+  (cond
+    (== gamma 1.0) v
+    (<= prior 0.0) 0.0
+    (<= v 0.0) 0.0
+    :else (/ (* v prior)
+             (+ (* gamma prior) (* (- 1.0 gamma) v)))))
+
+(defn- forget-dt
+  "Lazy per-feature forgetting by `dt` observes using the closed form of the
+  precision interpolation (exact for dt=1 via forget-var)."
+  ^double [^double v ^double gamma ^double prior ^long dt]
+  (cond
+    (== gamma 1.0) v
+    (<= prior 0.0) 0.0
+    (<= v 0.0) 0.0
+    (<= dt 0) v
+    (== v prior) prior
+    (== dt 1) (forget-var v gamma prior)
+    :else
+    (let [gp (Math/pow gamma (double dt))]
+      (if (== gp 0.0)
+        prior
+        (let [res (/ (* v prior)
+                     (+ (* gp prior) (* (- 1.0 gp) v)))]
+          (if (or (Double/isNaN res) (Double/isInfinite res))
+            prior
+            (let [lo (Math/min v prior)
+                  hi (Math/max v prior)]
+              (if (< res lo) lo (if (> res hi) hi res)))))))))
 
 (defn candidate-state
   "Inspect candidate posterior state without mutating the arbiter. Returns
   {:id id :active? bool :mu [..] :var [..]}. Works for active or archived ids;
-  throws for unknown ids."
+  throws for unknown ids. Archived candidates expose the frozen state at
+  retirement; active untouched features expose lazily forgotten variances."
   [arb id]
   (let [active? (contains? (:active arb) id)
         st (or (get (:active arb) id) (get (:archived arb) id))]
     (when-not st
       (throw (ex-info "unknown arbiter candidate" {:id id})))
-    {:id id
-     :active? active?
-     :mu (vec (:mu st))
-     :var (vec (:var st))}))
+    (let [w (long (:feature-width arb))
+          pv (double (:prior-var arb))
+          forget (double (:forget arb))
+          local (if active?
+                  (- (long (:clock arb)) (long (:offset st)))
+                  (long (:local st)))
+          feat (:feat st)
+          mu (double-array w)
+          va (double-array w)]
+      (dotimes [j w]
+        (if-let [e (get feat j)]
+          (do
+            (aset mu j (double (nth e 0)))
+            (aset va j (forget-dt (double (nth e 1)) forget pv
+                                  (- local (long (nth e 2))))))
+          (aset va j pv)))
+      {:id id
+       :active? active?
+       :mu (vec mu)
+       :var (vec va)})))
 
 (defn add-candidate
   "Add an active candidate. Errors if id is already active. If id is archived,
   restore its retained posterior state exactly; otherwise initialize fresh
-  mu_j=0, v_j=prior-var."
+  mu_j=0, v_j=prior-var. Does not mutate the input arbiter."
   [arb id]
   (when (contains? (:active arb) id)
     (throw (ex-info "arbiter candidate already active" {:id id})))
   (if-let [st (get (:archived arb) id)]
-    (-> arb
-        (assoc-in [:active id] st)
-        (update :archived dissoc id))
+    (let [clock (long (:clock arb))
+          local (long (:local st))
+          active-st {:feat (:feat st)
+                     :offset (- clock local)}]
+      (-> arb
+          (assoc-in [:active id] active-st)
+          (update :archived dissoc id)))
     (assoc-in arb [:active id] (fresh-state arb))))
 
 (defn retire-candidate
   "Retire an active candidate. Default archives its state under the same id;
-  option {:drop? true} discards it. Errors if id is not active."
+  option {:drop? true} discards it. Errors if id is not active. Does not
+  mutate the input arbiter."
   ([arb id] (retire-candidate arb id {}))
   ([arb id opts]
    (when-not (contains? (:active arb) id)
@@ -139,9 +210,11 @@
    (let [st (get-in arb [:active id])]
      (if (:drop? opts)
        (update arb :active dissoc id)
-       (-> arb
-           (update :active dissoc id)
-           (assoc-in [:archived id] st))))))
+       (let [local (- (long (:clock arb)) (long (:offset st)))
+             archived-st {:feat (:feat st) :local local}]
+         (-> arb
+             (update :active dissoc id)
+             (assoc-in [:archived id] archived-st)))))))
 
 (defn- sparse-features [features fw]
   (let [fs (vec features)]
@@ -169,12 +242,17 @@
   tau*sqrt(max(pv,1e-12))*z with Box-Muller z from the arbiter RNG (two draws
   per active candidate in deterministic id order); greedy scores are posterior
   means and consume no RNG. Ties choose lowest id. Returns [arb' info] with
-  :chosen :means :vars :sds :precisions :scores."
+  :chosen :means :vars :sds :precisions :scores. Read-only on the input
+  arbiter (greedy returns the same arbiter; Thompson returns arb' with a fresh
+  RNG state array)."
   [arb features-by-id]
   (let [ids (active-candidates arb)]
     (when (empty? ids)
       (throw (ex-info "arbiter has no active candidates" {})))
     (let [w (long (:feature-width arb))
+          forget (double (:forget arb))
+          prior (double (:prior-var arb))
+          clock (long (:clock arb))
           thompson? (= :thompson (:explore arb))
           tau (double (:tau arb))
           r (long-array [(rng/state (:rng arb))])
@@ -189,17 +267,27 @@
           (mapv
            (fn [id]
              (let [st (get-in arb [:active id])
-                   ^doubles mu (:mu st)
-                   ^doubles var (:var st)
+                   feat (:feat st)
+                   local (- clock (long (:offset st)))
                    fs (get fmap id)
+                   k (count fs)
                    m (loop [i 0 acc 0.0]
-                       (if (< i (count fs))
-                         (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
+                       (if (< i k)
+                         (let [f (long (nth fs i))
+                               e (get feat f)]
+                           (recur (inc i)
+                                  (+ acc (if e (double (nth e 0)) 0.0))))
                          acc))
                    pv (max 0.0
                            (loop [i 0 acc 0.0]
-                             (if (< i (count fs))
-                               (recur (inc i) (+ acc (aget var (long (nth fs i)))))
+                             (if (< i k)
+                               (let [f (long (nth fs i))
+                                     e (get feat f)
+                                     v (if e
+                                         (forget-dt (double (nth e 1)) forget prior
+                                                    (- local (long (nth e 2))))
+                                         prior)]
+                                 (recur (inc i) (+ acc v)))
                                acc)))
                    sd (Math/sqrt (max pv 1.0e-12))
                    z (if thompson? (box-muller! r) 0.0)
@@ -226,29 +314,14 @@
            :scores (into {} (map (fn [e] [(nth e 0) (double (nth e 4))]) entries))}]
       [arb' info])))
 
-(defn- copy-doubles ^doubles [^doubles a]
-  (let [o (double-array (alength a))]
-    (System/arraycopy a 0 o 0 (alength a))
-    o))
-
-(defn- forget-var
-  "Forget one feature variance toward the prior variance by precision
-  interpolation: tau' = gamma*tau + (1-gamma)/prior, v' = 1/tau'. Bounded by
-  prior (v' in [v, prior] when v <= prior and prior > 0)."
-  ^double [^double v ^double gamma ^double prior]
-  (cond
-    (== gamma 1.0) v
-    (<= prior 0.0) 0.0
-    (<= v 0.0) 0.0
-    :else (/ (* v prior)
-             (+ (* gamma prior) (* (- 1.0 gamma) v)))))
-
 (defn observe
   "Observe reward y for active candidate id on its sparse active features.
-  If forget != 1, first apply prior-returning precision forgetting to every
-  feature variance of every active candidate (neglected candidates regain
-  uncertainty; variances stay bounded by :prior-var); then exact diagonal
-  Gaussian linear update on the observed candidate's active features."
+  If forget != 1, forgetting is applied lazily per feature in closed form only
+  to the observed candidate's touched features; untouched candidates/features
+  retain their stored variance+timestamp and are evaluated lazily at
+  select/candidate-state (no W-length allocation/scan per observe). Then exact
+  diagonal Gaussian linear update on the observed candidate's active
+  features. Returns a new arbiter; does not mutate input arrays or maps."
   [arb id features y]
   (when-not (contains? (:active arb) id)
     (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
@@ -258,33 +331,42 @@
         prior (double (:prior-var arb))
         s2 (double (:sigma2 arb))
         yy (double y)
-        active (if (== forget 1.0)
-                 (:active arb)
-                 (into {}
-                       (for [[cid st] (:active arb)]
-                         (let [^doubles oldv (:var st)
-                               nv (double-array w)]
-                           (dotimes [j w]
-                             (aset nv j (forget-var (aget oldv j) forget prior)))
-                           [cid (assoc st :var nv)]))))
-        st (get active id)
-        mu (copy-doubles (:mu st))
-        var (copy-doubles (:var st))
+        new-clock (inc (long (:clock arb)))
+        st (get-in arb [:active id])
+        local (- new-clock (long (:offset st)))
+        feat (:feat st)
+        k (count fs)
+        vbuf (double-array k)
         m (loop [i 0 acc 0.0]
-            (if (< i (count fs))
-              (recur (inc i) (+ acc (aget mu (long (nth fs i)))))
+            (if (< i k)
+              (let [f (long (nth fs i))
+                    e (get feat f)]
+                (recur (inc i) (+ acc (if e (double (nth e 0)) 0.0))))
               acc))
         sum-v (loop [i 0 acc 0.0]
-                (if (< i (count fs))
-                  (recur (inc i) (+ acc (aget var (long (nth fs i)))))
+                (if (< i k)
+                  (let [f (long (nth fs i))
+                        e (get feat f)
+                        v (if e
+                            (forget-dt (double (nth e 1)) forget prior
+                                       (- local (long (nth e 2))))
+                            prior)]
+                    (aset vbuf i v)
+                    (recur (inc i) (+ acc v)))
                   acc))
         denom (+ s2 sum-v)
-        err (- yy m)]
-      (doseq [j fs]
-        (let [jj (long j)
-              v (aget var jj)]
-          (aset mu jj (+ (aget mu jj) (* (/ v denom) err)))
-          (aset var jj (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom))))))
-      (-> arb
-          (assoc :active active)
-          (assoc-in [:active id] {:mu mu :var var}))))
+        err (- yy m)
+        feat' (loop [i 0 fm feat]
+                (if (< i k)
+                  (let [f (long (nth fs i))
+                        e (get feat f)
+                        mu-f (if e (double (nth e 0)) 0.0)
+                        v (aget vbuf i)
+                        new-mu (+ mu-f (* (/ v denom) err))
+                        new-v (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom)))]
+                    (recur (inc i) (assoc fm f [new-mu new-v local])))
+                  fm))
+        st' (assoc st :feat feat')]
+    (-> arb
+        (assoc :clock new-clock)
+        (assoc-in [:active id] st'))))
