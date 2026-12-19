@@ -1,6 +1,53 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `dc2a5bb` (2026-12-19)
+## Current baseline: refreshed from clean commit `10acb21` (2026-12-19)
+
+Refreshed from a clean archive of commit `10acb21` (`holon-tu2`
+action-conditioned belief + recursive EFE/habitual arbitration and full
+sensorimotor slice batch) using `jolt -M:quality baseline` with pinned
+jolt-metrics v0.9.0 and the deterministic static profile (`:git false
+:abstractions false`). No dirty or uncommitted files were involved and no
+source code was changed for the baseline refresh.
+
+- Clean analysis at `10acb21`: files=280, unreadable=0, functions=4336,
+  loc=95090, maintainability-avg=55.375, queue=894 (327 critical / 567
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`dc2a5bb` / `68cc36d`): fixed=0,
+  improved=0, worse=3, new=13, unchanged=878, not-analyzed=0. The 13 new
+  entries are the opt-in EFE/habitual/belief helpers: critical
+  `rollout`, `step-efe` and `combine-proposals`; warning-level
+  `action-model-update`, `proposal-score-map`, `best-continuation`, `learn`,
+  `make-action-model`, `select-action`, `arbiter-proposal`, `apply-efe`,
+  `decide` and `make-habitual`. The 3 worse entries are existing
+  arbiter/preference graph metric shifts (`holon.agent.arbiter/select` ->
+  18.94, `holon.agent.preference/info-gain` -> 4.50,
+  `holon.agent.arbiter/sparse-features` -> 1.74) from the new call edges;
+  no runtime behavior changed there. No new/worse warning/error lints, no new
+  info lints, no new duplicate families, and no duplicate top-level defs
+  (action belief matrix/likelihood duplication was consolidated).
+- New behavior reviewed: opt-in region action-conditioned belief model
+  `P(s',o|s,a)` with forgetting and shock discounting (absent from state
+  unless requested), recursive 2-5 step EFE rollout with latent-state
+  risk/ambiguity/info-gain decomposition plus posterior-payoff fallback
+  labels, decision-head EFE updates with real scored candidates, uncertainty-
+  gated EFE/habitual/arbiter proposal combination over one shared action-space
+  action, EDN-safe habitual actor-critic and joint SDR composition, whole-loop
+  snapshot/restore helpers with object-array deep copy isolation, and the
+  full non-Doom closed-loop slice including env act/learn/credit/attention/
+  telemetry snapshot restore and deterministic reset replay. No existing
+  engine defaults change; all new abstractions are domain-generic and
+  default-off.
+- Clean-archive verification at the baseline commit (`10acb21` source):
+  engine **689 tests / 201,553 assertions**, bench **42 / 2,832**, Doom unit
+  **85 / 3,633**, Doom+sidecar **94 / 3,669** — all green;
+  `jolt -M:quality selftest` **15 / 76**; clean quality gate after baseline
+  refresh PASS with zero deltas; C0 PASS 20/20 with `summary.edn`, `rows.edn`
+  and `calibration.edn` byte-identical (only `perf.edn` timing varies).
+  `holon-rfn` unified Doom wiring/evaluation remains deferred until
+  architecture review; tuning-r1 stays archived as the pre-fix baseline.
+
+## Previous baseline: refreshed from clean commit `dc2a5bb` (2026-12-19)
 
 Refreshed from a clean archive of commit `dc2a5bb` (`holon-hmf` lattice,
 scope, unified, region belief/decision, arbiter and spatial.online glue batch)
