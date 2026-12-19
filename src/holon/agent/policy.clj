@@ -253,13 +253,28 @@
   :epsilon optional mixed epsilon-greedy behavior sampling in act! in [0,1]
   (default off/0; with probability epsilon choose a uniform random action per
   group, else sample from softmax logits/tau; policy probabilities and traces
-  remain the softmax policy gradient)."
+  remain the softmax policy gradient),
+  :tau-schedule optional {:start :end :decisions} linear tau annealing
+  tau(n)=max(end, start-(start-end)*min(1,(n-1)/decisions)) for 1-based
+  decision n (default off, fixed :tau)."
   ([groups n-inputs] (make-policy groups n-inputs {}))
   ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune
-                            advantage-baseline advantage-scale epsilon]
+                            advantage-baseline advantage-scale epsilon
+                            tau-schedule]
                      :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
                           trace-cap 4096 trace-prune 1e-5}}]
    (let [n (long n-inputs)
+         _ (when (and (some? tau-schedule)
+                      (not (and (map? tau-schedule)
+                                (number? (:start tau-schedule))
+                                (number? (:end tau-schedule))
+                                (number? (:decisions tau-schedule))
+                                (>= (double (:start tau-schedule)) 0.0)
+                                (>= (double (:end tau-schedule)) 0.0)
+                                (<= (double (:end tau-schedule))
+                                    (double (:start tau-schedule)))
+                                (pos? (long (:decisions tau-schedule))))))
+             (throw (ex-info "invalid :tau-schedule" {:tau-schedule tau-schedule})))
          _ (when (and (some? epsilon)
                       (not (and (number? epsilon)
                                 (>= (double epsilon) 0.0)
@@ -304,7 +319,24 @@
               :trace-prune (double trace-prune)}
        ab (assoc :advantage-baseline ab)
        as (assoc :advantage-scale as)
-       (some? epsilon) (assoc :epsilon (double epsilon))))))
+       (some? epsilon) (assoc :epsilon (double epsilon))
+       (some? tau-schedule)
+       (assoc :tau-schedule
+              {:start (double (:start tau-schedule))
+               :end (double (:end tau-schedule))
+               :decisions (long (:decisions tau-schedule))})))))
+
+(defn effective-tau
+  "Policy temperature for 1-based decision n; linear tau-schedule when set,
+  otherwise fixed :tau. Default no-schedule path is unchanged."
+  [policy n]
+  (if-let [sched (:tau-schedule policy)]
+    (let [start (double (:start sched))
+          end (double (:end sched))
+          decisions (double (max 1 (long (:decisions sched))))
+          frac (min 1.0 (/ (double (max 0 (dec (long n)))) decisions))]
+      (max end (- start (* (- start end) frac))))
+    (double (:tau policy))))
 
 (defn clear-traces
   "Return `policy` with every group's eligibility trace table emptied.
@@ -336,7 +368,7 @@
   without updating traces or sampling. Returns a vector of double-arrays."
   [policy ^longs phi]
   (let [n (long (:n-inputs policy))
-        tau (double (:tau policy))
+        tau (effective-tau policy (inc (long (:step policy))))
         soft? (> tau 0.0)]
     (mapv (fn [{:keys [actions weights]}]
             (let [na (long actions)
@@ -359,7 +391,7 @@
   ;; policy values are stale after this call.
   (let [t (inc (long (:step policy)))
         n (long (:n-inputs policy))
-        tau (double (:tau policy))
+        tau (effective-tau policy t)
         eps (double (or (:epsilon policy) 0.0))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
         _ (when-not (and (>= decay 0.0) (<= decay 1.0))

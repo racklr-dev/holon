@@ -303,3 +303,18 @@
         [_ i2] (loop/step! a1)]
     (is (= 1.0 (double (:reward i1))))
     (is (= 0.0 (double (:reward i2))))))
+
+(deftest tau-schedule-loop-diagnostics-and-policy-retention
+  (let [opts (assoc-in (diag-opts) [:policy :tau-schedule]
+                       {:start 1.0 :end 0.4 :decisions 10})
+        a0 (loop/make-agent (seq-reward-env [2.0 -1.0 0.5 -0.5]) opts)
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)
+        [a12 i12] (nth (iterate (fn [[a _]] (loop/step! a)) [a2 nil]) 9)]
+    (is (approx? (:tau i1) 1.0))
+    (is (approx? (:tau i2) 0.94))
+    (is (contains? (:policy a2) :tau-schedule))
+    (is (approx? (:tau i12) 0.4))
+    (is (contains? (:policy a12) :tau-schedule))
+    (is (approx? (policy/effective-tau (:policy a12) (inc (long (:step (:policy a12)))))
+                 0.4))))

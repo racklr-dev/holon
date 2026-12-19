@@ -11,6 +11,7 @@
             [holon.agent.goals :as goals]
             [holon.agent.modulators :as modulators]
             [holon.agent.policy :as policy]
+            [holon.agent.q :as q]
             [holon.agent.value :as value]
             [holon.rng :as rng]
             [holon.sdr :as sdr]))
@@ -80,8 +81,10 @@
                      (assoc :advantage-scale advantage-scale))
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
         obs (env/reset-env env-instance)
-        attn (when attention (attention/make-attention [] attention))]
-    {:env env-instance
+        attn (when attention (attention/make-attention [] attention))
+        q-actor (when (:q-actor policy-opts)
+                  (q/make-q-actor groups n-inputs policy-opts))]
+    (cond-> {:env env-instance
      :obs obs
      :policy (policy/make-policy groups n-inputs policy-opts)
      :critic (value/make-critic n-inputs critic-opts)
@@ -102,7 +105,8 @@
      :last-outcome-goals {}
      :feedback 0.0
      :episode-reward 0.0
-     :total-reward 0.0}))
+     :total-reward 0.0}
+      q-actor (assoc :q-actor q-actor))))
 
 (defn reinforce!
   "Inject teacher feedback valence for the next step (three-factor credit)."
@@ -127,7 +131,11 @@
         drives (if (seq needs) (goals/drives needs values-before) {})
         mods-before (or (:mods agent) (modulators/make-modulators {}))
         modulated? (boolean (:modulators? agent))
-        base-tau (double (or (:base-tau agent) (:tau (:policy agent) 1.0)))
+        pol0 (:policy agent)
+        base-tau (if (:tau-schedule pol0)
+                   (double (policy/effective-tau pol0
+                                                 (inc (long (:step pol0)))))
+                   (double (or (:base-tau agent) (:tau pol0 1.0))))
         base-eta (double (or (:base-eta agent) (:eta (:policy agent) 0.08)))
         tau-mod (if modulated?
                   (* (max 0.25 (min 2.0 (double (:emo_resolution mods-before 1.0))))
@@ -160,8 +168,19 @@
           [nil nil])
         attn-agent (assoc agent :attention attn)
         phi (encode-phi attn-agent obs focus)
-        pol-for-step (assoc (:policy agent) :tau eff-tau :eta eff-eta)
-        [pol' out] (policy/act! pol-for-step phi (:rng agent))
+        schedule (:tau-schedule pol0)
+        pol-for-step (cond-> (assoc pol0 :tau eff-tau :eta eff-eta)
+                       schedule (dissoc :tau-schedule))
+        q-state (:q-actor agent)
+        [pol' out q'] (if q-state
+                        (let [[q-new acts] (q/act q-state phi)
+                              probs (q/action-probabilities q-state phi)]
+                          [pol0 {:actions acts :probs probs :logits []} q-new])
+                        (let [[pol-new out] (policy/act! pol-for-step phi (:rng agent))
+                              pol-new (if schedule
+                                        (assoc pol-new :tau-schedule schedule)
+                                        pol-new)]
+                          [pol-new out nil]))
         actions (:actions out)
         res (env/step-env (:env agent) actions)
         obs2 (:observation res)
@@ -187,12 +206,18 @@
         [critic-updated delta critic-stats]
         (value/learn-with-stats! (:critic agent) phi reward phi2 done?)
         critic'' (if done? (value/clear-traces critic-updated) critic-updated)
-        [pol-updated update-stats] (if diagnostics?
-                                     (policy/update-with-stats! pol' delta)
-                                     [(policy/update! pol' delta) nil])
+        [pol-updated update-stats q-updated]
+        (if q'
+          (let [q-new (q/update q' phi actions reward phi2 done?)
+                q-new (if done? (q/clear-traces q-new) q-new)]
+            [(:policy agent) nil q-new])
+          (if diagnostics?
+            (let [[p st] (policy/update-with-stats! pol' delta)]
+              [p st nil])
+            [(policy/update! pol' delta) nil nil]))
         pol'' (cond-> pol-updated done? policy/clear-traces)
-        advantage (when diagnostics? (double (:advantage update-stats)))
-        update-signal (when diagnostics? (double (:update-signal update-stats)))
+        advantage (when diagnostics? (double (or (:advantage update-stats) 0.0)))
+        update-signal (when diagnostics? (double (or (:update-signal update-stats) 0.0)))
         advantage-scale-state (when diagnostics? (:advantage-scale-state update-stats))
         critic-trace-norm (when diagnostics? (double (:trace-norm critic-stats 0.0)))
         critic-alpha-stats (when diagnostics? (:alpha-stats critic-stats))
@@ -229,19 +254,20 @@
         values-next (if done? (merge (:values agent)
                                      (:need-values obs-next {}))
                       values-after)]
-    [(-> attn-agent
-         (assoc :obs obs-next
-                :policy pol''
-                :critic critic''
-                :credit credit'
-                :values values-next
-                :mods mods'
-                :step (inc (long (:step agent)))
-                :last-reward reward
-                :last-outcome-goals outcome-goals
-                :feedback 0.0
-                :episode-reward episode-reward
-                :total-reward (+ (double (:total-reward agent)) reward)))
+    [(cond-> (-> attn-agent
+                 (assoc :obs obs-next
+                        :policy pol''
+                        :critic critic''
+                        :credit credit'
+                        :values values-next
+                        :mods mods'
+                        :step (inc (long (:step agent)))
+                        :last-reward reward
+                        :last-outcome-goals outcome-goals
+                        :feedback 0.0
+                        :episode-reward episode-reward
+                        :total-reward (+ (double (:total-reward agent)) reward)))
+       q-updated (assoc :q-actor q-updated))
      (let [base {:actions actions :reward reward :env-reward env-reward
                  :goal-reward goal-reward :feedback feedback-total
                  :done? done? :focus focus :phi phi

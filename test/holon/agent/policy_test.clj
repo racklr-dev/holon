@@ -291,3 +291,91 @@
                     (vals turn-counts)))
         (is (every? #(and (>= (long %) 50) (<= (long %) 150))
                     (vals fire-counts)))))))
+
+(deftest tau-schedule-linear-annealing-default-off
+  (testing "invalid schedule rejected"
+    (is (thrown? Exception (p/make-policy [{:id :a :actions 2}] 4
+                          {:tau-schedule {:start 1.0 :end 0.4 :decisions 0}})))
+    (is (thrown? Exception (p/make-policy [{:id :a :actions 2}] 4
+                          {:tau-schedule {:start 1.0 :end 2.0 :decisions 10}}))))
+  (testing "effective tau matches linear schedule formula and clamps"
+    (let [pol (p/make-policy [{:id :a :actions 2}] 4
+                             {:tau-schedule {:start 1.0 :end 0.4 :decisions 10}})]
+      (is (< (Math/abs (- 1.0 (p/effective-tau pol 1))) 1e-12))
+      (is (< (Math/abs (- 0.7 (p/effective-tau pol 6))) 1e-12))
+      (is (< (Math/abs (- 0.4 (p/effective-tau pol 11))) 1e-12))
+      (is (< (Math/abs (- 0.4 (p/effective-tau pol 100))) 1e-12))))
+  (testing "default no-schedule remains fixed tau"
+    (let [pol (p/make-policy [{:id :a :actions 2}] 4 {:tau 0.8})]
+      (is (= 0.8 (p/effective-tau pol 1)))
+      (is (= 0.8 (p/effective-tau pol 50)))
+      (is (not (contains? pol :tau-schedule)))))
+  (testing "act and probabilities use scheduled tau"
+    (let [pol (p/make-policy [{:id :a :actions 2}] 4
+                             {:tau-schedule {:start 1.0 :end 0.4 :decisions 10}})
+          r (rng/make-rng 4)
+          [pol1 _] (p/act! pol (long-array [0]) r)
+          [pol2 info2] (p/act! pol1 (long-array [0]) r)
+          probs2 (first (:probs info2))
+          probs-fn (first (p/probabilities pol1 (long-array [0])))]
+      (is (= 2 (:step pol2)))
+      (is (every? true? (map (fn [a b] (< (Math/abs (- (double a) (double b))) 1e-12))
+                             probs2 probs-fn)))
+      (is (< (Math/abs (- 1.0 (reduce + (vec probs2)))) 1e-12)))))
+
+(deftest tau-schedule-probabilities-sampling-and-default-bit-identity
+  (testing "probabilities use scheduled tau and sharpen toward end"
+    (let [mk (fn [step]
+               (let [pol (p/make-policy [{:id :a :actions 2}] 1
+                                        {:tau-schedule {:start 1.0 :end 0.4 :decisions 10}})
+                     w ^doubles (:weights (first (:groups pol)))]
+                 (aset w 0 0.0)
+                 (aset w 1 2.0)
+                 (assoc pol :step step)))
+          probs (fn [step] (first (p/probabilities (mk step) (long-array [0]))))
+          p1 (probs 0)
+          p10 (probs 9)
+          p11 (probs 10)
+          e1 (Math/exp 2.0)
+          exp1 (/ e1 (+ 1.0 e1))
+          e2 (Math/exp (/ 2.0 0.4))
+          exp2 (/ e2 (+ 1.0 e2))]
+      (is (< (Math/abs (- exp1 (aget ^doubles p1 1))) 1e-9))
+      (is (< (Math/abs (- exp2 (aget ^doubles p11 1))) 1e-9))
+      (is (< (Math/abs (- 0.46 (p/effective-tau (mk 0) 10))) 1e-9))
+      (is (< (aget ^doubles p1 1) (aget ^doubles p10 1) (aget ^doubles p11 1)))))
+  (testing "sampling response follows scheduled distribution"
+    (let [pol0 (let [pol (p/make-policy [{:id :a :actions 2}] 1
+                                       {:tau-schedule {:start 1.0 :end 0.4 :decisions 1}})
+                     w ^doubles (:weights (first (:groups pol)))]
+                 (aset w 0 0.0)
+                 (aset w 1 2.0)
+                 pol)
+          r (rng/make-rng 123)
+          greedy (fn [n]
+                   (loop [pol pol0 i 0 c 0]
+                     (if (< i n)
+                       (let [[pol' info] (p/act! pol (long-array [0]) r)]
+                         (recur pol' (inc i)
+                                (if (= 1 (first (:actions info))) (inc c) c)))
+                       c)))
+          count1 (greedy 300)]
+      (is (>= count1 260) (str "count " count1))))
+  (testing "default no-schedule equals explicit fixed tau 1.0 seeded trajectory"
+    (let [phi (long-array [0 2])
+          pa0 (p/make-policy [{:id :a :actions 2}] 4 {:eta 0.1})
+          pb0 (p/make-policy [{:id :a :actions 2}] 4 {:eta 0.1 :tau 1.0})
+          ra (rng/make-rng 77)
+          rb (rng/make-rng 77)]
+      (is (not (contains? pa0 :tau-schedule)))
+      (is (not (contains? pa0 :epsilon)))
+      (loop [i 0 pa pa0 pb pb0]
+        (when (< i 30)
+          (let [[pa' oa] (p/act! pa phi ra)
+                [pb' ob] (p/act! pb phi rb)]
+            (is (= (:actions oa) (:actions ob)))
+            (is (every? true?
+                        (map (fn [^doubles x ^doubles y]
+                               (< (Math/abs (- (aget x 0) (aget y 0))) 1e-12))
+                             (:probs oa) (:probs ob))))
+            (recur (inc i) (p/update! pa' 0.2) (p/update! pb' 0.2))))))))

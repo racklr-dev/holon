@@ -21,6 +21,7 @@
             [holon.agent.goals :as goals]
             [holon.agent.loop :as loop]
             [holon.agent.policy :as policy]
+            [holon.agent.q :as q]
             [holon.agent.value :as value]))
 
 (set! *unchecked-math* true)
@@ -70,16 +71,19 @@
   adapter's step-cap path). Clears eligibility traces as well so stale
   pre-reset credit cannot update weights in the new episode."
   [agent env]
-  (let [obs (env/reset-env env)]
-    (-> agent
-        (assoc :obs obs
-               :values (merge (:values agent) (:need-values obs {}))
-               :feedback 0.0
-               :last-reward 0.0
-               :last-outcome-goals {}
-               :episode-reward 0.0)
-        (update :policy policy/clear-traces)
-        (update :critic value/clear-traces))))
+  (let [obs (env/reset-env env)
+        agent' (-> agent
+                   (assoc :obs obs
+                          :values (merge (:values agent) (:need-values obs {}))
+                          :feedback 0.0
+                          :last-reward 0.0
+                          :last-outcome-goals {}
+                          :episode-reward 0.0)
+                   (update :policy policy/clear-traces)
+                   (update :critic value/clear-traces))]
+    (if (:q-actor agent')
+      (update agent' :q-actor q/clear-traces)
+      agent')))
 
 (defn- drives-for [agent obs]
   (let [needs (:needs agent)]

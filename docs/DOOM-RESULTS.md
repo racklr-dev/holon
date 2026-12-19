@@ -786,3 +786,94 @@ better than default on defend (3.82) but not enough; eta 0.01 hurts all three
 scenarios, and combining epsilon 0.1 with eta 0.01 loses the health gain of
 epsilon 0.1 alone (424.97 vs 514.00 at 60 episodes). No official scenario,
 12-episode reference, or engine/agent default changed.
+
+## Doom effectiveness round v4: defend seed-3 collapse diagnosis + tau annealing + Q-actor (2026-12-18)
+
+Pre-registered in `demos/doom/PREREGISTRATION.md` (`1f63bb0`); artifacts
+under `demos/doom/results/effectiveness-v4/` (`summary.edn`, 80 shards,
+`diagnose-seed3/`). Official scenario files/hashes and engine/agent defaults
+unchanged when new options are off; no arm adopted.
+
+### V4-A passive diagnosis: defend_the_center agent seed-3 200-episode collapse
+
+Reproduced the accepted v3 200-episode shard exactly (all 200 episodes match
+on rewards, steps, reached, action counts, mean/min drive, focus count, and
+feature width). Per-group action marginals (normalized within each action
+group, summing to 1), mean per-group policy entropy, and mean drive sum by
+50-episode block:
+
+| Episodes | Mean reward | Mean per-group entropy | Mean drive | Turn marginals (left/still/right) | Fire marginals (off/on) |
+|---|---:|---:|---:|---|---|
+| 0-49 | 0.24 | 0.377 | 6.72 | 0.096 / 0.826 / 0.078 | 0.726 / 0.274 |
+| 50-99 | 0.04 | 0.155 | 5.42 | 0.005 / 0.989 / 0.006 | 0.848 / 0.152 |
+| 100-149 | -0.32 | 0.122 | 4.36 | 0.009 / 0.974 / 0.017 | 0.929 / 0.071 |
+| 150-199 | 0.14 | 0.183 | 6.25 | 0.002 / 0.993 / 0.004 | 0.727 / 0.273 |
+
+Trace entropy (sum over groups) drops from mean 1.735 in episode 0 to 0.330
+at episode 50, 0.106 at episode 100, and 0.040 at episode 199 (episode 199 is
+66 decisions, 66/66 fire-off, almost all turn-still). `diagnose-seed3/`
+contains `summary.edn` (period marginals/entropy/drive plus v3 match flags),
+`episodes.jsonl` (200 rows with action counts, entropy, drive/focus/feature
+stats), and `trace.jsonl` (633 decisions across episodes
+0,1,2,50,100,150,199 with phase, health, ammo, enemy count/bearing,
+need-values, drives, focus count, feature width, action probabilities and
+entropy). This is a softmax policy collapse / stuck-action-distribution
+failure on seed 3 (reward ~0 across all 200 episodes), not an environment-seed
+corruption or code regression; no regression test was added (per
+pre-registered rule).
+
+### V4-B generic opt-in engine options
+
+- `holon.agent.policy` `:tau-schedule {:start 1.0 :end 0.4 :decisions 6000}`
+  linear annealing; tests-first exact tau sequence, default fixed-tau
+  bit-identity, scheduled probabilities/act and loop diagnostics/retention.
+  `probabilities`/`act!` and loop `:tau` diagnostics use
+  `tau(n)=max(end, start-(start-end)*min(1,(n-1)/decisions))`; default path is
+  unchanged.
+- `holon.agent.q` + `holon.agent.loop` `:policy {:q-actor true ...}`:
+  per-group linear Q(lambda) with dense eligibility traces, full update,
+  epsilon-greedy argmax (ties lowest index), epsilon decay, composed credit
+  reward, episode trace clearing (terminal loop step and adapter step-cap
+  reset). Tests cover equality with `doom.baselines` linear-Q on a 60-step toy
+  sequence (actions, epsilon/steps, weights, traces exact), epsilon mixing and
+  probabilities, Q target from scaled composed reward vs raw env reward,
+  terminal/reset trace clearing, and default (q-actor off) bit-identity. All
+  new options are default off/bit-identical.
+
+### V4-C 60-episode arms (300/arm/scenario; v3 adoption rule; strongest v2 baselines basic scripted 57.03, health linear-Q 516.27, defend linear-Q 5.87)
+
+| Arm | Basic mean/reached (diff [CI]) | Health mean/reached (diff [CI]) | Defend mean/reached (diff [CI]) | NI all / SUP any / floors | Adopt? |
+|---|---|---|---|---|---|
+| `tau-anneal` | 23.21/248 (-33.82 [-46.83,-20.81]) | 360.13/52 (-156.13 [-210.59,-103.88]) | 4.26/272 (-1.61 [-2.36,-0.64]) | no / no / no | no |
+| `tau-anneal+joint` | 29.00/250 (-28.03 [-32.00,-22.63]) | 305.69/14 (-210.57 [-242.81,-177.56]) | 3.25/266 (-2.62 [-3.17,-1.94]) | no / no / no | no |
+| `tau-anneal+eps0.1` | 24.39/232 (-32.64 [-44.48,-21.87]) | 394.91/88 (-121.36 [-216.76,+10.04]) | 3.47/234 (-2.40 [-3.44,-1.37]) | no / no / no | no |
+| `q-actor` | -40.40/177 (-97.43 [-132.37,-72.81]) | 451.77/138 (-64.49 [-85.64,-39.67]) | 1.96/155 (-3.91 [-4.26,-3.64]) | no / no / no | no |
+| `q-actor+joint` | -63.44/149 (-120.46 [-170.54,-75.22]) | 471.53/156 (-44.73 [-72.77,-16.99]) | 2.96/202 (-2.92 [-3.61,-2.46]) | no / no / no | no |
+
+Controls (v2-A 60-ep 300/scenario, embedded in `summary.edn :controls`):
+default health 466.65/142, basic 17.72/237, defend 3.18/216; linear-Q health
+516.27/194, defend 5.87/251; scripted basic 57.03/287. All arms ran without
+failures (75 arm shards = 4,500 episodes; 5 curve shards = 1,000 episodes).
+
+**Adopted arm: none** (no NI/SUP/floors pass; root-cause again per
+pre-registered rule). `tau-anneal` is the best v4 defender (defend 4.26/272,
+above default 3.18/216 and v3 joint 4.08/256) but collapses health to
+360.13; tau-anneal+joint is the best v4 basic (29.00/250) but hurts health.
+Q-actor with composed credit reward underperforms the linear-Q baseline on
+all three scenarios (defend 1.96 vs 5.87; health 451.77 vs 516.27; basic
+-40.40 vs scripted 57.03) despite exact Q-rule equivalence on the toy
+sequence, isolating reward composition/feature/attention/TM differences from
+the bare Q(lambda) update.
+
+### V4-D best-defender 200-episode curve (tau-anneal, defend_the_center)
+
+| Policy/arm | Mean | Reached | Per-seed means | 20-episode blocks |
+|---|---:|---:|---|---|
+| tau-anneal (v4 best defender) | 5.31 | 945/1000 | 6.425, 5.555, 6.725, 3.165, 4.670 | 3.03 / 4.68 / 5.08 / 5.18 / 5.85 / 5.99 / 5.65 / 5.93 / 5.76 / 5.93 |
+| agent (v3 reference) | 4.48 | 770/1000 | 6.425, 6.435, 0.025, 3.215, 6.300 | 2.1 / 3.4 / 4.0 / 4.7 / 5.0 / 5.0 / 5.0 / 4.9 / 5.1 / 5.5 |
+| linear-Q (v3 reference) | 7.27 | 909/1000 | 7.265, 7.335, 6.725, 7.065, 7.970 | 4.0 / 6.3 / 7.4 / 7.2 / 8.2 / 8.3 / 7.6 / 8.2 / 7.3 / 8.3 |
+
+Tau annealing fixes the seed-3 collapse (6.725 vs 0.025) and lifts the
+agent's defend 200-ep mean to 5.31 / 945 reached, but still trails linear-Q
+(7.27 / 909) and is not adopted (fails 60-episode health/NI gates). No
+official scenario, 12-episode reference, or engine/agent default changed.

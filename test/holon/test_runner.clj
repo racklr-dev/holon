@@ -32,6 +32,7 @@
             [holon.agent.features-test]
             [holon.agent.value-test]
             [holon.agent.policy-test]
+            [holon.agent.q-test]
             [holon.agent.credit-test]
             [holon.agent.toys-test]
             [holon.agent.curves-test]
@@ -80,6 +81,7 @@
     holon.agent.features-test
     holon.agent.value-test
     holon.agent.policy-test
+    holon.agent.q-test
     holon.agent.credit-test
     holon.agent.toys-test
     holon.agent.curves-test
