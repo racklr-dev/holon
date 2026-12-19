@@ -18,3 +18,5 @@ jobs:
       - uses: actions/checkout@v4
       # v0.6.1, pinned to the tag commit
       - uses: jlt-commons/jolt-lsp@86f85aa8ce7c88456fb8d13bf1bfc843260faea4
+        with:
+          version: v0.6.1
