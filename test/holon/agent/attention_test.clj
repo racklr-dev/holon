@@ -202,3 +202,75 @@
         "learned salience floor persists after observed salience decays")
     (is (approx 0.1 (get-in decayed4 [:items :x :learned-salience]))
         "learned salience is preserved across observation cycles")))
+
+(deftest default-fund-is-positive-and-conserved
+  (let [attn (a/make-attention [:x])]
+    (is (pos? (double (:fund attn)))
+        "default attention seeds a positive conserved STI fund")
+    (is (= (:fund attn) (a/total-sti attn)))
+    (is (= 0.0 (get-in attn [:items :x :sti]))))
+  (is (pos? (double (:fund (a/make-attention []))))
+      "empty item set still seeds the default fund")
+  (is (= 0.0 (double (:fund (a/make-attention [:x] {:fund 0.0}))))
+      "explicit zero fund is preserved"))
+
+(defn- credit-probe [reward outcome-goals]
+  (let [attn (a/make-attention [:a] {:sti 1.0 :fund 10.0 :budget 1
+                                     :wage-rate 0.5 :salience-rate 0.1
+                                     :assoc-rate 0.1 :rent-rate 0.0
+                                     :diffusion-rate 0.0 :hebbian-rate 0.0
+                                     :bottom-up-rate 0.0 :lti-floor 0.0})]
+    (first (a/cycle attn {:drives {:goal 1.0}
+                          :reward reward
+                          :outcome-goals outcome-goals}))))
+
+(deftest reward-sign-does-not-drive-importance-credit
+  (let [pos (credit-probe 1.0 {:goal 1.0})
+        neg (credit-probe -1.0 {:goal 1.0})]
+    (is (pos? (double (get-in pos [:items :a :sti]))))
+    (is (approx (get-in pos [:items :a :sti])
+                (get-in neg [:items :a :sti]))
+        "negative reward pays the same STI wage as positive reward magnitude")
+    (is (approx 6.0 (get-in neg [:items :a :sti]))
+        "negative reward pays magnitude wages and does not confiscate STI")
+    (is (approx (a/total-sti pos) (a/total-sti neg)))
+    (is (approx 11.0 (a/total-sti neg)))
+    (is (approx 0.1 (get-in neg [:items :a :learned-salience]))
+        "negative reward raises learned salience by reward magnitude")
+    (is (approx (get-in pos [:items :a :learned-salience])
+                (get-in neg [:items :a :learned-salience])))
+    (is (approx 0.1 (get-in neg [:assoc [:a :goal]]))
+        "negative outcome-goal magnitude strengthens goal association")
+    (is (approx (get-in pos [:assoc [:a :goal]])
+                (get-in neg [:assoc [:a :goal]]))))
+  (let [pos (credit-probe 1.0 nil)
+        neg (credit-probe -1.0 nil)]
+    (is (approx 0.1 (get-in neg [:assoc [:a :goal]]))
+        "default outcome-goal broadcast uses magnitude, not signed reward")
+    (is (approx (get-in pos [:assoc [:a :goal]])
+                (get-in neg [:assoc [:a :goal]])))))
+
+(deftest learned-salience-is-bounded-by-cap
+  (let [attn (a/make-attention [:x] {:salience-rate 0.5 :salience-cap 0.1})
+        a1 (a/learn-salience! attn [:x] 1.0)
+        a2 (a/learn-salience! a1 [:x] 10.0)]
+    (is (approx 0.1 (get-in a1 [:items :x :learned-salience])))
+    (is (approx 0.1 (get-in a2 [:items :x :learned-salience]))
+        "repeated magnitude outcomes saturate at :salience-cap")
+    (is (approx 0.1 (get-in a2 [:items :x :salience])))))
+
+(deftest reset-episode-clears-prev-focus-and-transient-salience
+  (let [attn (-> (a/make-attention [:a] {:fund 10.0 :salience-rate 0.1
+                                         :rent-rate 0.0 :diffusion-rate 0.0
+                                         :hebbian-rate 0.0 :bottom-up-rate 0.0})
+                 (a/learn-salience! [:a] 1.0)
+                 (assoc-in [:items :a :observed-salience] 0.7)
+                 (assoc-in [:items :a :salience] 0.7)
+                 (assoc :prev-focus [:a]))
+        reset (a/reset-episode! attn)]
+    (is (empty? (:prev-focus reset)))
+    (is (approx 0.0 (get-in reset [:items :a :observed-salience])))
+    (is (approx 0.1 (get-in reset [:items :a :learned-salience]))
+        "learned salience survives episode reset")
+    (is (approx 0.1 (get-in reset [:items :a :salience]))
+        "effective salience falls back to learned salience")))

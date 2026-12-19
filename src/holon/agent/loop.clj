@@ -49,15 +49,31 @@
                    (vec (or indices [])))]
       (sdr/sdr xs))))
 
+(defn- invoke-feature-fn
+  "Call a custom feature-fn. Preferred signature is [agent obs focus] so
+  custom encoders see the cycle focus; legacy 2-arity [agent obs] functions
+  are still supported. The agent passed in also carries :focus."
+  [ffn agent obs focus]
+  (let [agent (assoc agent :focus focus)]
+    (try
+      (ffn agent obs focus)
+      (catch clojure.lang.ArityException e
+        (try
+          (ffn agent obs)
+          (catch clojure.lang.ArityException _
+            (throw e)))))))
+
 (defn encode-phi
   "Sparse feature vector for an observation. With attention enabled and a
   non-empty focus, only focused item codes are encoded; without attention
-  all item codes (or :features) are encoded. Indices from :feature-fn or
-  :features are validated against :n-inputs and sorted/deduplicated before
-  entering native policy/critic kernels."
+  all item codes (or :features) are encoded. A custom :feature-fn is called
+  with [agent obs focus] (legacy [agent obs] is also accepted; agent carries
+  :focus), so encoders can honor the attention focus. Indices from
+  :feature-fn or :features are validated against :n-inputs and
+  sorted/deduplicated before entering native policy/critic kernels."
   [agent obs focus]
   (let [raw (if-let [ffn (:feature-fn agent)]
-              (ffn agent obs)
+              (invoke-feature-fn ffn agent obs focus)
               (cond
                 (and (:attention agent) (seq focus))
                 (mapcat (fn [id] (or (get-in obs [:items id :code]) [])) focus)
@@ -83,7 +99,9 @@
     :advantage-baseline optional {:window 101} R1 median TD-error baseline
                    subtracted from the policy update only (opt-in; default off;
                    forwarded to policy/make-policy)
-    :feature-fn    (fn [agent obs] bits) override feature encoding
+    :feature-fn    (fn [agent obs focus] bits) override feature encoding
+                   (legacy 2-arity (fn [agent obs]) is also accepted; agent
+                   passed to it includes :focus)
     :modulators    initial modulator overrides
     :seed          RNG seed for policy sampling
     :values        initial homeostatic values map."
@@ -227,7 +245,8 @@
         obs2 (:observation res)
         done? (boolean (get res :done? false))
         env-reward (double (:reward res 0.0))
-        values-after (merge (:values agent) (:need-values obs2 {}))
+        values-after (merge values-before (:need-values obs2 {}))
+        drives-after (if (seq needs) (goals/drives needs values-after) {})
         goal-reward (if (seq needs)
                       (goals/goal-reward needs values-before values-after
                                          (:goal-exponent agent))
@@ -254,22 +273,23 @@
                 :base_number_of_unexpected_events (if (< reward 0.0) 1.0 0.0)
                 :base_urge_change (- reward)
                 :base_sum_of_urges drive-sum})
-        outcome-goals (if (or (seq drives) (seq (:last-outcome-goals agent)))
+        ;; Per-need drive deltas (positive when drive falls) instead of a
+        ;; combined scalar reward broadcast; association learning uses their
+        ;; magnitude while policy/value carry valence.
+        outcome-goals (if (or (seq drives) (seq drives-after))
                         (into {} (for [g (distinct (concat (keys drives)
-                                                           (keys (:last-outcome-goals agent))))]
-                                   [g reward]))
+                                                           (keys drives-after)))]
+                                   [g (- (double (get drives g 0.0))
+                                         (double (get drives-after g 0.0)))]))
                         {})
         ;; For non-terminal states, bootstrap with the next state's attention
         ;; cycle/focus so phi2 matches the phi the next step will encode.
         phi2 (if (and (:attention agent) (not done?))
-               (let [drives-next (if (seq needs)
-                                   (goals/drives needs values-after)
-                                   {})
-                     eff-budget-next (effective-attention-budget
+               (let [eff-budget-next (effective-attention-budget
                                       base-budget modulated? mods')
                      [attn-preview focus-preview]
                      (cycle-attention (:attention attn-agent) obs2
-                                      drives-next reward outcome-goals
+                                      drives-after reward outcome-goals
                                       eff-budget-next modulated? base-budget)]
                  (encode-phi (assoc attn-agent
                                     :attention attn-preview
@@ -309,17 +329,21 @@
                          (:reward-centering credit')
                          (assoc :loc (double (get-in credit' [:reward-centering :loc]))
                                 :dev (double (get-in credit' [:reward-centering :last-dev])))))
-        terminal-attn (when (and (:attention agent) done? (not= 0.0 reward))
-                        (attention/credit-reward!
-                         (:attention attn-agent)
-                         (if (seq focus) focus (:prev-focus (:attention attn-agent)))
-                         {:drives drives
-                          :outcome-goals outcome-goals
-                          :reward reward
-                          :reward-scale 1.0}))
+        terminal-attn (when (and (:attention agent) done?)
+                        (let [a (:attention attn-agent)
+                              a (if (not= 0.0 reward)
+                                  (attention/credit-reward!
+                                   a
+                                   (if (seq focus) focus (:prev-focus a))
+                                   {:drives drives
+                                    :outcome-goals outcome-goals
+                                    :reward reward
+                                    :reward-scale 1.0})
+                                  a)]
+                          (attention/reset-episode! a)))
         obs-next (if done? (env/reset-env (:env agent)) obs2)
         episode-reward (if done? 0.0 (+ (double (:episode-reward agent)) reward))
-        values-next (if done? (merge (:values agent)
+        values-next (if done? (merge values-before
                                      (:need-values obs-next {}))
                       values-after)]
     [(cond-> (-> attn-agent

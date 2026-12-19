@@ -13,24 +13,44 @@
   "Default m in D(H) = (sum_i drive_i)^(1/m)."
   2.0)
 
-(def lethal-floor-penalty
-  "Additive drive term for a value at or below a need's :floor, so lethal
-  states dominate ordinary deviations."
-  1.0e6)
+(def floor-penalty-cap
+  "Maximum weighted additive drive penalty below a need's :floor (default
+  1.0 per unit weight). Replaces the old 1e6 cliff: the penalty ramps
+  smoothly over a margin above :floor and saturates at weight * cap so credit
+  abs-EMA scale, modulators and attention budget stay well-behaved. A need
+  may override with :floor-penalty (weighted cap) and :floor-margin (ramp
+  width above :floor, default max(1, 0.1 * range span))."
+  1.0)
 
 (defn- need-range [need]
   (let [sp (double (:setpoint need 0.0))
         [lo hi] (or (:range need) [sp sp])]
     [(min (double lo) (double hi)) (max (double lo) (double hi))]))
 
+(defn- floor-penalty ^double [need ^double h ^double lo ^double hi]
+  (if-let [floor (:floor need)]
+    (let [f (double floor)
+          w (double (or (:weight need) 1.0))
+          cap (double (or (:floor-penalty need) floor-penalty-cap))
+          margin (max 1e-12
+                      (double (or (:floor-margin need)
+                                  (max 1.0 (* 0.1 (max 0.0 (- hi lo)))))))
+          ;; t=1 at/below floor, t=0 at floor+margin; smoothstep has zero
+          ;; slope at both ends (continuous, bounded, monotone).
+          t (max 0.0 (min 1.0 (/ (- (+ f margin) h) margin)))
+          s (* t t (- 3.0 (* 2.0 t)))]
+      (* w (max 0.0 cap) s))
+    0.0))
+
 (defn drive
   "Drive of need `need` at homeostatic value `h`. Zero inside :range (and
   at/above setpoint for a satiating supply need); otherwise
   weight * dist(h, :range)^exponent, where dist is 0 inside [lo hi],
-  lo - h below the range, and h - hi above it, with a dominating floor
-  penalty when h <= :floor."
+  lo - h below the range, and h - hi above it, plus a bounded smooth floor
+  penalty of at most weight * :floor-penalty (default floor-penalty-cap)
+  when h approaches :floor from above and saturates at/below it."
   ^double [need ^double h]
-  (let [{:keys [setpoint weight exponent floor satisfaction? satiation?]} need
+  (let [{:keys [setpoint weight exponent satisfaction? satiation?]} need
         sp (double (or setpoint 0.0))
         w (double (or weight 1.0))
         n (double (or exponent 2.0))
@@ -44,11 +64,8 @@
               :else 0.0)
         base (if (or inside? satiated?)
                0.0
-               (* w (Math/pow dev n)))
-        penalty (if (and (some? floor) (<= h (double floor)))
-                  (* w lethal-floor-penalty)
-                  0.0)]
-    (+ base penalty)))
+               (* w (Math/pow dev n)))]
+    (+ base (floor-penalty need h lo hi))))
 
 (defn drives
   "Map need id -> drive at variable values map `values`."

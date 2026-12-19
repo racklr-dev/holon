@@ -191,3 +191,41 @@ state-specific evaluation use repeated rollouts from saved states or state
 groups defined only from current/past observations; report quick-kill
 probability calibration separately from value calibration; keep existing
 performance and health adoption gates.
+
+## Wave 1 agent correctness fixes (holon-k1z)
+
+Default behavior intentionally changed (pre-fix tuning artifacts such as
+`demos/doom/results/tuning-r1/` predate these fixes and remain baseline-only;
+new tuning experiments use new result directories):
+
+- Attention importance credit is sign-split from outcome valence: STI wages,
+  learned salience and goal associations use reward/outcome **magnitude**
+  (`|reward|`, `|drive delta|`), while policy/value/preference carry the sign.
+  Negative outcomes no longer confiscate STI or lower salience; they pay the
+  same magnitude wage and strengthen salience/association. `learn-goal-assoc!`
+  clips `>= 0` and uses `|delta|`; when `outcome-goals` has no nonzero delta,
+  attention broadcasts reward magnitude to driven goals.
+- Attention defaults seed a positive conserved STI fund (`:fund 10.0`) so ECAN
+  wages are active from empty items; pass `:fund 0.0` explicitly to disable.
+  Learned salience is bounded by `:salience-cap 0.1` so unsigned magnitude
+  updates do not saturate salience or lock attention onto stale items (T6/T6b
+  attention threshold tests stay green).
+- `holon.agent.loop`: custom `:feature-fn` is called as `[agent obs focus]`
+  (legacy 2-arity `[agent obs]` still accepted; the agent map also carries
+  `:focus`). `values-after` merges `values-before` with the next observation's
+  partial `:need-values`; episode reset uses `values-before` for the reset
+  observation. `:outcome-goals` passed to attention are per-need drive deltas
+  (`drive_before - drive_after`), replacing the combined scalar reward
+  broadcast. On episode termination attention still credits the terminal
+  outcome (if nonzero), then clears `:prev-focus` and transient observed
+  salience via `attention/reset-episode!` while preserving learned salience,
+  STI/LTI, links and associations.
+- `holon.agent.goals`: replaced the `1e6` lethal-floor cliff with a bounded
+  C1 smoothstep penalty saturating at `weight * :floor-penalty` (default
+  `floor-penalty-cap = 1.0`) over `:floor-margin` (default
+  `max(1, 0.1 * range span)`) above `:floor`. Floor crossings now produce
+  bounded goal reward and keep credit abs-EMA scale, modulator
+  activation/resolution and attention budget from collapsing.
+- Doom adapter `doom.agent/make-feature-fn` accepts `[agent obs focus]` for
+  the loop while retaining its present-item focus restriction; direct adapter
+  tests updated for the 3-arity call.

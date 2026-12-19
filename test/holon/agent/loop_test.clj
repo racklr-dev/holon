@@ -477,6 +477,143 @@
                                   {:items {:x {:code (long-array [4])}}}
                                   [:x])))))
 
+(deftest custom-feature-fn-receives-cycle-focus
+  (let [seen (atom [])
+        ffn (fn [agent obs focus]
+              (swap! seen conj [(:attention agent) obs focus])
+              (mapcat (fn [id] (get-in obs [:items id :code] [])) focus))
+        env-inst (reify env/Env
+                   (reset-env [_]
+                     {:items {:a {:code (long-array [0]) :salience 0.2 :novelty 1.0}
+                              :b {:code (long-array [1]) :salience 1.0 :novelty 1.0}}
+                      :features (long-array [0 1]) :need-values {}})
+                   (step-env [_ _]
+                     {:observation {:items {:a {:code (long-array [0]) :salience 0.2 :novelty 1.0}
+                                            :b {:code (long-array [1]) :salience 1.0 :novelty 1.0}}
+                                    :features (long-array [0 1]) :need-values {}}
+                      :reward 0.0 :done? false}))
+        a0 (loop/make-agent env-inst
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 2 :seed 1
+                             :attention {:budget 1 :fund 10.0 :sti 0.0
+                                         :bottom-up-rate 1.0 :rent-rate 0.0
+                                         :diffusion-rate 0.0 :hebbian-rate 0.0
+                                         :lti-floor 0.0}
+                             :policy {:eta 0.0 :tau 1.0}
+                             :critic {:alpha 0.0 :gamma 0.0}
+                             :feature-fn ffn})
+        [_ i1] (loop/step! a0)]
+    (is (seq @seen) "3-arity custom feature-fn receives agent, obs and focus")
+    (is (= [:b] (vec (:focus i1))))
+    (is (= [:b] (vec (last (last @seen))))
+        "focus argument matches the cycle focus")
+    (is (= [1] (vec (:phi i1)))
+        "custom feature-fn can encode only the focused item")
+    (let [legacy (atom nil)
+          a2 (loop/encode-phi
+              (assoc a0 :feature-fn (fn [agent obs]
+                                      (reset! legacy [(:focus agent) obs])
+                                      [0]))
+              {:items {} :features (long-array [0])} [:a])]
+      (is (= [0] (vec a2)))
+      (is (= [:a] (vec (first @legacy)))
+          "2-arity legacy feature-fn still receives focus via agent map"))))
+
+(deftest partial-observation-values-after-uses-values-before
+  (let [env-inst (reify env/Env
+                   (reset-env [_]
+                     {:features (long-array [0])
+                      :need-values {:health 70.0 :ammo 10.0}})
+                   (step-env [_ _]
+                     {:observation {:features (long-array [0])
+                                    :need-values {:ammo 9.0}}
+                      :reward 0.0 :done? false}))
+        need-h {:id :health :setpoint 100.0 :range [70.0 100.0]
+                :weight 1.0 :exponent 1.0 :floor nil}
+        need-a {:id :ammo :setpoint 10.0 :range [5.0 10.0]
+                :weight 1.0 :exponent 1.0 :floor nil :satiation? true}
+        a0 (loop/make-agent env-inst
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 1 :seed 1
+                             :needs [need-h need-a]
+                             :policy {:eta 0.0 :tau 1.0}
+                             :critic {:alpha 0.0 :gamma 0.0}})
+        a0' (assoc a0 :obs (assoc-in (:obs a0) [:need-values :health] 90.0))
+        [a1 _] (loop/step! a0')]
+    (is (= 90.0 (get-in a1 [:values :health]))
+        "partial next observation preserves updated values-before")
+    (is (= 9.0 (get-in a1 [:values :ammo])))))
+
+(deftest terminal-attention-clears-prev-focus-and-observed-salience
+  (let [ep (atom 0)
+        obs (fn [sal code]
+              {:items {:x {:code (long-array [code]) :salience sal :novelty 1.0}}
+               :features (long-array [code]) :need-values {}})
+        env-inst (reify env/Env
+                   (reset-env [_]
+                     (swap! ep inc)
+                     (if (= 1 @ep) (obs 1.0 0) (obs 0.0 1)))
+                   (step-env [_ _]
+                     {:observation (obs 1.0 0)
+                      :reward 0.0 :done? true}))
+        ;; Episode 1 starts at reset obs, then terminates with reward 0 and a
+        ;; high-salience terminal observation; reset clears transient attention.
+        a0 (loop/make-agent env-inst
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 2 :seed 1
+                             :attention {:budget 1 :fund 10.0 :sti 0.0
+                                         :salience-rate 0.1 :bottom-up-rate 0.0
+                                         :rent-rate 0.0 :diffusion-rate 0.0
+                                         :hebbian-rate 0.0 :lti-floor 0.0
+                                         :salience-decay 0.5}
+                             :policy {:eta 0.0 :tau 1.0}
+                             :critic {:alpha 0.0 :gamma 0.0}})
+        [a1 i1] (loop/step! a0)]
+      (is (:done? i1))
+      (is (empty? (:prev-focus (:attention a1)))
+          "episode reset clears pending reward focus")
+      (is (approx? 0.0 (get-in a1 [:attention :items :x :observed-salience]))
+          "episode reset clears transient observed salience")
+      (is (approx? (get-in a1 [:attention :items :x :learned-salience])
+                   (get-in a1 [:attention :items :x :salience])))))
+
+(deftest outcome-goals-use-per-need-drive-deltas
+  (let [env-inst (reify env/Env
+                   (reset-env [_]
+                     {:items {:x {:code (long-array [0]) :salience 1.0 :novelty 1.0}}
+                      :features (long-array [0])
+                      :need-values {:energy 0.8 :other 0.9}})
+                   (step-env [_ _]
+                     {:observation
+                      {:items {:x {:code (long-array [0]) :salience 1.0 :novelty 1.0}}
+                       :features (long-array [0])
+                       :need-values {:energy 0.3 :other 0.9}}
+                      :reward 5.0 :done? false}))
+        energy {:id :energy :setpoint 1.0 :range [0.5 1.0]
+                :weight 1.0 :exponent 1.0 :floor nil}
+        other {:id :other :setpoint 1.0 :range [0.5 1.0]
+               :weight 1.0 :exponent 1.0 :floor nil}
+        a0 (loop/make-agent env-inst
+                            {:groups [{:id :act :actions 2}]
+                             :n-inputs 1 :seed 1
+                             :needs [energy other]
+                             :attention {:budget 1 :fund 10.0 :sti 0.0
+                                         :assoc-rate 0.1 :salience-rate 0.1
+                                         :wage-rate 0.1 :bottom-up-rate 0.0
+                                         :rent-rate 0.0 :diffusion-rate 0.0
+                                         :hebbian-rate 0.0 :lti-floor 0.0}
+                             :policy {:eta 0.0 :tau 1.0}
+                             :critic {:alpha 0.0 :gamma 0.0}})
+        [a1 _i1] (loop/step! a0)
+        [a2 _i2] (loop/step! a1)]
+    ;; energy drive rises from 0 to 0.2; delta = before - after = -0.2.
+    (is (approx? -0.2 (get-in a1 [:last-outcome-goals :energy])))
+    (is (approx? 0.0 (get-in a1 [:last-outcome-goals :other])))
+    (is (approx? 0.02 (get-in a2 [:attention :assoc [:x :energy]]))
+        "negative drive delta still strengthens goal association by magnitude")
+    (is (not= 5.0 (get-in a1 [:last-outcome-goals :other]))
+        "outcome-goals are not a scalar reward broadcast")))
+
 (deftest duplicate-feature-indices-deduped-before-native-policy-updates
   (let [mk (fn [ffn]
              (loop/make-agent

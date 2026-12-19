@@ -50,11 +50,11 @@
         states (tu/fixture-states "basic_states.jsonl")
         obs0 (classify/observe (first states) cfg)
         a {:attention nil :needs [] :values {} :policy nil}
-        f0 (ff a obs0)
-        f0-again (ff a obs0)
+        f0 (ff a obs0 nil)
+        f0-again (ff a obs0 nil)
         obs1 (classify/observe (second states) cfg (classify/record-observation obs0))
-        f1 (ff a obs1)
-        f1-again (ff a obs1)]
+        f1 (ff a obs1 nil)
+        f1-again (ff a obs1 nil)]
     (is (= (vec f0) (vec f0-again))
         "same tic observation returns cached TM context bits")
     (is (= (vec f1) (vec f1-again)))
@@ -266,7 +266,7 @@
         tm-features (fn [obs]
                       (let [ff (da/make-feature-fn space true)
                             a {:attention nil :needs [] :values {} :policy nil}]
-                        (tm-bits space (ff a obs))))
+                        (tm-bits space (ff a obs nil))))
         base-b (vary :enemy-bearing -0.8)
         enemy-b (vary :enemy-bearing 0.8)
         health-b (assoc-in base-b [:targets :health-bearing] -0.8)

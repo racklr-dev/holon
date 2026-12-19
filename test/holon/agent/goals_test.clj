@@ -1,7 +1,12 @@
 (ns holon.agent.goals-test
   (:require [clojure.test :refer [deftest is]]
             [holon.agent.credit :as credit]
-            [holon.agent.goals :as g]))
+            [holon.agent.env :as env]
+            [holon.agent.goals :as g]
+            [holon.agent.loop :as loop]))
+
+(defn- approx? [a b]
+  (< (Math/abs (- (double a) (double b))) 1e-9))
 
 (def health
   {:id :health :kind :physiological :channel :health
@@ -78,6 +83,67 @@
     (is (every? #(< (Math/abs (double %)) 4.0) (:rewards res)))
     (is (< (double (:scale (:cr res))) 5.0))
     (is (some #(pos? (Math/abs (double %))) (:rewards res)))))
+
+(deftest floor-penalty-is-bounded-and-smooth
+  (let [base-drive (fn [h] (g/drive (assoc health :floor nil) h))
+        at-floor (g/drive health 10.0)
+        below (g/drive health 9.0)
+        far-below (g/drive health 0.0)
+        above (g/drive health 13.0)]
+    (is (Double/isFinite (double at-floor)))
+    (is (< at-floor 10000.0)
+        "lethal floor penalty is bounded instead of a 1e6 cliff")
+    (is (approx? (- at-floor (base-drive 10.0))
+                 (* 1.5 (double g/floor-penalty-cap)))
+        "at/below floor adds at most weight * floor-penalty-cap")
+    (is (approx? (- below (base-drive 9.0)) (* 1.5 (double g/floor-penalty-cap)))
+        "penalty saturates below the floor")
+    (is (> far-below below))
+    (is (> below at-floor))
+    (is (< (Math/abs (- at-floor (base-drive 10.0)))
+           (Math/abs (- at-floor (base-drive 0.0))))
+        "floor penalty stays bounded relative to the base drive")
+    (is (approx? above (base-drive 13.0))
+        "penalty ramps smoothly to zero above the floor")
+    (let [near (+ 10.0 (* 0.1 (double g/floor-penalty-cap)))]
+      (is (< (Math/abs (- (g/drive health near) (g/drive health 10.0)))
+             (Math/abs (- (g/drive health 0.0) (g/drive health 10.0))))
+          "no cliff at the floor boundary"))))
+
+(deftest floor-crossing-keeps-credit-and-modulators-bounded
+  (let [need {:id :energy :setpoint 1.0 :range [0.5 1.0]
+              :weight 0.02 :exponent 2.0 :floor 0.1}
+        env-inst (reify env/Env
+                   (reset-env [_] {:features (long-array [0])
+                                   :need-values {:energy 0.6}})
+                   (step-env [_ _]
+                     {:observation {:features (long-array [0])
+                                    :need-values {:energy 0.1}}
+                      :reward 0.0 :done? false}))
+        opts {:groups [{:id :act :actions 2}]
+              :n-inputs 1 :seed 1 :needs [need]
+              :attention {:budget 4 :fund 10.0 :sti 0.0 :bottom-up-rate 0.0
+                          :rent-rate 0.0 :diffusion-rate 0.0 :hebbian-rate 0.0
+                          :lti-floor 0.0 :salience-decay 0.0}
+              :modulators {:emo_resolution 1.0 :emo_competence 0.5
+                           :emo_selection_threshold 0.0}
+              :policy {:eta 0.0 :lambda 0.8 :gamma 0.95 :tau 1.0}
+              :critic {:alpha 0.0 :gamma 0.0}
+              :credit {:w-drive 1.0 :w-env 0.0 :w-feedback 0.0
+                       :scale-rate 0.05 :scale-floor 1.0}}
+        a0 (loop/make-agent env-inst opts)
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)
+        [_a3 i3] (loop/step! a2)]
+    (is (< (Math/abs (double (:goal-reward i1))) 1.0)
+        "crossing the floor yields bounded goal-reward")
+    (is (< (double (get-in i1 [:credit-state :scale])) 2.0)
+        "credit abs-EMA scale does not blow up")
+    (is (> (double (get-in i2 [:mods :emo_resolution])) 0.5)
+        "modulator resolution stays healthy at the floor")
+    (is (> (double (get-in i2 [:mods :emo_activation])) 0.0))
+    (is (> (long (:attention-budget i3)) 1)
+        "attention budget does not collapse to its 10% floor")))
 
 (deftest motive-ordering-and-spec-switch
   (let [needs [health ammo]

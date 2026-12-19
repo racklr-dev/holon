@@ -153,11 +153,13 @@
       ids)))
 
 (defn make-feature-fn
-  "Feature function for the generic loop: focused items only when attention
-  is on, all items otherwise, plus scalar and event/phase blocks and optional
-  temporal-memory active cells as context bits. Optional `tm-state` atom lets
-  callers inspect the adapter's TM state (telemetry only; nil preserves the
-  default private state)."
+  "Feature function for the generic loop ([agent obs focus]; the loop's focus
+  is accepted and Doom still restricts selection to items present in the
+  current observation): focused items only when attention is on, all items
+  otherwise, plus scalar and event/phase blocks and optional temporal-memory
+  active cells as context bits. Optional `tm-state` atom lets callers inspect
+  the adapter's TM state (telemetry only; nil preserves the default private
+  state)."
   ([space tm?] (make-feature-fn space tm? nil))
   ([space tm? tm-state] (make-feature-fn space tm? tm-state {}))
   ([space tm? tm-state {:keys [tm-params* context-columns]
@@ -167,7 +169,7 @@
                             :last-key nil
                             :cells []}))
         phi-cache (atom {:key nil :phi nil})]
-    (fn [agent obs]
+    (fn [agent obs _focus]
       (let [attn (:attention agent)
             items (:items obs {})
             selected-ids
@@ -254,8 +256,8 @@
                                    {:tm-params* tm-cfg
                                     :context-columns tm-columns})
          full-ffn (if extra-fn
-                    (fn [agent obs]
-                      (let [base (base-ffn agent obs)
+                    (fn [agent obs focus]
+                      (let [base (base-ffn agent obs focus)
                             extra (extra-fn agent obs)]
                         (long-array (vec (sort (distinct (concat (vec base)
                                                                  (map #(+ (:n space) (long %)) extra))))))))
