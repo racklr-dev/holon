@@ -107,6 +107,100 @@
     (is (contains? rec :indicators))
     (is (number? (:action-entropy rec)))))
 
+(deftest step-and-episode-telemetry-records-and-state-bytes
+  (let [sc (sc/load-scenario :basic)
+        env (denv/toy-env sc)
+        {:keys [agent space tm-state]} (agent/make-agent env sc {:seed 5})
+        [a1 info1] (loop/step! agent true)
+        step-rec (telemetry/step-telemetry-record sc 5 a1 info1 0 1 0.5)
+        row {:scenario :basic :seed 5 :episode 0
+             :action-counts {[0 0] 2 [1 1] 2}}
+        ep-rec (telemetry/agent-episode-telemetry a1 space tm-state row)]
+    (testing "real agent-step records carry schema/kind/actions/reward and probability entropy"
+      (is (= tel/schema-version (:schema-version step-rec)))
+      (is (= :agent-step (:kind step-rec)))
+      (is (= :basic (:scenario step-rec)))
+      (is (= 5 (:seed step-rec)))
+      (is (= 0 (:episode step-rec)))
+      (is (= 1 (:step step-rec)))
+      (is (seq (:actions step-rec)))
+      (is (number? (:reward step-rec)))
+      (is (>= (:action-entropy step-rec) 0.0))
+      (is (> (:action-entropy step-rec) 0.0)
+          "probabilities yield non-zero entropy"))
+    (testing "state bytes include agent arrays plus TM arrays"
+      (is (pos? (:tm-state-bytes ep-rec)))
+      (is (pos? (:agent-state-bytes ep-rec)))
+      (is (= (:total-state-bytes ep-rec)
+             (+ (:tm-state-bytes ep-rec) (:agent-state-bytes ep-rec))))
+      (is (= (:state-bytes ep-rec) (:total-state-bytes ep-rec)))
+      (let [sc2 (sc/load-scenario :basic)
+            big (agent/make-agent (denv/toy-env sc2) sc2
+                                  {:seed 5 :tm-size {:columns 128 :cells-per-column 8}})
+            [big-a _] (loop/step! (:agent big) true)
+            big-ep (telemetry/agent-episode-telemetry
+                    big-a (:space big) (:tm-state big) row)]
+        (is (> (:agent-state-bytes big-ep) (:agent-state-bytes ep-rec))
+            "agent state bytes scale with feature width")
+        (is (> (:total-state-bytes big-ep) (:total-state-bytes ep-rec)))))))
+
+(deftest example-run-entry-and-cli-files-roundtrip
+  (let [sc (sc/load-scenario :basic)
+        env (denv/toy-env sc)
+        {:keys [agent space tm-state]} (agent/make-agent env sc {:seed 5})
+        [a1 _] (loop/step! agent true)
+        row {:scenario :basic :seed 5 :episode 0 :reward 1.0 :steps 1
+             :action-counts {[0 0] 1 [1 1] 1}}
+        ep (telemetry/agent-episode-telemetry a1 space tm-state row)
+        fake-res {:summary {:n 1 :mean-reward 1.0 :reached 1 :episodes 1}
+                  :episodes [row]}
+        telemetry {:episodes [ep] :steps [{:decision-ms 0.4} {:decision-ms 0.8}]}
+        entry (telemetry/example-run-entry sc 5 fake-res telemetry)]
+    (is (= :run-entry (:kind entry)))
+    (is (some? (:snapshots entry)))
+    (is (some? (:indicators entry)))
+    (is (some? (:config entry)))
+    (is (pos? (long (:state-bytes entry))))
+    (is (= [0.4 0.8] (:latency-ms entry)))
+    (let [dir (str (System/getProperty "java.io.tmpdir")
+                   "/doom-example-cli-test-" (System/nanoTime))
+          f (io/file dir "run.edn")
+          out (str dir "/report.html")]
+      (try
+        (.mkdirs (io/file dir))
+        (spit f (str (pr-str entry) "\n"))
+        (telemetry/-main "report" "--dir" dir "--files" "run.edn"
+                         "--out" out "--title" "Example CLI")
+        (is (.exists (io/file out)))
+        (is (str/includes? (slurp out) "Example CLI"))
+        (is (str/includes? (slurp out) (:label entry)))
+        (finally
+          (doseq [ff (reverse (file-seq (io/file dir)))]
+            (.delete ^java.io.File ff)))))))
+
+(deftest sweep-artifacts-persist-episode-summaries
+  (let [snap {:temporal-memory {:kind :temporal-memory
+                                :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                                :live-cells 100 :used-cells 20 :unused-cells 80
+                                :dead-cells 0 :state-bytes 10
+                                :connections {:basal {:segments {:synapse-cap-bounded? false}}}}}
+        res {:scenario :basic :config-hash "h" :episodes 2 :seeds [1]
+             :configs [{:size 256 :columns 64 :cells-per-column 4}]
+             :summary {:primary-metric :reward :configs {} :comparisons {}}
+             :sweep {:schema-version 1 :kind :sweep
+                     :results [{:config {:size 256 :columns 64 :cells-per-column 4}
+                                :seed 1 :metrics {:reward 1.0}
+                                :elapsed-ms 2.0 :state-bytes 100
+                                :snapshot (:temporal-memory snap)
+                                :snapshots snap
+                                :telemetry {:episodes 2
+                                            :episode-summaries [{:episode 0 :reward 1.0}
+                                                                {:episode 1 :reward 2.0}]}}]}}
+        artifacts (size-sweep/sweep-artifacts res)]
+    (is (= 1 (count (:records artifacts))))
+    (is (= 2 (count (:episode-summaries (first (:records artifacts))))))
+    (is (some? (:indicators (first (:records artifacts)))))))
+
 (deftest file-artifacts-roundtrip
   (let [dir (str (System/getProperty "java.io.tmpdir")
                  "/doom-telemetry-test-" (System/nanoTime))

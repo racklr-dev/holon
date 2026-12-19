@@ -7,6 +7,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [doom.run :as run]
+            [doom.scenarios :as sc]
             [doom.shared-util :as shared]
             [holon.telemetry :as tel]
             [holon.telemetry.report :as report]))
@@ -111,6 +112,18 @@
       (/ (reduce + 0.0 ents) (double (count ents)))
       0.0)))
 
+(defn step-telemetry-record
+  "Build a real per-decision record from loop agent state/info:
+  schema-version 1, kind :agent-step, Doom scenario/seed/episode fields and
+  action entropy/confidence computed from the probability vectors."
+  [scenario seed agent-v info episode step decision-ms]
+  (-> (tel/agent-step-telemetry agent-v info step)
+      (assoc :scenario (:id scenario)
+             :seed seed
+             :episode episode
+             :step-in-episode step
+             :decision-ms decision-ms)))
+
 (defn agent-episode-telemetry
   "Build an episode telemetry record from the loop agent, space, tm-state
   atom and episode row. Read-only."
@@ -124,7 +137,10 @@
                :value (:critic agent-snap)
                :attention (:attention agent-snap)
                :agent agent-snap}
-        ind (tel/capacity-indicators snaps)]
+        ind (tel/capacity-indicators snaps)
+        tm-bytes (long (or (get-in snaps [:temporal-memory :state-bytes]) 0))
+        agent-bytes (long (tel/array-bytes (dissoc agent-v :env)))
+        total-bytes (+ tm-bytes agent-bytes)]
     {:schema-version tel/schema-version
      :kind :episode-telemetry
      :scenario (:scenario row)
@@ -140,7 +156,13 @@
      :indicators ind
      :tm-context-active-cells (when tm-snap
                                 (get-in tm-snap [:activity :active-cells]))
-     :state-bytes (reduce + 0 (keep :state-bytes [tm-snap]))
+     :tm-state-bytes tm-bytes
+     :agent-state-bytes agent-bytes
+     :total-state-bytes total-bytes
+     :state-bytes total-bytes
+     :state-bytes-breakdown {:temporal-memory tm-bytes
+                             :agent agent-bytes
+                             :total total-bytes}
      :action-entropy (episode-action-entropy
                       (:action-counts row)
                       (:groups (:policy agent-v)))}))
@@ -148,9 +170,11 @@
 (defn run-agent-telemetry
   "Run the default Doom agent via doom.run/run-agent with opt-in telemetry
   callbacks. Returns {:result run-result :telemetry {:episodes [...] :steps
-  [...]}}; default behavior is unchanged because callbacks only run here."
+  [...] :records [...]}} where step records are :agent-step maps with
+  probability entropy and episode records are :episode-telemetry maps.
+  Default behavior is unchanged because callbacks only run here."
   [scenario opts]
-  (let [events (atom {:episodes [] :steps []})
+  (let [events (atom {:episodes [] :steps [] :records []})
         res (run/run-agent
              scenario
              (assoc opts
@@ -158,21 +182,19 @@
                     (fn [ev]
                       (case (:event ev)
                         :episode-end
-                        (swap! events update :episodes conj
-                               (assoc (agent-episode-telemetry
-                                       (:agent ev) (:space ev)
-                                       (:tm-state ev) (:row ev))
-                                      :elapsed nil))
+                        (let [rec (agent-episode-telemetry
+                                   (:agent ev) (:space ev)
+                                   (:tm-state ev) (:row ev))]
+                          (swap! events update :episodes conj rec)
+                          (swap! events update :records conj rec))
                         :step
-                        (swap! events update :steps conj
-                               {:episode (:episode ev)
-                                :step (:step ev)
-                                :action-entropy
-                                (episode-action-entropy
-                                 (shared/action-counts-update
-                                  {} (:actions (:info ev)))
-                                 (:groups (:policy (:agent ev))))
-                                :phi-count (alength ^longs (:phi (:info ev)))})
+                        (let [rec (step-telemetry-record
+                                   (:scenario ev) (:seed ev)
+                                   (:agent ev) (:info ev)
+                                   (:episode ev) (:step ev)
+                                   (:elapsed-ms ev))]
+                          (swap! events update :steps conj rec)
+                          (swap! events update :records conj rec))
                         nil))))]
     {:result res :telemetry @events}))
 
@@ -268,6 +290,50 @@
    :state-bytes state-bytes
    :config config})
 
+(defn example-run-entry
+  "Build a complete report run entry for a telemetry-enabled default agent
+  run: summary, episode rows, last episode snapshots/indicators, total state
+  bytes, config and per-decision latency vector."
+  [scenario seed result telemetry]
+  (let [last-ep (last (:episodes telemetry))
+        latencies (vec (keep :decision-ms (:steps telemetry)))
+        label (str "default-agent-" (name (:id scenario)) "-seed" seed)]
+    (build-run-entry
+     {:label label
+      :scenario (:id scenario)
+      :seed seed
+      :summary (let [s (:summary result)]
+                 (cond-> s
+                   (not (contains? s :episodes))
+                   (assoc :episodes (count (:episodes result)))))
+      :episodes (:episodes result)
+      :snapshots (:snapshots last-ep)
+      :indicators (:indicators last-ep)
+      :state-bytes (:total-state-bytes last-ep)
+      :config (:config last-ep)
+      :latency-ms latencies})))
+
+(defn write-agent-example!
+  "Run a default agent with telemetry and write EDN/JSONL event streams,
+  run.edn and report.html under out-dir. Used by the example CLI and to
+  regenerate demos/doom/results/telemetry-example."
+  [{:keys [scenario seed episodes out-dir]
+    :or {scenario "basic" seed 1 episodes 2
+         out-dir "results/telemetry-example"}}]
+  (let [sid (keyword (if (keyword? scenario) (name scenario) (str scenario)))
+        sc (sc/load-scenario sid)
+        {:keys [result telemetry]} (run-agent-telemetry
+                                    sc {:seed seed :episodes episodes})
+        prefix (str "default-agent-" (name sid) "-seed" seed)
+        files (write-telemetry-artifacts! out-dir prefix (:records telemetry))
+        run (example-run-entry sc seed result telemetry)
+        run-path (str (io/file out-dir "run.edn"))
+        html-path (render-report [run] (str (io/file out-dir "report.html"))
+                                 (str "Example Holon telemetry report ("
+                                      (name sid) " seed " seed ")"))]
+    (spit run-path (str (pr-str run) "\n"))
+    (assoc files :run run-path :report html-path :run-entry run)))
+
 (defn -main [& args]
   (let [cmd (first args)
         opts (shared/parse-args (rest args))]
@@ -289,6 +355,14 @@
                                      [])))))]
         (render-report runs out title)
         (println "wrote report" out "runs" (count runs)))
+      "example"
+      (let [res (write-agent-example!
+                 {:scenario (or (:scenario opts) "basic")
+                  :seed (parse-long (str (or (:seed opts) "1")))
+                  :episodes (parse-long (str (or (:episodes opts) "2")))
+                  :out-dir (or (:out-dir opts) "results/telemetry-example")})]
+        (println "wrote example" (pr-str (dissoc res :run-entry))))
       (do
         (println "usage: doom.telemetry report --runs <runs.edn> --out <report.html> [--title ...]")
+        (println "       doom.telemetry example --scenario basic --seed 1 --episodes 2 --out-dir results/telemetry-example")
         (System/exit 2)))))

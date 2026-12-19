@@ -169,7 +169,8 @@
                 :elapsed-ms (:elapsed-ms r)
                 :state-bytes (:state-bytes r)
                 :indicators ind
-                :snapshots snaps}))]
+                :snapshots snaps
+                :episode-summaries (:episode-summaries (:telemetry r))}))]
     {:runs runs :records trial-records}))
 
 (defn write-sweep-outputs!

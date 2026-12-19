@@ -128,7 +128,10 @@
              :summary (summarize-episodes scenario :agent seed episodes-out)}
             (let [obs (:obs agent)
                   drives (drives-for agent obs)
+                  step-t0 (when telemetry-fn (System/nanoTime))
                   [agent' info] (loop/step! agent false)
+                  step-ms (when telemetry-fn
+                            (/ (double (- (System/nanoTime) (long step-t0))) 1.0e6))
                   shaped (double (:env-reward info 0.0))
                   reward (double (or (get-in info [:env-info :raw-reward]) shaped))
                   composed (double (:reward info 0.0))
@@ -167,6 +170,7 @@
                                      :episode ep :step step-in-ep'
                                      :agent agent' :space space :tm-state tm-state
                                      :info info :obs obs
+                                     :elapsed-ms step-ms
                                      :scenario scenario :seed seed}))]
               (if episode-end?
                 (let [rec {:scenario (:id scenario) :policy :agent :seed seed
