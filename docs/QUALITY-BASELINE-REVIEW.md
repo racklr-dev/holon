@@ -1,6 +1,40 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `5f95418` (2026-12-19)
+## Current baseline: refreshed from clean commit `a17f92f` (2026-12-19)
+
+Refreshed from a clean archive of commit `a17f92f` (holon-bwo
+action-conditioned TM/efference-copy + HTM/SP safety defaults batch) using
+`jolt metrics-baseline` with pinned jolt-metrics v0.9.0 and the deterministic
+static profile (`:git false :abstractions false`). No dirty or uncommitted
+files were involved and no source code was changed for the baseline refresh.
+
+- Clean analysis at `a17f92f`: files=275, unreadable=0, functions=4218,
+  loc=91704, maintainability-avg=55.503, queue=869 (320 critical / 549
+  warning), lints=77 (new-or-worse warning/error=0), duplicate families=129,
+  duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`5f95418` lineage incl. d50/xlq/d53969b):
+  fixed=1, improved=2, worse=33, new=0, unchanged=834, not-analyzed=0. The
+  33 worse entries are existing connections/TM functions whose reach/fan-in
+  graph metrics shifted from the new segment-LRU, action-conditioning and
+  checkpoint call edges (plus new helper call edges); no new queue entries
+  and no new/worse lints or duplicate families. The new action/TM/LRU/SP
+  helpers were split into small functions and the connections file remained
+  below the file-lines threshold.
+- New behavior reviewed: action-conditioned sequence/pair TM APIs with
+  efference-copy SDRs, nonzero gentle predicted-segment decrement (0.01),
+  bounded max-synapses-per-segment (64), per-cell max-segments-per-cell LRU
+  cap (64) with slot recycling, grow-one out-of-range candidate fix, and
+  gentle SP homeostatic/grow defaults (boost/adjust/float 0.02, proximal
+  grow? true). Default changes are intentional and covered by updated/new
+  tests; Doom tuning/evaluation remains deferred (tuning-r1 is pre-fix only).
+- Clean-archive verification at `a17f92f`: engine **665 tests / 201,260
+  assertions**, bench **42 / 2,832**, Doom unit **85 / 3,633**, Doom+sidecar
+  **94 / 3,669** — all green; `jolt quality` after refresh passes with zero
+  deltas; quality selftest 15/76; C0 PASS with byte-identical
+  summary/rows/calibration. `holon-xlq` synthetic slice advances alongside
+  this batch (shared descriptors + action-conditioned TM stage tests).
+
+## Previous baseline: refreshed from clean commit `5f95418` (2026-12-19)
 
 Refreshed from a clean archive of commit `5f95418` (audit fix batch:
 within-block noise floor + explicit override + finite rewards, SP/RL
