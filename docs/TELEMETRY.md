@@ -42,7 +42,7 @@ summarized to numbers/vectors, so snapshots are EDN- and JSON-safe.
 | `tel/spatial-step-telemetry`, `tel/spatial-aggregate` | `:spatial-pooler-step` / `-aggregate` | per-step active columns/fraction, overlap/boost stats, entropy, overlapping-columns demand, `:selection-pressure` = max(0, overlapping-target)/target, `:selection-saturated?` only when demand exceeds target slots, missing-else aggregates |
 | `tel/policy-snapshot` | `:policy` | group trace entries, cap hits, trace occupancy, weight summary, hyperparameters, advantage flags |
 | `tel/value-snapshot` | `:value` | critic weights, trace count/occupancy/norm, visit scaling |
-| `tel/q-snapshot` | `:q-actor` | per-group trace entries/occupancy/cap hits, dense weight summary |
+| `tel/q-snapshot` | `:q-actor` | per-group trace entries/cap/occupancy/cap hits, dense weight summary |
 | `tel/attention-snapshot` | `:attention` | focus, item count, STI/LTI/salience/learned/observed/novelty stats, links/associations |
 | `tel/arbiter-snapshot` | `:arbiter` | active/archived ids, feature width/clock/explore/tau/forget, per-candidate mu/var/precision vectors + summaries |
 | `tel/agent-snapshot` | `:agent` | step, feature width, needs/values/rewards, nested policy/critic/q/attention/modulators/credit/arbiter |
@@ -207,10 +207,14 @@ the baseline with paired-seed bootstrap intervals, reports `:best-config` and
 significantly superior, the baseline is the selection reference; if a config
 is significantly superior or the baseline is unhealthy, the best healthy
 config is the reference. Candidates non-inferior to the reference are ranked
-by size and the smallest is recommended. `:healthy-fn` (config) or
+by size and the smallest is recommended. Mean/sd ignore non-numeric metric
+values (configs may omit metric keys), omitted `:seeds` derive deterministically
+from result `:seed` values, and empty paired seed sets fail non-inferiority
+instead of reporting a bogus `[0,0]` CI. `:healthy-fn` (config) or
 `:entry-healthy-fn` (summary entry with full per-seed snapshots) gates
 eligibility. `sweep->report-runs` passes per-config latency stats into run
-entries; reports accept sequences or stats maps.
+entries, keys fallback telemetry snapshots by their `:kind`, and reports accept
+latency sequences or stats maps.
 
 ### Synthetic sequence and association tasks
 
