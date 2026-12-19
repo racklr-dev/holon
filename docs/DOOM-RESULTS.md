@@ -1097,8 +1097,15 @@ Q sparse traces are far below capacity and never hit caps (occupancy ~9%,
 max ~14%), so trace-table capacity is not the v5 bottleneck. Module weight
 means are near zero for `:aim` while `:env`/`:threat` carry more weight
 (detail in `telemetry-summary.edn`). Per-shard summaries are committed rather
-than raw per-episode streams to keep the artifact small; streaming form is
-available with `--telemetry-out`/`--telemetry-jsonl`.
+than raw per-episode streams to keep the artifact small; the streaming form
+is available with `--telemetry-out`/`--telemetry-jsonl` (either flag alone
+activates telemetry for both arm and curve-arm). The committed
+`telemetry-summary.edn/jsonl` and `report.html` are produced from raw
+per-shard `-tel.edn` streams by the committed
+`doom.telemetry v5-aggregate` CLI; `provenance.edn` records the exact
+commands and deterministic rerun check. Report latency p50/p99 uses the
+nearest-rank quantile definition (`ceil(p*n)`), correcting the earlier
+reversed p50/p99 display.
 
 ### Latency (defend_the_center seed 1, 400 non-reset decisions; ms)
 

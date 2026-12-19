@@ -37,14 +37,17 @@
              :report "report.html"
              :records-per-shard 60
              :shards 60
+             :raw-streams "Raw per-episode v5 telemetry streams (60 arm shards x 60 episodes) are written with --telemetry-out/--telemetry-jsonl to an external raw dir; committed telemetry-summary.edn/jsonl and report.html are produced from them by the committed doom.telemetry v5-aggregate CLI."
              :notes "Per-episode compact telemetry captured at episode end (Q trace occupancy/capacity, module trace norms/weight means, arbiter posterior mu/var summaries, action entropy); default v5 behavior unchanged when disabled."}
  :commands
- ["DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 arm --scenario <id> --arm <arm> --seed <1-5> --episodes 60 --out <shard.edn>"
-  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 curve-arm --scenario defend_the_center --arm arbiter-needs-env --seed <1-5> --episodes 200 --out <curve.edn>"
-  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 latency --scenario defend_the_center --seed 1 --decisions 400 --out latency.edn"
-  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 report --shards results/effectiveness-v5-post-remediation/shards --v2-summary results/effectiveness-v2/summary.edn --v3-summary results/effectiveness-v3/summary.edn --v4-summary results/effectiveness-v4/summary.edn --latency results/effectiveness-v5-post-remediation/latency.edn --out results/effectiveness-v5-post-remediation/summary.edn"]
- :determinism {:rerun "seed 1 for all 4 arms x 3 scenarios plus best-candidate 200-episode defend curve seed 1"
-               :result "all 13 rerun EDN shards byte-identical to committed shards (timing/latency excluded from shard equality)"}
+ ["# per arm/scenario/seed (60 shards); raw telemetry dir holds arm-<scenario>-<arm>-<seed>-tel.{edn,jsonl}"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 arm --scenario <id> --arm <arm> --seed <1-5> --episodes 60 --out results/effectiveness-v5-post-remediation/shards/arm-<id>-<arm>-<seed>.edn --telemetry-out <raw>/arm-<id>-<arm>-<seed>-tel.edn --telemetry-jsonl <raw>/arm-<id>-<arm>-<seed>-tel.jsonl"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 curve-arm --scenario defend_the_center --arm arbiter-needs-env --seed <1-5> --episodes 200 --out results/effectiveness-v5-post-remediation/shards/curve-defend_the_center-arbiter-needs-env-<seed>.edn"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 latency --scenario defend_the_center --seed 1 --decisions 400 --out results/effectiveness-v5-post-remediation/latency.edn"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 report --shards results/effectiveness-v5-post-remediation/shards --v2-summary results/effectiveness-v2/summary.edn --v3-summary results/effectiveness-v3/summary.edn --v4-summary results/effectiveness-v4/summary.edn --latency results/effectiveness-v5-post-remediation/latency.edn --out results/effectiveness-v5-post-remediation/summary.edn"
+  "jolt -M:doom -m doom.telemetry v5-aggregate --raw-dir <raw> --results-dir results/effectiveness-v5-post-remediation"]
+ :determinism {:rerun "seed 1 for all 4 arms x 3 scenarios plus best-candidate 200-episode defend curve seed 1; v5-aggregate re-run twice"
+               :result "all 13 rerun EDN shards byte-identical to committed shards (timing/latency excluded); telemetry-summary.edn/jsonl and report.html byte-identical across aggregation reruns"}
  :adoption-outcome {:adopted-arm nil :adopted? false
                     :control-alone-would-pass? false
                     :note "No candidate arm met non-inferiority on all scenarios; no adoption or default change."}}

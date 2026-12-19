@@ -17,14 +17,15 @@ All telemetry is opt-in and read-only:
   those options the feature space (627 bits), TM configuration (64 columns x
   4 cells = 256 cells), context SDR and behavior are unchanged.
 - `doom.run/run-agent` accepts optional `:telemetry-fn`; when omitted no
-  callback is registered and no telemetry work is done.
-- `doom.effectiveness-v5` accepts optional `:telemetry-fn` (CLI
-  `--telemetry-out` / `--telemetry-jsonl`); default v5 artifacts and code paths
-  are unchanged when the flag is absent.
-- Tests in `test/holon/telemetry_test.clj` verify schema/values,
-  read-only/no-mutation behavior, deterministic repeats, event-stream
-  round-trips, and bit-identical agent state/actions/rewards when snapshots
-  are taken between steps vs off. `holon.layout-test` keeps `src/holon`
+  callback is registered, no telemetry work or timing calls happen.
+- `doom.effectiveness-v5` accepts optional `:telemetry-fn` / CLI
+  `--telemetry-out` and/or `--telemetry-jsonl` for both `arm` and `curve-arm`;
+  either flag alone activates telemetry and requested outputs are written.
+  Default v5 artifacts and code paths are unchanged when flags are absent.
+- Tests verify schema/values, read-only/no-mutation, deterministic repeats,
+  event-stream round-trips, capacity semantics, health rejection, report
+  rendering and bit-identical agent state/actions/rewards when snapshots are
+  taken between steps vs off. `holon.layout-test` keeps `src/holon`
   domain-free.
 
 ## Schema (version 1)
@@ -34,32 +35,63 @@ summarized to numbers/vectors, so snapshots are EDN- and JSON-safe.
 
 | Snapshot / function | Kind | Main content |
 |---|---|---|
-| `tel/connection-summary` | `:connections` | segment/synapse capacities, live counts, free-slot reuse, posting-list heads, per-cell/per-segment counts, saturation caps, permanence histogram/connected fraction |
-| `tel/temporal-activity`, `tel/temporal-memory-snapshot` | `:temporal-memory` | active/winner/predicted/predicted-active cells, burst/prediction/misprediction rates, active/matching segments, column-load entropy, dead/unused cells, basal/apical connections, state bytes |
+| `tel/connection-summary` | `:connections` | segment/synapse capacities, live counts, free-slot reuse, posting-list heads, per-cell/per-segment counts, permanence histogram/connected fraction; `:segment-cap-bounded?` / `:synapse-cap-bounded?`; unbounded caps report `nil` max/saturated/saturation-rate instead of vacuous zero |
+| `tel/temporal-activity`, `tel/temporal-memory-snapshot` | `:temporal-memory` | active/winner/predicted/predicted-active cells, burst/prediction/misprediction rates, active/matching segments, column-load entropy, dead/unused cells, basal/apical connections, `:state-bytes` |
 | `tel/temporal-step-telemetry`, `tel/temporal-aggregate` | `:temporal-memory-step` / `-aggregate` | per-step TM record and aggregate stats over steps |
-| `tel/spatial-pooler-snapshot` | `:spatial-pooler` | columns/input/activation level/target, boosts, active/overlap duty cycles + histograms, never-active/stalled/always-active counts, proximal connections and synapse-cap columns, state bytes |
-| `tel/spatial-step-telemetry`, `tel/spatial-aggregate` | `:spatial-pooler-step` / `-aggregate` | per-step active columns/fraction, overlap/boost stats, entropy, distinct patterns/collision rate/saturation step rate |
+| `tel/spatial-pooler-snapshot` | `:spatial-pooler` | columns/input/activation level/target, boosts, active/overlap duty cycles + histograms, never-active/stalled/always-active counts, proximal connections and synapse-cap columns, `:state-bytes` |
+| `tel/spatial-step-telemetry`, `tel/spatial-aggregate` | `:spatial-pooler-step` / `-aggregate` | per-step active columns/fraction, overlap/boost stats, entropy, overlapping-columns demand, `:selection-pressure` = max(0, overlapping-target)/target, `:selection-saturated?` only when demand exceeds target slots, missing-else aggregates |
 | `tel/policy-snapshot` | `:policy` | group trace entries, cap hits, trace occupancy, weight summary, hyperparameters, advantage flags |
 | `tel/value-snapshot` | `:value` | critic weights, trace count/occupancy/norm, visit scaling |
 | `tel/q-snapshot` | `:q-actor` | per-group trace entries/occupancy/cap hits, dense weight summary |
 | `tel/attention-snapshot` | `:attention` | focus, item count, STI/LTI/salience/learned/observed/novelty stats, links/associations |
 | `tel/arbiter-snapshot` | `:arbiter` | active/archived ids, feature width/clock/explore/tau/forget, per-candidate mu/var/precision vectors + summaries |
 | `tel/agent-snapshot` | `:agent` | step, feature width, needs/values/rewards, nested policy/critic/q/attention/modulators/credit/arbiter |
-| `tel/agent-step-telemetry`, `tel/agent-aggregate` | `:agent-step` / `-aggregate` | actions, action entropy/confidence, focus/phi counts, reward/goal/env/feedback, delta/advantage/v-s, credit/critic/group stats |
+| `tel/agent-step-telemetry`, `tel/agent-aggregate` | `:agent-step` / `-aggregate` | actions, probability action entropy/confidence, focus/phi counts, reward/goal/env/feedback, delta/advantage/v-s, credit/critic/group stats |
 | `tel/region-state-snapshot` | `:state-snapshot` | structural counts, epochs, codespace slots/owners/tombstones, state bytes |
 | `tel/lattice-model-snapshot` | `:lattice-model` | node/order counts, channels, decays, bottom-up set, unit, state bytes |
 | `tel/gla-model-snapshot` | `:gla-model` | dimensions, parameter array sizes/count, step, state bytes |
-| `tel/capacity-indicators` | `:capacity-indicators` | informational under/over-capacity flags derived from SP/TM/policy/RL/agent/attention snapshots |
+| `tel/capacity-indicators` | `:capacity-indicators` | informational under-capacity (pressure/fault) and over-capacity (headroom) flags |
+| `tel/health-assessment`, `tel/healthy-snapshots?` | `:health-assessment` | reject unhealthy pressure/dead/bounded-saturation/trace-pressure snapshots; empty snapshot collections are unhealthy (no vacuous pass) |
 
-Helper stats: `summary-stats` (`:n :min :max :mean :sd :p50 :p90 :p99`),
-`histogram`, `binary-entropy`, `distribution-entropy`, `array-bytes`, `timed`.
+Numeric summaries (`tel/summary-stats`) use nearest-rank quantiles:
+`rank = ceil(p*n)` clamped to `1..n` (so p99 is the maximum for n <= 100;
+`p50` of two samples is the lower value and `p99` is the upper value).
+`:n :min :max :mean :sd :p50 :p90 :p99` are returned. Histograms, binary and
+distribution entropy, array payload bytes, and `timed` are also provided.
+
+### Capacity indicator semantics
+
+Definitions are deliberately split between pressure (too small/faulty) and
+headroom (oversized), are not constant, and are informational rather than
+automatic tuning gates:
+
+- **SP**: `:under-capacity?` is pressure/misconfiguration — columns at the
+  configured synapse cap, or >= 20% always-active columns. `:over-capacity?`
+  is unused headroom — at least half the columns never-active/stalled. SP
+  per-step `:selection-saturated?` means `overlapping-columns > target slots`
+  (excess demand), not merely selecting the target number of columns.
+- **TM**: `:under-capacity?` is real pressure/fault — bounded cap saturation
+  (only when a cap is actually configured; unbounded caps report nil), dead
+  fraction >= 25%, or burst rate >= 50% *with less than 50% unused headroom*.
+  High burst with mostly unused cells is reported as a prediction/learning
+  issue, not undersized capacity. `:over-capacity?` means unused fraction
+  >= 50% (headroom).
+- **RL traces**: `:under-capacity?` is near-full (>= 80%) or cap-hit groups;
+  `:over-capacity?` is mostly empty (< 10% occupancy).
+- `tel/health-assessment` rejects under-capacity/pressure flags (reasons
+  `:spatial-under-capacity`, `:temporal-memory-under-capacity`,
+  `:policy-under-capacity`, `:q-under-capacity`, `:value-under-capacity`) and
+  treats over-capacity headroom as acceptable. Sweep health checks use
+  `tel/healthy-snapshots?` over every seed's snapshots, so unhealthy or
+  missing snapshots are rejected rather than passing vacuously.
 
 ### Event streams and aggregates
 
 - `tel/write-edn-lines!` / `tel/read-edn-lines` write/read one EDN map per line.
 - `tel/write-jsonl!` / `tel/read-jsonl` write/read one JSON object per line
   (`json-safe` converts keyword keys/values and non-keyword map keys such as
-  Doom action-count `[group action]` keys to strings).
+  Doom action-count `[group action]` keys to strings; raw primitive arrays are
+  never emitted).
 - `tel/aggregate-records` groups heterogeneous records by `:kind` and builds
   spatial/temporal/agent aggregates.
 
@@ -67,18 +99,36 @@ Helper stats: `summary-stats` (`:n :min :max :mean :sd :p50 :p90 :p99`),
 
 `doom.telemetry` provides:
 
-- `linear-q-snapshot`: dense linear-Q heads (weights stats, trace nonzero
-  count/occupancy/norm/max).
+- `linear-q-snapshot`: dense linear-Q heads (weights stats, trace
+  nonzero count/occupancy/norm/max).
 - `modular-learner-snapshot`: v5 modular learner (per-module linear-Q,
   aggregate trace occupancy/norm, exploration schedule, arbiter snapshot).
   `compact-learner-snapshot` is the reduced event-stream form.
+- `step-telemetry-record`: real `:agent-step` schema records from loop
+  probabilities/actions/reward with scenario/seed/episode/step and decision
+  timing (`:decision-ms`); action entropy/confidence come from the actual
+  probability vectors, not single-step action counts.
 - `agent-episode-telemetry`: default Doom agent episode record with
-  policy/value/attention/agent snapshots, TM context snapshot from the given
-  `tm-state` atom, capacity indicators, config, state bytes and action entropy.
+  policy/value/attention/agent snapshots, TM context snapshot from the
+  `tm-state` atom, capacity indicators, config, action entropy and memory
+  breakdown: `:tm-state-bytes` (TM arrays), `:agent-state-bytes`
+  (`tel/array-bytes` of agent state minus env, including policy/critic/trace
+  arrays that scale with feature width), `:total-state-bytes` = sum, and
+  `:state-bytes` = total, plus `:state-bytes-breakdown`.
 - `run-agent-telemetry`: opt-in wrapper over `doom.run/run-agent` collecting
-  per-step and per-episode telemetry.
-- `write-telemetry-artifacts!`: writes an EDN line stream + JSONL file.
-- `render-report` / CLI `report`: writes self-contained HTML/SVG reports.
+  chronological `:records` with real `:agent-step` and `:episode-telemetry`
+  events.
+- `write-telemetry-artifacts!`: writes EDN line stream + JSONL file.
+- `example-run-entry`, `write-agent-example!`, CLI `example`: produce a
+  complete example (events, `run.edn` with `:kind :run-entry`, non-nil
+  snapshots/indicators/config/state-bytes and per-decision latency vector,
+  and `report.html`).
+- `v5-telemetry-shard-summary`, `aggregate-v5-telemetry`, `v5-report-runs`,
+  `write-v5-telemetry-report!`, CLI `v5-aggregate`: committed producer for
+  v5 `telemetry-summary.edn/jsonl` and `report.html` from raw `-tel.edn`
+  streams.
+- `render-report` / CLI `report`: writes self-contained HTML/SVG reports;
+  `build-run-entry` sets `:kind :run-entry` so `--files` CLI loading works.
 
 ## Visualization/report workflow
 
@@ -87,19 +137,33 @@ Helper stats: `summary-stats` (`:n :min :max :mean :sd :p50 :p90 :p99`),
 :indicators :latency-ms :state-bytes :config}] :notes}` and emits one HTML
 document with inline CSS/SVG and no external/network references:
 
-- run summary table (mean reward, reached/n, state bytes, latency p50/p99,
-  SP/TM under/over flags, grid);
-- learning-curve polyline charts (reward and reached over episodes);
+- run summary table: mean reward, reached/n (falls back to `:episodes` when
+  `:n` is absent), state bytes (`-` when absent), latency p50/p99 (nearest-rank
+  quantiles; accepts a latency sequence or `{:p50 :p99}` stats map), SP/TM
+  under/over flags, grid (`columns x cells-per-column` for TM or `N cols` for
+  SP);
+- learning-curve polyline charts (reward and reached over episodes) with
+  symmetric constant-y scaling;
 - utilization charts: SP active-duty histogram, TM basal permanence histogram,
-  trace occupancy bars (policy/critic/Q/agent), per-module Q occupancy, and
-  arbiter summary;
+  trace occupancy bars (policy/critic/Q/agent), per-module Q occupancy
+  (`q-occupancy-bars` supports top-level groups with direct or nested
+  `[:traces :occupancy]` and modular `:modules` maps), arbiter summary;
 - size/config comparison table with capacity indicators.
 
 Example artifacts (default agent, 2 episodes on `basic`, seed 1) are committed
-under `demos/doom/results/telemetry-example/`:
-`default-agent-basic-seed1.edn`, `.jsonl`, `run.edn`, `report.html`. They were
-generated with `doom.telemetry/run-agent-telemetry`, `write-telemetry-artifacts!`
-and `render-report`.
+under `demos/doom/results/telemetry-example/` and are produced by the committed
+CLI:
+
+```sh
+cd demos/doom
+DOOM_PYTHON=<venv>/bin/python jolt -M:doom -m doom.telemetry example \
+  --scenario basic --seed 1 --episodes 2 --out-dir results/telemetry-example
+```
+
+This writes `default-agent-basic-seed1.edn`/`.jsonl` (real agent-step records
+with non-zero probability entropy and episode-telemetry records),
+`run.edn` (summary reached 2/2, snapshots, indicators, total state bytes,
+config, decision latency), and `report.html` with utilization/trace charts.
 
 Commands:
 
@@ -109,79 +173,90 @@ jolt -M:test
 jolt -M:bench-test
 cd demos/doom && env -u DOOM_PYTHON jolt -M:test
 
-# render any runs.edn (vector or {:kind :runs :runs [...]}) to HTML
+# render any runs.edn to HTML
 cd demos/doom
 jolt -M:doom -m doom.telemetry report --runs results/size-sweep/basic/runs.edn \
   --out results/size-sweep/basic/report.html --title "Doom size sweep"
 
-# v5 arm with telemetry streams (default-off)
+# v5 arm/curve telemetry streams (either flag activates telemetry; default-off)
 DOOM_PYTHON=... jolt -M:doom -m doom.effectiveness-v5 arm --scenario basic \
   --arm arbiter-needs-env --seed 1 --episodes 60 --out shard.edn \
   --telemetry-out telemetry.edn --telemetry-jsonl telemetry.jsonl
+DOOM_PYTHON=... jolt -M:doom -m doom.effectiveness-v5 curve-arm \
+  --scenario defend_the_center --arm arbiter-needs-env --seed 1 --episodes 200 \
+  --out curve.edn --telemetry-jsonl curve-telemetry.jsonl
+
+# aggregate raw per-shard v5 telemetry into summary + report (committed code)
+cd demos/doom
+jolt -M:doom -m doom.telemetry v5-aggregate --raw-dir <raw-dir> \
+  --results-dir results/effectiveness-v5-post-remediation
 ```
 
-## Metrics interpretation
-
-- **SP under-capacity**: `never-active`/`stalled` columns > 0 (activation
-  level/boost/threshold too restrictive). **SP over-capacity**: always-active
-  columns >= 20% or columns at synapse cap (competition/saturation pressure).
-- **TM/TM connection**: dead cells/unused cells indicate headroom;
-  saturated segment/synapse caps, high burst rate, low prediction accuracy and
-  high collision/overwrite indicate capacity pressure or misconfiguration.
-  Unused cells alone are not failure: sparse TM use is expected on small
-  patterns.
-- **RL traces**: trace occupancy near `1.0` or `cap-hit-groups > 0` means the
-  sparse trace table is capacity-constrained; low occupancy means capacity is
-  not the bottleneck. `trace-norm` shows eligibility mass.
-- **Arbiter**: posterior variance near `prior-var` means little evidence;
-  lower variance/mu spread with non-degenerate module-choice fractions
-  indicates learning/selection is active.
-- **Capacity sweep recommendation**: `holon.sweep` holds seeds/task/budget
-  fixed across configs and computes paired-seed bootstrap intervals against
-  the baseline config. A candidate is selected only if it is non-inferior
-  (CI lower bound >= `-margin`) and healthy; ties choose the smallest size.
-  Results are informational and never change defaults automatically.
+`demos/doom/results/effectiveness-v5-post-remediation/provenance.edn` records
+the full raw-stream + aggregation commands and confirms report/summary
+reproducibility.
 
 ## Size sweep tooling and results
 
 Generic runner (`holon.sweep`): `grid-configs`, `run-sweep`,
 `summarize-sweep`, `select-smallest-tied`, `capacity-recommendation`,
-`sweep->report-runs`. `run-sweep` accepts `:configs` or a `:grid` map plus a
-`:run-fn [config seed]`; `summarize-sweep` supports `:healthy-fn` (config) or
-`:entry-healthy-fn` (per-config summary with snapshots/metrics) for
-utilization/headroom gates.
+`sweep->report-runs`. `run-sweep` accepts `:configs` or `:grid` plus a
+`:run-fn [config seed]`. `summarize-sweep` compares healthy configs against
+the baseline with paired-seed bootstrap intervals, reports `:best-config` and
+`:selection-reference`: if the baseline is healthy and no healthy config is
+significantly superior, the baseline is the selection reference; if a config
+is significantly superior or the baseline is unhealthy, the best healthy
+config is the reference. Candidates non-inferior to the reference are ranked
+by size and the smallest is recommended. `:healthy-fn` (config) or
+`:entry-healthy-fn` (summary entry with full per-seed snapshots) gates
+eligibility. `sweep->report-runs` passes per-config latency stats into run
+entries; reports accept sequences or stats maps.
 
 ### Synthetic sequence and association tasks
 
-`bench/src/holon/bench/size_sweep.clj` runs fixed seeded sequence learning
-(TM, 6-symbol codes, 5 sequences, 12 epochs) and spatial association/pattern
-separation (SP, 8 patterns, 6 epochs) over size grids. Committed outputs:
-`bench/results/size-sweep/{synthetic-summary.edn,sequence-sweep.edn,association-sweep.edn}`.
+`bench/src/holon/bench/size_sweep.clj` runs:
+
+- **Sequence capacity task (discriminating)** — fixed 64-column context
+  encoding, 20 deterministic 5-column contexts, one shared 5-column mid symbol,
+  15 epochs of `[context, mid, context]`. Evaluation after `[context, mid]`
+  measures prediction precision = fraction of next-step predicted columns
+  belonging to the context (plus full-hit rate). Task/features/contexts and
+  seeds/budget are fixed; only cells-per-column changes.
+- **Association pattern-separation smoke (not a sizing claim)** — fixed small
+  task of 8 random 16-of-128 inputs, 6 epochs, SP activation 0.2 with synapse
+  cap 64 (> initial 32 synapses, so columns have headroom). This checks
+  distinct patterns/collisions/entropy and is labelled smoke only; it is not
+  used to choose SP size.
 
 ```sh
 jolt -M:bench -m holon.bench.size-sweep --out-dir bench/results/size-sweep \
-  --seeds 1,2,3 --epochs 12
+  --seeds 1,2,3 --epochs 15
 ```
 
-Findings (3 seeds, fixed task/budget):
+Findings (3 seeds):
 
-- Sequence sweep (32/64/128 columns x 4/8 cells, 128..1024 cells): all six
-  configs reached **accuracy 1.0**, burst rate 0.0, live synapses 272-288,
-  used cells 52; unused cells rose from 76 (32x4) to 972 (128x8). Smallest
-  healthy config recommended: **32 columns x 4 cells = 128 cells**.
-- Association sweep (32/64/128 columns, 0.2 activation level): all three
-  produced 8/8 distinct patterns, collision rate 0.0, entropy 2.079 nats,
-  0 never-active/stalled columns. Smallest tied config recommended: **32
-  columns**.
+| Sequence config (columns x cells, total) | Precision mean ± sd | Healthy | Recommendation |
+|---|---:|---|---|
+| 64x4 (256) | 0.0994 ± 0.0011 | true | |
+| 64x8 (512) | 0.1447 ± 0.0053 | true | |
+| 64x16 (1024) | 0.3060 ± 0.0082 | true | |
+| 64x32 (2048) | **0.3580 ± 0.0175** | true | **selected** (best; smaller configs significantly worse, `selection-reference :best`) |
+
+Association smoke (32/64/128 columns, fixed synapse headroom): all three
+produced 8/8 distinct patterns, collision rate 0.0, entropy 2.079 nats, 0
+never-active/stalled columns, all healthy; 32 columns is tied/smaller but this
+is explicitly smoke coverage, not evidence for sizing. Committed outputs:
+`bench/results/size-sweep/{synthetic-summary.edn,sequence-sweep.edn,association-sweep.edn}`.
 
 ### Doom TM size sweep
 
 `doom.size-sweep` sweeps TM columns x cells per column on the default Doom
-agent path via optional `:tm-size` (fixes item/scalar/event blocks, scenario
-config, seeds and episode budget; only the TM context block width and feature
+agent path via optional `:tm-size` (fixed item/scalar/event blocks, scenario
+config, seeds and 12-episode budget; only TM context block width and feature
 block grow). Committed outputs under
-`demos/doom/results/size-sweep/{basic,defend_the_center}/` (summary.edn,
-sweep.edn, runs.edn, telemetry.edn/jsonl, report.html).
+`demos/doom/results/size-sweep/{basic,defend_the_center}/` (`summary.edn`,
+`sweep.edn`, `runs.edn`, `telemetry.edn/jsonl` including persisted
+per-episode summaries, `report.html`).
 
 ```sh
 cd demos/doom
@@ -190,29 +265,31 @@ DOOM_PYTHON=<venv>/bin/python jolt -M:doom -m doom.size-sweep \
   --out-dir results/size-sweep
 ```
 
-Results (3 seeds x 12 episodes, mean reward; baseline = 64x4 = 256 cells,
-feature width 627):
+Results (default agent, 3 seeds x 12 episodes; mean reward; baseline =
+64x4 = 256 cells at 627 feature width; state bytes = TM + agent total;
+latency is per-12-episode trial p50/p99 from nearest-rank stats):
 
-| Config (columns x cells, total) | basic mean | basic TM used/unused | basic burst / pred acc | defend mean | defend TM used/unused | defend burst / pred acc |
-|---|---:|---|---|---:|---|---|
-| 64x4 (256, baseline) | **-23.58** | 35.4 / 220.6 | 0.372 / 0.430 | **3.03** | 53.3 / 202.8 | 0.025 / 0.920 |
-| 64x8 (512) | -29.69 | 41.0 / 471.0 | 0.422 / 0.286 | 2.19 | 59.0 / 453.0 | 0.035 / 0.818 |
-| 128x4 (512) | -41.28 | 38.0 / 474.0 | 0.394 / 0.427 | 1.92 | 55.3 / 456.7 | 0.048 / 0.856 |
-| 128x8 (1024) | -26.17 | 43.1 / 980.9 | 0.393 / 0.310 | 2.22 | 55.8 / 968.2 | 0.057 / 0.748 |
-| 256x4 (1024) | -87.25 | 43.9 / 980.1 | 0.391 / 0.471 | 1.94 | 70.2 / 953.8 | 0.076 / 0.779 |
-| 256x8 (2048) | -13.19 | 48.1 / 1999.9 | 0.437 / 0.258 | 2.81 | 82.9 / 1965.1 | 0.061 / 0.704 |
+| Config (columns x cells, total) | basic mean | basic bytes | basic TM used/unused | basic burst / pred acc | basic trial ms p50/p99 | defend mean | defend bytes | defend TM used/unused | defend burst / pred acc | defend trial ms p50/p99 |
+|---|---:|---:|---|---|---:|---:|---:|---|---|---:|
+| 64x4 (256, baseline) | **-23.58** | 124,909 | 35.4 / 220.6 | 0.372 / 0.430 | 556.9 / 608.8 | **3.03** | 125,824 | 53.3 / 202.8 | 0.025 / 0.920 | 1755.6 / 1962.5 |
+| 64x8 (512) | -29.69 | 146,381 | 41.0 / 471.0 | 0.422 / 0.286 | 555.1 / 623.3 | 2.19 | 145,880 | 59.0 / 453.0 | 0.035 / 0.818 | 1571.8 / 1589.2 |
+| 128x4 (512) | -41.28 | 146,045 | 38.0 / 474.0 | 0.394 / 0.427 | 515.0 / 577.5 | 1.92 | 146,392 | 55.3 / 456.7 | 0.048 / 0.856 | 1433.7 / 1569.9 |
+| 128x8 (1024) | -26.17 | 187,016 | 43.1 / 980.9 | 0.393 / 0.310 | 579.9 / 582.5 | 2.22 | 188,275 | 55.8 / 968.2 | 0.057 / 0.748 | 1675.7 / 1912.0 |
+| 256x4 (1024) | -87.25 | 186,683 | 43.9 / 980.1 | 0.391 / 0.471 | 600.3 / 782.4 | 1.94 | 189,624 | 70.2 / 953.8 | 0.076 / 0.779 | 1544.7 / 1740.4 |
+| 256x8 (2048) | -13.19 | 269,600 | 48.1 / 1999.9 | 0.437 / 0.258 | 608.0 / 664.1 | 2.81 | 298,629 | 82.9 / 1965.1 | 0.061 / 0.704 | 1843.4 / 1878.0 |
 
-None of the larger configs was statistically superior or non-inferior to
-64x4 under the paired-seed bootstrap (margin 0); all configs were healthy on
-the dead/saturated-cell checks, and the baseline was selected as the smallest
-healthy tied config. On defend, every larger size had lower mean reward and
-lower TM prediction accuracy with much higher unused-cell counts; on basic,
-only 256x8 had a numerically higher mean (-13.19 vs -23.58) but its CI
-included negative differences and it uses 8x the cells with 98% unused. The
-current evidence does **not** support the hypothesis that Doom's 64x4 TM is
-undersized; none of the tested wider grids improves performance or
-utilization enough to justify a default change. Accepted defaults are
-unchanged pending review.
+All configs are healthy (no dead cells, no bounded saturation, high-burst +
+headroom is not capacity pressure; over-capacity/headroom is reported
+separately). On basic, 256x8 has the highest numerical mean (-13.19 vs -23.58)
+but is not significantly superior to 64x4 under the paired-seed bootstrap;
+because the baseline is healthy and no config is significantly superior, the
+baseline remains the selection reference and the smallest tied healthy config
+is 64x4. On defend, every larger config has a lower mean than 64x4. Total
+state bytes grow with TM size (124.9 KB at 64x4 to 269.6/298.6 KB at 256x8)
+and show the memory cost of wider grids. These findings are limited to the
+**3-seed x 12-episode default-agent sweep on basic/defend_the_center**; they
+do not support changing defaults, and a broader sweep should wait until after
+these telemetry fixes are reviewed. Accepted defaults remain unchanged.
 
 ## Environment
 
