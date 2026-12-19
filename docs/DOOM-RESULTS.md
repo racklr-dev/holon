@@ -1235,4 +1235,6 @@ two scenarios, one sizing family, 5 seeds x 40 episodes, stochastic spawns;
 this baseline predates the Wave 1+ agent/HTM fixes, so future tuning should
 use a fresh pre-registered round after those fixes. Full protocol/results and
 per-seed details are in `demos/doom/results/tuning-r1/README.md` and
-`provenance.edn`.
+`provenance.edn`. Clean archive `1a825eb`: engine 613/200,415, bench 41/2,827,
+demo unit 85/3,633, demo+sidecar 94/3,669, quality PASS zero deltas, C0 PASS
+20/20 with summary/rows/calibration byte-identical.

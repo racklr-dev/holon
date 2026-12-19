@@ -33,6 +33,13 @@
   :root ["README.md" "provenance.edn"]}
  :determinism {:rerun "basic seed 1 64x4 40 episodes repeated"
                :result "metrics, episode rows and learning diagnostics equal (timing excluded)"}
+ :clean-verification {:commit "1a825eb"
+                      :engine "613 tests / 200415 assertions"
+                      :bench "41 tests / 2827 assertions"
+                      :doom-unit "85 tests / 3633 assertions"
+                      :doom-sidecar "94 tests / 3669 assertions"
+                      :quality "PASS zero deltas (files=265 queue=870 lints=77 duplicates=129)"
+                      :c0 "PASS 20/20; summary/rows/calibration byte-identical"}
  :outcome {:recommended-basic {:size 256 :columns 64 :cells-per-column 4}
            :recommended-defend {:size 256 :columns 64 :cells-per-column 4}
            :superior-configs []
