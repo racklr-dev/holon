@@ -63,6 +63,16 @@ and attended-tile selection are adapted from the saliency design of
 `akisatok/pySaliencyMap` (MIT); the tile implementation is written from
 scratch for Jolt and is not a line-by-line port.
 
+## jolt-metrics (EPL-2.0, dev/quality tool only)
+
+The opt-in quality check (`jolt quality`, `jolt metrics-report`,
+`jolt metrics-baseline`) uses
+[`jlt-commons/jolt-metrics`](https://github.com/jlt-commons/jolt-metrics)
+v0.9.0, sha `115a84112afa2ad55a24dce0708383856fbe1061`, under the Eclipse
+Public License 2.0. It is not a runtime dependency of Holon and is not
+loaded by the normal test suites; only `deps.edn`'s opt-in `:metrics` and
+`:quality` aliases reference it.
+
 ## dodeca / A5 / DGGAL (Apache-2.0; BSD-3 authalic conversion)
 
 `holon.spatial` uses `io.github.jlt-commons/dodeca` v0.1.4 (sha

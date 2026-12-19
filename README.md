@@ -68,6 +68,39 @@ jolt bench-test
 jolt test-all
 ```
 
+### Quality checks (opt-in, not in the normal test loop)
+
+Code-quality metrics use [`jolt-metrics`](https://github.com/jlt-commons/jolt-metrics)
+v0.9.0 (pinned in the opt-in `:metrics` / `:quality` aliases and tasks). They are
+**not** part of `jolt -M:test`, `jolt test-all`, `jolt bench-test`, or the demo
+tests because of runtime; run them at major feature completion or periodically.
+
+```sh
+jolt quality            # deterministic gate vs quality/metrics-baseline.edn; writes target/metrics/
+jolt metrics-report     # full reports (git churn/history + abstractions) to target/metrics/
+jolt metrics-report --fast   # same, skipping git history and abstractions
+jolt metrics-baseline   # explicit baseline refresh; prints fixed/improved/worse/new
+jolt -M:quality selftest     # synthetic gate/runner unit tests
+```
+
+`target/metrics/` (gitignored) receives `report.md`, `report.json`,
+`report.html`, `report.edn`, and `quality-summary.edn`. `.jolt-metrics.edn`
+covers all tracked Clojure source at the repo root with explicit test paths
+and keeps the tool's default thresholds and linters.
+
+The gate compares the current static analysis against
+`quality/metrics-baseline.edn` and exits non-zero on: any new or worse
+refactoring-queue entry; any new or worse warning/error lint (line-shift-
+insensitive `[path rule level message]` multiset counts; info-level lints are
+reported only); any analyzer error/unreadable file; or a baseline
+tool-version/config-SHA-256/analyze-dir mismatch. Duplicates, abstractions,
+cleanup, hotspots, and summary deltas are informational. Update the baseline
+only intentionally via `jolt metrics-baseline` and commit the result for
+review; the gate never rewrites it. Use `#_:jolt-metrics/ignore` markers (or
+the documented rule-specific form) for justified exceptions. The baseline
+stores the pinned tool tag/sha, config SHA-256, analyze-dir, summary, queue
+entries, and lint multiset; its compact canonical EDN is deterministic.
+
 ## Still to do
 
 - Run more seeds and longer budgets at the 1 MB / 12k-parameter setting, then full-corpus training instead of slices.
