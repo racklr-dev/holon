@@ -38,14 +38,16 @@ source code was changed for the baseline refresh.
   telemetry snapshot restore and deterministic reset replay. No existing
   engine defaults change; all new abstractions are domain-generic and
   default-off.
-- Clean-archive verification at the baseline commit (`10acb21` source):
-  engine **689 tests / 201,553 assertions**, bench **42 / 2,832**, Doom unit
-  **85 / 3,633**, Doom+sidecar **94 / 3,669** — all green;
-  `jolt -M:quality selftest` **15 / 76**; clean quality gate after baseline
-  refresh PASS with zero deltas; C0 PASS 20/20 with `summary.edn`, `rows.edn`
-  and `calibration.edn` byte-identical (only `perf.edn` timing varies).
-  `holon-rfn` unified Doom wiring/evaluation remains deferred until
-  architecture review; tuning-r1 stays archived as the pre-fix baseline.
+- Clean-archive verification at `5200388` (baseline refresh commit; source
+  changes in `10acb21`): engine **689 tests / 201,553 assertions**, bench
+  **42 / 2,832**, Doom unit **85 / 3,633**, Doom+sidecar **94 / 3,669** — all
+  green; `jolt -M:quality selftest` **15 / 76**; clean quality gate PASS with
+  zero deltas; C0 PASS 20/20 with `summary.edn`, `rows.edn` and
+  `calibration.edn` byte-identical (only `perf.edn` timing varied: singleton
+  median **0.099 ms**, p99 **0.237 ms**; epoch median **0.253 ms**, p99
+  **0.494 ms**). `holon-rfn` unified Doom wiring/evaluation remains deferred
+  until architecture review; tuning-r1 stays archived as the pre-fix
+  baseline.
 
 ## Previous baseline: refreshed from clean commit `dc2a5bb` (2026-12-19)
 
