@@ -183,13 +183,14 @@ and bench 34 / 2,679 green.
 
 ## Timing gates (3sh.27)
 
-All wall-clock assertions in default tests are gated under
+All wall-clock assertions in default/demo tests are gated under
 `HOLON_PERF_ASSERT=1` (policy step, spatial where-block, spatial pooler bench,
-GLA stream/backward, spatial abstract layout, demo full-width latency, and
-the final spatial-online singleton and E6 latency rows in
-`test/holon/spatial_online_test.clj` / `bench/test/holon/bench/spatial_e6_test.clj`).
-Measurements still print informationally in normal runs; deterministic parity/
-correctness checks remain unconditional. The CI-only
-`HOLON_CI_DEFER_PARKED_TIMING` `ns-unmap` hack and runner deferral code were
-removed from `.github/workflows/ci.yml` and both test runners (`83055d8`);
-default/CI runs execute every test namespace, with wall-clock budgets opt-in.
+GLA stream/backward, spatial abstract layout, demo full-width decision
+latency, sidecar end-to-end latency budget, and the final spatial-online
+singleton and E6 latency rows in `test/holon/spatial_online_test.clj` /
+`bench/test/holon/bench/spatial_e6_test.clj`). Measurements still print
+informationally in normal runs; deterministic parity/correctness checks
+remain unconditional. The CI-only `HOLON_CI_DEFER_PARKED_TIMING` `ns-unmap`
+hack and runner deferral code were removed from `.github/workflows/ci.yml`
+and both test runners (`83055d8`); default/CI runs execute every test
+namespace, with wall-clock budgets opt-in.

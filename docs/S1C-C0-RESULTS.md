@@ -40,18 +40,20 @@ superiority.
   queue entries, 81 small reach/fan-out score shifts, and lint disposition
   are recorded in `docs/QUALITY-BASELINE-REVIEW.md`; duplicate inventory is
   in `docs/DUPLICATION-NOTES.md`.
-- Clean-archive suites at source `0698b40` (every test namespace runs; all
+- Clean-archive suites at final source (every test namespace runs; all
   wall-clock assertions are opt-in under `HOLON_PERF_ASSERT=1`, no CI test
   deferral): engine **577 tests / 200,026 assertions**, bench **37 tests /
   2,806 assertions**, doom unit without sidecar **71 tests / 3,502
-  assertions**, doom full with sidecar **80 tests / 3,540 assertions**,
-  `jolt -M:quality selftest` **15 tests / 76 assertions**; 0 failures/errors.
-  Local `HOLON_PERF_ASSERT=1` spot checks for the relocated timing assertions
-  pass on a quiet host (E6 singleton mean ~0.060 ms / median ~0.054 ms;
-  spatial-online singleton mean ~0.084 ms / median ~0.078 ms). GitHub Actions
-  `ci`/`lint` workflows were green on the prior accepted HEAD `93850b5`
-  (runs `50495271095` / `50495271060`); the remediation commits are pushed
-  with normal CI gates before final closeout.
+  assertions**, doom full with sidecar **80 tests / 3,538 assertions**
+  (**80 / 3,542** with `HOLON_PERF_ASSERT=1`), `jolt -M:quality selftest`
+  **15 tests / 76 assertions**; 0 failures/errors. Local
+  `HOLON_PERF_ASSERT=1` spot checks for the relocated timing assertions pass
+  on a quiet host (E6 singleton mean ~0.060 ms / median ~0.054 ms;
+  spatial-online singleton mean ~0.084 ms / median ~0.078 ms; doom sidecar
+  end-to-end median ~1.04 ms / p99 ~1.99 ms). GitHub Actions `ci`/`lint`
+  workflows were green on the prior accepted HEAD `93850b5` (runs
+  `50495271095` / `50495271060`); the remediation commits are pushed with
+  normal CI gates before final closeout.
 - Split-run checkpoint equivalence tests cover region/state, temporal-memory/
   pooler, lattice store, scope/runtime, GLA stream state, and spatial/online
   map including complete `occ-version`/`raw-valid`/`need-*` snapshot/restore
