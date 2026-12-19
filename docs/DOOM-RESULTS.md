@@ -877,3 +877,132 @@ Tau annealing fixes the seed-3 collapse (6.725 vs 0.025) and lifts the
 agent's defend 200-ep mean to 5.31 / 945 reached, but still trails linear-Q
 (7.27 / 909) and is not adopted (fails 60-episode health/NI gates). No
 official scenario, 12-episode reference, or engine/agent default changed.
+
+## Doom effectiveness round v5: Bayesian arbiter over modular needs/env Q modules (2026-12-18)
+
+Pre-registered in `demos/doom/PREREGISTRATION.md` (`f85f2da`); failing tests
+committed before implementation (`38cb1af`); implementation at `e095cbd`;
+artifacts under `demos/doom/results/effectiveness-v5/` (`summary.edn`, 60
+60-episode arm shards, 5 curve shards, `latency.edn`). Adapter-side only:
+official scenario files/config hashes unchanged (`basic` `fnv1a32-5b25066f`,
+`health_gathering` `fnv1a32-e3db6126`, `defend_the_center`
+`fnv1a32-42f1f773`), no engine/default changes, no Doom learned regions
+(hand-picked modules are the interim arbiter test per standing direction), and
+parked S1b-2 work remained untouched/uncommitted.
+
+Runner commands (from `demos/doom`, `DOOM_PYTHON` set):
+`jolt -M:doom -m doom.effectiveness-v5 arm --scenario <id> --arm <arm>
+--seed <1-5> --episodes 60 --out <shard.edn>` (also `curve-arm`, `latency`,
+`report`). All 4 arms x 3 scenarios x 5 seeds were reported; control D
+(`modular-fixed`) is not an adoption candidate.
+
+### V5-A mechanism implemented
+
+`doom.modular` + `doom.effectiveness-v5` implement per-module per-group linear
+Q(lambda) heads on the linear-Q feature vector (width 627), own reward
+channels (`:env` learning reward, scenario needs drive reductions, `:explore`
+0.2 x new item ids with per-episode reset), shared exploration RNG seed 17 and
+epsilon schedule, 40-bit psi context vector, arbiter feature-width 40 seed
+`seed+1000`, all-module updates on executed actions, chosen-module counts,
+and fixed additive-sum control. Tests-first parity: single `:env`-only module
+matches `doom.baselines` linear-Q exactly on deterministic random+greedy
+sequences (weights/traces/eps/steps/actions/rewards and done/cap trace resets).
+
+### V5-B 60-episode arms (300/arm/scenario; strongest v2-A baselines fixed: basic scripted 57.0267, health linear-Q 516.2667, defend linear-Q 5.8733)
+
+Diffs/CI vs scenario strongest baseline (paired-seed bootstrap 10k seed
+20261217; deltas 15/15/0.3). Means/reached are pooled 300 episodes.
+
+| Arm | Basic mean/reached (diff [CI]) | Health mean/reached (diff [CI]) | Defend mean/reached (diff [CI]) | NI all / SUP any / floors | Adopt? |
+|---|---|---|---|---|---|
+| A `arbiter-needs-env` | -68.42/171 (-125.45 [-195.28,-80.05]) | 553.17/231 (+36.91 [+5.47,+62.15]) | 2.05/148 (-3.82 [-5.21,-2.73]) | no / yes / no | no |
+| B `arbiter-needs-env-greedy` | -54.50/160 (-111.53 [-130.63,-98.81]) | 526.72/203 (+10.45 [-25.81,+46.72]) | 1.54/128 (-4.33 [-4.79,-3.87]) | no / no / no | no |
+| C `arbiter-needs-env-explore` | -105.58/137 (-162.61 [-188.15,-138.98]) | 524.35/205 (+8.08 [-51.64,+79.03]) | 1.95/154 (-3.93 [-4.54,-3.21]) | no / no / no | no |
+| D control `modular-fixed` | -11.69/208 (-68.72 [-80.91,-55.94]) | 558.49/233 (+42.23 [-14.60,+99.63]) | 3.26/230 (-2.62 [-3.01,-2.23]) | no / no / no | not a candidate |
+
+Per-seed means (seeds 1-5):
+
+- A: basic `-200.37, -9.43, -63.18, -25.70, -43.43`; health `594.53, 586.40, 526.33, 512.20, 546.40`; defend `0.20, 3.40, 2.25, 2.18, 2.22`.
+- B: basic `-41.38, -35.58, -43.03, -98.60, -53.92`; health `560.47, 508.60, 544.07, 499.40, 521.07`; defend `1.47, 1.73, 1.30, 2.17, 1.05`.
+- C: basic `-125.27, -57.25, -149.42, -97.92, -98.05`; health `444.60, 582.53, 467.87, 526.73, 600.00`; defend `3.80, 1.05, 2.13, 1.42, 1.33`.
+- D: basic `12.80, -16.17, -29.88, -27.62, 2.40`; health `568.07, 485.73, 569.13, 567.40, 602.13`; defend `3.20, 3.18, 3.48, 3.38, 3.03`.
+
+12-episode block means (five blocks per arm/scenario):
+
+| Arm | Basic blocks | Health blocks | Defend blocks |
+|---|---|---|---|
+| A | -163.10 / -105.97 / -57.30 / 3.40 / -19.15 | 562.60 / 546.73 / 533.93 / 536.67 / 585.93 | 1.92 / 2.00 / 2.35 / 2.40 / 1.58 |
+| B | -94.60 / -66.20 / -40.83 / -60.85 / -10.03 | 528.00 / 571.27 / 479.27 / 511.87 / 543.20 | 1.43 / 1.80 / 1.73 / 1.73 / 1.02 |
+| C | -126.57 / -139.33 / -93.23 / -69.70 / -99.07 | 532.07 / 540.73 / 529.13 / 484.27 / 535.53 | 1.60 / 1.27 / 1.93 / 2.20 / 2.73 |
+| D | -98.75 / 18.23 / -1.15 / -16.35 / 39.55 | 526.47 / 547.40 / 567.87 / 561.60 / 589.13 | 2.25 / 3.25 / 3.55 / 3.83 / 3.40 |
+
+**Adopted arm: none** (no candidate satisfies NI all / floors all or SUP any
+with NI all; control D alone also does not pass, so no control-alone finding).
+A has a significant health superiority over linear-Q (`+36.91`, CI
+`[+5.47,+62.15]`, floor 231/300 >= 180), and D health is non-inferior
+(`+42.23`, CI lo -14.60 > -15) but not superior; both fail basic and defend
+non-inferiority/floors. B's greedy arbiter collapses toward `:env` on health
+(96.6% of decisions) and loses the A health gain; C's explore module takes
+20.8-52.5% of decisions and reduces basic/defend returns. All failures are
+reported without gate relaxation; per the pre-registered rule this round
+fails adoption and requires root-cause again before any v6/pre-reg change.
+
+Controls (accepted v2-A 60-ep, reused; embedded in `summary.edn :controls`):
+default basic 17.72/237, health 466.65/142, defend 3.18/216; linear-Q basic
+-72.08/164, health 516.27/194, defend 5.87/251; scripted basic 57.03/287,
+health 457.64/105, defend 0.98/79; random basic -142.70/108, health 396.63/67,
+defend 0.58/52. Accepted v4 references are embedded under `:reference-v4`.
+
+### V5-C module-choice diagnostics (fraction of decisions; candidate arms)
+
+| Arm | Basic | Health | Defend |
+|---|---|---|---|
+| A | env .377 / threat .370 / aim .253 | env .475 / health .525 | env .225 / health .344 / ammo .212 / aim .219 |
+| B | env .549 / threat .098 / aim .353 | env .966 / health .034 | env .116 / health .354 / ammo .156 / aim .375 |
+| C | env .292 / threat .112 / aim .348 / explore .247 | env .217 / health .258 / explore .525 | env .257 / health .124 / ammo .280 / aim .130 / explore .208 |
+
+Totals (decisions): A basic 9,049, health 43,888, defend 29,253; B 8,811 /
+42,504 / 28,562; C 10,978 / 42,576 / 29,810. Full counts per epoch/seed are
+in the shards and `summary.edn :module-choice`.
+
+### V5-D latency (defend_the_center seed 1, 400 non-reset decisions; ms)
+
+| Arm | End-to-end median / p99 (mean) | V5 agent-side median / p99 (mean) | Env step median / p99 (mean) |
+|---|---|---|---|
+| A | 0.433 / 0.829 (0.473) | 0.200 / 0.351 (0.222) | 0.232 / 0.453 (0.250) |
+| B | 0.424 / 0.684 (0.486) | 0.193 / 0.380 (0.226) | 0.230 / 0.443 (0.260) |
+| C | 0.452 / 0.659 (0.467) | 0.225 / 0.382 (0.227) | 0.228 / 0.363 (0.240) |
+| D | 0.403 / 0.621 (0.416) | 0.168 / 0.237 (0.171) | 0.230 / 0.411 (0.246) |
+
+### V5-E 200-episode defend_the_center curve (best candidate defender: A `arbiter-needs-env`)
+
+Selected by pre-registered rule among A-C: highest 60-episode defend pooled
+mean (A 2.05 > C 1.95 > B 1.54). Seeds 1-5, 200 episodes each (1000 total),
+20-episode block means:
+
+| Policy/arm | Mean | Reached | Per-seed means | 20-episode blocks |
+|---|---:|---:|---|---|
+| A `arbiter-needs-env` (v5) | 2.105 | 516/1000 | -0.105, 2.875, 2.345, 2.670, 2.740 | 1.85 / 2.41 / 1.89 / 2.16 / 2.51 / 2.37 / 2.18 / 2.41 / 1.57 / 1.70 |
+| agent (v3 reference) | 4.48 | 770/1000 | 6.425, 6.435, 0.025, 3.215, 6.300 | 2.14 / 3.40 / 4.00 / 4.70 / 5.00 / 4.98 / 4.99 / 4.93 / 5.14 / 5.52 |
+| linear-Q (v3 reference) | 7.27 | 909/1000 | 7.265, 7.335, 6.725, 7.065, 7.970 | 3.95 / 6.28 / 7.39 / 7.18 / 8.19 / 8.30 / 7.64 / 8.22 / 7.27 / 8.30 |
+| tau-anneal (v4 reference) | 5.31 | 945/1000 | 6.425, 5.555, 6.725, 3.165, 4.670 | 3.03 / 4.68 / 5.08 / 5.18 / 5.85 / 5.99 / 5.65 / 5.93 / 5.76 / 5.93 |
+
+A's 200-episode defend curve remains well below all accepted references
+(2.105/516 vs agent 4.48/770, linear-Q 7.27/909, tau-anneal 5.31/945), with
+seed 1 near zero (-0.105/14) dominating the gap; the 60-episode health gain
+did not transfer to defend.
+
+### V5-F operations and determinism
+
+- Clean-HEAD suites: engine **336 tests / 22,167 assertions**, bench **29 /
+  2,511**, demo unit **70 / 3,473**, demo+sidecar **79 / 3,511** — all green.
+- Engine generic/no domain tokens; no existing engine/default path changed;
+  official scenario config hashes remain unchanged as listed above.
+- Deterministic same-seed rerun: all 12 seed-1 arm shards (4 arms x 3
+  scenarios) and the A defend curve seed-1 shard reproduced numeric EDN
+  artifacts exactly; timing/latency fields excluded from equality checks.
+- Standing architecture requirements (domain-generic regions/signals, no
+  privileged player/self ontology, mixed-input controls, S1c cross-domain
+  fixtures and region<->decision-node lifecycle) are recorded for the S1c
+  amendment draft after v5; they did not alter any frozen v5 mechanism/value.
+  Hand-picked v5 modules are an interim arbiter test, not end-state regions.
