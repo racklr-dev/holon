@@ -887,8 +887,10 @@ artifacts under `demos/doom/results/effectiveness-v5/` (`summary.edn`, 60
 official scenario files/config hashes unchanged (`basic` `fnv1a32-5b25066f`,
 `health_gathering` `fnv1a32-e3db6126`, `defend_the_center`
 `fnv1a32-42f1f773`), no engine/default changes, no Doom learned regions
-(hand-picked modules are the interim arbiter test per standing direction), and
-parked S1b-2 work remained untouched/uncommitted.
+(hand-picked modules are the interim arbiter test per standing direction);
+S1b-2 work was not part of v5 and was later landed separately as the stopped
+preflight baseline `04333ce` under the 2026-12-19 scope-change amendment
+(`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`).
 
 Runner commands (from `demos/doom`, `DOOM_PYTHON` set):
 `jolt -M:doom -m doom.effectiveness-v5 arm --scenario <id> --arm <arm>

@@ -2,7 +2,9 @@
 
 Status: A1 frozen pre-registration (2026-12-18), committed docs-only before any
 arbiter code or run. This document is generic engine/bench design; no Doom
-files, existing defaults, or parked spatial work are changed by A1. A1 has no
+files, existing defaults, or S1b-2 spatial work were changed by A1 (S1b-2
+later landed as a stopped preflight baseline under the 2026-12-19 scope-change
+amendment). A1 has no
 adoption/default change: PASS proceeds to Doom v5 pre-registration; FAIL
 requires root-cause before any rerun, and any mechanism/value change requires
 an amendment before rerun.
@@ -229,7 +231,8 @@ pre-registration; FAIL requires root-cause before any rerun.
    report (tables, per-seed curves, CIs, gates pass/fail, latency, region
    lifecycle appendix status), push.
 
-Parked S1b-2 changes remain unstaged/untouched throughout A1.
+S1b-2 changes were not part of A1 and were landed later as the stopped
+preflight baseline `04333ce` under the 2026-12-19 scope-change amendment.
 
 ## Appendix: Region<->Bayesian decision-node lifecycle (design only; not implemented in A1; to fold into S1c amendment)
 

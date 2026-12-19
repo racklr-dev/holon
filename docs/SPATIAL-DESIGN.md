@@ -1271,8 +1271,11 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
    (init 1 at birth), quantized address `addr` (unsigned A5 cell id at fixed
    occupancy resolution `L`), per-feature address version (int, starts 0),
    birth event index, and coarse P1/P2 indices. Map state carries
-   `:layout-version :holon.spatial.online/v1`, `:seed 20261219`,
+   `:layout-version :holon.spatial.online/v1`, `:seed 20261219` (birth and
+   repulsion RNG states derive from `:seed` and `seed+1`),
    `:address-epoch` (starts 0), stream-event counter and consolidation count.
+   `holon.spatial.online` is opt-in/unvalidated for spatial-layout
+   superiority; S1b-2 arms are bench-only and no default/adoption change.
    `L` is fixed at map creation using S1 `choose-resolution(n_max)` where
    `n_max` is the declared stream vocabulary including future births (E6
    families `n_max <= 32`, so `L=3`); no runtime resolution change.
@@ -1489,6 +1492,18 @@ Values below are frozen for S1b; no defaults or S1 artifacts change.
     measurement, and O(n) memory/no M^2 tables.
 
 ### S1b-2 amendment (E6 redesign + two mechanism arms) — design/pre-registration only; no implementation before review
+
+**Status update (2026-12-19, scope-change amendment holon-1l7.8):** the S1b-2
+WIP implementation/tests were later landed as a stopped preflight baseline
+(`04333ce`, preflight artifact
+`demos/doom/results/spatial-s1b2/e6-preflight.edn`) and **not adopted**:
+preflight failed 15/15, full E6 was not run, no defaults changed.
+`holon.spatial.online` is explicitly opt-in/unvalidated for spatial-layout
+superiority, S1b-2a/2b arms are bench-only, direct-affinity regions are the
+active C1/C2 path, and `P-S1b2` is paused (reopening criteria and root-cause/
+redesign notes in `docs/SPATIAL-RESULTS.md`,
+`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`, and `docs/S1C-CONTRACT.md`
+§1.3/§7.4). The frozen pre-registration text below is unchanged.
 
 This amendment is design-only. S1b implementation at `43022e2` is accepted
 as a valid negative and is not changed or adopted by this text. No code or

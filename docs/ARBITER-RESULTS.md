@@ -6,8 +6,9 @@ per-seed block-mean summary fix at `38e5307`; no mechanism or gate values
 changed). Artifacts are under `bench/results/arbiter-a1/`: `summary.edn` plus
 45 per-arm-per-seed shards (`shards/<arm>-seed<seed>.edn`). Engine changes are
 generic and opt-in (`holon.agent.arbiter`); no existing defaults, Doom files,
-or scenario files were touched by A1 commits. Parked S1b-2 work remains
-uncommitted and untouched.
+or scenario files were touched by A1 commits. S1b-2 work was not part of A1
+and was later landed as the stopped preflight baseline `04333ce` under the
+2026-12-19 scope-change amendment.
 
 Runner command (from repo root):
 `jolt -M:bench -m holon.bench.arbiter-a1 [out-dir]` (default
@@ -76,7 +77,8 @@ appropriate gate; Thompson exploration is essential after the P2 swap
 
 - Pre-registration docs commit before code: `8777955`; failing tests commit:
   `082389d`; implementation commit: `eeb0f0d`; summary fix: `38e5307` (no
-  mechanism/value/gate change). Parked S1b-2 files were never staged.
+  mechanism/value/gate change). S1b-2 files were not part of A1 and were
+  landed separately as the stopped preflight baseline `04333ce`.
 - Engine tests: 4 tests / 70 assertions for `holon.agent.arbiter`; dynamic
   candidate add/retire/restore/drop/identity/no-fixed-K tests included.
   Full clean-HEAD suites (verified from a clean `git archive` checkout):

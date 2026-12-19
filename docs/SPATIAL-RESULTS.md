@@ -394,6 +394,8 @@ torus new-item recovery is not uniformly within 500 events, ring churn
 slightly exceeds 100/1000, and the no-repulsion occupancy separation misses
 the <=50% criterion even though cosine separation passes. S1 remains the
 signed-off default; S1c and deferred backlog remain separate approval paths.
+`holon.spatial.online` is explicitly opt-in/unvalidated for spatial-layout
+superiority; no default/adoption claim is made from these results.
 
 ## S1b-2 WIP baseline (preflight harness FAIL 15/15; not adopted)
 
@@ -423,5 +425,58 @@ started (`:full-e6-run-started? false`, `:recovery-scored? false`,
 Consequences: S1b-2 is **not adopted** and no defaults change (`make-map`
 defaults remain lambda-sleep 0.25, sleep interval 500, hysteresis margin 1,
 and repulsion eta unchanged; S1b-2 arms are bench-only candidate options).
-S1 remains the signed-off default; S1b-2 design/validation remains the
-separate `P-S1b2` prerequisite in `docs/S1C-CONTRACT.md`.
+S1 remains the signed-off default. Under the reviewed 2026-12-19 scope-change
+amendment (`holon-1l7.8`,
+`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`), `P-S1b2` is paused and not a
+C1/C2 gate; `holon.spatial.online` is opt-in/unvalidated for spatial-layout
+superiority.
+
+## S1c scope-change amendment: S1b-2 stopped, P-S1b2 paused, direct-affinity active
+
+Effective 2026-12-19 (`holon-1l7.8`; `docs/S1C-CONTRACT.md` §1.3/§7.4 and
+`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`):
+
+- **Direct-affinity regions are the active C1/C2 path.** C1/C2 do not block
+  on spatial-layout superiority or learned-layout validation until a workload
+  demonstrates either a direct sparse-affinity scaling limit (graph size/edge
+  density/community quality/latency/memory/update cost) or genuine geometric
+  coordinates requiring a learned layout. Reopening P-S1b2 requires a new
+  reviewed pre-registration amendment before any redesign/tuning/run.
+- **S1b-2 stopped at preflight.** The frozen-deficit stop rule failed 15/15
+  (`demos/doom/results/spatial-s1b2/e6-preflight.edn`, stopped baseline
+  `04333ce`): ring32 frozen beats batch-end by .0059-.0250, torus deficits
+  .0393-.0749, clusters .0095-.0373; full E6 not started; recovery not
+  scored/reported; S1b-2 not adopted; defaults unchanged.
+- **spatial.online opt-in/unvalidated; S1b-2a/2b bench-only.** No superiority
+  claim, no default/adoption change, S1 remains signed-off default.
+
+Root-cause analysis of likely design/baseline flaws exposed by the stopped
+preflight:
+
+1. `add-affinity` accumulates weights without decay (only degree-8 eviction),
+   so pre-change history can swamp a post-change rewire.
+2. The batch-end oracle may use the accumulated graph rather than a clean
+   post-change-only affinity graph.
+3. Spectral shifted power iteration on degenerate ring eigenvalues/3D
+   saddles plus degree-cap crowding; torus does not embed cleanly on the
+   sphere.
+4. The frozen step still calls `birth-ids!` before the `frozen?` branch,
+   giving the frozen control free centroid placement for new torus items.
+5. `batch-affinity` leaked `:exclude-pairs` into hint affinities/sleep
+   targets (fixed in the landed opt-in module).
+6. Global end-of-stream AUC over partial rewires has ceiling/frozen-high
+   artifacts; sleep/repulsion/hysteresis knobs cannot fix these flaws.
+
+Redesign directions if reopened later (pre-register before tuning): lazy
+`0.999^dt` decay in `add-affinity`; clean post-change batch oracle; drastic
+regime shift (full reassignment/deep permutation) dropping frozen toward
+~.5-.65; random frozen births or post-birth relocation scoring; changed-
+subgraph AUC/sphere-friendly families/local kNN recall; simple decayed
+attraction + context-centroid-birth baseline vs sleep/hysteresis arms; judge
+on downstream region metrics rather than synthetic AUC alone.
+
+Landed opt-in bug fixes (not adoption/validation): spatial.online displaced
+raw-valid/occ-version trap + complete snapshot/restore occ state;
+immutable geometry/per-thread BFS scratch; primitive occupancy array;
+canonical add-affinity/singleton pair; exclude-pair filtering in
+batch-affinity; birth/repulsion seeds from `:seed`/`(inc seed)`.

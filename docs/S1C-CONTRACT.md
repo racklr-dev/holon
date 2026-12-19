@@ -1,10 +1,14 @@
 # S1c contract draft: domain-generic regions, calibrated signals, Bayesian belief nodes, and motivated decision hierarchy
 
 Status: **Revision 4 frozen at `99afc52`, plus docs-only C0 pre-registration
-clarification errata (§12) under C0 pre-reg review (2026-12-18)**. Revision 4
-resolved final pre-freeze items 1-6 plus R1-R10/B1-B7/I1-I5. **Not
-implemented**; no code/runs accompany this document. Parked S1b-2 changes and
-accepted A1/v5 artifacts are untouched. Concrete numbers are frozen at
+clarification errata (§12) under C0 pre-reg review (2026-12-18), plus reviewed
+scope-change amendment (holon-1l7.8, 2026-12-19) pausing S1b-2/P-S1b2 and
+making direct-affinity regions the active S1c path (§1.3/§7.4; see
+`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`).** Revision 4 resolved final
+pre-freeze items 1-6 plus R1-R10/B1-B7/I1-I5. **Not implemented**; no code/
+runs accompany this document's contract decisions. S1b-2 WIP was later landed
+as a stopped preflight baseline (`04333ce`, not adopted, no default change);
+accepted A1/v5 artifacts are unchanged. Concrete numbers are frozen at
 contract freeze or assigned to a single named later pre-registration stage in
 §8; C0 operational calibration/fixture details clarified in §3/§7.5/§12 are
 frozen in `docs/S1C-C0-PREREG.md` Revision 2.
@@ -79,31 +83,38 @@ anomalies) are instances of the same generic contract.
    same local-model/decision interface; it is the debug/parity reference path
    (§1.3/§7).
 
-### 1.3 Relation to S1b-2 and spatial-layout claim (explicit scope)
+### 1.3 Relation to S1b-2 and spatial-layout claim (scope-change amendment 2026-12-19)
 
-S1b-2 remains parked. Its E6 preflight stop rule failed for 15/15 graph-family/
-seed entries (frozen-layout end AUC was not >=0.08 below batch-end), so
-enlarged change events still do not make the recovery criterion
-discriminative. Consequences for S1c:
+S1b-2 was stopped at its preflight harness: the E6 frozen-deficit stop rule
+failed for 15/15 graph-family/seed entries (frozen-layout end AUC was not
+>=0.08 below batch-end; artifact
+`demos/doom/results/spatial-s1b2/e6-preflight.edn`, stopped baseline commit
+`04333ce`). The full E6 rerun was not started, recovery was not scored or
+reported, and S1b-2 is **not adopted**; no defaults changed. Under the
+reviewed scope-change amendment (`holon-1l7.8`,
+`docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`):
 
-- The existing S1c pre-registration defines spatial regions from connectivity
-  clusters on the **layout** (S1 spectral layout + online map), with the
-  direct affinity-community reference as a parity/debug path.
-- **C1 direct-affinity path is the debuggable parity/reference path for the
-  generic decision/region contract; it is not a substitute for the S1c
-  spatial-layout claim.** The spatial-layout region claim requires a
-  redesigned and validated S1b-2 (or an explicit reviewed scope-change
-  amendment).
-- **S1b-2 redesign/validation is a separate named prerequisite stage
-  (`P-S1b2`, §7.4), not folded into C0-C2 without review.** It must
-  root-cause/redesign the frozen-deficit discrimination, pass its own
-  pre-registered tests/gates, and be accepted before it can be a primary
-  region-formation dependency or support spatial-region claims in C2.
-- Region formation consumes either a validated layout/affinity path or direct
-  affinity edges through the same generic region contract; both paths must
-  pass the same C0 identity/lifecycle/transfer/code-space tests.
-- No S1c or S1b-2 code starts until this contract is reviewed and frozen;
-  no S1b-2 work resumes while parked.
+- **Direct-affinity regions are the active region-formation path for S1c
+  (C1/C2).** Region formation consumes direct sparse affinity edges through
+  the same generic region contract and must pass the C0 identity/lifecycle/
+  transfer/code-space tests; it is no longer a parity/debug-only substitute.
+- **S1c/C1/C2 are not blocked on spatial-layout superiority claims or
+  learned-layout validation.** `holon.spatial.online` is explicitly
+  **opt-in/unvalidated for spatial-layout superiority**; S1b-2a/2b arms are
+  bench-only candidate options, no default or adoption change, and S1 remains
+  the signed-off spatial default.
+- **P-S1b2 is paused, not a prerequisite or blocker (§7.4).** It reopens only
+  if a workload shows direct sparse affinity hits a scaling limit or carries
+  genuine geometric coordinates where a learned layout is needed, followed by
+  a new reviewed pre-registration amendment. No S1b-2 redesign/tuning/full E6
+  run resumes while paused.
+- The stopped preflight exposed likely design/baseline flaws (no decay in
+  `add-affinity`, accumulated-graph batch-end oracle, spectral eigenvector/
+  3D saddle and degree-cap crowding, frozen control free births, leaked
+  `:exclude-pairs` in batch affinity, global AUC/partial-rewire artifacts,
+  torus-to-sphere distortion, insufficient sleep/repulsion knobs); these and
+  redesign directions are recorded in `docs/SPATIAL-RESULTS.md` and
+  `docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`.
 
 ---
 
@@ -1145,17 +1156,25 @@ frozen (§8).
   novelty-reward module; channel scale normalization; per-seed/block/
   diagnostics/latency reported; no hand-assigned regions; no privileged self.
 
-### 7.4 P-S1b2: spatial-layout redesign prerequisite (separate pre-reg stage)
+### 7.4 P-S1b2: spatial-layout redesign prerequisite (paused; not a C1/C2 gate)
 
-- Given the parked S1b-2 E6 preflight failure (frozen-layout deficits all
-  <0.08), the spatial-layout region claim depends on a separate named stage
-  `P-S1b2`: root-cause/redesign the frozen-deficit discrimination, pre-register
-  new change-event/harness tests and values, pass its own stop-rule/criteria,
-  and be reviewed/accepted. It is not folded into C0-C2 and no S1b-2 work
-  resumes while parked. Until P-S1b2 is accepted (or an explicit reviewed
-  scope-change amendment accepts alternative spatial geometry validation), C1
-  direct-affinity-community is the parity/debug path only and C2 cannot claim
-  spatial-layout learned-region superiority.
+- Status: **paused by the reviewed scope-change amendment (holon-1l7.8,
+  2026-12-19)**. P-S1b2 is not a prerequisite for C0/C1/C2 and no S1b-2
+  redesign/tuning/full E6 work is active.
+- Reopening criteria: a workload must demonstrate either (a) direct sparse
+  affinity hits a scaling limit (graph size/edge density/community quality/
+  latency/memory/update cost), or (b) genuine geometric coordinates are
+  present and require a learned layout. Reopening requires a new reviewed
+  pre-registration amendment fixing the stopped preflight's root causes
+  (no-decay accumulator, clean post-change oracle, spectral/saddle/degree-cap
+  degeneracy, frozen-control births, exclude-pair leakage, global AUC and
+  torus-sphere artifacts) and defining redesign ideas/adoption and downstream
+  region gates; see `docs/SPATIAL-RESULTS.md` and
+  `docs/S1C-SCOPE-AMENDMENT-S1B2-PAUSED.md`.
+- Until reopened and accepted, C1/C2 use direct-affinity region formation and
+  make no spatial-layout learned-region superiority claim.
+  `holon.spatial.online` remains opt-in/unvalidated for superiority and S1b-2
+  arms remain bench-only with no default/adoption change.
 
 ### 7.5 Budgets and measurement definitions (I4/R10)
 
@@ -1216,7 +1235,8 @@ Every decision is listed with its resolution in Revision 4 and **exactly one**
 freeze deadline: `Contract freeze` (frozen in this revision's re-review), or a
 single named later pre-registration stage (`C0 pre-reg`, `C1 pre-reg`,
 `C2 pre-reg`, `P-S1b2 pre-reg`) whose amendment must freeze it before that
-stage's code/run. Rows are split where a form is contract-frozen and numeric
+stage's code/run. Under the 2026-12-19 scope-change amendment, `P-S1b2` is
+paused and has no active stage deadline unless its reopening criteria are met. Rows are split where a form is contract-frozen and numeric
 values belong to a later stage; no row mixes deadlines and no placeholder is
 left without a named stage.
 
@@ -1256,8 +1276,8 @@ left without a named stage.
 | 22 | C0 scope/deliverables/prerequisite tests/default-off | §7.1: new opt-in default-off modules, contract/fixture/calibration/capacity/schema/identity/stationary-control tests, no default behavior change | Contract freeze |
 | 23 | C1 suites/generators/seeds/gates/tolerances/budgets | C1 pre-registration amendment freezes exact C1 suites/generators/seeds/acceptance gates/tolerances/budgets before C1 code/run | C1 pre-reg |
 | 24 | C2 integration candidates/gates/v5 operational gates/baselines | C2 pre-registration amendment freezes Doom learned-region adapter fixtures/gates/baselines/curves/calibration/latency before C2 code/run | C2 pre-reg |
-| 25 | S1c spatial scope/direct-affinity parity/P-S1b2 prerequisite | §1.3/§7.4: C1 direct-affinity is parity/debug path only; spatial-layout claim requires separate P-S1b2 redesign/validation or reviewed scope amendment; no S1b-2 code while parked | Contract freeze |
-| 25b | P-S1b2 redesign/validation values/change events/tests/gates | P-S1b2 pre-registration amendment freezes redesigned E6 change events/stop-rule/thresholds/tests before any S1b-2 code | P-S1b2 pre-reg |
+| 25 | S1c spatial scope/direct-affinity path/P-S1b2 status | §1.3/§7.4 + scope-change amendment 2026-12-19 (holon-1l7.8): direct-affinity regions are the active C1/C2 path; S1c/C1/C2 not blocked on spatial-layout superiority; spatial.online opt-in/unvalidated; P-S1b2 paused with workload/reopening criteria; S1b-2 preflight FAIL15/15 recorded; no default/adoption change | Contract freeze (scope-change amendment 2026-12-19) |
+| 25b | P-S1b2 redesign/validation values/change events/tests/gates | Paused: no S1b-2 redesign/tuning/full E6 run while paused; reopening requires new pre-registered amendment if direct sparse affinity scaling-limit or genuine-coordinate criterion is demonstrated | P-S1b2 pre-reg (paused until reopening) |
 | 26 | Checkpoint contents/RNG/schema hashes/remap ledger/rollback/exact restore | §2.7: all RNG streams/initializers, SHA-256 schema hashes/full schemas, epochs/counters/mapping/slots/provenance/affinity/lattice/decision/consumer state, exact restore/versioned remap/errors, rollback tests | Contract freeze |
 
 ---
@@ -1286,7 +1306,10 @@ left without a named stage.
   decomposition, EVC intensity reachable bounds, proper-horizon equation, and
   timescale indexing.
 - **B7 (§1.3/§7):** C0 opt-in scope/prereqs, C1/C2 pre-reg requirements and
-  tests, restored spatial claim with separate P-S1b2 prerequisite.
+  tests, restored spatial claim with separate P-S1b2 prerequisite; revised by
+  the 2026-12-19 scope-change amendment (holon-1l7.8) pausing P-S1b2 and
+  making direct-affinity regions the active path without spatial-layout
+  superiority gating.
 - **I1 (§2.2):** scope<->column/region namespace separation/mapping table.
 - **I2 (§2.7):** RNG/schema/remap checkpoints, exact restore/versioned remap,
   rollback tests.
@@ -1388,7 +1411,9 @@ left without a named stage.
    after warmup" (Jolt on Chez Scheme, not a JVM).
 7. **No placeholders/mixed deadlines:** freeze map retains one freeze deadline
    per row (37 rows: 24 Contract freeze, 13 named later pre-reg stages);
-   undefined wording removed; parked S1b-2 and A1/v5 artifacts untouched.
+   undefined wording removed; parked S1b-2 and A1/v5 artifacts untouched at
+   Revision 4 freeze (later scope-change amendment 2026-12-19 landed S1b-2 WIP
+   as stopped preflight baseline `04333ce`; see §1.3/§7.4).
 
 ---
 

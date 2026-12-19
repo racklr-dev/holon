@@ -36,8 +36,32 @@ the visited BFS tail in `som-train`.
 SOM scratch avoids allocating two `M`-long arrays per item per epoch and
 visits only BFS-tail cells in the update kernel; 40 items x 30 epochs at L=5
 previously allocated ~147 MB of per-item scratch (2 x 15360 longs x 1200).
-Spatial/online primitive occupancy/stamp work remains deferred with parked
-S1b-2 (`holon-85q.7/.8/.16/.38`, `c1t.5` online part).
+
+## Spatial online occupancy/stamps and thread safety (c1t.5 online part; 85q.7/.8/.16/.36, d393cc5)
+
+`spatial.online` (opt-in/unvalidated for spatial-layout superiority, no
+default/adoption change) now keeps a primitive `:occ` int occupancy array
+alongside `addr-idxs`, updated O(1) on births/moves instead of rebuilding a
+HashSet of occupied indices and re-stamping `occ-stamps` on every assignment.
+BFS reads occupancy directly and uses per-thread visited-stamp/queue scratch
+(`ThreadLocal`); immutable cell geometry/hash/cap tables are cached once per
+resolution (no shared mutable scratch). `commit-slots!` no longer marks a
+trapped displaced feature raw-valid; it rechecks occ-version and moves once
+the blocker vacates. Snapshot/restore persist `:occ-version` and per-feature
+`raw-cache-idx/raw-valid/need-raw/need-cur/need-occ` and rebuild occupancy/
+indices; add-affinity and singleton pairs are canonical; `:exclude-pairs` is
+filtered from batch-affinity/consolidation; birth/repulsion RNG states derive
+from `:seed`/`seed+1`.
+
+Evidence: local E6-style singleton probe mean 0.0594 ms / median 0.0540 ms
+(target <=0.1 ms PASS under `HOLON_PERF_ASSERT=1`; stress k16 ~3.03 ms);
+spatial-online singleton latency test mean 0.0835 ms / median 0.0780 ms.
+Regression tests cover displaced-trap recovery + complete snapshot/restore,
+split-run bit-exact replay (including sleep), parallel maps at the same
+resolution (deterministic sequential parity + unique addresses), per-thread
+scratch isolation, order-independent degree-cap eviction, singleton/general
+pair-event parity, held-out exclude-pair non-leakage, seeded RNG streams, and
+occupancy/restore invariants.
 
 ## Shared native softmax
 
@@ -131,8 +155,10 @@ structural-sharing SWA ring rows (legacy flat SWA states accepted);
 
 Isolated GLA/replay/hybrid/unified/loop/hygiene suites: 79 tests / 3,336
 assertions green. Stream-advance workspace reuse is state-metadata local
-(metadata dropped/rebound on restore); concurrent advances of the same state
-object are not locked (documented).
+(metadata dropped/rebound on restore); advances sharing a workspace holder
+are synchronized so concurrent branching is thread-safe, and non-SWA states
+use shared empty SWA dummy arrays with a plain native mix region
+(`stream-mix-plain-region`) that omits SWA parameter arrays.
 
 
 ## Region commit hot path (c1t.7/85q.18/.37/.38, `6c9fb56` + `31b5eee`)
@@ -155,15 +181,15 @@ Final singleton timed-step phase breakdown (min/median us): commit 39.0/39.3
 fixture/arbiter work ~46 us. Isolated region 92 tests / 116,049 assertions
 and bench 34 / 2,679 green.
 
-## Timing gates and CI deferral (3sh.27)
+## Timing gates (3sh.27)
 
-Wall-clock assertions in default tests are gated under `HOLON_PERF_ASSERT=1`
-(policy step, spatial where-block, spatial pooler bench, GLA stream/backward,
-spatial abstract layout, demo full-width latency), leaving informational prints
-in normal runs and deterministic parity checks always active. The two
-remaining hard wall-clock deftests live in parked S1b-2 files
-(`test/holon/spatial_online_test.clj` singleton latency and
-`bench/test/holon/bench/spatial_e6_test.clj` e6 latency row); CI sets
-`HOLON_CI_DEFER_PARKED_TIMING=1`, and the engine/bench runners print and
-`ns-unmap` only those two vars for the CI invocation until S1b-2 lands. Local
-default runs execute all tests; parked files remain untouched.
+All wall-clock assertions in default tests are gated under
+`HOLON_PERF_ASSERT=1` (policy step, spatial where-block, spatial pooler bench,
+GLA stream/backward, spatial abstract layout, demo full-width latency, and
+the final spatial-online singleton and E6 latency rows in
+`test/holon/spatial_online_test.clj` / `bench/test/holon/bench/spatial_e6_test.clj`).
+Measurements still print informationally in normal runs; deterministic parity/
+correctness checks remain unconditional. The CI-only
+`HOLON_CI_DEFER_PARKED_TIMING` `ns-unmap` hack and runner deferral code were
+removed from `.github/workflows/ci.yml` and both test runners (`83055d8`);
+default/CI runs execute every test namespace, with wall-clock budgets opt-in.
