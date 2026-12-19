@@ -303,7 +303,7 @@
             [g' touched] (aff/touch-pairs g [c0] {} 2)
             e (aff/edge g' c0 c1)]
         (is (= 1 touched))
-        (is (approx= (* 0.95 (* 0.8 (Math/pow 0.999 1))) (:a e)))
+        (is (approx= (* 0.95 0.8 (Math/pow 0.999 1)) (:a e)))
         (is (= 2 (:last e)))
         (is (not (:active? e))))
       ;; existing edge with both endpoints active -> e=1.0
@@ -311,7 +311,7 @@
             [g' touched] (aff/touch-pairs g [c0 c1] {} 2)
             e (aff/edge g' c0 c1)]
         (is (= 1 touched))
-        (is (approx= (+ (* 0.95 (* 0.2 (Math/pow 0.999 1))) 0.05) (:a e))))
+        (is (approx= (+ (* 0.95 0.2 (Math/pow 0.999 1)) 0.05) (:a e))))
       ;; new ring pair co-activity -> e=1.0, a=.05
       (let [[g' touched] (aff/touch-pairs (aff/make-graph) [c0 c1] {} 1)
             e (aff/edge g' c0 c1)]
@@ -424,7 +424,7 @@
             e (aff/edge g3 c0 c1)]
         (is (pos? touched))
         (is (= 3 (:last e)) "cached active set must touch newly born edge")
-        (is (approx= (* 0.95 (* 0.05 (Math/pow 0.999 1))) (:a e)))))
+        (is (approx= (* 0.95 0.05 (Math/pow 0.999 1)) (:a e)))))
     (testing "remove-edge-public invalidates cached candidate pairs"
       (let [g0 (aff/init-graph [[c0 c1 {:a 0.5 :active? false :last 1}]])
             _ (is (seq (:pairs (aff/candidate-pairs g0 [c0] {}))))
@@ -433,3 +433,105 @@
         (is (empty? (:adj g1)))
         (is (empty? (:pairs (aff/candidate-pairs g1 [c0] {}))))))))
 
+(deftest degree-cap-enforced-with-tie-and-eviction-record
+  (testing "new edge over cap evicts smallest effective edge, tie largest neighbor ID"
+    (let [center (fx/col 0)
+          neighbors (mapv #(keyword (str "col:" %)) (range 1 17))
+          low-tie #{:col:3 :col:12}
+          specs (mapv (fn [n]
+                        [center n {:a (if (contains? low-tie n) 0.02 0.5)
+                                   :active? false :last 1}])
+                      neighbors)
+          new-col :col:99
+          g0 (aff/init-graph specs)
+          _ (is (= 16 (count (get (:adj g0) center))))
+          [g1 touched] (aff/touch-pairs g0 [] {:affinity {[center new-col] 1.0}} 1)
+          evicted (aff/canonical-pair center :col:3)]
+      (is (= 1 touched))
+      (is (<= (count (get (:adj g1) center)) (long aff/degree-cap)))
+      (is (some? (aff/edge g1 center new-col)) "new edge 0.05 beats 0.02 tie victims")
+      (is (nil? (aff/edge g1 center :col:3))
+          "tie between col:3 and col:12 evicts lexicographically largest col:3")
+      (is (some? (aff/edge g1 center :col:12)))
+      (is (nil? (get (:adj g1) :col:3)))
+      (is (not (contains? (get (:adj g1) :col:3 #{}) center)))
+      (is (= 16 (aff/prune-count g1)))
+      (is (some #(and (= evicted (:pair %)) (= 1 (:event %)) (= :evict (:kind %)))
+                (:evictions g1)))
+      (is (empty? (due-entries-for g1 evicted)))))
+  (testing "both endpoints over cap each evict a local smallest edge"
+    (let [a (fx/col 0) b (fx/col 1)
+          as (mapv #(keyword (str "col:a" %)) (range 16))
+          bs (mapv #(keyword (str "col:b" %)) (range 16))
+          specs (vec (concat
+                      (map (fn [n] [a n {:a 0.02 :active? false :last 1}]) as)
+                      (map (fn [n] [b n {:a 0.03 :active? false :last 1}]) bs)))
+          g0 (aff/init-graph specs)
+          [g1 _] (aff/touch-pairs g0 [] {:affinity {[a b] 1.0}} 1)]
+      (is (<= (count (get (:adj g1) a)) (long aff/degree-cap)))
+      (is (<= (count (get (:adj g1) b)) (long aff/degree-cap)))
+      (is (some? (aff/edge g1 a b)))
+      (is (= 2 (count (:evictions g1)))))))
+
+(deftest commit-co-observation-prevents-boundary-eviction
+  (let [c0 (fx/col 0) c1 (fx/col 1)
+        s0 (st/make-state {:seed 201 :initial-columns (fx/two-cols)
+                           :initial-edges {[c0 c1] {:a 0.105 :active? true :last 1}}})
+        pair (aff/canonical-pair c0 c1)
+        [s68 _] (loop [i 0 s s0]
+                  (if (< i 68)
+                    (let [s' (st/commit s {})] (recur (inc i) s'))
+                    [s i]))
+        s69-co (st/commit s68 {:observations [{:entity-id c0} {:entity-id c1}]})
+        e-co (aff/edge (:affinity s69-co) c0 c1)]
+    (testing "empty event 69 evicts as before"
+      (let [s69 (st/commit s68 {})
+            e69 (aff/edge (:affinity s69) c0 c1)]
+        (is (not (:active? e69)))
+        (is (= 1 (count (:evictions (:affinity s69)))))
+        (is (= pair (:pair (first (:evictions (:affinity s69))))))))
+    (testing "co-active event 69 keeps edge active and records no eviction"
+      (is (:active? e-co))
+      (is (= 69 (:last e-co)))
+      (is (nil? (:evict-start e-co)))
+      (is (empty? (:evictions (:affinity s69-co))))
+      (is (every? #(> (long (:due-key %)) 69)
+                  (due-entries-for (:affinity s69-co) pair))
+          "cancelled/rescheduled due entries are future-only"))))
+
+
+(deftest closed-form-first-k-boundary-fallback-parity
+  (let [c0 (fx/col 0) c1 (fx/col 1)
+        iterative-k (fn [a]
+                      (loop [k 0 raw (double a)]
+                        (if (<= raw 0.10) k (recur (inc k) (* raw 0.999)))))]
+    (doseq [a [0.10000000000000002
+               (* 0.10000000000000002 (Math/pow 0.999 -37))
+               (* 0.10000000000000002 (Math/pow 0.999 -179))
+               0.105 0.5 0.30000000000000004 0.1000000001]]
+      (let [k (iterative-k a)
+            due (+ 1 (long k))
+            g (aff/init-graph [[c0 c1 {:a a :active? true :last 1}]])
+            g-before (aff/process-due-at g (dec due))
+            g-due (aff/process-due-at g-before due)]
+        (is (> a 0.10))
+        (is (nil? (:evict-start (aff/edge g-before c0 c1)))
+            (str "no premature crossing for a=" a))
+        (is (= due (:evict-start (aff/edge g-due c0 c1)))
+            (str "closed-form boundary due=" due " for a=" a))))))
+
+
+(deftest active-edge-components-adj-parity
+  (let [cs (mapv fx/col (range 8))
+        specs (concat
+               (for [i (range 4) j (range (inc i) 4)]
+                 [(cs i) (cs j) {:a 0.8 :active? true :last 1}])
+               [[(cs 4) (cs 5) {:a 0.8 :active? false :last 1}]
+                [(cs 5) (cs 6) {:a 0.8 :active? true :last 1}]])
+        g (aff/init-graph (vec specs))
+        comps-all (aff/active-edge-components g (subvec cs 0 7))
+        comps-sub (aff/active-edge-components g (subvec cs 0 4))]
+    (is (= #{#{(cs 0) (cs 1) (cs 2) (cs 3)} #{(cs 4)} #{(cs 5) (cs 6)}}
+           (set (map set comps-all))))
+    (is (= [#{(cs 0) (cs 1) (cs 2) (cs 3)}] (mapv set comps-sub)))
+    (is (= [] (aff/active-edge-components g [])))))

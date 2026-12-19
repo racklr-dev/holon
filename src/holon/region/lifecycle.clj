@@ -35,13 +35,24 @@
       [(/ x n) (/ y n) (/ z n)]
       [1.0 0.0 0.0])))
 
+(def ^:private raw-cell-cache-limit 8192)
+(def ^:private raw-cell-cache (atom {}))
 (defn raw-cell
-  "Map unit 3-vector to dodeca resolution-3 cell via lon/lat formula."
+  "Map unit 3-vector to dodeca resolution-3 cell via lon/lat formula. Pure
+  mapping memoized in a bounded cache; metadata never participates in state."
   [u]
-  (let [[x y z] (normalize3 u)
-        lon (* (/ 180.0 Math/PI) (Math/atan2 y x))
-        lat (* (/ 180.0 Math/PI) (Math/asin (max -1.0 (min 1.0 z))))]
-    (long (spatial/lon-lat->cell [lon lat] (long cell-resolution)))))
+  (if-let [[_ v] (find @raw-cell-cache u)]
+    (long v)
+    (let [[x y z] (normalize3 u)
+          lon (* (/ 180.0 Math/PI) (Math/atan2 y x))
+          lat (* (/ 180.0 Math/PI) (Math/asin (max -1.0 (min 1.0 z))))
+          cell (long (spatial/lon-lat->cell [lon lat] (long cell-resolution)))]
+      (swap! raw-cell-cache
+             (fn [m]
+               (if (>= (count m) raw-cell-cache-limit)
+                 {u cell}
+                 (assoc m u cell))))
+      cell)))
 
 (defn cell-neighbors-vector [cell]
   (vec (spatial/cell-neighbors (long cell))))
@@ -70,20 +81,40 @@
   whether the centroid was dispersed (medoid path)."
   [members columns affinities]
   (let [members (vec members)
+        n (count members)
         cols (mapv #(get columns %) members)
         ws (mapv #(max 0.0 (double (:visit-weight % 1.0))) cols)
         us (mapv #(normalize3 (:position % [1.0 0.0 0.0])) cols)
-        s (reduce (fn [acc [u w]]
-                    (mapv (fn [i] (+ (nth acc i) (* w (nth u i)))) (range 3)))
-                  [0.0 0.0 0.0] (map vector us ws))
-        norm (Math/sqrt (reduce + 0.0 (map #(* % %) s)))
-        sumw (reduce + 0.0 ws)
-        c (if (> norm 1e-12) (mapv #(/ (double %) norm) s) [0.0 0.0 0.0])
+        [s0 s1 s2 sumw]
+        (loop [i 0 s0 0.0 s1 0.0 s2 0.0 sumw 0.0]
+          (if (< i n)
+            (let [u (nth us i)
+                  w (double (nth ws i))
+                  u0 (double (nth u 0))
+                  u1 (double (nth u 1))
+                  u2 (double (nth u 2))]
+              (recur (inc i)
+                     (+ s0 (* w u0))
+                     (+ s1 (* w u1))
+                     (+ s2 (* w u2))
+                     (+ sumw w)))
+            [s0 s1 s2 sumw]))
+        norm (Math/sqrt (+ 0.0 (* s0 s0) (* s1 s1) (* s2 s2)))
+        c (if (> norm 1e-12)
+            [(/ (double s0) norm) (/ (double s1) norm) (/ (double s2) norm)]
+            [0.0 0.0 0.0])
+        c0 (double (nth c 0)) c1 (double (nth c 1)) c2 (double (nth c 2))
         mean-cos (if (and (pos? norm) (pos? sumw))
-                   (/ (reduce + 0.0
-                              (map (fn [u w]
-                                     (* (double w) (reduce + 0.0 (map * u c))))
-                                   us ws))
+                   (/ (loop [i 0 acc 0.0]
+                        (if (< i n)
+                          (let [u (nth us i)
+                                w (double (nth ws i))
+                                u0 (double (nth u 0))
+                                u1 (double (nth u 1))
+                                u2 (double (nth u 2))
+                                dot (+ 0.0 (* u0 c0) (* u1 c1) (* u2 c2))]
+                            (recur (inc i) (+ acc (* w dot))))
+                          acc))
                       sumw)
                    0.0)
         dispersed? (or (< norm dispersed-norm) (< mean-cos dispersed-cos))]
@@ -91,21 +122,31 @@
       {:candidate (raw-cell c) :dispersed? false}
       ;; medoid: largest sum of affinity to other members; tie lowest unsigned
       ;; cell ID then column ID
-      (let [aff-of (fn [a b]
-                     (if (fn? affinities)
-                       (double (affinities a b))
+      (let [fn? (fn? affinities)
+            aff-of (if fn?
+                     (fn [a b] (double (affinities a b)))
+                     (fn [a b]
                        (if-let [e (get affinities [a b])]
                          (double (if (map? e) (get e :a 0.0) e))
                          (if-let [e (get affinities [b a])]
                            (double (if (map? e) (get e :a 0.0) e))
                            0.0))))
-            scored (for [m members
-                         :let [c (get columns m)
-                               cell (raw-cell (:position c [1.0 0.0 0.0]))
-                               score (reduce + 0.0
-                                             (for [o members :when (not= o m)]
-                                               (aff-of m o)))]]
-                     {:id m :score score :cell (long cell)})
+            scored (loop [mi 0 out (transient [])]
+                     (if (< mi n)
+                       (let [m (nth members mi)
+                             c (get columns m)
+                             cell (raw-cell (:position c [1.0 0.0 0.0]))
+                             score (loop [oi 0 acc 0.0]
+                                     (if (< oi n)
+                                       (let [o (nth members oi)]
+                                         (recur (inc oi)
+                                                (if (not= o m)
+                                                  (+ acc (aff-of m o))
+                                                  acc)))
+                                       acc))]
+                         (recur (inc mi)
+                                (conj! out {:id m :score score :cell (long cell)})))
+                       (persistent! out)))
             [best] (sort (fn [a b]
                            (let [c (compare (:score b) (:score a))]
                              (if (zero? c)
@@ -114,7 +155,6 @@
                                c)))
                          scored)]
         {:candidate (:cell best) :dispersed? true}))))
-
 (defn placement-candidate
   "Compute raw placement cell for a region from member columns.
   columns map id->column map with :position and :visit-weight;

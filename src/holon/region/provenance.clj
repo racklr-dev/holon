@@ -1,7 +1,6 @@
 (ns holon.region.provenance
   "Provenance DAG links, SCC condensation/hierarchy levels, recurrent edge
-  classification, and spatial/temporal join records."
-  (:require [holon.region.ids :as ids]))
+  classification, and spatial/temporal join records.")
 
 (defn add-link [prov from to meta]
   (update prov :links conj
@@ -10,27 +9,41 @@
 (defn make-provenance [& {:keys [links]}]
   {:links (vec (or links [])) :recurrent #{} :levels {} :sccs []})
 
-(defn- reachable-scc
-  "Undirected? No: directed reachability both ways to build SCC."
-  [adj node]
-  (let [fwd (loop [stack [node] seen #{}]
-              (if-let [x (peek stack)]
-                (if (contains? seen x)
-                  (recur (pop stack) seen)
-                  (let [nbrs (get adj x [])]
-                    (recur (into (pop stack) (remove seen nbrs)) (conj seen x))))
-                seen))
-        radj (reduce (fn [m [a bs]]
-                       (reduce (fn [m b] (update m b (fnil conj []) a)) m bs))
-                     {} adj)
-        bwd (loop [stack [node] seen #{}]
-              (if-let [x (peek stack)]
-                (if (contains? seen x)
-                  (recur (pop stack) seen)
-                  (let [nbrs (get radj x [])]
-                    (recur (into (pop stack) (remove seen nbrs)) (conj seen x))))
-                seen))]
-    (set (filter fwd bwd))))
+(defn- finish-order
+  "Iterative DFS finishing order over sorted adjacency."
+  [adj nodes]
+  (loop [roots (seq nodes) seen #{} order []]
+    (if-let [r (first roots)]
+      (if (contains? seen r)
+        (recur (next roots) seen order)
+        (let [[seen order]
+              (loop [stack [[r false]] seen seen order order]
+                (if-let [frame (peek stack)]
+                  (let [node (nth frame 0) expanded? (nth frame 1)]
+                    (if expanded?
+                      (recur (pop stack) seen (conj order node))
+                      (if (contains? seen node)
+                        (recur (pop stack) seen order)
+                        (let [seen (conj seen node)
+                              nbrs (get adj node [])
+                              frames (-> (pop stack)
+                                         (conj [node true])
+                                         (into (map (fn [n] [n false]) nbrs)))]
+                          (recur frames seen order)))))
+                  [seen order]))]
+          (recur (next roots) seen order)))
+      [seen order])))
+
+(defn- reachable-set
+  "Return seen extended with nodes reachable from start, skipping blocked."
+  [adj start blocked]
+  (loop [stack [start] seen blocked]
+    (if-let [x (peek stack)]
+      (if (contains? seen x)
+        (recur (pop stack) seen)
+        (let [nbrs (get adj x [])]
+          (recur (into (pop stack) (remove seen nbrs)) (conj seen x))))
+      seen)))
 
 (defn analyze-provenance
   "Compute deterministic SCCs, recurrent edge set, and hierarchy levels.
@@ -41,18 +54,29 @@
   (let [links (:links prov [])
         active (set (or (seq regions) (keys (reduce (fn [m l] (assoc m (:from l) 1 (:to l) 1)) {} links))))
         nodes (vec (sort-by pr-str active))
-        adj (reduce (fn [m l]
-                      (if (and (contains? active (:from l)) (contains? active (:to l)))
-                        (update m (:from l) (fnil conj #{}) (:to l))
-                        m))
-                    {} links)
-        ;; deterministic SCCs by repeatedly extracting mutual reachability
-        sccs (loop [remaining (set nodes) out []]
-               (if (empty? remaining)
-                 (vec (sort-by (fn [c] (mapv pr-str (sort-by pr-str c))) out))
-                 (let [n (first (sort-by pr-str remaining))
-                       c (reachable-scc adj n)]
-                   (recur (remove c remaining) (conj out c)))))
+        adj-sets (reduce (fn [m l]
+                           (if (and (contains? active (:from l)) (contains? active (:to l)))
+                             (update m (:from l) (fnil conj #{}) (:to l))
+                             m))
+                         {} links)
+        adj (into {} (for [[a bs] adj-sets] [a (vec (sort-by pr-str bs))]))
+        radj (reduce (fn [m [a bs]]
+                       (reduce (fn [m b]
+                                 (update m b (fnil conj []) a))
+                               m bs))
+                     {} adj)
+        [_seen order] (finish-order adj nodes)
+        ;; Kosaraju: reverse finishing order on transpose, radj built once
+        [_seen2 comps]
+        (loop [roots (reverse order) seen #{} comps []]
+          (if-let [r (first roots)]
+            (if (contains? seen r)
+              (recur (rest roots) seen comps)
+              (let [seen' (reachable-set radj r seen)
+                    comp (set (remove #(contains? seen %) seen'))]
+                (recur (rest roots) seen' (conj comps comp))))
+            [seen comps]))
+        sccs (vec (sort-by (fn [c] (mapv pr-str (sort-by pr-str c))) comps))
         node->scc (into {} (for [[i c] (map-indexed vector sccs) n c] [n i]))
         recurrent (set (for [l links
                              :let [a (:from l) b (:to l)]

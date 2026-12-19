@@ -48,7 +48,9 @@
         (when-not (and (number? o) (>= (double o) 0.0))
           (throw (ex-info "count outcome must be non-negative" {:error :invalid-outcome :outcome o})))
         (let [c (double o)]
-          (-> node (update :sum-counts + c) (update :exposure + 1.0))))
+          (assoc node
+                 :sum-counts (+ (double (get node :sum-counts 0.0)) c)
+                 :exposure (+ (double (get node :exposure 0.0)) 1.0))))
       :binary
       (let [b (cond
                 (or (= o true) (= o 1) (= o 1.0)) 1
@@ -56,13 +58,15 @@
                 :else nil)]
         (when (nil? b)
           (throw (ex-info "binary outcome must be 0/1" {:error :invalid-outcome :outcome o})))
-        (if (= b 1) (update node :successes inc) (update node :failures inc)))
+        (if (= b 1)
+          (assoc node :successes (inc (long (:successes node 0))))
+          (assoc node :failures (inc (long (:failures node 0))))))
       (:categorical :binned)
       (let [k (long o)]
         (when-not (and (>= k 0) (< k (long (:K node))))
           (throw (ex-info "outcome outside declared support"
                           {:error :invalid-outcome :outcome o :K (:K node)})))
-        (update-in node [:counts k] inc))
+        (assoc node :counts (update (:counts node) k inc)))
       (throw (ex-info "cannot update non-channel node" {:error :invalid-node})))))
 
 (defn predictive

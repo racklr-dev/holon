@@ -24,7 +24,8 @@
 
 (def allowed-exact-ns
   #{"holon.rng" "holon.spatial" "holon.lattice.calibrate"
-    "holon.lattice.ledger" "holon.lattice.model" "holon.agent.arbiter"})
+    "holon.lattice.ledger" "holon.lattice.model" "holon.agent.arbiter"
+    "holon.canonical"})
 
 (defn- allowed-ns? [sym]
   (let [s (str sym)]

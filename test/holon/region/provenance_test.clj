@@ -57,3 +57,21 @@
       (is (= {:entity-id :e0 :region-id :region:1 :column-id :col:2
               :event-id 7 :channel-id :ch :spatial-evidence {:cell 9}
               :temporal-evidence {:window [1 20]}} j)))))
+
+(deftest provenance-kosaraju-parity-multiple-cycles
+  (let [r0 (fx/reg 0) r1 (fx/reg 1) r2 (fx/reg 2) r3 (fx/reg 3)
+        r4 (fx/reg 4) r5 (fx/reg 5)
+        prov (-> (p/make-provenance)
+                 (p/add-link r0 r1 {}) (p/add-link r1 r2 {})
+                 (p/add-link r2 r0 {}) (p/add-link r1 r3 {})
+                 (p/add-link r3 r4 {}) (p/add-link r4 r3 {})
+                 (p/add-link r4 r5 {}) (p/add-link r5 r5 {}))
+        res (p/analyze-provenance prov [r0 r1 r2 r3 r4 r5])
+        res2 (p/analyze-provenance prov [r0 r1 r2 r3 r4 r5])]
+    (is (= res res2))
+    (is (= #{#{r0 r1 r2} #{r3 r4} #{r5}} (set (map set (:sccs res)))))
+    (is (= #{[r0 r1] [r1 r2] [r2 r0] [r3 r4] [r4 r3]}
+           (:recurrent res)))
+    (is (= 2 (p/hierarchy-level res r5)))
+    (is (= (:sccs res)
+           (vec (sort-by (fn [c] (mapv pr-str (sort-by pr-str c))) (:sccs res)))))))

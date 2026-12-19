@@ -1,7 +1,7 @@
 (ns holon.region.codespace-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.codespace :as cs]
-            [holon.region.ids :as ids]
+            [holon.region.checkpoint :as cp]
             [holon.region.input :as input]
             [holon.bench.s1c-c0-fixtures :as fx]))
 
@@ -129,7 +129,7 @@
       (let [c1 (cs/update-support codespace (fx/reg 0) :ch2-k1 1 [0.16])
             c2 (cs/update-support c1 (fx/reg 0) :ch2-k1 1 [0.04])]
         (is (contains? (support-bits c1 6) 17))
-        (is (not (contains? (support-bits c2 6) 17)))))))
+        (is (not (contains? (support-bits c2 6) 17))))))))
 
 (deftest deterministic-allocation-dedup-and-never-reuse
   (let [cs0 (cs/make-codespace {:capacity 8})
@@ -236,7 +236,7 @@
         (testing "expanded state allocates further new version slot deterministically"
           (let [[cs'' a2] (cs/allocate-requests cs' [{:kind :meta :region-id :region:1}])]
             (is (= 5 (:slot (first a2))))
-            (is (= 2 (get-in cs'' [:slots 5 :version]))))))))))
+            (is (= 2 (get-in cs'' [:slots 5 :version])))))))))
 
 (deftest tombstone-key-metadata-replication-and-declared-schema-errors
   (let [{:keys [codespace metadata metadata-codespace]} (fx/code-slots)
@@ -289,3 +289,47 @@
                  {:channel-id :ok :type :count :K 1
                   :prior {:alpha 1.0 :beta 1.0}
                   :support-bins [{:lo 0 :hi :inf}]}))))))
+
+(deftest codespace-cursor-index-and-restore-parity
+  (let [cs0 (cs/make-codespace {:capacity 16})
+        reqs (vec (for [i (range 4)]
+                    {:kind :channel :region-id :region:0
+                     :channel-id (keyword (str "ch" i)) :block-index 0}))
+        [cs1 allocs] (cs/allocate-requests cs0 reqs)
+        cs2 (cs/tombstone-slot cs1 1 :kind :slot-retire)
+        [cs3 a3] (cs/allocate-requests cs2
+                                       [{:kind :channel :region-id :region:0
+                                         :channel-id :ch-new :block-index 0}])]
+    (is (= [0 1 2 3] (mapv :slot allocs)))
+    (is (= 4 (:slot (first a3))) "monotonic cursor skips tombstoned slots")
+    ;; sparse externally reserved slot must not be skipped by cursor startup
+    (let [sparse (assoc-in (assoc-in cs0 [:slots 5]
+                                     {:slot 5 :key (cs/request-key :channel :region:9 :x 0)
+                                      :version 1 :tombstoned? false})
+                           [:owners (cs/request-key :channel :region:9 :x 0)] 5)
+          [_ sp-allocs] (cs/allocate-requests sparse
+                                               [{:kind :channel :region-id :region:0
+                                                 :channel-id :ch0 :block-index 0}])]
+      (is (= 0 (:slot (first sp-allocs))) "lowest-free semantics preserved"))
+    ;; metadata index updates only affected channel blocks and survives restore
+    (let [many (reduce (fn [cs i]
+                         (let [[cs' _] (cs/allocate-requests
+                                        cs [{:kind :channel :region-id (fx/reg i)
+                                             :channel-id (keyword (str "c" i)) :block-index 0}
+                                            {:kind :channel :region-id (fx/reg i)
+                                             :channel-id (keyword (str "c" i)) :block-index 1}])]
+                           cs'))
+                       (cs/make-codespace {:capacity 128}) (range 30))
+          slot (get-in many [:owners (cs/request-key :channel (fx/reg 3) (keyword "c3") 0)])
+          m {:active? true :confidence 0.75 :surprise 0.25 :regime :rising :family :categorical}
+          updated (cs/update-slot-meta many slot m)
+          header (meta updated)
+          restored (cp/roundtrip updated)
+          restored-updated (cs/update-slot-meta restored slot m)]
+      (is (= (meta-bits updated slot) (cs/metadata-bits m)))
+      (is (some? header))
+      (is (= (meta-bits updated (inc slot)) (cs/metadata-bits m)))
+      (is (not (contains? (meta-bits updated (+ slot 2)) 0)))
+      (is (= (:slots updated) (:slots restored)))
+      (is (= (meta-bits restored-updated slot) (cs/metadata-bits m)))
+      (is (= (meta-bits restored-updated (inc slot)) (cs/metadata-bits m))))))

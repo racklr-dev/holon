@@ -480,3 +480,24 @@
     (is (= [1.0 0.0] (:option-values h1)))
     (is (< (Math/abs (- (:confidence h1) 0.25)) 1e-12))
     (is (= 1 (:last-event h1)))))
+
+(deftest anomaly-observe-ring-array-window-parity
+  (let [a0 (cal/make-anomaly-calibrator)
+        xs (mapv #(+ 0.0 (double %)) (range 600))
+        a600 (reduce cal/anomaly-observe a0 xs)
+        recent (vec (:recent a600))
+        sorted (vec (:sorted a600))
+        pred-hi (cal/anomaly-predict a600 1000.0)
+        pred-lo (cal/anomaly-predict a600 -1.0)]
+    (is (= 500 (count recent)))
+    (is (= (mapv double (range 100 600)) recent))
+    (is (= (mapv double (range 100 600)) sorted))
+    (is (= 600 (:n-history pred-hi)))
+    (is (< (Math/abs (- (:p-tail pred-hi) (/ 1.0 502.0))) 1e-12))
+    (is (< (Math/abs (- (:p-tail pred-lo) (/ 501.0 502.0))) 1e-12))
+    (testing "duplicates and out-of-order eviction preserve multiset"
+      (let [a (reduce cal/anomaly-observe a0 [3.0 1.0 2.0 1.0 4.0 2.0])
+            rec (vec (:recent a))
+            srt (vec (:sorted a))]
+        (is (= [3.0 1.0 2.0 1.0 4.0 2.0] rec))
+        (is (= (sort rec) srt))))))

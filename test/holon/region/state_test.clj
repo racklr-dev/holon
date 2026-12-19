@@ -414,3 +414,84 @@
     (is (= #{(fx/col 2)} (get prov :ch-only-0)))
     (is (= #{(fx/col 7)} (get prov :ch-only-1)))))
 
+
+(deftest lazy-inactivity-death-scheduling-and-checkpoint
+  (testing "initial baseline inactivity due death exact"
+    (let [c0 (ids/col-id 0)
+          s0 (st/make-state {:seed 21 :initial-columns [{:id c0 :atom :a0 :inactivity-count 197}]})
+          ss (vec (reductions st/commit s0 (repeat 3 {})))]
+      (is (contains? (:columns (nth ss 2)) c0))
+      (is (empty? (:columns (nth ss 3))))
+      (is (= 3 (:tx-id (first (:ledger (nth ss 3))))))
+      (is (some #(and (= :death (:kind %)) (= c0 (get-in % [:from :column-id])))
+                (:ledger (nth ss 3))))
+      (is (= 200 (:inactivity-count (get-in (nth ss 3) [:archived-regions [:column c0]]))))))
+  (testing "active event resets timestamp and delays death by exactly patience"
+    (let [c0 (ids/col-id 0)
+          s0 (st/make-state {:seed 22 :initial-columns [{:id c0 :atom :a0 :inactivity-count 197}]})
+          s1 (st/commit s0 {:observations [{:entity-id c0}]})
+          states (vec (reductions st/commit s1 (repeat 200 {})))
+          s200 (nth states 199)
+          s201 (nth states 200)
+          r1 (cp/restore (cp/encode (cp/checkpoint s1)))
+          r-cont (nth (vec (reductions st/commit r1 (repeat 200 {}))) 200)]
+      (is (= 0 (:inactivity-count (get-in s1 [:columns c0]))))
+      (is (= 1 (:last-active-event (get-in s1 [:columns c0]))))
+      (is (true? (:active? (get-in s1 [:columns c0]))))
+      (is (= 1 (:last-active-event (get-in s200 [:columns c0]))))
+      (is (contains? (:columns s200) c0) "alive through event 200")
+      (is (empty? (:columns s201)) "dead at event 201")
+      (is (= 201 (:tx-id (first (:ledger s201)))))
+      (is (= (enc s201) (enc r-cont)) "checkpoint restore mid-idle preserves due")
+      (is (contains? (:columns (st/commit s0 {})) c0)
+          "initial 197 count survives event 1")
+      (is (= 200 (:inactivity-count (get-in s201 [:archived-regions [:column c0]]))))))
+  (testing "region baseline/active death timing and count compatibility"
+    (let [c0 (ids/col-id 0) r0 (ids/region-id 0)
+          s0 (st/make-state {:seed 23 :initial-columns [{:id c0 :atom :a0}]
+                             :initial-regions [{:id r0 :members [c0]
+                                                :inactivity-count 197}]})
+          ss (vec (reductions st/commit s0 (repeat 3 {})))]
+      (is (contains? (:regions (nth ss 2)) r0))
+      (is (empty? (:regions (nth ss 3))))
+      (is (= 200 (:inactivity-count (get-in (nth ss 3) [:archived-regions r0])))))
+    (let [c0 (ids/col-id 0) r0 (ids/region-id 0)
+          s0 (st/make-state {:seed 24 :initial-columns [{:id c0 :atom :a0}]
+                             :initial-regions [{:id r0 :members [c0]
+                                                :inactivity-count 197}]})
+          s1 (st/commit s0 {:observations [{:entity-id c0}]})
+          states (vec (reductions st/commit s1 (repeat 200 {})))]
+      (is (= 0 (get-in s1 [:regions r0 :inactivity-count])))
+      (is (= 1 (get-in s1 [:regions r0 :last-active-event])))
+      (is (contains? (:regions (nth states 199)) r0))
+      (is (not (contains? (:regions (nth states 200)) r0))))))
+
+(deftest phase-functions-isolated-threaded-parity
+  (letfn [(run-phases [s0 ev]
+            (let [[s1 ctx1] (st/phase-prepare s0 ev)
+                  [s2 ctx2] (st/phase-death s1 ctx1)
+                  [s3 ctx3] (st/phase-birth s2 ctx2)
+                  [s4 ctx4] (st/phase-merge s3 ctx3)
+                  [s5 ctx5] (st/phase-split s4 ctx4)
+                  [s6 ctx6] (st/phase-placement s5 ctx5)
+                  [s7 ctx7] (st/phase-channels s6 ctx6)
+                  [s8 ctx8] (st/phase-decisions s7 ctx7)
+                  s9 (st/phase-finalize s8 ctx8)]
+              [s9 s1 ctx1 s2 ctx2]))]
+    (testing "full precedence transition event matches commit across all phases"
+      (let [s0 (:s0 (fx/life-precedence-conflict))
+            before (enc s0)
+            [pf s1 ctx1] (run-phases s0 {})
+            committed (st/commit s0 {})]
+        (is (= before (enc s0)) "phase chain leaves input state untouched")
+        (is (= (enc committed) (enc pf)))
+        (is (= (:ledger committed) (:ledger pf)))
+        (is (= (mapv #(select-keys % [:region-map-epoch :output-epoch])
+                     [committed]) (mapv #(select-keys % [:region-map-epoch :output-epoch]) [pf]))
+            "region-map/output epochs preserved")
+        (is (= (enc s0) before))
+        (testing "phase purity: re-running a phase yields same state/ctx"
+          (let [[s2a ctx2a] (st/phase-death s1 ctx1)
+                [s2b ctx2b] (st/phase-death s1 ctx1)]
+            (is (= (enc s2a) (enc s2b)))
+            (is (= ctx2a ctx2b))))))))

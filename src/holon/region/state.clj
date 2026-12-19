@@ -84,24 +84,26 @@
             total (* n (dec n))
             parent (long-array n)
             _ (dotimes [i n] (aset ^longs parent i (long i)))
-            [qual-count qual-list expiry]
+            [qual-count qual-list qual-set expiry]
             (loop [i 0 j 1
                    qual-count 0
                    qual-list (transient [])
+                   qual-set (transient #{})
                    prev-a nil
                    prev-last nil
                    prev-eff 0.0
                    prev-tc Long/MAX_VALUE
                    expiry Long/MAX_VALUE]
               (cond
-                (>= i n) [qual-count (persistent! qual-list) expiry]
-                (>= j n) (recur (inc i) (+ i 2) qual-count qual-list
+                (>= i n) [qual-count (persistent! qual-list) (persistent! qual-set) expiry]
+                (>= j n) (recur (inc i) (+ i 2) qual-count qual-list qual-set
                                 prev-a prev-last prev-eff prev-tc expiry)
                 :else
                 (let [ai (nth members i) aj (nth members j)
-                      edge (get edges [ai aj])]
+                      pair [ai aj]
+                      edge (get edges pair)]
                   (if-not edge
-                    (recur i (inc j) qual-count qual-list
+                    (recur i (inc j) qual-count qual-list qual-set
                            prev-a prev-last prev-eff prev-tc expiry)
                     (let [ea (double (:a edge))
                           el (long (:last edge))
@@ -112,13 +114,14 @@
                         (let [tc (if (and (some? prev-a) (= ea prev-a) (= el prev-last))
                                    prev-tc
                                    (crossing-time-below ea el life/split-cut))]
-                          (recur i (inc j) (inc qual-count) (conj! qual-list (+ (* i n) j))
+                          (recur i (inc j) (inc qual-count)
+                                 (conj! qual-list (+ (* i n) j)) (conj! qual-set pair)
                                  ea el eff tc (min expiry tc)))
-                        (recur i (inc j) qual-count qual-list
+                        (recur i (inc j) qual-count qual-list qual-set
                                ea el eff prev-tc expiry)))))))]
         (cond
-          (zero? qual-count) [nil Long/MAX_VALUE]
-          (= qual-count total) [nil expiry]
+          (zero? qual-count) [nil Long/MAX_VALUE #{}]
+          (= qual-count total) [nil expiry qual-set]
           :else
           (let [find-root (fn [^long x]
                             (loop [x (long x)]
@@ -147,7 +150,7 @@
                 part (when (and (>= (count comps) 2)
                                 (every? #(>= (count %) life/min-region-cols) comps))
                        (vec comps))]
-            [part expiry]))))))
+            [part expiry qual-set]))))))
 
 (defn- split-partition
   "Components after removing edges with raw effective affinity < split_cut;
@@ -155,35 +158,23 @@
   [members cols affgraph t]
   (first (split-compute members cols affgraph t)))
 
-(defn- placement-cache-valid? [cache members columns rid touched-rids]
+(defn- placement-cache-valid? [cache members columns rid touched-rids geom-version]
   (and cache
+       (= (long (:geom-version cache 0)) (long geom-version))
        (identical? members (:members cache))
-       (not (and (:dispersed? cache) (contains? touched-rids rid)))
-       (let [cd (:cols-data cache) n (count members)]
-         (loop [i 0]
-           (if (< i n)
-             (let [cid (nth members i)
-                   col (get columns cid)
-                   entry (nth cd i)]
-               (if (and col
-                        (identical? (nth entry 0) (:position col))
-                        (= (nth entry 1) (:visit-weight col 1.0)))
-                 (recur (inc i))
-                 false))
-             true)))))
+       (not (and (:dispersed? cache) (contains? touched-rids rid)))))
 
-(defn- placement-cache-entry [members columns info]
+(defn- placement-cache-entry [members columns info geom-version]
   {:members members
-   :cols-data (mapv (fn [cid]
-                      (let [c (get columns cid)]
-                        [(:position c) (:visit-weight c 1.0)]))
-                    members)
+   :geom-version (long geom-version)
    :dispersed? (boolean (:dispersed? info))
    :candidate (:candidate info)})
 
 (defn- build-structure-cache [state]
   (let [regions (:regions state)
         roc (into {} (for [[rid r] regions cid (:members r)] [cid rid]))
+        ungrouped (set (for [[cid c] (:columns state)
+                             :when (nil? (:region-id c))] cid))
         edges (:edges (:affinity state))
         cross (reduce (fn [cm [pair _]]
                         (let [[a b] pair
@@ -192,7 +183,7 @@
                             (update cm (region-pair ra rb) (fnil conj #{}) pair)
                             cm)))
                       {} edges)]
-    {:roc roc :cross cross}))
+    {:roc roc :cross cross :ungrouped ungrouped}))
 
 (defn- update-structure-cross [cache aff touched-pairs]
   (let [roc (:roc cache) cm (:cross cache) edges (:edges aff)]
@@ -211,6 +202,38 @@
                            m)))
                      cm touched-pairs)))))
 
+(defn- col-death-due [c]
+  (if (some? (:last-active-event c))
+    (+ (long (:last-active-event c)) life/col-death-patience)
+    (max 1 (- life/col-death-patience (long (:inactivity-count c 0))))))
+
+(defn- region-death-due [r]
+  (if (some? (:last-active-event r))
+    (+ (long (:last-active-event r)) life/region-death-patience)
+    (max 1 (- life/region-death-patience (long (:inactivity-count r 0))))))
+
+(defn- rebuild-inactivity-meta [state]
+  (let [t0 (long (:last-event-index state 0))
+        cols (:columns state)
+        regs (:regions state)
+        col-deaths (reduce (fn [m [cid c]]
+                             (update m (col-death-due c) (fnil conj []) cid))
+                           (sorted-map) cols)
+        region-deaths (reduce (fn [m [rid r]]
+                                (let [due (if (empty? (:members r)) 1 (region-death-due r))]
+                                  (update m due (fnil conj []) rid)))
+                              (sorted-map) regs)
+        prev-cols (if (pos? t0)
+                    (set (keep (fn [[cid c]] (when (:active? c) cid)) cols))
+                    #{})
+        prev-regs (if (pos? t0)
+                    (set (keep (fn [[rid r]]
+                                 (when (= t0 (long (or (:last-active-event r) -1))) rid))
+                               regs))
+                    #{})]
+    {:col-deaths col-deaths :region-deaths region-deaths
+     :prev-active-cols prev-cols :prev-active-regions prev-regs}))
+
 (defn- reserve-slot [cs-map slot key]
   (let [slot (long slot)]
     (when (or (contains? (:slots cs-map) slot)
@@ -220,7 +243,8 @@
     (-> cs-map
         (assoc-in [:slots slot]
                   {:slot slot :key key :version (long (:version cs-map))})
-        (assoc-in [:owners key] slot))))
+        (assoc-in [:owners key] slot)
+        (cs/register-slot-index slot key))))
 
 (defn- make-node [cid spec]
   (if (:schema spec)
@@ -266,7 +290,8 @@
                               :birth-event (long (or (:birth-event c) 0))
                               :inactivity-count (long (or (:inactivity-count c) 0))
                               :region-id (:region-id c)
-                              :last-active-event (:last-active-event c)}]
+                              :last-active-event (:last-active-event c)
+                              :active? (boolean (:active? c))}]
                      [(assoc-in r [:tombstones :columns] (disj (get-in r [:tombstones :columns] #{}) id))
                       (assoc cols id col)
                       (assoc amap atom id)]))
@@ -414,11 +439,12 @@
                        info (if (seq members)
                               (life/placement-candidate-info members cols placement-aff-fn)
                               {:candidate 0 :dispersed? false})
-                       [part expiry] (split-compute members cols affgraph 1)]
+                       [part expiry qual-set] (split-compute members cols affgraph 1)]
                    [rid (with-meta r
                           (assoc (or (meta r) {})
-                                 ::placement-cache (placement-cache-entry members cols info)
-                                 ::split-cache {:members members :part part :expiry expiry}))])))
+                                 ::placement-cache (placement-cache-entry members cols info 0)
+                                 ::split-cache {:members members :part part :expiry expiry
+                                                :qual-set qual-set}))])))
          channel-schemas (merge global-schemas
                                 (into {} (for [[rid r] regions
                                                [cid node] (:channels r)]
@@ -476,7 +502,9 @@
                          :bootstrap {:seed 20261217 :state 20261217}}
           :last-event-index 0
           :initialized? true}]
-     (with-meta state {::structure-cache (build-structure-cache state)}))))
+     (with-meta state {::structure-cache (build-structure-cache state)
+                       ::inactivity (rebuild-inactivity-meta state)
+                       ::geometry-version 0}))))
 
 ;; --- slot / transfer helpers ------------------------------------------------
 
@@ -500,14 +528,14 @@
   "Tombstone meta and channel slots for a retired region. Returns [state entries out-epoch-change]."
   ([state rid] (tombstone-region-slots state rid (get-in state [:regions rid])))
   ([state rid r]
-   (let [r (or r (get-in state [:regions rid]))
+   (let [reg (or r (get-in state [:regions rid]))
          cs0 (:codespace state)
          entries (volatile! [])
          out-changed (volatile! false)
          schema-hashes
          (fn [cs-map]
-           {:lattice (get-in r [:schema-hashes :lattice] "")
-            :decision (get-in r [:schema-hashes :decision] "")
+           {:lattice (get-in reg [:schema-hashes :lattice] "")
+            :decision (get-in reg [:schema-hashes :decision] "")
             :output (schema/output-schema-hash (:version cs-map) (:capacity cs-map)
                                                (:slot-width cs-map))})
          tomb (fn [cs key from-map]
@@ -527,30 +555,30 @@
                              :state-transfer {:mode :archive
                                               :summary {:region-id rid}}})
                     cs')
-                  cs))]
-     (let [cs1 (if r
-                 (let [cs1 (tomb cs0 (cs/request-key :meta rid nil 0) {:region-id rid})]
-                   (reduce (fn [cs cid]
-                             (let [slots (get-in r [:channel-slots cid])]
-                               (reduce (fn [cs [b _slot]]
-                                         (tomb cs (cs/request-key :channel rid cid b)
-                                               {:region-id rid :channel-id cid
-                                                :block-index b}))
-                                       cs (map-indexed vector slots))))
-                           cs1 (sort-keys (keys (:channel-slots r)))))
-                 cs0)]
-       [(assoc state :codespace cs1) (vec @entries) @out-changed]))))
+                  cs))
+         cs1 (if reg
+               (let [cs1 (tomb cs0 (cs/request-key :meta rid nil 0) {:region-id rid})]
+                 (reduce (fn [cs cid]
+                           (let [slots (get-in reg [:channel-slots cid])]
+                             (reduce (fn [cs [b _slot]]
+                                       (tomb cs (cs/request-key :channel rid cid b)
+                                             {:region-id rid :channel-id cid
+                                              :block-index b}))
+                                     cs (map-indexed vector slots))))
+                         cs1 (sort-keys (keys (:channel-slots reg)))))
+               cs0)]
+     [(assoc state :codespace cs1) (vec @entries) @out-changed])))
 
 (defn- remove-col-edges [affg col]
   (let [pairs (vec (for [[pair _] (:edges affg)
                          :when (some #(= col %) pair)] pair))
         af' (reduce (fn [a pair]
-                      (let [a (aff/unschedule-public a pair)]
-                        (let [[x y] pair]
-                          (-> a
-                              (update :edges dissoc pair)
-                              (update-in [:adj x] disj y)
-                              (update-in [:adj y] disj x)))))
+                      (let [[x y] pair
+                            a (aff/unschedule-public a pair)]
+                        (-> a
+                            (update :edges dissoc pair)
+                            (update-in [:adj x] disj y)
+                            (update-in [:adj y] disj x))))
                     affg pairs)]
     (if (seq pairs) (aff/bump-topology af') af')))
 
@@ -725,15 +753,17 @@
                 (let [K (long (:K node))
                       counts (:counts node)
                       prior (:prior node)
-                      cs (loop [i 0 out (transient [])]
-                           (if (< i K)
-                             (recur (inc i)
-                                    (conj! out (+ (double (get counts i 0))
-                                                  (double (get prior i 1.0)))))
-                             (persistent! out)))
-                      tot (reduce + 0.0 cs)
-                      q (mapv #(/ (double %) tot) cs)]
-                  (cal/benchmark-cat-step ckal q (long outcome)))
+                      k (long outcome)
+                      cs-k (+ (double (get counts k 0))
+                              (double (get prior k 1.0)))
+                      tot (loop [i 0 acc 0.0]
+                            (if (< i K)
+                              (let [cs-i (+ (double (get counts i 0))
+                                            (double (get prior i 1.0)))]
+                                (recur (inc i) (+ acc cs-i)))
+                              acc))
+                      q-k (/ cs-k tot)]
+                  (cal/benchmark-cat-ell-step ckal (Math/log (max q-k 1e-300))))
                 ckal)]
     [node' ckal']))
 
@@ -750,118 +780,261 @@
   (or (get-in state [:columns ident :id])
       (get-in state [:atom->col ident])))
 
-(defn commit
-  "Commit one event batch atomically. Returns new state; throws deterministic
-  errors leaving the input state unchanged."
+(defn phase-prepare
+  "Prepare one committed event: validate input, process observations/pending,
+  due scheduler skipping co-observed evictions, bounded touch-pairs, lazy
+  activity field updates, and death due scheduling. Returns [state ctx]."
   [state event]
   (let [t (next-event-index state)
         ev (input/validate-event (assoc event :event-index t))
-        ledger (volatile! [])
-        region-map-change (volatile! false)
-        output-change (volatile! false)
-        touched-regions (volatile! #{})
-        touch-region! (fn [rid] (vswap! touched-regions conj rid))
-        add-entry! (fn [e] (vswap! ledger conj e))
         cache0 (or (::structure-cache (meta state))
                    (build-structure-cache state))
-        ;; Step 3a: due scheduler
-        st0 (update state :affinity aff/process-due-at t)
-        ;; Step 3b: process observations, pending atoms, active columns
-        obs (vec (:observations ev))
+        inh0 (or (::inactivity (meta state))
+                 (rebuild-inactivity-meta state))
+        prev-active-cols (:prev-active-cols inh0)
+        prev-active-regions (:prev-active-regions inh0)
+;; Step 3b: process observations, pending atoms, active columns
+        ;; (computed before due processing so current co-observation can
+        ;; supersede a due eviction at the same event t)
+        obs (:observations ev)
         obs-by-ident (reduce (fn [m o] (assoc m (:entity-id o) o)) {} obs)
-        ;; evict pending entries < t-19
-        pending0 (if (empty? (:pending st0))
+        pending0 (if (empty? (:pending state))
                    {}
                    (reduce (fn [m [atom evs]]
                              (let [evs2 (vec (filter #(>= (long %) (- t life/col-birth-window -1)) evs))]
                                (if (seq evs2) (assoc m atom evs2) (dissoc m atom))))
-                           (:pending st0) (:pending st0)))
-        [st1 active-cols new-pending]
-        (reduce (fn [[st ac pend] [ident o]]
-                  (if-let [cid (entity-active-column st ident)]
-                    [st (conj ac cid) pend]
-                    (let [evs (conj (vec (get pend ident [])) t)]
-                      [st ac (assoc pend ident evs)])))
-                [st0 #{} pending0] obs-by-ident)
-        ;; column birth-ready atoms are deferred to birth phase; store pending
-        st1 (assoc st1 :pending new-pending)
-        active-cols (set active-cols)
+                           (:pending state) (:pending state)))
+        cols-map (:columns state)
+        atom-col (:atom->col state)
+        [active-cols new-pending]
+        (reduce (fn [[ac pend] [ident o]]
+                  (if-let [c (get cols-map ident)]
+                    [(conj ac (:id c)) pend]
+                    (if-let [cid (get atom-col ident)]
+                      [(conj ac cid) pend]
+                      (let [evs (conj (vec (get pend ident [])) t)]
+                        [ac (assoc pend ident evs)]))))
+                [#{} pending0] obs-by-ident)
+        active-cols (if (set? active-cols) active-cols (set active-cols))
+        ;; Step 3a: due scheduler (skip eviction entries due at t for pairs
+        ;; touched by current event evidence; touch-pairs evaluates hysteresis
+        ;; on the post-evidence affinity for event t)
+        pre-cp (aff/candidate-pairs (:affinity state) active-cols (:hints ev))
+        due-due-at? (some #(<= (long %) (long t))
+                          (keys (:due (:affinity state))))
+        touched-at-t (when due-due-at? (set (:pairs pre-cp)))
+        st0 (update state :affinity aff/process-due-at t touched-at-t)
+        st1 (assoc st0 :pending new-pending)
         ;; pair updates using active existing columns
-        [aff1 touched-count] (aff/touch-pairs (:affinity st1) active-cols (:hints ev) t)
+        [aff1 touched-count] (aff/touch-pairs (:affinity st1) active-cols (:hints ev) t pre-cp)
         st2 (assoc st1 :affinity aff1)
         touched-pairs (get (meta aff1) :holon.region.affinity/last-touched-pairs)
-        active-region-ids (set (keep (:roc cache0) active-cols))
+        active-region-ids (let [roc (:roc cache0)]
+                            (reduce (fn [s cid]
+                                      (if-let [rid (get roc cid)] (conj s rid) s))
+                                    #{} active-cols))
         same-region-active? (<= (count active-region-ids) 1)
         cache1 (if (and (empty? (:cross cache0))
                         (empty? (:hints ev))
                         same-region-active?)
                  cache0
                  (update-structure-cross cache0 aff1 touched-pairs))
-        ;; update column activity/inactivity counters
+        ;; Lazy activity: only active/deactivated columns and regions need
+        ;; eager field updates; death times are derived from timestamps/due map.
+        deact-cols (remove active-cols prev-active-cols)
+        cols-base (:columns st2)
+        ;; Capture old due keys of active columns so their stale due entries
+        ;; are replaced in place instead of accumulating for a whole patience
+        ;; window.
+        col-due-removals
+        (reduce (fn [m cid]
+                  (if-let [c (get cols-base cid)]
+                    (let [dk (col-death-due c)]
+                      (if (< (long dk) (long t))
+                        m
+                        (assoc m dk (conj (get m dk #{}) cid))))
+                    m))
+                {} active-cols)
         cols-updated
-        (persistent!
-         (reduce (fn [m [cid c]]
-                   (let [active? (contains? active-cols cid)
-                         ac (if active? 0 (inc (long (:inactivity-count c 0))))]
-                     (assoc! m cid (assoc c :inactivity-count ac
-                                          :last-active-event (if active? t (:last-active-event c))
-                                          :active? active?))))
-                 (transient {}) (:columns st2)))
-        st2 (-> st2 (assoc :columns cols-updated)
-                (assoc :active-columns active-cols))
+        (reduce (fn [m cid]
+                  (if-let [c (get cols-base cid)]
+                    (let [active? (contains? active-cols cid)
+                          c' (if active?
+                               (assoc c :inactivity-count 0
+                                      :last-active-event t :active? true)
+                               (let [l (:last-active-event c)]
+                                 (assoc c :active? false
+                                        :inactivity-count
+                                        (if (some? l)
+                                          (- t (long l))
+                                          (inc (long (:inactivity-count c 0)))))))]
+                      (assoc m cid c'))
+                    m))
+                cols-base (concat active-cols deact-cols))
+        st2 (assoc st2 :columns cols-updated :active-columns active-cols)
         ;; region inactivity counters (before deaths) based on active members
         regs0 (:regions st2)
-        regs1 (reduce (fn [m [rid r]]
-                        (assoc m rid (assoc r :inactivity-count
-                                            (if (contains? active-region-ids rid)
-                                              0
-                                              (inc (long (:inactivity-count r 0)))))))
-                      {} regs0)
+        deact-regs (remove active-region-ids prev-active-regions)
+        reg-due-removals
+        (reduce (fn [m rid]
+                  (if-let [r (get regs0 rid)]
+                    (let [dk (if (empty? (:members r)) 1 (region-death-due r))]
+                      (if (< (long dk) (long t))
+                        m
+                        (assoc m dk (conj (get m dk #{}) rid))))
+                    m))
+                {} active-region-ids)
+        regs1 (reduce (fn [m rid]
+                        (if-let [r (get m rid)]
+                          (let [active? (contains? active-region-ids rid)
+                                r' (cond
+                                     active? (assoc r :inactivity-count 0
+                                                    :last-active-event t)
+                                     (some? (:last-active-event r))
+                                     (assoc r :inactivity-count
+                                            (- t (long (:last-active-event r))))
+                                     :else r)]
+                            (assoc m rid r'))
+                          m))
+                      regs0 (concat active-region-ids deact-regs))
         st2 (assoc st2 :regions regs1)
-        ;; --- PHASE 1: DEATH ------------------------------------------------
-        dead-cols (sort-ids (for [[cid c] (:columns st2)
-                                  :when (>= (long (:inactivity-count c 0)) life/col-death-patience)]
-                              cid))
+        ;; schedule deaths for active columns/regions; old due entries for the
+        ;; same entities are removed before inserting the new due key.
+        col-due (when (seq active-cols) (+ t life/col-death-patience))
+        col-deaths0 (:col-deaths inh0)
+        col-deaths-rem
+        (reduce (fn [d [dk cids]]
+                  (if-let [v (get d dk)]
+                    (let [kept (vec (remove #(contains? cids %) v))]
+                      (if (seq kept) (assoc d dk kept) (dissoc d dk)))
+                    d))
+                col-deaths0 col-due-removals)
+        col-deaths1 (if col-due
+                      (assoc col-deaths-rem col-due
+                             (into (get col-deaths-rem col-due []) active-cols))
+                      col-deaths-rem)
+        reg-due (when (seq active-region-ids) (+ t life/region-death-patience))
+        region-deaths0 (:region-deaths inh0)
+        region-deaths-rem
+        (reduce (fn [d [dk rids]]
+                  (if-let [v (get d dk)]
+                    (let [kept (vec (remove #(contains? rids %) v))]
+                      (if (seq kept) (assoc d dk kept) (dissoc d dk)))
+                    d))
+                region-deaths0 reg-due-removals)
+        region-deaths1 (if reg-due
+                         (assoc region-deaths-rem reg-due
+                                (into (get region-deaths-rem reg-due [])
+                                      active-region-ids))
+                         region-deaths-rem)
+        ctx {:t t :ev ev :ledger [] :touched-regions #{}
+             :region-map-change? false :output-change? false
+             :obs-by-ident obs-by-ident :active-cols active-cols
+             :cache0 cache0 :cache1 cache1
+             :active-region-ids active-region-ids
+             :new-region-ids #{}
+             :geometry-version (long (::geometry-version (meta state) 0))
+             :placement-settled (::placement-settled (meta state))
+             :structure-changed? false
+             :col-deaths col-deaths1 :region-deaths region-deaths1
+             :prev-active-cols prev-active-cols
+             :prev-active-regions prev-active-regions}]
+    [st2 ctx]))
+
+(defn phase-death
+  "PHASE 1: column and region deaths with exact death>birth precedence."
+  [state ctx]
+  (let [t (:t ctx)
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+        touched-regions (volatile! (:touched-regions ctx #{}))
+        touch-region! (fn [rid] (vswap! touched-regions conj rid))
+        add-entry! (fn [e] (vswap! ledger conj e))
+        st2 state
+        cols-updated (:columns state)
+        col-deaths1 (:col-deaths ctx (sorted-map))
+        region-deaths1 (:region-deaths ctx (sorted-map))
+;; --- PHASE 1: DEATH ------------------------------------------------
+        col-due-keys (vec (take-while #(<= (long %) (long t)) (keys col-deaths1)))
+        reg-due-keys (vec (take-while #(<= (long %) (long t)) (keys region-deaths1)))]
+    (if (and (empty? col-due-keys) (empty? reg-due-keys))
+      [state ctx]
+      (let [dead-cols
+        (sort-ids
+         (distinct
+          (for [dk col-due-keys
+                cid (get col-deaths1 dk)
+                :let [c (get cols-updated cid)]
+                :when (and c (= (long (col-death-due c)) (long dk)))]
+            cid)))
+        col-deaths2 (if (seq col-due-keys)
+                      (apply dissoc col-deaths1 col-due-keys)
+                      col-deaths1)
         ;; kill columns
+        dead-col-rids (volatile! #{})
         [st3 _]
         (reduce (fn [[st _] cid]
                   (let [c (get-in st [:columns cid])
                         rid (:region-id c)
+                        l (:last-active-event c)
+                        archived-count (if (some? l)
+                                         (- t (long l))
+                                         (+ (long (:inactivity-count c 0)) t))
+                        _ (when rid (vswap! dead-col-rids conj rid))
                         st (-> st
                                (update :columns dissoc cid)
                                (update :atom->col dissoc (:atom c))
                                (update :ids ids/retire-col cid)
                                (update :affinity remove-col-edges cid)
-                               (assoc-in [:archived-regions [:column cid]] (assoc c :archived? true :retired-epoch t)))]
-                    (let [st (if rid
-                               (do
-                                 (touch-region! rid)
-                                 (vswap! region-map-change (constantly true))
-                                 (if (contains? (:regions st) rid)
-                                   (let [members (vec (remove #(= cid %) (get-in st [:regions rid :members])))]
-                                     (assoc-in st [:regions rid :members] members))
-                                   st))
-                               st)]
-                      (add-entry! {:kind :death :from {:column-id cid :region-id rid}
-                                   :to {} :phase-rank 0
-                                   :state-transfer {:mode :archive :summary {:column-id cid}}})
-                      [st true])))
+                               (assoc-in [:archived-regions [:column cid]]
+                                         (assoc c :archived? true :retired-epoch t
+                                                :inactivity-count archived-count)))
+                        st2 (if rid
+                              (do
+                                (touch-region! rid)
+                                (vswap! region-map-change (constantly true))
+                                (if (contains? (:regions st) rid)
+                                  (let [members (vec (remove #(= cid %) (get-in st [:regions rid :members])))]
+                                    (assoc-in st [:regions rid :members] members))
+                                  st))
+                              st)]
+                    (add-entry! {:kind :death :from {:column-id cid :region-id rid}
+                                 :to {} :phase-rank 0
+                                 :state-transfer {:mode :archive :summary {:column-id cid}}})
+                    [st2 true]))
                 [st2 false] dead-cols)
-        ;; region deaths: empty members or inactivity >=200
-        dead-regions (sort-ids (for [[rid r] (:regions st3)
-                                     :let [empty? (empty? (:members r))
-                                           inactive? (>= (long (:inactivity-count r 0)) life/region-death-patience)]
-                                     :when (or empty? inactive?)]
-                                 rid))
+        ;; region deaths: due map (stale-checked) or emptied by column deaths
+        due-dead-regions
+        (for [dk reg-due-keys
+              rid (get region-deaths1 dk)
+              :let [r (get-in st3 [:regions rid])]
+              :when (and r (or (empty? (:members r))
+                               (= (long (region-death-due r)) (long dk))))]
+          rid)
+        emptied-regions
+        (for [rid @dead-col-rids
+              :let [r (get-in st3 [:regions rid])]
+              :when (and r (empty? (:members r)))]
+          rid)
+        dead-regions (sort-ids (distinct (concat due-dead-regions emptied-regions)))
+        region-deaths2 (if (seq reg-due-keys)
+                         (apply dissoc region-deaths1 reg-due-keys)
+                         region-deaths1)
         [st4 _]
         (reduce (fn [[st _] rid]
                   (let [r (get-in st [:regions rid])
                         [st tomb-entries out?] (tombstone-region-slots st rid)
                         st (update st :regions dissoc rid)
                         st (update st :ids ids/retire-region rid)
+                        l (:last-active-event r)
+                        archived-count (if (some? l)
+                                         (- t (long l))
+                                         (+ (long (:inactivity-count r 0)) t))
                         st (assoc-in st [:archived-regions rid]
                                      (-> r
                                          (assoc :archived? true :retired-epoch t
+                                                :inactivity-count archived-count
                                                 :decision-head
                                                 (decision/archive-head (:decision-head r)))))
                         st (reduce (fn [st [cid node]]
@@ -883,8 +1056,41 @@
                                                    cs))
                                                cols (:members r))))]
                       [st true])))
-                [st3 false] dead-regions)
-        ;; --- PHASE 2: BIRTH ------------------------------------------------
+                [st3 false] dead-regions)]
+        [st4 (assoc ctx
+                    :ledger @ledger
+                    :region-map-change? @region-map-change
+                    :output-change? @output-change
+                    :touched-regions @touched-regions
+                    :structure-changed? (or (:structure-changed? ctx false)
+                                            (boolean (seq dead-cols))
+                                            (boolean (seq dead-regions)))
+                    :dead-cols dead-cols :dead-regions dead-regions
+                    :col-deaths col-deaths2 :region-deaths region-deaths2)]))))
+
+(defn phase-birth
+  "PHASE 2: column births from pending window and region births from active
+  ungrouped components."
+  [state ctx]
+  (let [t (:t ctx)
+        st4 state
+        ungrouped-cache (get (:ungrouped (:cache1 ctx)) nil)
+        no-birth-work? (and (empty? (:pending st4))
+                            (empty? (:dead-cols ctx))
+                            (empty? (:dead-regions ctx))
+                            (some? ungrouped-cache)
+                            (empty? ungrouped-cache))]
+    (if no-birth-work?
+      [(if (empty? (:birth-counters st4)) st4 (assoc st4 :birth-counters {}))
+       ctx]
+      (let [obs-by-ident (:obs-by-ident ctx {})
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+        add-entry! (fn [e] (vswap! ledger conj e))
+        col-deaths2 (:col-deaths ctx (sorted-map))
+        region-deaths2 (:region-deaths ctx (sorted-map))
+;; --- PHASE 2: BIRTH ------------------------------------------------
         ;; column births from pending >=2, excluding atoms now owned
         ready-atoms (vec (sort-atoms (for [[atom evs] (:pending st4)
                                            :when (and (>= (count evs) life/col-birth-min-obs)
@@ -911,9 +1117,18 @@
                                  :state-transfer {:mode :fresh :summary {:atom atom}}})
                     [(assoc-in st [:columns cid] col) (conj allocated cid)]))
                 [st4 []] ready-atoms)
+        col-deaths3 (if (seq new-cols)
+                      (update col-deaths2 (+ t life/col-death-patience)
+                              (fnil into []) (sort-ids new-cols))
+                      col-deaths2)
         ;; region births: ungrouped columns active-edge connected components
-        ungrouped (sort-ids (for [[cid c] (:columns st5)
-                                  :when (nil? (:region-id c))] cid))
+        ungrouped (if (and (empty? (:dead-cols ctx))
+                           (empty? (:dead-regions ctx))
+                           (empty? (:new-cols ctx))
+                           (contains? (:cache1 ctx) :ungrouped))
+                    (sort-ids (:ungrouped (:cache1 ctx)))
+                    (sort-ids (for [[cid c] (:columns st5)
+                                    :when (nil? (:region-id c))] cid)))
         comps (aff/active-edge-components (:affinity st5) ungrouped)
         qualifying (vec (for [comp comps
                               :when (and (>= (count comp) life/min-region-cols)
@@ -938,7 +1153,7 @@
                         [cs' allocs] (cs/allocate-requests (:codespace st) meta-req)
                         meta-slot (:slot (first allocs))
                         r {:id rid :members (ids/sorted-ids members)
-                           :birth-event t :inactivity-count 0 :channels {}
+                           :birth-event t :inactivity-count 0 :last-active-event t :channels {}
                            :channel-slots {} :meta-slot meta-slot
                            :decision-head (decision/make-head)
                            :channel-provenance {}
@@ -965,7 +1180,38 @@
                                        :state-transfer {:mode :fresh}})]
                     [st (conj born rid)]))
                 [st5 []] birth-eligible)
-        ;; --- PHASE 3: MERGE ------------------------------------------------
+        region-deaths3 (if (seq born-regions)
+                         (update region-deaths2 (+ t life/region-death-patience)
+                                 (fnil into []) (sort-ids born-regions))
+                         region-deaths2)]
+    [st6 (assoc ctx
+                :ledger @ledger
+                :region-map-change? @region-map-change
+                :output-change? @output-change
+                :new-cols new-cols :born-regions born-regions
+                :structure-changed? (or (:structure-changed? ctx false)
+                                        (boolean (seq new-cols))
+                                        (boolean (seq born-regions)))
+                :col-deaths col-deaths3 :region-deaths region-deaths3
+                :new-region-ids (into (:new-region-ids ctx #{}) born-regions))]))))
+
+(defn phase-merge
+  "PHASE 3: inter-region merge eligible pairs, transitive same-event inheritance."
+  [state ctx]
+  (let [t (:t ctx)
+        st6 state
+        dead-cols (:dead-cols ctx [])
+        dead-regions (:dead-regions ctx [])
+        new-cols (:new-cols ctx [])
+        born-regions (:born-regions ctx [])
+        cache1 (:cache1 ctx)
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+        touched-regions (volatile! (:touched-regions ctx #{}))
+        touch-region! (fn [rid] (vswap! touched-regions conj rid))
+        add-entry! (fn [e] (vswap! ledger conj e))
+;; --- PHASE 3: MERGE ------------------------------------------------
         pre-merge-struct? (or (seq dead-cols) (seq dead-regions)
                               (seq new-cols) (seq born-regions))
         cache2 (if pre-merge-struct?
@@ -974,14 +1220,8 @@
         merge-happened? (volatile! false)
         st8
         (if (empty? (:cross cache2))
-          (assoc st6 :merge-counters {})
-          (let [active-rids (sort-ids (keys (:regions st6)))
-                region-of-col (into {} (for [[rid r] (:regions st6) cid (:members r)] [cid rid]))
-                cross-pairs (->> (:edges (:affinity st6))
-                                 (keep (fn [[[a b] _]]
-                                         (let [ra (get region-of-col a) rb (get region-of-col b)]
-                                           (when (and ra rb (not= ra rb)) (region-pair ra rb)))))
-                                 distinct)
+          (if (empty? (:merge-counters st6)) st6 (assoc st6 :merge-counters {}))
+          (let [cross-pairs (keys (:cross cache2))
                 [st7 merge-candidates]
                 (let [oldmc (:merge-counters st6)
                       candidates (for [pair (sort-by pr-str (distinct cross-pairs))
@@ -1034,6 +1274,8 @@
                                                              [ra rb] [rb ra])))
                                   oldmc (:merge-counters st)
                                   [st1 entries out? incompat?] (merge-regions st surv ret t)]
+                              ;; surviving region activity determined pre-merge old members;
+                              ;; retired region removed from next active set
                               (vswap! region-map-change (constantly true))
                               (when out? (vreset! output-change true))
                               (doseq [e entries] (add-entry! (assoc e :phase-rank 2)))
@@ -1045,14 +1287,16 @@
                                     other-rids (remove #(= surv %) (keys (:regions st1)))
                                     counters2
                                     (reduce (fn [cm cr]
-                                              (let [inter2 (aff/inter-region-affinity (:affinity st1)
-                                                                                      (get-in st1 [:regions surv :members])
-                                                                                      (get-in st1 [:regions cr :members]) t)
-                                                    i1 (get oldmc (region-pair surv cr) 0)
+                                              (let [i1 (get oldmc (region-pair surv cr) 0)
                                                     i2 (get oldmc (region-pair ret cr) 0)
                                                     inherited (max (long i1) (long i2))]
-                                                (if (and (>= inter2 life/merge-link) (pos? (long inherited)))
-                                                  (assoc cm (region-pair surv cr) inherited)
+                                                (if (pos? (long inherited))
+                                                  (let [inter2 (aff/inter-region-affinity (:affinity st1)
+                                                                                          (get-in st1 [:regions surv :members])
+                                                                                          (get-in st1 [:regions cr :members]) t)]
+                                                    (if (>= inter2 life/merge-link)
+                                                      (assoc cm (region-pair surv cr) inherited)
+                                                      cm))
                                                   cm)))
                                             counters other-rids)
                                     new-elig (for [[pair cnt] counters2
@@ -1075,34 +1319,130 @@
                     st))]
             (when (not= (count (:regions st8-loop)) (count (:regions st6)))
               (vreset! merge-happened? true))
-            st8-loop))
-        ;; --- PHASE 4: SPLIT ------------------------------------------------
-        touched-rids8
+            st8-loop))]
+    [st8 (assoc ctx
+                :ledger @ledger
+                :region-map-change? @region-map-change
+                :output-change? @output-change
+                :touched-regions @touched-regions
+                :cache2 cache2
+                :structure-changed? (or (:structure-changed? ctx false)
+                                        @merge-happened?)
+                :merge-happened? @merge-happened?)]))
+
+(defn phase-split
+  "PHASE 4: partition persistence and split transfers/remaps."
+  [state ctx]
+  (let [t (:t ctx)
+        st8 state
+        cache2 (:cache2 ctx)
+        merge-happened? (:merge-happened? ctx false)
+        region-deaths3 (:region-deaths ctx (sorted-map))
+        touched-regions (volatile! (:touched-regions ctx #{}))
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+;; --- PHASE 4: SPLIT ------------------------------------------------
+        touched-by-rid8
         (let [tp (get (meta (:affinity st8)) :holon.region.affinity/last-touched-pairs)
               roc (:roc cache2)]
-          (set (keep (fn [[a b]]
-                       (let [ra (get roc a)]
-                         (when (and ra (= ra (get roc b))) ra)))
-                     tp)))
-        active-rids4 (sort-ids (keys (:regions st8)))
+          (if (empty? tp)
+            {}
+            (let [grouped
+                  (reduce (fn [m pair]
+                            (let [ra (get roc (first pair))
+                                  rb (get roc (second pair))]
+                              (if (and ra (= ra rb))
+                                (if-let [tv (get m ra)]
+                                  (do (conj! tv pair) m)
+                                  (assoc m ra (conj! (transient []) pair)))
+                                m)))
+                          {} tp)]
+              (into {} (for [[rid tv] grouped] [rid (persistent! tv)])))))
+        edges8 (:edges (:affinity st8))
+        uniform-edge (when (not (:structure-changed? ctx false))
+                       (get (meta (:affinity st8))
+                            :holon.region.affinity/uniform-edge))
+        active-rids4 (keys (:regions st8))
         [split-info split-cache-updates]
         (reduce (fn [[info updates] rid]
                   (let [r (get-in st8 [:regions rid])
                         members (:members r)
                         cache (::split-cache (meta r))
-                        valid? (and cache
-                                    (identical? members (:members cache))
-                                    (not (contains? touched-rids8 rid))
-                                    (< (long t) (long (:expiry cache))))
-                        [part expiry] (if valid?
-                                        [(:part cache) (:expiry cache)]
-                                        (split-compute members (:columns st8) (:affinity st8) t))
-                        r' (if valid? r
+                        base-valid? (and cache
+                                         (identical? members (:members cache))
+                                         (< (long t) (long (:expiry cache))))
+                        touched-here (get touched-by-rid8 rid [])
+                        n-members (count members)
+                        total-pairs (quot (* n-members (dec n-members)) 2)
+                        oldqual0 (:qual-set cache)
+                        all-old-qual? (and base-valid?
+                                           (= (count oldqual0) total-pairs))
+                        [reuse? exp2]
+                        (if-not base-valid?
+                          [false Long/MAX_VALUE]
+                          (if (empty? touched-here)
+                            [true (long (:expiry cache))]
+                            (if (and uniform-edge all-old-qual?)
+                              (let [a (double (first uniform-edge))
+                                    el (long (second uniform-edge))]
+                                (if (>= a (double life/split-cut))
+                                  (let [tc (long (crossing-time-below
+                                                  a el life/split-cut))]
+                                    [true (min (long (:expiry cache)) tc)])
+                                  [false (long (:expiry cache))]))
+                              (let [oldqual oldqual0
+                                  exp0 (long (:expiry cache))]
+                              (loop [pts touched-here
+                                     ok? true
+                                     exp exp0
+                                     pe-a nil pe-l nil pe-eff 0.0
+                                     pa nil pl nil ptc Long/MAX_VALUE]
+                                (if-let [pair (first pts)]
+                                  (let [edge (get edges8 pair)
+                                        ea (when edge (double (get edge :a 0.0)))
+                                        el (when edge (long (:last edge)))
+                                        eff (if (and edge
+                                                     (some? pe-a)
+                                                     (= ea pe-a) (= el pe-l))
+                                              pe-eff
+                                              (when edge
+                                                (double (aff/effective-a edge t))))
+                                        nq? (and edge (>= eff life/split-cut))
+                                        oq? (contains? oldqual pair)]
+                                    (if (not= nq? oq?)
+                                      [false exp]
+                                      (if nq?
+                                        (let [tc (if (and (some? pa) (= ea pa) (= el pl))
+                                                   ptc
+                                                   (long (crossing-time-below
+                                                          ea el life/split-cut)))]
+                                          (recur (rest pts) true
+                                                 (min (long exp) tc)
+                                                 ea el eff
+                                                 ea el tc))
+                                        (recur (rest pts) true exp
+                                               (if edge ea pe-a)
+                                               (if edge el pe-l)
+                                               (if edge eff pe-eff)
+                                               pa pl ptc))))
+                                  [ok? exp]))))))
+                        [part expiry qual-set]
+                        (if reuse?
+                          [(:part cache) exp2 (:qual-set cache)]
+                          (split-compute members (:columns st8) (:affinity st8) t))
+                        cache' (when (or reuse? (not= expiry (:expiry cache)))
+                                 {:members members :part part :expiry expiry
+                                  :qual-set qual-set})
+                        r' (if (and reuse? (= exp2 (long (:expiry cache))))
+                             r
                              (with-meta r (assoc (or (meta r) {})
-                                                 ::split-cache {:members members :part part :expiry expiry})))
+                                                 ::split-cache cache')))
                         old (get (:split-counters st8) rid)]
                     [(conj info [rid part old])
-                     (if valid? updates (conj updates [rid r']))]))
+                     (if (and reuse? (= exp2 (long (:expiry cache))))
+                       updates
+                       (conj updates [rid r']))]))
                 [[] []] active-rids4)
         st8c (if (seq split-cache-updates)
                (reduce (fn [st [rid r]] (assoc-in st [:regions rid] r)) st8 split-cache-updates)
@@ -1122,6 +1462,8 @@
                                       :when (and part (not (contains? @touched-regions rid))
                                                  (>= cnt life/split-patience))]
                                   [rid part]))
+        split-sib-ids (volatile! [])
+        region-deaths4 (volatile! region-deaths3)
         st9
         (reduce
          (fn [st [rid partition]]
@@ -1130,27 +1472,44 @@
                  survivor (first (sort-by (fn [c] [(- (count c)) (mapv pr-str c)]) comps))
                  siblings (vec (remove #(= survivor %) (sort-by #(mapv pr-str %) comps)))
                  survset (set survivor)
-                 prov-cols (or (:channel-provenance r)
-                               (into {} (for [cid (keys (:channels r))]
-                                          [cid (set (:members r))])))
+                 members-set (set (:members r))
+                 prov-cols (into {}
+                                 (for [[cid v] (or (:channel-provenance r)
+                                                  (into {} (for [cid (keys (:channels r))]
+                                                             [cid members-set])))]
+                                   [cid (if (set? v) v (set v))]))
+                 r-channels (:channels r)
                  sib-data
                  (vec (for [comp siblings]
                         (let [child-cols (set comp)
-                              copied (vec (for [[cid node] (:channels r)
-                                                :let [pv (set (get prov-cols cid #{}))]
-                                                :when (and (seq pv) (set/subset? pv child-cols))]
-                                            [cid node]))
-                              fresh (vec (for [[cid node] (:channels r)
-                                               :let [pv (set (get prov-cols cid #{}))]
-                                               :when (and (seq (set/intersection pv child-cols))
-                                                          (seq (set/intersection pv survset)))]
-                                           cid))]
-                          {:comp comp :copied copied :fresh fresh})))
+                              [copied fresh]
+                              (loop [es (seq r-channels)
+                                     copied (transient [])
+                                     fresh (transient [])]
+                                (if-let [[cid node] (first es)]
+                                  (let [pv (get prov-cols cid #{})
+                                        in-child? (fn [] (some #(contains? child-cols %) pv))]
+                                    (cond
+                                      (and (seq pv)
+                                           (every? #(contains? child-cols %) pv))
+                                      (recur (rest es) (conj! copied [cid node]) fresh)
+                                      (and (in-child?)
+                                           (some #(contains? survset %) pv))
+                                      (recur (rest es) copied (conj! fresh cid))
+                                      :else
+                                      (recur (rest es) copied fresh)))
+                                  [(persistent! copied) (persistent! fresh)]))]
+                          {:comp comp :child-cols child-cols
+                           :copied copied :fresh fresh})))
                  [st sib-ids]
                  (reduce (fn [[st ids] _]
                            (let [[nid st] (ids/alloc-region st)]
                              [st (conj ids nid)]))
                          [st []] sib-data)
+                 _ (when (seq sib-ids)
+                     (vswap! split-sib-ids into sib-ids)
+                     (vswap! region-deaths4 update (+ t life/region-death-patience)
+                             (fnil into []) (sort-ids sib-ids)))
                  sib-chans (mapv (fn [sd]
                                    (merge (into {} (:copied sd))
                                           (into {} (for [cid (:fresh sd)]
@@ -1169,10 +1528,11 @@
                                 (cs/allocate-requests (:codespace st) req-list)
                                 [(:codespace st) []])
                  alloc-map (into {} (for [a allocs] [(:key a) (:slot a)]))
+                 out-schema-hash (schema/output-schema-hash
+                                  (:version cs') (:capacity cs') (:slot-width cs'))
                  sib-exclusive (set (mapcat (fn [sd] (map first (:copied sd))) sib-data))
                  surv-exclusive? (fn [cid]
-                                   (seq (set/intersection (set (get prov-cols cid #{}))
-                                                          survset)))
+                                   (some #(contains? survset %) (get prov-cols cid #{})))
                  drop-cids (vec (for [cid (keys (:channels r))
                                       :when (and (contains? sib-exclusive cid)
                                                  (not (surv-exclusive? cid)))]
@@ -1209,14 +1569,13 @@
                                                                (cs/request-key :channel sid cid %))
                                                          (range blocks))]))
                              sr {:id sid :members (ids/sorted-ids (:comp sd))
-                                 :birth-event t :inactivity-count 0
+                                 :birth-event t :inactivity-count 0 :last-active-event t
                                  :channels channels :channel-slots ch-slots
                                  :meta-slot meta-slot
                                  :decision-head (decision/make-head)
                                  :channel-provenance
                                  (into {} (for [[cid cols] prov-cols]
-                                            [cid (set/intersection (set cols)
-                                                                   (set (:comp sd)))]))
+                                            [cid (into #{} (filter (:child-cols sd)) cols)]))
                                  :placement {:placement-valid? false :placement-raw-cell nil
                                              :placement-cell nil :placement-candidate-cell nil
                                              :placement-stable-counter 0 :placement-pending? true}
@@ -1239,19 +1598,17 @@
                                                 :state-transfer {:mode :fresh}}))
                          (doseq [cid (sort-keys (keys channels))
                                  :let [node (get channels cid)
-                                       slots (get ch-slots cid)]]
+                                       slots (get ch-slots cid)
+                                       lattice-dig (schema/digest (:schema node))]]
                            (doseq [[b slot] (map-indexed vector slots)]
                              (vswap! ledger conj
                                      {:kind :slot-alloc :from {}
                                       :to {:region-id sid :channel-id cid
                                            :slot slot :block-index b}
                                       :schema-hashes
-                                      {:lattice (schema/digest (:schema node))
+                                      {:lattice lattice-dig
                                        :decision (get-in sr [:schema-hashes :decision])
-                                       :output (schema/output-schema-hash
-                                                (:version (:codespace st))
-                                                (:capacity (:codespace st))
-                                                (:slot-width (:codespace st)))}
+                                       :output out-schema-hash}
                                       :phase-rank 3
                                       :state-transfer
                                       {:mode (if (contains? copied cid) :copy :fresh)
@@ -1273,10 +1630,7 @@
                                            sh {:lattice (schema/digest
                                                          (:schema (get-in r [:channels cid])))
                                                :decision (get-in r [:schema-hashes :decision] "")
-                                               :output (schema/output-schema-hash
-                                                        (:version (:codespace st))
-                                                        (:capacity (:codespace st))
-                                                        (:slot-width (:codespace st)))}
+                                               :output out-schema-hash}
                                            st (update st :codespace cs/tombstone-slot slot
                                                       :kind :slot-retire
                                                       :from from :to {}
@@ -1299,95 +1653,168 @@
                                              (get-in st [:regions rid :channels]))
                                    :decision (schema/digest
                                               (:schema (get-in st [:regions rid :decision-head])))}))]
-             (do (vswap! region-map-change (constantly true)) st)))
+             (vswap! region-map-change (constantly true))
+             st))
          st8c split-eligible)
         ;; reset split counters for split/merged modified regions
         st9 (assoc st9 :split-counters split-counters-new)
         split-happened? (not= (count (:regions st9)) (count (:regions st8c)))
-        cache-final (if (or @merge-happened? split-happened?) nil cache2)
-        ;; --- PHASE 5: PLACEMENT -------------------------------------------
-        [st10 _]
-        (let [rids (sort-ids (keys (:regions st9)))
-              need-touched9? (boolean
-                              (some (fn [[_ r]]
-                                      (let [c (::placement-cache (meta r))]
-                                        (and c (:dispersed? c))))
-                                    (:regions st9)))
-              touched-rids9
-              (if need-touched9?
-                (let [tp (get (meta (:affinity st9)) :holon.region.affinity/last-touched-pairs)
-                      cols9 (:columns st9)]
-                  (set (keep (fn [[a b]]
-                               (let [ra (get-in cols9 [a :region-id])]
-                                 (when (and ra (= ra (get-in cols9 [b :region-id]))) ra)))
-                             tp)))
-                #{})
-              edges9 (:edges (:affinity st9))
-              aff-fn (fn [a b]
-                       (let [p (aff/canonical-pair a b)]
-                         (if-let [e (get edges9 p)]
-                           (double (get e :a 0.0))
-                           0.0)))
-              [upd cache-updates]
-              (reduce
-               (fn [[upd updates] rid]
-                 (let [r (get-in st9 [:regions rid])
-                       members (:members r)
-                       cache (::placement-cache (meta r))]
-                   (if (placement-cache-valid? cache members (:columns st9) rid touched-rids9)
-                     (let [cand (:candidate cache)
-                           [p status] (life/update-placement-state (:placement r) cand)]
-                       [(conj upd {:rid rid :p p :status status :raw (:placement-raw-cell p)})
-                        updates])
-                     (let [info (if (seq members)
-                                  (life/placement-candidate-info members (:columns st9) aff-fn)
-                                  {:candidate 0 :dispersed? false})
-                           cand (:candidate info)
-                           r' (with-meta r (assoc (or (meta r) {})
-                                                  ::placement-cache
-                                                  (placement-cache-entry members (:columns st9) info)))
-                           [p status] (life/update-placement-state (:placement r') cand)]
-                       [(conj upd {:rid rid :p p :status status :raw (:placement-raw-cell p)})
-                        (conj updates [rid r'])]))))
-               [[] []] rids)
-              st9p (if (seq cache-updates)
-                     (reduce (fn [st [rid r]] (assoc-in st [:regions rid] r)) st9 cache-updates)
-                     st9)
-              committers (vec (sort-by (comp pr-str :rid)
-                                       (filter #(contains? #{:immediate :commit} (:status %)) upd)))
-              non-comm (filter #(not (contains? #{:immediate :commit} (:status %))) upd)
-              committer-set (set (map :rid committers))
-              ;; apply non-comm updates first
-              st (reduce (fn [st {:keys [rid p]}] (assoc-in st [:regions rid :placement] p)) st9p non-comm)
-              ;; occupancy excludes committing regions so swaps/vacated cells resolve
-              occ0 (set (keep (fn [[rid r]]
-                                (when-not (contains? committer-set rid)
-                                  (let [p (:placement r)]
-                                    (when (:placement-valid? p) (:placement-cell p)))))
-                              (:regions st)))
-              [st _]
-              (reduce (fn [[st occ] {:keys [rid raw status]}]
-                        (let [raw (long raw)
-                              assigned (if (contains? occ raw)
-                                         (life/nearest-free-cell raw occ)
-                                         raw)
-                              displaced? (not= assigned raw)
-                              p (life/apply-placement-address
-                                 (get-in st [:regions rid :placement]) raw assigned displaced?)
-                              _ (vswap! region-map-change (constantly true))
-                              _ (add-entry! {:kind :placement
-                                             :from {:region-id rid}
-                                             :to {:region-id rid :cell assigned}
-                                             :phase-rank 4
-                                             :state-transfer {:mode :copy
-                                                              :summary {:raw-cell raw
-                                                                        :cell assigned
-                                                                        :displaced displaced?}}})]
-                          [(assoc-in st [:regions rid :placement] p)
-                           (conj occ assigned)]))
-                      [st occ0] committers)]
-          [st (vec committers)])
-        ;; --- channel observations / lazy attach / decision updates ---------
+        cache-final (if (or merge-happened? split-happened?) nil cache2)]
+    [st9 (assoc ctx
+                :ledger @ledger
+                :region-map-change? @region-map-change
+                :output-change? @output-change
+                :cache-final cache-final
+                :structure-changed? (or (:structure-changed? ctx false) split-happened?)
+                :region-deaths @region-deaths4
+                :new-region-ids (into (:new-region-ids ctx #{}) @split-sib-ids))]))
+
+(defn- phase-placement-run
+  [state ctx]
+  (let [st9 state
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+        add-entry! (fn [e] (vswap! ledger conj e))
+        geom-version (long (:geometry-version ctx 0))
+        rids (keys (:regions st9))
+        need-touched9? (boolean
+                        (some (fn [[_ r]]
+                                (let [c (::placement-cache (meta r))]
+                                  (and c (:dispersed? c))))
+                              (:regions st9)))
+        touched-rids9
+        (if need-touched9?
+          (let [tp (get (meta (:affinity st9)) :holon.region.affinity.last-touched-pairs)
+                tp (or tp (get (meta (:affinity st9))
+                               :holon.region.affinity/last-touched-pairs))
+                cols9 (:columns st9)]
+            (set (keep (fn [[a b]]
+                         (let [ra (get-in cols9 [a :region-id])]
+                           (when (and ra (= ra (get-in cols9 [b :region-id]))) ra)))
+                       tp)))
+          #{})
+        edges9 (:edges (:affinity st9))
+        aff-fn (fn [a b]
+                 (let [p (aff/canonical-pair a b)]
+                   (if-let [e (get edges9 p)]
+                     (double (get e :a 0.0))
+                     0.0)))
+        [upd cache-updates]
+        (reduce
+         (fn [[upd updates] rid]
+           (let [r (get-in st9 [:regions rid])
+                 members (:members r)
+                 cache (::placement-cache (meta r))
+                 placement (:placement r)]
+             (if (placement-cache-valid? cache members (:columns st9) rid
+                                         touched-rids9 geom-version)
+               (let [cand (:candidate cache)
+                     already? (and (:placement-valid? placement false)
+                                   (= cand (:placement-raw-cell placement))
+                                   (nil? (:placement-candidate-cell placement))
+                                   (zero? (long (:placement-stable-counter placement 0)))
+                                   (false? (:placement-pending? placement)))
+                     [p status] (if already?
+                                  [placement :unchanged]
+                                  (life/update-placement-state placement cand))]
+                 [(conj upd {:rid rid :p p :status status
+                             :raw (:placement-raw-cell p)
+                             :changed? (not= p placement)})
+                  updates])
+               (let [info (if (seq members)
+                            (life/placement-candidate-info members (:columns st9) aff-fn)
+                            {:candidate 0 :dispersed? false})
+                     cand (:candidate info)
+                     r' (with-meta r (assoc (or (meta r) {})
+                                            ::placement-cache
+                                            (placement-cache-entry members (:columns st9)
+                                                                   info geom-version)))
+                     [p status] (life/update-placement-state (:placement r) cand)]
+                 [(conj upd {:rid rid :p p :status status
+                             :raw (:placement-raw-cell p)
+                             :changed? (not= p placement)})
+                  (conj updates [rid r'])]))))
+         [[] []] rids)
+        st9p (if (seq cache-updates)
+               (reduce (fn [st [rid r]] (assoc-in st [:regions rid] r)) st9 cache-updates)
+               st9)
+        committers (vec (sort-by (comp pr-str :rid)
+                                 (filter #(contains? #{:immediate :commit} (:status %)) upd)))
+        p-changes (filter #(and (:changed? %) (not (contains? #{:immediate :commit} (:status %)))) upd)
+        st10
+        (if (empty? committers)
+          (if (empty? p-changes)
+            st9p
+            (reduce (fn [st {:keys [rid p]}] (assoc-in st [:regions rid :placement] p))
+                    st9p p-changes))
+          (let [committer-set (set (map :rid committers))
+                st (reduce (fn [st {:keys [rid p]}] (assoc-in st [:regions rid :placement] p))
+                           st9p p-changes)
+                occ0 (set (keep (fn [[rid r]]
+                                  (when-not (contains? committer-set rid)
+                                    (let [p (:placement r)]
+                                      (when (:placement-valid? p) (:placement-cell p)))))
+                                (:regions st)))
+                [st _]
+                (reduce (fn [[st occ] {:keys [rid raw status]}]
+                          (let [raw (long raw)
+                                assigned (if (contains? occ raw)
+                                           (life/nearest-free-cell raw occ)
+                                           raw)
+                                displaced? (not= assigned raw)
+                                p (life/apply-placement-address
+                                   (get-in st [:regions rid :placement]) raw assigned displaced?)
+                                _ (vswap! region-map-change (constantly true))
+                                _ (add-entry! {:kind :placement
+                                               :from {:region-id rid}
+                                               :to {:region-id rid :cell assigned}
+                                               :phase-rank 4
+                                               :state-transfer {:mode :copy
+                                                                :summary {:raw-cell raw
+                                                                          :cell assigned
+                                                                          :displaced displaced?}}})]
+                            [(assoc-in st [:regions rid :placement] p)
+                             (conj occ assigned)]))
+                        [st occ0] committers)]
+            st))
+        dispersed? (boolean
+                    (some (fn [[_ r]]
+                            (:dispersed? (::placement-cache (meta r))))
+                          (:regions st10)))
+        settled (when (and (not dispersed?)
+                           (empty? committers)
+                           (empty? p-changes)
+                           (every? #(= :unchanged (:status %)) upd))
+                  {:geom geom-version :dispersed? false})]
+    [st10 (assoc ctx
+                 :ledger @ledger
+                 :region-map-change? @region-map-change
+                 :output-change? @output-change
+                 :placement-settled settled)]))
+
+(defn phase-placement
+  "PHASE 5: placement candidate cache, patience, unique cell assignment."
+  [state ctx]
+  (let [geom-version (long (:geometry-version ctx 0))
+        settled (:placement-settled ctx)]
+    (if (and settled
+             (not (:structure-changed? ctx false))
+             (false? (:dispersed? settled))
+             (= (long (:geom settled -1)) geom-version))
+      [state ctx]
+      (phase-placement-run state ctx))))
+
+(defn phase-channels
+  "Channel-event lazy attach/update and scalar channel outcome updates."
+  [state ctx]
+  (let [t (:t ctx)
+        ev (:ev ctx)
+        st10 state
+        ledger (volatile! (:ledger ctx []))
+        region-map-change (volatile! (:region-map-change? ctx false))
+        output-change (volatile! (:output-change? ctx false))
+;; --- channel observations / lazy attach / decision updates ---------
         st11
         (reduce (fn [st ce]
                   (let [rid (:region-id ce) cid (:channel-id ce) outcome (:outcome ce)
@@ -1444,29 +1871,43 @@
         (if (empty? (:channels ev))
           st11
           (let [ev-channels (:channels ev)
-                [regs-out ckals-out]
+                regions0 (:regions st11)
+                ckals0 (:channel-calibration st11)
+                [regs-out ckal-pairs]
                 (reduce
-                 (fn [[regs ckals] [rid r]]
-                   (let [chans (:channels r)]
-                     (let [[chans' ckals' changed?]
-                           (reduce (fn [[cm cks changed?] [cid node]]
-                                     (if (contains? ev-channels cid)
-                                       (let [outcome (get ev-channels cid)
-                                             ckal (get cks [rid cid]
-                                                       (cal/make-benchmark-channel-cal))
-                                             [node' ckal'] (calibrate-and-update-node node ckal outcome)]
-                                         [(assoc cm cid node')
-                                          (assoc cks [rid cid] ckal')
-                                          true])
-                                       [cm cks changed?]))
-                                   [chans ckals false] chans)]
-                       (if changed?
-                         [(assoc regs rid (assoc r :channels chans')) ckals']
-                         [regs ckals]))))
-                 [(:regions st11) (:channel-calibration st11)]
-                 (:regions st11))]
-            (assoc st11 :regions regs-out :channel-calibration ckals-out)))
-        ;; inert decision head updates for all candidates
+                 (fn [[regs pairs] [rid r]]
+                   (let [chans (:channels r)
+                         [chans' pairs' changed?]
+                         (reduce
+                          (fn [[cm ps changed?] [cid node]]
+                            (if (contains? ev-channels cid)
+                              (let [outcome (get ev-channels cid)
+                                    ckal (get ckals0 [rid cid]
+                                              (cal/make-benchmark-channel-cal))
+                                    [node' ckal'] (calibrate-and-update-node node ckal outcome)]
+                                [(assoc cm cid node')
+                                 (conj ps [[rid cid] ckal'])
+                                 true])
+                              [cm ps changed?]))
+                          [chans pairs false] chans)]
+                     (if changed?
+                       [(assoc regs rid (assoc r :channels chans')) pairs']
+                       [regs pairs])))
+                 [regions0 []] regions0)]
+            (if (seq ckal-pairs)
+              (assoc st11 :regions regs-out
+                     :channel-calibration (into ckals0 ckal-pairs))
+              st11)))]
+    [st12 (assoc ctx
+                 :ledger @ledger
+                 :region-map-change? @region-map-change
+                 :output-change? @output-change)]))
+
+(defn phase-decisions
+  "Inert decision-head updates and scheduled position updates."
+  [state ctx]
+  (let [t (:t ctx)
+        st12 state
         st13 (update st12 :candidates
                      (fn [cands]
                        (persistent!
@@ -1474,24 +1915,40 @@
                                   (assoc! m cid (if (:archived? head) head
                                                     (decision/inert-advance head t))))
                                 (transient {}) cands))))
-        ;; position schedule updates (applied after placement check before next event)
-        st14
-        (let [updates (filter #(= t (long (:at % 0))) (:position-schedule st13))]
-          (if (empty? updates)
-            st13
-            (reduce (fn [st up]
-                      (reduce (fn [st [cid pos]]
-                                (if (contains? (:columns st) cid)
-                                  (assoc-in st [:columns cid :position] (life/normalize3 pos))
-                                  st))
-                              st (:positions up)))
-                    st13 updates)))
-        ;; epochs and ledger
-        rm-inc (if @region-map-change 1 0)
-        out-inc (if @output-change 1 0)
+        updates (filter #(= t (long (:at % 0))) (:position-schedule st13))
+        st14 (if (empty? updates)
+               st13
+               (reduce (fn [st up]
+                         (reduce (fn [st [cid pos]]
+                                   (if (contains? (:columns st) cid)
+                                     (assoc-in st [:columns cid :position] (life/normalize3 pos))
+                                     st))
+                                 st (:positions up)))
+                       st13 updates))
+        ctx' (if (empty? updates)
+               ctx
+               (assoc ctx :geometry-version
+                      (inc (long (:geometry-version ctx 0)))))]
+    [st14 ctx']))
+
+(defn phase-finalize
+  "Emit epochs, ledger/remap entries, event counters and derived cache metadata."
+  [state ctx]
+  (let [st14 state
+        t (:t ctx)
+        ledger (:ledger ctx [])
+        region-map-change (:region-map-change? ctx false)
+        output-change (:output-change? ctx false)
+        cache-final (:cache-final ctx)
+        active-cols (:active-cols ctx #{})
+        new-cols (:new-cols ctx [])
+        active-region-ids (:active-region-ids ctx #{})
+        new-region-ids (:new-region-ids ctx #{})
+        rm-inc (if region-map-change 1 0)
+        out-inc (if output-change 1 0)
         new-rm (+ (long (:region-map-epoch st14)) rm-inc)
         new-out (+ (long (:output-epoch st14)) out-inc)
-        raw-entries @ledger
+        raw-entries ledger
         entries (if (empty? raw-entries)
                   []
                   (let [es (vec (sort-by ledger-key raw-entries))]
@@ -1508,16 +1965,50 @@
                                     :code-space-version (:version (:codespace st14))}
                                    (dissoc e :phase-rank)))
                           es)))
-        st15 (-> st14
-                 (update :observation-epoch + 1)
-                 (update :stream-event-index + 1)
-                 (assoc :region-map-epoch new-rm :output-epoch new-out)
-                 (cond-> (seq entries) (update :ledger into entries))
-                 (cond-> (seq entries) (update :remap-ledger into entries))
-                 (assoc :last-event-index t)
-                 (assoc :last-merged-ledger-count (count entries)))]
-    ;; initialize split counters for newly born split partitions? no
-    (with-meta st15 (assoc (or (meta st15) {}) ::structure-cache cache-final))))
+        ledger' (if (seq entries) (into (:ledger st14) entries) (:ledger st14))
+        remap' (if (seq entries) (into (:remap-ledger st14) entries) (:remap-ledger st14))
+        st15 (assoc st14
+                    :observation-epoch (inc (long (:observation-epoch st14 0)))
+                    :stream-event-index (inc (long (:stream-event-index st14 0)))
+                    :region-map-epoch new-rm :output-epoch new-out
+                    :ledger ledger' :remap-ledger remap'
+                    :last-event-index t
+                    :last-merged-ledger-count (count entries))
+        prev-cols-next (if (empty? new-cols)
+                         active-cols
+                         (into active-cols new-cols))
+        prev-regs-next (loop [xs (seq (concat active-region-ids new-region-ids))
+                              out (transient #{})]
+                         (if-let [rid (first xs)]
+                           (recur (rest xs)
+                                  (if (contains? (:regions st15) rid)
+                                    (conj! out rid)
+                                    out))
+                           (persistent! out)))
+        inh1 {:col-deaths (:col-deaths ctx (sorted-map))
+              :region-deaths (:region-deaths ctx (sorted-map))
+              :prev-active-cols prev-cols-next
+              :prev-active-regions prev-regs-next}]
+    (with-meta st15 (assoc (or (meta st15) {})
+                           ::structure-cache cache-final
+                           ::inactivity inh1
+                           ::placement-settled (:placement-settled ctx)
+                           ::geometry-version (:geometry-version ctx 0)))))
+
+(defn commit
+  "Commit one event batch atomically. Returns new state; throws deterministic
+  errors leaving the input state unchanged. Phases are pure [state ctx]
+  functions threaded in frozen precedence order."
+  [state event]
+  (let [[state ctx] (phase-prepare state event)
+        [state ctx] (phase-death state ctx)
+        [state ctx] (phase-birth state ctx)
+        [state ctx] (phase-merge state ctx)
+        [state ctx] (phase-split state ctx)
+        [state ctx] (phase-placement state ctx)
+        [state ctx] (phase-channels state ctx)
+        [state ctx] (phase-decisions state ctx)]
+    (phase-finalize state ctx)))
 
 (defn expand-codespace
   "Explicit versioned code-space expansion amendment on a state. Tombstones old

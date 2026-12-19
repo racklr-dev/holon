@@ -235,38 +235,35 @@
   ([] (make-anomaly-calibrator {}))
   ([{:keys [min-samples window] :or {min-samples 100 window 500}}]
    {:min (long min-samples) :max-window (long window)
-    :recent [] :sorted [] :history 0}))
+    :recent (double-array 0) :sorted (double-array 0) :history 0}))
 
-(defn- lower-bound ^long [v x]
-  (loop [lo 0 hi (count v)]
+(defn- lower-bound-arr ^long [^doubles v ^double x]
+  (loop [lo 0 hi (alength v)]
     (if (< lo hi)
       (let [mid (quot (+ lo hi) 2)]
-        (if (< (double (nth v mid)) (double x))
+        (if (< (aget v mid) x)
           (recur (inc mid) hi)
           (recur lo mid)))
       lo)))
 
-(defn- insert-sorted [v x]
-  (let [i (lower-bound v x)]
-    (into (conj (subvec v 0 i) (double x)) (subvec v i))))
-
-(defn- remove-sorted [v x]
-  (let [i (lower-bound v x)
-        n (count v)]
-    (if (and (< i n) (= (double (nth v i)) (double x)))
-      (into (subvec v 0 i) (subvec v (inc i)))
-      ;; fallback remove first equal/close
-      (let [j (first (keep (fn [k] (when (= (double (nth v k)) (double x)) k))
-                           (range n)))]
-        (if (some? j) (into (subvec v 0 j) (subvec v (inc j))) v)))))
+(defn- find-equal-arr ^long [^doubles v ^double x]
+  (let [n (alength v)
+        i (lower-bound-arr v x)]
+    (if (and (< i n) (= (aget v i) x))
+      i
+      (loop [k 0]
+        (if (< k n)
+          (if (= (aget v k) x) k (recur (inc k)))
+          -1)))))
 
 (defn anomaly-predict
-  [{:keys [max-window recent sorted history] :as cal} r]
-  (let [n (min (long max-window) (long history))]
+  [{:keys [max-window sorted history] :as cal} r]
+  (let [n (min (long max-window) (long history))
+        arr ^doubles sorted]
     (if (< (long history) (long (get cal :min 100)))
       {:calibrated? false :abstain? true :p-tail nil :anomaly-pvalue nil
        :anomaly-log-likelihood nil :anomaly-score nil :n-history history}
-      (let [cnt (- (count sorted) (lower-bound sorted r))
+      (let [cnt (- (alength arr) (lower-bound-arr arr (double r)))
             p (/ (+ (long cnt) 1.0) (+ (long n) 2.0))
             lp (Math/log p)]
         {:calibrated? true :abstain? false :p-tail p :anomaly-pvalue p
@@ -276,14 +273,40 @@
   [{:keys [max-window recent sorted history] :as cal} r]
   (let [r (double r)
         mw (long max-window)
-        full? (>= (count recent) mw)
-        old (when full? (first recent))
-        recent1 (if full?
-                  (conj (subvec recent 1) r)
-                  (conj recent r))
-        sorted0 (if full? (remove-sorted sorted old) sorted)
-        sorted1 (insert-sorted sorted0 r)]
-    (assoc cal :recent recent1 :sorted sorted1 :history (inc (long history)))))
+        rc ^doubles recent
+        sa ^doubles sorted
+        rn (alength rc)
+        sn (alength sa)
+        full? (>= rn mw)
+        old (when full? (aget rc 0))
+        new-n (if full? mw (inc rn))
+        recent1 (double-array new-n)]
+    (if full?
+      (do (when (> mw 1)
+            (System/arraycopy rc 1 recent1 0 (dec mw)))
+          (aset recent1 (dec new-n) r))
+      (do (when (pos? rn)
+            (System/arraycopy rc 0 recent1 0 rn))
+          (aset recent1 rn r)))
+    (let [sa0 (if full?
+                (let [idx (find-equal-arr sa old)
+                      idx (if (neg? idx) 0 idx)
+                      out (double-array (max 0 (dec sn)))]
+                  (when (> idx 0)
+                    (System/arraycopy sa 0 out 0 idx))
+                  (when (> sn (inc idx))
+                    (System/arraycopy sa (inc idx) out idx (- sn idx 1)))
+                  out)
+                sa)
+          sn0 (alength ^doubles sa0)
+          ins (lower-bound-arr sa0 r)
+          sorted1 (double-array (inc sn0))]
+      (when (> ins 0)
+        (System/arraycopy ^doubles sa0 0 sorted1 0 ins))
+      (aset sorted1 ins r)
+      (when (> sn0 ins)
+        (System/arraycopy ^doubles sa0 ins sorted1 (inc ins) (- sn0 ins)))
+      (assoc cal :recent recent1 :sorted sorted1 :history (inc (long history))))))
 
 (defn anomaly-step [cal r]
   (let [pred (anomaly-predict cal r)]
@@ -508,26 +531,48 @@
           :else [cp cn :stable])]
     [cp cn regime]))
 
-(defn benchmark-cat-step
-  "Dirichlet predictive q before outcome; cat calibration update per C0 pre-reg."
-  [{:keys [mean-ell var-ell] :as st} q outcome]
-  (let [ell (Math/log (max (double (nth q outcome)) 1e-300))
+(defn benchmark-cat-ell-step
+  "Categorical calibration update from precomputed outcome log-probability."
+  [{:keys [mean-ell var-ell] :as st} ell]
+  (let [ell (double ell)
         sd (Math/sqrt (max (double var-ell) 1e-12))
         z (/ (- ell (double mean-ell)) (max sd 1e-6))
         mean2 (+ (* 0.99 (double mean-ell)) (* 0.01 ell))
         d (- ell (double mean-ell))
-        var2 (+ (* 0.99 (double var-ell)) (* 0.01 (* d d)))
-        [cp cn regime] (benchmark-cusum st z)]
-    (-> st
-        (assoc :n (inc (long (:n st 0))) :mean-ell mean2 :var-ell var2)
-        (assoc :last-z z :cusum-pos cp :cusum-neg cn :regime regime))))
+        d2 (* d d)
+        var2 (+ (* 0.99 (double var-ell)) (* 0.01 d2))
+        cp0 (max 0.0 (+ (double (get st :cusum-pos 0.0)) (- z 0.5)))
+        cn0 (max 0.0 (+ (double (get st :cusum-neg 0.0)) (- (- z) 0.5)))
+        [cp cn regime]
+        (cond
+          (>= cp0 5.0) [0.0 cn0 :shock]
+          (>= cn0 5.0) [cp0 0.0 :shock]
+          (> cp0 1.0) [cp0 cn0 :rising]
+          (> cn0 1.0) [cp0 cn0 :falling]
+          :else [cp0 cn0 :stable])]
+    (assoc st
+           :n (inc (long (:n st 0))) :mean-ell mean2 :var-ell var2
+           :last-z z :cusum-pos cp :cusum-neg cn :regime regime)))
+
+(defn benchmark-cat-step
+  "Dirichlet predictive q before outcome; cat calibration update per C0 pre-reg."
+  [st q outcome]
+  (benchmark-cat-ell-step st (Math/log (max (double (nth q outcome)) 1e-300))))
 
 (defn benchmark-count-step
   "Gamma-Poisson predictive mean/variance before outcome; z residual update."
   [{:keys [cusum-pos cusum-neg] :as st} mu variance outcome]
   (let [sd (Math/sqrt (max (double variance) 1e-9))
         z (/ (- (double outcome) (double mu)) (max sd 1e-9))
-        [cp cn regime] (benchmark-cusum st z)]
-    (-> st
-        (assoc :n (inc (long (:n st 0))) :last-z z)
-        (assoc :cusum-pos cp :cusum-neg cn :regime regime))))
+        cp0 (max 0.0 (+ (double (get st :cusum-pos 0.0)) (- z 0.5)))
+        cn0 (max 0.0 (+ (double (get st :cusum-neg 0.0)) (- (- z) 0.5)))
+        [cp cn regime]
+        (cond
+          (>= cp0 5.0) [0.0 cn0 :shock]
+          (>= cn0 5.0) [cp0 0.0 :shock]
+          (> cp0 1.0) [cp0 cn0 :rising]
+          (> cn0 1.0) [cp0 cn0 :falling]
+          :else [cp0 cn0 :stable])]
+    (assoc st
+           :n (inc (long (:n st 0))) :last-z z
+           :cusum-pos cp :cusum-neg cn :regime regime)))
