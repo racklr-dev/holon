@@ -1,14 +1,13 @@
 # S1c contract draft: domain-generic regions, calibrated signals, Bayesian belief nodes, and motivated decision hierarchy
 
-Status: **Revision 4 — docs-only design contract draft for review
-(2026-12-18)**, revised to resolve the final pre-freeze review items 1-6 in
-addition to the earlier R1-R10 and B1-B7/I1-I5 revisions. **Not frozen, not implemented**; no code or
-runs accompany this document. It is intended to be reviewed and frozen, then
-folded into the S1c pre-registration amendment before any S1c or S1b-2 code.
-Parked S1b-2 changes and accepted A1/v5 artifacts are untouched. Concrete
-numbers below are either frozen at contract freeze or explicitly assigned to
-a single named later pre-registration stage (C0/C1/C2/P-S1b2) in the §8 freeze
-map; no placeholder is left without a named stage.
+Status: **Revision 4 frozen at `99afc52`, plus docs-only C0 pre-registration
+clarification errata (§12) under C0 pre-reg review (2026-12-18)**. Revision 4
+resolved final pre-freeze items 1-6 plus R1-R10/B1-B7/I1-I5. **Not
+implemented**; no code/runs accompany this document. Parked S1b-2 changes and
+accepted A1/v5 artifacts are untouched. Concrete numbers are frozen at
+contract freeze or assigned to a single named later pre-registration stage in
+§8; C0 operational calibration/fixture details clarified in §3/§7.5/§12 are
+frozen in `docs/S1C-C0-PREREG.md` Revision 2.
 
 Inputs used: standing architecture direction and cautions in
 `~/.cache/holon-research/priority-arbitration-research.md` sections 8-10, A1
@@ -572,7 +571,15 @@ the C0 pre-registration amendment.
      per active calibration scope. *Targets (known-truth Bernoulli/Beta-Binomial
      streams in C0):* 10 equal-mass-bin ECE `<=0.05`; log-score skill vs
      marginal base rate `>0` with paired-seed bootstrap 10k seed 20261217 95%
-     CI excluding 0; at least `10,000` predictions per C0 condition/bin.
+     CI excluding 0; at least `10,000` available predictions per C0
+     calibration condition (aggregated over bins; per-bin counts reported).
+     *C0 clarification:* raw score `p` maps to 10 equal-width bins
+     `[0,.1),...,[.9,1]`; Beta(1,1) counts per `(context,bin) -> (channel,bin)
+     -> (global,bin)` backoff with min50 per scope; prequential prediction
+     means the active Beta posterior mean before counting the current outcome;
+     calibrated output must beat raw `p_raw` and context-only/marginal
+     baselines on ECE/Brier/log-score (CI lower>0). Exact fixture/seeds in C0
+     pre-reg §4.
   2. **Burst/prediction error -> calibrated probability/log-score.**
      *Prediction target:* binary miss event `y_miss = 1` if the observed event
      contains at least one active feature/cell not present in the predicted
@@ -581,7 +588,12 @@ the C0 pre-registration amendment.
      (`cal_bins=10`) equal-count/quantile-binned reliability calibration with
      Beta(1,1) smoothing per bin/channel over rolling `cal_window=500`
      committed events (no isotonic/Platt alternative in v1). Raw burst/error
-     score maps to calibrated probability/log-score and Brier/ECE.
+     score maps to calibrated probability/log-score and Brier/ECE. *C0
+     clarification:* quantile edges are fixed from the first `cal_window=500`
+     available raw scores per channel (`e_i = sorted_x[floor(i*500/10)]`,
+     i=1..9; equal edge goes upper bin via `count(e_j <= x)`); per-bin window
+     counts map prior 500 outcomes to those fixed edges and apply Beta(1,1)
+     smoothing; evaluate events 501..12000 (see C0 pre-reg §4).
      *Cold-start/fallback:* before `cal_min_samples=50` observations in the
      scope, backoff context -> channel -> global; if global still below
      minimum, emit `calibrated? false`, `precision_norm=0`, neutral prior
@@ -601,10 +613,14 @@ the C0 pre-registration amendment.
      nominal alpha are exactly `p_tail <= alpha` iff `anomaly-score >=
      -ln(alpha)`; no alternative `1-p` field/direction is emitted/used.
      *Minimum samples/power:* `cal_tail_samples=100` history events before
-     active; C0 known-truth fixture uses `>=100,000` null events per alpha
-     calibration condition (at alpha .01, expected 1,000 false alarms;
-     binomial 95% half-width ~0.0006 << 0.02) plus `>=1,000` anomaly events
-     for detection reporting. *Targets:* empirical FPR at nominal
+     active; rolling window uses adaptive denominator
+     `n_null=min(500, history_count)` with `p_tail=(count(null_window >= r)+1)/(n_null+2)`
+     from 100 history events (first100 events cold-start abstain); C0
+     known-truth fixture uses `>=100,000` null events per alpha calibration
+     condition (at alpha .01, expected 1,000 false alarms; binomial 95%
+     half-width ~0.0006 << 0.02; available null after 100 abstentions=99,900)
+     plus `>=1,000` anomaly events for detection reporting (separate
+     deterministic spacing stream; C0 pre-reg §4). *Targets:* empirical FPR at nominal
      `alpha in {0.01,0.05,0.10}` within `±0.02` absolute; tail calibration
      covers false-alarm rate/detection delay; insufficient history emits
      `calibrated? false`, neutral low confidence, `precision_norm=0`.
@@ -614,15 +630,27 @@ the C0 pre-registration amendment.
      applied to posterior probabilities `softmax(log(p)/T)`, fitted by
      minimizing log-loss on a rolling held-out calibration buffer of
      `cal_window=500` events via deterministic grid search
-     `T in {0.50,0.55,...,2.00}` (step 0.05; ties choose smallest T); cold-start
-    /default `T=1.0` until fitted; refit every 500 committed events
-     (schema-versioned). *Minimum samples:* `cal_readout_samples=100` per
+     `T in {0.50,0.55,...,3.00}` (step 0.05, includes `2.5`; ties choose
+     smallest T); cold-start/default `T=1.0` until fitted; refit every 500
+     committed events (schema-versioned). *C0 clarification:* temperature
+     scales raw posterior `p_T(i)=softmax(log(r_i)/T)`; Dirichlet counts per
+     scope use symmetric prior `alpha_i=1`, posterior mean
+     `q_i=(count_i+1)/(N+K)`; active emission is the log-linear pool
+     `p_cal_i = q_i*p_T(i)/sum_j q_j*p_T(j)` (equivalently
+     `softmax(log q_i + log r_i/T)`); T is fit by mean log-loss of `p_T` on
+     the previous 500 held-out pairs. ECE is frozen as flattened per-class
+     ECE-10 over all K class predictions per trial (pooled trial-major);
+     top-label confidence/accuracy ECE-10 is also reported and required
+     `<=0.05`. Credible sets use top-mass class order (ties lowest class
+     index) with randomized boundary-class inclusion probability
+     `lambda=clamp((c-cum_before)/p_boundary,0,1)` from a named deterministic
+     RNG stream; empirical coverage must be within `±0.05` of nominal
+     50/80/90/95%. *Minimum samples:* `cal_readout_samples=100` per
      calibration scope; backoff per-context -> per-channel -> global; below
      minimum emit prior-smoothed/uniform probability, `calibrated? false`,
-     confidence 0, `precision_norm=0`. *Targets:* 10 equal-mass-bin ECE
-     `<=0.05`; log-score > marginal prior baseline; credible-set coverage
-     within `±0.05` of nominal for 50/80/90/95%; C0 fixture `>=10,000`
-     predictions across K classes.
+     confidence 0, `precision_norm=0`. *Targets:* ECE `<=0.05` both flattened
+     and top-label; log-score > marginal prior/uniform baseline; credible
+     coverage above; C0 fixture `>=10,000` predictions across K classes.
   5. **Uncertainty/precision/regime.** *Uncertainty/precision:* posterior
      predictive intervals from the channel likelihood
      (Gamma-Poisson/Beta-Binomial/Dirichlet-Multinomial/binned) using the same
@@ -630,9 +658,16 @@ the C0 pre-registration amendment.
      H(Q)/log(K), 0.0, 1.0)` for a posterior `Q` over `K >= 2` declared outcome
      bins (natural log; `K<=1 -> 1.0`); `H(Q)` is Shannon entropy in nats.
      *Interval/posterior targets:* coverage at nominal 50/80/90/95% within
-     `±0.05`; PIT histogram over 10 equal-mass bins has each bin mass in
-     `[0.05, 0.15]` (absolute tolerance; no alternative p-value test);
-     C0 fixture `>=10,000` interval predictions. *Regime flag:* two-sided
+     `±0.05` (central discrete quantile rule
+     `lo=min{k:F(k)>=(1-c)/2}`, `hi=min{k:F(k)>=1-(1-c)/2}`); PIT histogram
+     over 10 fixed equal-width probability bins `[0,.1),...,[.9,1]` has each
+     bin mass in `[0.05, 0.15]` (absolute tolerance; no alternative p-value
+     test); C0 fixture `>=10,000` interval predictions. *C0 clarification:*
+     Gamma-Poisson fixture uses per-channel exposure scaling `E=50` with
+     Gamma(1,1) rate prior (`P(Y=k)=(1/51)(50/51)^k`); declared support schema
+     for unbounded count precision is `K=16` bins `{0},...,{14},{15,...}`;
+     `precision_norm` uses the entropy `Q` over those declared bins (C0
+     pre-reg §4). *Regime flag:* two-sided
      CUSUM on standardized log-score residual with drift `k=0.5` sigma,
      alarm threshold `h=5.0` sigma, reset after alarm; cold-start until
      `cal_min_samples=50` -> `stable` with low confidence, precision_norm 0.
@@ -1138,13 +1173,16 @@ frozen here.
   sparse feature width `<= 4096`) with **no structural/lifecycle transition**.
   The timed batch includes all of: input staging/validation; prediction and
   calibration update for all 16 channels (belief-node sufficient-stat and
-  calibration-stat/regime update); decision-head update for 8 candidates
-  (proposal/value update); arbiter `select`; arbiter `observe`/evidence update
-  on **every timed event** as a worst-case upper bound (normal option-boundary
-  observation is less frequent); emission/commit bookkeeping. No checkpoint
-  I/O and no lifecycle transition occur inside the timed singleton loop.
-  Warmup 1000 iterations, timed 2000 iterations; target median `<= 0.1 ms`,
-  p99 `<= 0.5 ms`.
+  calibration-stat/regime update); C0 inert decision-head bookkeeping update
+  for 8 candidates (visits/confidence/last-event; **no C1 proposal/value
+  learning**); accepted generic A1 arbiter `select` over frozen fixture psi
+  features; arbiter `observe` on **every timed event** as a worst-case upper
+  bound (explicit benchmark-only call, not C1 segment evidence; normal
+  option-boundary observation is less frequent); emission/commit bookkeeping.
+  No checkpoint I/O and no lifecycle transition occur inside the timed
+  singleton loop. Warmup 1000 iterations, timed 2000 iterations; target median
+  `<= 0.1 ms`, p99 `<= 0.5 ms`. Exact fixture/formulas/operations are frozen
+  in C0 pre-reg §5; C0 does not implement C1 decision learning/EFE/EVC.
 - **Structural epoch commit (C0/C1) — exact timed composition:** one committed
   observation event batch on the reference fixture with up to 4 lifecycle
   transitions (death/birth/merge/split), state transfer for 8 regions and 16
@@ -1152,7 +1190,13 @@ frozen here.
   placement/unique-cell commit, consumer remap-before-update, belief/decision
   updates for the fixture, and emission/commit; no checkpoint I/O. Warmup 200
   iterations, timed 1000 epoch commits; target median `<= 0.5 ms`, p99
-  `<= 2.0 ms`.
+  `<= 2.0 ms`. *C0 clarification:* templates T0-T3 are individually frozen in
+  C0 pre-reg §5.3 (exact pre/post memberships, IDs, edges, slots, channels,
+  counters, epochs, ledgers, each yielding 8 active regions; T0 pre has an
+  extra empty dying region, T1 pre has 7 regions plus a qualifying ungrouped
+  component, T2 pre has 9 regions merging a pair, T3 pre has 7 regions with a
+  splittable region; pre/post channel-node counts are exact in §5.3, not a
+  blanket "same counts" claim).
 - **Scaling/complexity report:** measured curves for `n_regions in {8,64,256}`,
   `n_channels in {16,64}`, `n_candidates in {8,32}`; memory
   `O(columns + affinity_edges + regions*channels + decision_heads*options*
@@ -1345,3 +1389,75 @@ left without a named stage.
 7. **No placeholders/mixed deadlines:** freeze map retains one freeze deadline
    per row (37 rows: 24 Contract freeze, 13 named later pre-reg stages);
    undefined wording removed; parked S1b-2 and A1/v5 artifacts untouched.
+
+---
+
+## 12. C0 pre-registration clarification errata (docs-only, Revision 2)
+
+These clarifications resolve build review C1-C5 against frozen Revision 4
+(`99afc52`) without changing contract decisions/gates/tolerances; exact
+fixtures, generators, seeds, formulas, artifact schemas, and mappings are in
+`docs/S1C-C0-PREREG.md` Revision 2.
+
+- **E1 (§3 item1, predicted-feature):** raw-score mapping is 10 equal-width
+  probability bins with hierarchical Beta(1,1) counts context-bin ->
+  channel-bin -> global-bin (prequential, min50/backoff), neutral abstain
+  below all minima, and required improvement over raw `p_raw`, context-only,
+  and marginal baselines on ECE/Brier/log-score (bootstrap CI lower>0).
+  Sample wording clarified >=10,000 available predictions per condition
+  (per-bin counts reported). C0 generator has context-plus-phase true
+  probability and sharpened/biased raw score so raw score is non-vacuously
+  informative beyond context.
+- **E2 (§3 item2, burst-miss):** equal-count quantile edges computed once
+  from first `cal_window=500` raw scores and fixed per channel; per-bin
+  Beta(1,1) counts use rolling previous-500 outcomes mapped to fixed edges
+  (equal edge upper bin). Exact edges/design probe ECE `.01297-.01897 <= .05`
+  frozen in C0 pre-reg §4, replacing infeasible rolling-edge recomputation.
+- **E3 (§3 item3, anomaly):** min100 history with adaptive denominator
+  `n_null=min(500,history_count)`; first100 events abstain, available null
+  events99,900 per alpha; detection uses separate deterministic anomaly
+  stream with fresh-null spacing so rolling window is not anomaly-saturated;
+  canonical fields unchanged; exact sequence/design probe frozen in §4.
+- **E4 (§3 item4, readout):** temperature grid extended to
+  `{0.50,0.55,...,3.00}` including `2.5`; exact combination symmetric-prior
+  Dirichlet posterior `q_i=(count_i+1)/(N+K)` log-linearly pooled with
+  temperature-scaled raw posterior `p_T(i)=softmax(log r_i/T)`:
+  `p_cal_i = q_i p_T(i)/sum_j q_j p_T(j)`; T fit previous-500 raw `p_T`
+  log-loss block refit. Primary ECE flattened per-class ECE-10 (pooled
+  trial-major across K classes); top-label ECE-10 also required `<=.05`.
+  Credible sets top-mass order tie lowest class index with randomized
+  boundary inclusion `lambda=clamp((c-cum_before)/p_k,0,1)` from named RNG;
+  design probe coverage/ECE frozen in §4.
+- **E5 (§3 item5, intervals/PIT):** PIT histogram fixed 10 equal-width
+  probability bins `[0,.1),...,[.9,1]` mass in `[.05,.15]`; central discrete
+  quantile rule restated; interval fixture uses Gamma-Poisson exposure `E=50`
+  with Gamma(1,1) rate prior and exact negative-binomial predictive;
+  declared count-support schema for `precision_norm` is `K=16` bins
+  `{0},...,{14},{15,...}`; exact formula/prior value `.543794419327` in §4.
+- **E6 (lifecycle/placement/death/transitive; C0 pre-reg §3):** column deaths
+  ascending before region deaths ascending; region death does not auto-kill
+  surviving columns; placement stores committed raw candidate cell separately
+  from displaced assigned cell; invalid-placement/newly-born regions commit
+  placement immediately, valid precreated regions require20 unchanged raw
+  candidate batches; transitive merge pairs inherit maximum constituent
+  persistence counter so chains resolve same deterministic batch; seed310b
+  redesigned as column death modifying merge endpoint with still-valid inter,
+  deferring merge to event2 with counter preserved99 and exact event1/event2
+  state/ledger; seed311 split into centroid/dispersed/collision/invalid-
+  target subcases with frozen cell IDs/initial targets; K=31 ranges corrected
+  (block1 outcomes15..29, block2 outcome30 only).
+- **E7 (§7.5, C0 benchmark):** C0 timed decision update explicit inert
+  visit/confidence/last-event bookkeeping with unchanged option values; A1
+  arbiter select/observe every event benchmark-only worst-case over frozen
+  psi/reward formulas, not C1 proposal/EVC/segment logic. Seed601 formulas/
+  initialization/psi/outcomes/stats/slots, T0-T3 pre/post states, scaling
+  seeds800-805, checkpoint fixture, artifact schemas frozen in §5; T0-T3 each
+  yields8 active regions with exact per-template counts/epochs/ledgers.
+- **E8 (cross-domain clarity):** bnm/network/Doom fixtures use temporal group
+  co-activity to determine exact partitions without optional hints; full
+  hints group-local weight .5 never exceed co-activity evidence1; macro-
+  region labels evaluation metadata only; variant partitions/IDs/state
+  equivalences frozen §3.4; direct affinity parity uses explicit seed405
+  fixed block graph exact engine/reference partition/ID parity tolerance0;
+  repo E3 adapter counts/order frozen (681 tokens,1382 relation hints,42
+  groups/hierarchy,1313 walk events exact fixture sources).
