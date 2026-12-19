@@ -6,6 +6,7 @@
             [holon.encoders-test]
             [holon.spiking-test]
             [holon.rng-test]
+            [holon.arrays-test]
             [holon.readout-test]
             [holon.columns.temporal-memory-test]
             [holon.columns.connections-test]
@@ -72,6 +73,7 @@
     holon.encoders-test
     holon.spiking-test
     holon.rng-test
+    holon.arrays-test
     holon.readout-test
     holon.columns.temporal-memory-test
     holon.columns.connections-test

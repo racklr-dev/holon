@@ -10,7 +10,8 @@
   `make-scope` pairs a fine level (high threshold: variants separate) with a
   coarse level (low threshold: similar variants merge), giving an online
   two-level scope path [coarse fine] without a batch clustering pass."
-  (:require [jolt.native :refer [native defnative]]))
+  (:require [holon.arrays :as arrays]
+            [jolt.native :refer [native defnative]]))
 
 (set! *unchecked-math* true)
 
@@ -305,17 +306,7 @@
      :fine-similarity (:similarity fplan)
      :coarse-similarity (:similarity cplan)}))
 
-(defn- clone-value
-  "Deep-copy maps/vectors/sets and primitive arrays; other values are
-  immutable and carried as-is."
-  [x]
-  (cond
-    (instance? double-array-class x) (aclone ^doubles x)
-    (instance? long-array-class x) (aclone ^longs x)
-    (map? x) (into {} (for [[k v] x] [k (clone-value v)]))
-    (vector? x) (mapv clone-value x)
-    (set? x) (set (map clone-value x))
-    :else x))
+(defn- clone-value [x] (arrays/clone-value x))
 
 (defn snapshot-scope
   "Deep-copy a scope discoverer, including every mutable :flat, :centroids,
