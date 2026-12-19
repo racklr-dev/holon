@@ -902,6 +902,36 @@
                       :swa-v (zeros (* W dv))
                       :swa-n 0))))
 
+(def ^:private double-array-class (Class/forName "[D"))
+(def ^:private long-array-class (Class/forName "[J"))
+
+(defn- clone-state-value
+  "Deep-copy maps/vectors and primitive arrays in a streaming state."
+  [x]
+  (cond
+    (instance? double-array-class x) (aclone ^doubles x)
+    (instance? long-array-class x) (aclone ^longs x)
+    (map? x) (into {} (for [[k v] x] [k (clone-state-value v)]))
+    (vector? x) (mapv clone-state-value x)
+    (set? x) (set (map clone-state-value x))
+    :else x))
+
+(defn snapshot-stream-state
+  "Deep-copy a streaming inference state, including the mutable :S, :probs
+  and optional :swa-k/:swa-v arrays, so later work on the original state
+  cannot affect the snapshot."
+  [state]
+  (when-not (map? state)
+    (throw (ex-info "stream state snapshot requires a state map"
+                    {:type (some-> state type)})))
+  (clone-state-value state))
+
+(defn restore-stream-state
+  "Build an independent streaming inference state from a snapshot produced
+  by snapshot-stream-state (arrays are deep-copied again)."
+  [snapshot]
+  (clone-state-value snapshot))
+
 (defn stream-advance
   "Process one token `tok` on streaming inference state `state`, returning
   the next state whose :probs are the next-token distribution after `tok`.

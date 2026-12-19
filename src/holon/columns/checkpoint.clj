@@ -251,23 +251,24 @@
                          (assoc with-doubles :gen-cell (long-array [1])))]))
         rng (let [st (long-array (count (:rng meta)))]
               (dotimes [i (count (:rng meta))] (aset st i (long (nth (:rng meta) i))))
-              st)]
-    (let [dead (set (:dead meta))
-          dead-sorted (let [a (long-array (count dead))]
-                        (loop [xs (sort dead) i 0]
-                          (when (seq xs)
-                            (aset a i (long (first xs)))
-                            (recur (next xs) (inc i))))
-                        (java.util.Arrays/sort a)
-                        a)]
-      (assoc tm
-             :params params
-             :rng rng
-             :basal (:basal conns)
-             :apical (:apical conns)
-             :dead dead
-             :dead-sorted dead-sorted
-             :gen-cell (long-array [1])))))
+              st)
+        dead (set (:dead meta))
+        dead-sorted (let [a (long-array (count dead))]
+                      (loop [xs (sort dead) i 0]
+                        (when (seq xs)
+                          (aset a i (long (first xs)))
+                          (recur (next xs) (inc i))))
+                      (java.util.Arrays/sort a)
+                      a)]
+    (assoc tm
+           :params params
+           :rng rng
+           :basal (:basal conns)
+           :apical (:apical conns)
+           :dead dead
+           :dead-sorted dead-sorted
+           :zombie-permutation (get arrays :tm-zombie-permutation)
+           :gen-cell (long-array [1]))))
 
 (defn save-tm!
   "Save `tm` as row `id` in `store` (a holon.store/ModelStore)."

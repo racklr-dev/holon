@@ -5,6 +5,7 @@
   vector of the event in its scope (a parent's own counts track events in its
   scope; bottom-up blending uses its children's rates)."
   (:require [holon.lattice.model :as lat]
+            [holon.lattice.store :as lst]
             [holon.scope.discover :as scope]))
 
 (defn make-runtime
@@ -14,6 +15,23 @@
   [scope-opts cfg]
   {:scope (scope/make-scope scope-opts)
    :model (lat/create {:nodes []} cfg)})
+
+(defn snapshot-runtime
+  "Opaque in-memory checkpoint of a runtime. The scope's mutable primitive
+  arrays are deep-copied and the lattice model is serialized through
+  holon.lattice.store header/rows, so later observations on the original
+  runtime cannot mutate the snapshot."
+  [{:keys [scope model]}]
+  {:scope (scope/snapshot-scope scope)
+   :model-header (lst/header model)
+   :model-rows (lst/rows model)})
+
+(defn restore-runtime
+  "Build an independent runtime from snapshot-runtime output; continues
+  bit-exactly from the checkpointed scope and lattice model state."
+  [{:keys [scope model-header model-rows]}]
+  {:scope (scope/restore-scope scope)
+   :model (lst/assemble model-header model-rows)})
 
 (defn- ensure-node [model spec]
   (if (lat/node model (:id spec))

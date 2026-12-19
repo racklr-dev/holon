@@ -15,6 +15,7 @@
 (set! *unchecked-math* true)
 
 (def ^:private long-array-class (Class/forName "[J"))
+(def ^:private double-array-class (Class/forName "[D"))
 
 (defn- normalize-bits
   "Canonical sorted distinct long-array of active bits. Sorted unique inputs
@@ -303,6 +304,31 @@
      :capped [(= :capped (:outcome cplan)) (= :capped (:outcome fplan))]
      :fine-similarity (:similarity fplan)
      :coarse-similarity (:similarity cplan)}))
+
+(defn- clone-value
+  "Deep-copy maps/vectors/sets and primitive arrays; other values are
+  immutable and carried as-is."
+  [x]
+  (cond
+    (instance? double-array-class x) (aclone ^doubles x)
+    (instance? long-array-class x) (aclone ^longs x)
+    (map? x) (into {} (for [[k v] x] [k (clone-value v)]))
+    (vector? x) (mapv clone-value x)
+    (set? x) (set (map clone-value x))
+    :else x))
+
+(defn snapshot-scope
+  "Deep-copy a scope discoverer, including every mutable :flat, :centroids,
+  :sims and :out primitive array, so later observations on the original
+  cannot mutate the snapshot."
+  [scope]
+  (clone-value scope))
+
+(defn restore-scope
+  "Build an independent scope discoverer from a snapshot produced by
+  snapshot-scope (arrays are deep-copied again)."
+  [snapshot]
+  (clone-value snapshot))
 
 (defn fine-count [scope] (count (:centroids (:fine scope))))
 (defn coarse-count [scope] (count (:centroids (:coarse scope))))
