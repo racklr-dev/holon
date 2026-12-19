@@ -90,5 +90,25 @@ fresh/restored parity preserved; legacy/restored maps rebuild lazily).
 Isolated suites: TM/connections/checkpoint/metrics/spatial-pooler/
 sequence-bench/readout 72 tests / 4,963 assertions green.
 
-(Additional subsystem rows for lattice/GLA/region are appended as
+
+## Lattice posterior-NB forecast and learn path (c1t.1, `3df4db5`)
+
+Flat-buffer native chunk kernel `pnb-run-chunk!` (+ pure reference) scoped to
+`forecast-needed-order` using existing native samplers; primitive totals/path
+transpose; constant-rate `observe!` uses calib-table-only passive update and
+skips adaptive/res-hist work for posterior-NB integer channels; `learn-node!`
+is c-outer with contiguous per-channel `ta`/`sa` writes. Baseline bit-level
+probes matched (`MODEL_PROBE_MATCH`, `PNB_STATE_FORECAST_MATCH`).
+
+| Probe (warmup + 7 reps; min/median ms) | Before | After |
+|---|---:|---:|
+| 1 node sims=200 h=1 | 0.607 / 0.691 | 0.121 / 0.122 (~5.0x) |
+| 1 node sims=200 h=10 | 3.18 / 3.69 | 0.631 / 0.640 (~5.0–5.8x) |
+| 3 nodes 2ch sims=400 h=4 | 18.99 / 20.97 | 4.81 / 4.85 (~4.0–4.3x) |
+
+Bit-exact sampler floor is ~188 ns/draw vs augur ~293 ns/draw; remaining cost
+is sampling + required arithmetic (no non-bit-exact shortcut). Lattice suite
+115 tests / 6,414 assertions and bench 34 / 2,679 isolated green.
+
+(Additional subsystem rows for GLA/region are appended as
 their batches land.)
