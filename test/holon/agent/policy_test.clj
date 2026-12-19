@@ -437,3 +437,93 @@
             best-a (best ctx)]
         (is (> (aget ^doubles probs best-a) 0.8)
             (str "ctx " ctx " " (vec probs)))))))
+
+(defn- seed-for-actions [actions na]
+  (loop [s 1]
+    (if (> s 20000)
+      nil
+      (let [r (rng/make-rng s)
+            ok (loop [xs actions res true]
+                 (if (seq xs)
+                   (do
+                     (rng/next-double! r)
+                     (let [a (rng/next-int! r na)]
+                       (recur (rest xs) (and res (= (long (first xs)) (long a))))))
+                   res))]
+        (if ok s (recur (inc s)))))))
+
+(defn- make-logit-policy [n-inputs actions logits-by-feature opts]
+  (let [pol (p/make-policy [{:id :a :actions actions}] n-inputs opts)
+        w ^doubles (get-in pol [:groups 0 :weights])]
+    (doseq [[f action->logit] (map-indexed vector logits-by-feature)
+            [a logit] action->logit]
+      (aset w (+ (* (long a) (long n-inputs)) (long f)) (double logit)))
+    pol))
+
+(deftest epsilon-carried-trace-scaled-by-current-importance-ratio
+  (let [pi0 (/ 1.0 (+ 1.0 (Math/exp 4.0)))
+        pi1 (- 1.0 pi0)
+        phi (long-array [0])
+        seed (seed-for-actions [1 0] 2)
+        opts {:eta 0.5 :lambda 0.8 :gamma 0.9 :tau 1.0 :epsilon 1.0}
+        pol0 (make-logit-policy 1 2 [{0 0.0 1 4.0}] opts)
+        r (rng/make-rng seed)
+        [p1 o1] (p/act! pol0 phi r)
+        p1 (p/update! p1 0.0)
+        [p2 o2] (p/act! p1 phi r)
+        p2 (p/update! p2 1.0)
+        w2 ^doubles (get-in p2 [:groups 0 :weights])
+        decay (* 0.9 0.8)
+        rho1 (* 2.0 pi1)
+        rho2 (* 2.0 pi0)
+        row1 [(* rho1 (- pi0)) (* rho1 pi0)]
+        grad0 [pi1 (- pi1)]
+        row2 [(* rho2 (+ (* decay (nth row1 0)) (nth grad0 0)))
+              (* rho2 (+ (* decay (nth row1 1)) (nth grad0 1)))]
+        exp0 (* 0.5 (nth row2 0))
+        exp1 (+ 4.0 (* 0.5 (nth row2 1)))]
+    (is (some? seed))
+    (is (= [1] (:actions o1)))
+    (is (= [0] (:actions o2)))
+    (is (< (Math/abs (- exp0 (aget w2 0))) 1e-9))
+    (is (< (Math/abs (- exp1 (aget w2 1))) 1e-9))
+    (is (< (Math/abs (- (* (Math/abs (aget w2 0)) 1.0)
+                        (Math/abs (* 0.5 rho2 (+ (* decay (nth row1 0))
+                                                (nth grad0 0))))))
+           1e-9))))
+
+(deftest epsilon-carried-traces-of-inactive-features-scale-by-current-rho
+  (let [pi0 (/ 1.0 (+ 1.0 (Math/exp 4.0)))
+        pi1 (- 1.0 pi0)
+        phi1 (long-array [0])
+        phi2 (long-array [1])
+        seed (seed-for-actions [1 0] 2)
+        opts {:eta 0.5 :lambda 0.8 :gamma 0.9 :tau 1.0 :epsilon 1.0}
+        pol0 (make-logit-policy 2 2 [{0 0.0 1 4.0} {0 0.0 1 4.0}] opts)
+        r (rng/make-rng seed)
+        [p1 o1] (p/act! pol0 phi1 r)
+        p1 (p/update! p1 0.0)
+        [p2 o2] (p/act! p1 phi2 r)
+        p2 (p/update! p2 1.0)
+        w2 ^doubles (get-in p2 [:groups 0 :weights])
+        decay (* 0.9 0.8)
+        rho1 (* 2.0 pi1)
+        rho2 (* 2.0 pi0)
+        row1 [(* rho1 (- pi0)) (* rho1 pi0)]
+        carried0 [(* decay rho2 (nth row1 0))
+                  (* decay rho2 (nth row1 1))]
+        active2 [(* rho2 pi1) (* rho2 (- pi1))]
+        exp00 (* 0.5 (nth carried0 0))
+        exp10 (+ 4.0 (* 0.5 (nth carried0 1)))
+        exp01 (* 0.5 (nth active2 0))
+        exp11 (+ 4.0 (* 0.5 (nth active2 1)))]
+    (is (some? seed))
+    (is (= [1] (:actions o1)))
+    (is (= [0] (:actions o2)))
+    (is (< (Math/abs (- exp00 (aget w2 0))) 1e-9)
+        "carried trace of an inactive feature is attenuated by current rho")
+    (is (< (Math/abs (- exp10 (aget w2 2))) 1e-9))
+    (is (< (Math/abs (- exp01 (aget w2 1))) 1e-9))
+    (is (< (Math/abs (- exp11 (aget w2 3))) 1e-9))
+    (is (> (Math/abs (- (aget w2 0) (* 0.5 decay rho1 (- pi0)))) 1e-4)
+        "inactive carried trace is attenuated by rho rather than fully carried")))

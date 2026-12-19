@@ -24,6 +24,7 @@
    :hebbian-cap 1.0
    :assoc-rate 0.1
    :salience-rate 0.05
+   :salience-decay 0.5
    :bottom-up-rate 0.1
    :fund 0.0})
 
@@ -35,12 +36,17 @@
   ([items opts]
    (let [cfg (merge defaults opts)
          ids (mapv #(if (map? %) (:id %) %) items)
-         sti0 (double (:sti opts 0.0))]
+         sti0 (double (:sti opts 0.0))
+         learned0 (double (:learned-salience opts (:salience opts 0.0)))
+         observed0 (double (:observed-salience opts 0.0))
+         sal0 (max learned0 observed0)]
      (assoc cfg
             :items (into {} (for [id ids]
                               [id {:sti sti0
                                    :lti (double (:lti opts 0.1))
-                                   :salience (double (:salience opts 0.0))
+                                   :salience sal0
+                                   :learned-salience learned0
+                                   :observed-salience observed0
                                    :novelty (double (:novelty opts 1.0))}]))
             :links (into {} (for [id ids] [id {}]))
             :assoc {}
@@ -53,6 +59,17 @@
   (+ (double (:fund attn))
      (reduce + 0.0 (map (comp double :sti val) (:items attn)))))
 
+(defn- learned-salience ^double [item]
+  (double (or (:learned-salience item)
+              (:salience item)
+              0.0)))
+
+(defn- observed-salience ^double [item]
+  (double (or (:observed-salience item) 0.0)))
+
+(defn- effective-salience ^double [learned observed]
+  (max 0.0 learned observed))
+
 (defn- ensure-item [attn id]
   (if (contains? (:items attn) id)
     attn
@@ -60,7 +77,9 @@
                         (* 1.5 (double (:lti-floor attn 0.02))))]
       (assoc attn
              :items (assoc (:items attn)
-                           id {:sti 0.0 :lti init-lti :salience 0.0 :novelty 1.0})
+                           id {:sti 0.0 :lti init-lti :salience 0.0
+                               :learned-salience 0.0 :observed-salience 0.0
+                               :novelty 1.0})
              :links (assoc (:links attn) id {})))))
 
 (defn pay!
@@ -195,13 +214,20 @@
             (for [i focused [g d] goal-deltas :when (not= 0.0 (double d))] [i g]))))
 
 (defn learn-salience!
-  "Raise salience of focused items in proportion to reward valence."
+  "Raise learned salience of focused items in proportion to reward valence.
+  The effective :salience field is max(learned, observed) so observed
+  bottom-up salience cannot overwrite or become permanently sticky."
   [attn focused ^double reward]
-  (let [dr (* (double (:salience-rate attn)) reward)]
+  (let [dr (* (double (:salience-rate attn)) reward)
+        attn (reduce ensure-item attn (distinct focused))]
     (reduce (fn [a id]
-              (let [item (get-in a [:items id])]
-                (assoc-in a [:items id :salience]
-                          (max 0.0 (+ (double (:salience item)) dr)))))
+              (let [item (get-in a [:items id])
+                    learned (max 0.0 (+ (learned-salience item) dr))
+                    observed (observed-salience item)]
+                (assoc-in a [:items id]
+                          (assoc item
+                                 :learned-salience learned
+                                 :salience (effective-salience learned observed)))))
             attn focused)))
 
 (defn forget!
@@ -232,57 +258,19 @@
                 :fund (+ (double (:fund attn)) released))
          forgotten]))))
 
-(defn cycle
-  "One attentional cycle.
-  Inputs (all optional):
-    :salience / :novelty  maps item id -> observation value. Observation
-                          salience merges by max with existing/learned
-                          salience so a default 0.0 observation cannot wipe
-                          reward-learned salience.
-    :drives               map goal id -> drive
-    :outcome-goals        map goal id -> valence for association learning
-    :reward               scalar outcome valence (wages/salience/assoc).
-                          Reward is credited to the previous cycle's focus
-                          (:prev-focus), not the newly observed focus; on the
-                          first cycle it falls back to the current focus.
-  Order: observe bottom-up salience/novelty, compute focus, pay wages from the
-  fund for positive reward (or collect aversive wages on negative reward),
-  learn goal associations and salience for the reward focus, collect rent,
-  diffuse STI along links, update Hebbian links among the current focus,
-  forget below-floor items, recompute focus, and remember it as :prev-focus.
-  Returns [attn' info]."
-  [attn {:keys [salience novelty drives outcome-goals reward reward-scale]
-         :or {reward 0.0 reward-scale 1.0}}]
-  (let [prior-focus (vec (or (:prev-focus attn) []))
-        attn (reduce (fn [a [id v]]
-                       (let [a (ensure-item a id)
-                             cur (double (get-in a [:items id :salience] 0.0))]
-                         (assoc-in a [:items id :salience]
-                                   (max cur (double v)))))
-                     attn (or salience {}))
-        attn (reduce (fn [a [id v]]
-                       (let [a (ensure-item a id)]
-                         (assoc-in a [:items id :novelty] (double v))))
-                     attn (or novelty {}))
-        ;; bottom-up wages from the fund proportional to salience*novelty
-        attn (let [u (into {} (for [[id item] (:items attn)]
-                               [id (max 0.0 (* (double (:salience item))
-                                               (double (:novelty item))))]))
-                   total-u (reduce + 0.0 (vals u))
-                   spend (* (double (:fund attn))
-                            (max 0.0 (min 1.0 (* (double (:bottom-up-rate attn))
-                                                  total-u))))]
-               (if (and (pos? total-u) (pos? spend))
-                 (reduce (fn [a [id v]]
-                           (first (pay! a id (* spend (/ (double v) total-u)))))
-                         attn u)
-                 attn))
-        drives (or drives {})
-        focused (focus attn drives)
-        reward-focus (if (seq prior-focus)
-                       (filterv #(contains? (:items attn) %) prior-focus)
-                       focused)
-        ;; bottom-up weights for wage split: salience * novelty, at least epsilon
+(defn- observed-decay ^double [attn]
+  (max 0.0 (min 1.0
+                (double (or (:observed-salience-decay attn)
+                            (:salience-decay attn 0.5))))))
+
+(defn- credit-focus!
+  "Apply reward wages/aversive wages, goal associations and learned salience
+  to explicit `focused` items. Returns [attn' wages]."
+  [attn focused {:keys [drives outcome-goals reward reward-scale]
+                 :or {reward 0.0 reward-scale 1.0}}]
+  (let [reward-focus (filterv #(contains? (:items attn) %) (distinct focused))
+        ;; bottom-up weights for wage split: effective salience * novelty,
+        ;; at least epsilon
         u (into {} (for [id reward-focus]
                      [id (max 1e-9 (* (max 0.0 (double (get-in attn [:items id :salience] 0.0)))
                                       (max 0.0 (double (get-in attn [:items id :novelty] 1.0)))))]))
@@ -320,7 +308,94 @@
                (-> attn
                    (learn-goal-assoc! reward-focus goal-deltas)
                    (learn-salience! reward-focus reward))
-               attn)
+               attn)]
+    [attn wages]))
+
+(defn credit-reward!
+  "Credit an outcome reward/wages, goal associations and learned salience to
+  explicit `focused` items without running observation/rent/diffusion updates.
+  Used by the loop to credit a terminal transition before clearing pending
+  reward state and resetting the episode."
+  [attn focused opts]
+  (first (credit-focus! attn focused opts)))
+
+(defn cycle
+  "One attentional cycle.
+  Inputs (all optional):
+    :salience / :novelty  maps item id -> observation value. Observation
+                          salience is bottom-up (transient): it is decayed by
+                          :salience-decay each cycle and merged by max with
+                          new observation values into :observed-salience.
+                          Learned reward salience lives separately in
+                          :learned-salience; effective :salience is
+                          max(learned, observed), so spikes decay instead of
+                          staying permanently sticky while learned salience is
+                          preserved.
+    :drives               map goal id -> drive
+    :outcome-goals        map goal id -> valence for association learning
+    :reward               scalar outcome valence (wages/salience/assoc).
+                          Reward is credited to the previous cycle's focus
+                          (:prev-focus), not the newly observed focus; on the
+                          first cycle it falls back to the current focus.
+  Order: decay/observe bottom-up salience/novelty, compute focus, pay wages
+  from the fund for positive reward (or collect aversive wages on negative
+  reward), learn goal associations and learned salience for the reward focus,
+  collect rent, diffuse STI along links, update Hebbian links among the
+  current focus, forget below-floor items, recompute focus, and remember it as
+  :prev-focus. Returns [attn' info]."
+  [attn {:keys [salience novelty drives outcome-goals reward reward-scale]
+         :or {reward 0.0 reward-scale 1.0}}]
+  (let [prior-focus (vec (or (:prev-focus attn) []))
+        decay (observed-decay attn)
+        attn (update attn :items
+                     (fn [items]
+                       (into {}
+                             (for [[id item] items
+                                   :let [learned (learned-salience item)
+                                         observed (max 0.0 (* decay (observed-salience item)))]]
+                               [id (assoc item
+                                          :learned-salience learned
+                                          :observed-salience observed
+                                          :salience (effective-salience learned observed))]))))
+        attn (reduce (fn [a [id v]]
+                       (let [a (ensure-item a id)
+                             item (get-in a [:items id])
+                             learned (learned-salience item)
+                             observed (max (observed-salience item)
+                                           (max 0.0 (double v)))]
+                         (assoc-in a [:items id]
+                                   (assoc item
+                                          :learned-salience learned
+                                          :observed-salience observed
+                                          :salience (effective-salience learned observed)))))
+                     attn (or salience {}))
+        attn (reduce (fn [a [id v]]
+                       (let [a (ensure-item a id)]
+                         (assoc-in a [:items id :novelty] (double v))))
+                     attn (or novelty {}))
+        ;; bottom-up wages from the fund proportional to salience*novelty
+        attn (let [u (into {} (for [[id item] (:items attn)]
+                               [id (max 0.0 (* (double (:salience item))
+                                               (double (:novelty item))))]))
+                   total-u (reduce + 0.0 (vals u))
+                   spend (* (double (:fund attn))
+                            (max 0.0 (min 1.0 (* (double (:bottom-up-rate attn))
+                                                  total-u))))]
+               (if (and (pos? total-u) (pos? spend))
+                 (reduce (fn [a [id v]]
+                           (first (pay! a id (* spend (/ (double v) total-u)))))
+                         attn u)
+                 attn))
+        drives (or drives {})
+        focused (focus attn drives)
+        reward-focus (if (seq prior-focus)
+                       (filterv #(contains? (:items attn) %) prior-focus)
+                       focused)
+        [attn wages] (credit-focus! attn reward-focus
+                                    {:drives drives
+                                     :outcome-goals outcome-goals
+                                     :reward reward
+                                     :reward-scale reward-scale})
         attn (collect-rent! attn)
         attn (diffuse! attn)
         attn (hebbian-update! attn focused)

@@ -5,14 +5,17 @@
   For each action group g:
       logits_g[a] = sum_{i in phi} W_g[a, i]
       pi_g = softmax(logits_g / tau)
-      trace_g[i, a] <- decay^gap * trace_g[i, a] + rho * (1[a = a*_g] - pi_g[a])
+      trace_g[i, a] <- rho * (decay^gap * trace_g[i, a]
+                              + (1[a = a*_g] - pi_g[a]))
       W_g[a, i] += eta * delta * trace_g[i, a]
 
-  With mixed epsilon-greedy behavior b(a)=(1-eps)*pi(a)+eps/|A|, the sampled
-  action's trace increment is importance-weighted by rho=pi(a*)/b(a*) so
-  E_b[rho*(e_a*-pi)] = E_pi[e_a*-pi] and E_b[increment]=0 for any constant
-  advantage (no drift toward uniform). With epsilon 0/absent rho=1 and the
-  update is the usual on-policy softmax policy gradient.
+  With mixed epsilon-greedy behavior b(a)=(1-eps)*pi(a)+eps/|A|, updates use
+  per-decision importance weighting rho_t=pi(a*_t)/b(a*_t) on both the new
+  trace increment and carried eligibility traces (including inactive features
+  via lazy rho-product history), so a low-probability exploratory action
+  attenuates old traces and E_b[rho*(e_a*-pi)] = E_pi[e_a*-pi] (zero drift for
+  constant advantage; no drift toward uniform). With epsilon 0/absent rho=1
+  and the update is the usual on-policy softmax policy gradient.
 
   Traces live in a bounded sparse table keyed by (group, feature) with one
   action-sized vector and a timestamp, decayed lazily by gamma*lambda per
@@ -121,8 +124,9 @@
     nil))
 
 (defn trace-step-scaled-pure!
-  "Update `m` rows of action traces with importance gain:
-  row i <- factors[i] * row + gain * (e_a* - probs)."
+  "Update `m` rows of action traces with importance gain applied to both the
+  carried trace and the new increment:
+  row i <- gain * (factors[i] * row + (e_a* - probs))."
   [^doubles traces ^doubles factors ^doubles probs ^longs chosen ^long m ^long na
    ^double gain]
   (let [a* (aget chosen 0)]
@@ -133,8 +137,8 @@
           (let [idx (+ off a)
                 g (if (= a a*) 1.0 0.0)]
             (aset traces idx
-                  (+ (* f (aget traces idx))
-                     (* gain (- g (aget probs a))))))))))
+                  (* gain (+ (* f (aget traces idx))
+                             (- g (aget probs a))))))))))
   nil)
 
 (defn trace-step-scaled!
@@ -150,8 +154,8 @@
             (let [idx (+ off a)
                   g (if (= a a*) 1.0 0.0)]
               (aset traces idx
-                    (+ (* f (aget traces idx))
-                       (* gain (- g (aget probs a))))))))))
+                    (* gain (+ (* f (aget traces idx))
+                               (- g (aget probs a))))))))))
     nil))
 
 (defn weight-update-pure!
@@ -361,6 +365,8 @@
        ab (assoc :advantage-baseline ab)
        as (assoc :advantage-scale as)
        (some? epsilon) (assoc :epsilon (double epsilon))
+       (and (some? epsilon) (pos? (double epsilon)))
+       (assoc :rho-history {})
        (some? tau-schedule)
        (assoc :tau-schedule
               {:start (double (:start tau-schedule))
@@ -382,10 +388,12 @@
 (defn clear-traces
   "Return `policy` with every group's eligibility trace table emptied.
   Weights and `:step` are left untouched; used at episode boundaries so
-  terminal reward updates cannot leak into the next episode's updates."
+  terminal reward updates cannot leak into the next episode's updates. Also
+  resets per-step importance-ratio history when present."
   [policy]
-  (assoc policy :traces
-         (into {} (for [g (:groups policy)] [(:id g) {}]))))
+  (cond-> (assoc policy :traces
+                 (into {} (for [g (:groups policy)] [(:id g) {}])))
+    (contains? policy :rho-history) (assoc :rho-history {})))
 
 (defn- argmax ^long [^doubles probs]
   (let [n (alength probs)]
@@ -422,14 +430,53 @@
               probs))
           (:groups policy))))
 
+(defn- rho-cum [hist step]
+  (or (get hist (long step)) {:log 0.0 :zero 0}))
+
+(defn- rho-product-between
+  "Product of per-step importance ratios over steps (s, e]; 1 when s >= e."
+  ^double [hist s e]
+  (let [s (long s) e (long e)]
+    (if (>= s e)
+      1.0
+      (let [a (rho-cum hist s)
+            b (get hist e)]
+        (if (nil? b)
+          1.0
+          (if (not= (long (:zero a)) (long (:zero b)))
+            0.0
+            (Math/exp (- (double (:log b)) (double (:log a))))))))))
+
+(defn- append-rho [hist t ^double rho]
+  (let [t (long t)
+        prev (rho-cum hist (dec t))
+        zero? (<= rho 0.0)
+        cum {:log (if zero?
+                    (double (:log prev))
+                    (+ (double (:log prev)) (Math/log rho)))
+             :zero (if zero?
+                     (inc (long (:zero prev)))
+                     (long (:zero prev)))}]
+    (assoc hist t cum)))
+
+(defn- compact-rho-history [rh t]
+  (when rh
+    (into {}
+          (for [[gid hist] rh]
+            [gid (if-let [cum (get hist (long t))]
+                   {(long t) cum}
+                   hist)]))))
+
 (defn act!
   "Select one action per group for sparse features `phi`. `rng` may be nil
   for greedy argmax; otherwise actions are sampled from the mixed behavior
   distribution (epsilon uniform, else softmax logits/tau). For epsilon > 0
-  and a sampled action the trace increment is importance-weighted by
-  rho = pi(a*)/b(a*) so updates are unbiased for the softmax policy.
-  Updates eligibility traces for the active features and returns
-  [policy' {:actions [..] :probs [double-array ..] :logits [double-array ..]}]."
+  and a sampled action the trace update is importance-weighted by
+  rho = pi(a*)/b(a*) applied to both the carried trace and the new policy
+  gradient increment; inactive traces are lazily adjusted in update! using
+  per-step rho history. Updates eligibility traces for the active features
+  and returns [policy' {:actions [..] :probs [double-array ..] :logits
+  [double-array ..]}]."
   [policy ^longs phi rng]
   ;; Mutates trace arrays in place and returns the updated policy; older
   ;; policy values are stale after this call.
@@ -437,6 +484,8 @@
         n (long (:n-inputs policy))
         tau (effective-tau policy t)
         eps (double (or (:epsilon policy) 0.0))
+        track? (pos? eps)
+        rho-hist0 (when track? (or (:rho-history policy) {}))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
         _ (when-not (and (>= decay 0.0) (<= decay 1.0))
             (throw (ex-info "lambda*gamma must be in [0,1]"
@@ -445,6 +494,7 @@
         soft? (> tau 0.0)]
     (loop [gs (:groups policy)
            traces (:traces policy)
+           rho-hist rho-hist0
            actions-out []
            probs-out []
            logits-out []]
@@ -470,6 +520,7 @@
                                (/ eps (double na)))]
                       (if (pos? b) (/ pa b) 0.0))
                     1.0)
+              hist-g (when track? (get rho-hist id {}))
               chosen (long-array [a*])
               old-map (get traces id {})
               new-map (if (pos? m)
@@ -480,9 +531,15 @@
                                   entry (get old-map f)]
                               (if entry
                                 (let [^doubles arr (:v entry)
-                                      gap (- t (long (:step entry)))
-                                      factor (Math/pow decay (double gap))]
-                                  (aset factors i factor)
+                                      s (long (:step entry))
+                                      gap (- t s)
+                                      base (if (zero? gap) 1.0
+                                               (Math/pow decay (double gap)))
+                                      rho-gap (if track?
+                                                (rho-product-between
+                                                 hist-g s (dec t))
+                                                1.0)]
+                                  (aset factors i (* base rho-gap))
                                   (System/arraycopy arr 0 trbuf (* (long i) na) na))
                                 (aset factors i 1.0))))
                           (if (== rho 1.0)
@@ -497,13 +554,18 @@
                                 (System/arraycopy trbuf (* (long i) na) arr 0 na)
                                 (recur (inc i) (assoc nm f {:step t :v arr})))
                               nm)))
-                        old-map)]
+                        old-map)
+              rho-hist' (if track?
+                          (assoc rho-hist id (append-rho hist-g t rho))
+                          rho-hist)]
           (recur (next gs)
                  (assoc traces id new-map)
+                 rho-hist'
                  (conj actions-out a*)
                  (conj probs-out probs)
                  (conj logits-out logits)))
-        [(assoc policy :step t :traces traces)
+        [(cond-> (assoc policy :step t :traces traces)
+           track? (assoc :rho-history rho-hist))
          {:actions actions-out :probs probs-out :logits logits-out}]))))
 
 (defn- max-abs ^double [^doubles a]
@@ -539,6 +601,7 @@
         n (long (:n-inputs policy))
         prune (double (:trace-prune policy))
         cap (long (:trace-cap policy))
+        rho-hist-all (:rho-history policy)
         step-scale (Math/abs (* eta signal))]
     (let [[traces group-stats]
           (loop [gs (:groups policy)
@@ -548,6 +611,7 @@
               (let [{:keys [id weights] gactions :actions} (first gs)
                     na (long gactions)
                     gtraces (get traces id {})
+                    hist (when rho-hist-all (get rho-hist-all id))
                     feats (vec (sort (keys gtraces)))
                     m (count feats)]
                 (if (zero? m)
@@ -560,8 +624,13 @@
                                   (let [f (long (nth feats i))
                                         entry (get gtraces f)
                                         ^doubles arr (:v entry)
-                                        gap (- t (long (:step entry)))
-                                        factor (Math/pow decay (double gap))]
+                                        s (long (:step entry))
+                                        gap (- t s)
+                                        base (Math/pow decay (double gap))
+                                        rho-gap (if hist
+                                                  (rho-product-between hist s t)
+                                                  1.0)
+                                        factor (* base rho-gap)]
                                     (when (not= factor 1.0)
                                       (dotimes [a na]
                                         (aset arr a (* factor (aget arr a)))))
@@ -589,8 +658,13 @@
                       (recur (next gs) (assoc traces id nm)
                              (assoc stats id {:trace-norm trace-norm
                                               :update-norm update-norm}))))))
-              [traces stats]))]
-      [(assoc policy :traces traces)
+              [traces stats]))
+          policy' (assoc policy :traces traces)
+          policy' (if (contains? policy :rho-history)
+                    (assoc policy' :rho-history
+                           (compact-rho-history (:rho-history policy) t))
+                    policy')]
+      [policy'
        {:advantage (double advantage)
         :update-signal (double signal)
         :advantage-scale-state scale-state

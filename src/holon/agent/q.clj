@@ -3,7 +3,9 @@
   Watkins' Q(lambda) with sparse eligibility traces, epsilon-greedy argmax
   with decaying epsilon, tie lowest action index. Traces live in bounded
   per-group sparse tables keyed [action feature] with lazy decay by
-  gamma*lambda; non-greedy (exploratory) actions cut the group's traces.
+  gamma*lambda; strictly suboptimal (exploratory) actions cut the group's
+  traces while tied actions do not. Traces are bounded per group by
+  :trace-cap (dropping smallest max-|trace| entries) and :trace-prune.
   Targets use the composed learning reward passed by the loop/credit layer
   (needs/event shaping/credit apply). Opt-in; no defaults changed when unused."
   (:refer-clojure :exclude [update])
@@ -13,7 +15,8 @@
 
 (def defaults
   {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1
-   :epsilon-min 0.02 :epsilon-decay 0.9995 :rng-seed 17})
+   :epsilon-min 0.02 :epsilon-decay 0.9995 :rng-seed 17
+   :trace-cap 4096 :trace-prune 1e-12})
 
 (def ^:private trace-prune 1e-12)
 
@@ -27,7 +30,9 @@
         eps-dec (double (:epsilon-decay opts))
         lam (double (:lambda opts))
         gam (double (:gamma opts))
-        eta (double (:eta opts))]
+        eta (double (:eta opts))
+        cap (long (or (:trace-cap opts) 4096))
+        prune (double (or (:trace-prune opts) trace-prune))]
     (when-not (pos? n)
       (throw (ex-info "q-actor n-inputs must be positive" {:n-inputs n})))
     (when-not (and (>= eps 0.0) (<= eps 1.0)
@@ -37,6 +42,11 @@
     (when-not (and (>= lam 0.0) (<= lam 1.0) (>= gam 0.0) (<= gam 1.0)
                    (pos? eta))
       (throw (ex-info "q-actor lambda/gamma/eta out of range" {:options opts})))
+    (when-not (pos? cap)
+      (throw (ex-info "q-actor :trace-cap must be positive" {:trace-cap cap})))
+    (when-not (>= prune 0.0)
+      (throw (ex-info "q-actor :trace-prune must be non-negative"
+                      {:trace-prune prune})))
     (let [gs (vec (map-indexed
                    (fn [i g]
                      (let [m (if (map? g) g {:actions g})
@@ -53,7 +63,8 @@
       {:n-inputs n :groups gs
        :rng (rng/make-rng seed)
        :steps 0 :step 0 :epsilon eps :epsilon-min eps-min :epsilon-decay eps-dec
-       :eta eta :lambda lam :gamma gam :rng-seed seed})))
+       :eta eta :lambda lam :gamma gam :rng-seed seed
+       :trace-cap cap :trace-prune prune})))
 
 (defn- q-values ^doubles [g ^longs phi n]
   (let [na (long (:actions g))
@@ -117,13 +128,40 @@
                  (argmax-doubles (q-values g phi n)))))
            (:groups q))]))
 
+(defn- trace-sort-key [[k e]]
+  (let [aa (long (first k))
+        ff (long (second k))]
+    [(- (Math/abs (double (:v e 0.0)))) aa ff]))
+
+(defn- cap-traces [tr cap]
+  (let [n (count tr)
+        cap (long cap)]
+    (if (<= n cap)
+      tr
+      (let [excess (- n cap)]
+        (if (<= excess 4)
+          (loop [m tr k (long excess)]
+            (if (zero? k)
+              m
+              (let [worst (reduce (fn [best entry]
+                                    (if (pos? (compare (trace-sort-key entry)
+                                                       (trace-sort-key best)))
+                                      entry
+                                      best))
+                                  (first m) m)]
+                (recur (dissoc m (first worst)) (dec k)))))
+          (into {} (take cap (sort-by trace-sort-key tr))))))))
+
 (defn update
   "Watkins' Q(lambda) update: lazily decay sparse traces by gamma*lambda,
-  cut all traces for a group when the chosen action is not greedy there,
-  add current active features on the chosen action, then W += eta*delta*trace
-  over nonzero trace entries across all actions/features. Optional `opts` map
-  may carry {:eta effective-eta} to override the actor's :eta for this update.
-  Returns q'."
+  cut all traces for a group only when the chosen action is strictly
+  suboptimal there (qsa < max Q, so tied actions do not cut), add current
+  active features on the chosen action, then W += eta*delta*trace over
+  nonzero trace entries across all actions/features. Sparse trace tables are
+  pruned below :trace-prune and capped at :trace-cap entries per group
+  (dropping smallest max-|trace| entries deterministically). Optional `opts`
+  map may carry {:eta effective-eta} to override the actor's :eta for this
+  update. Returns q'."
   ([q ^longs phi action-indices reward next-phi done?]
    (update q phi action-indices reward next-phi done? nil))
   ([q ^longs phi action-indices reward next-phi done? opts]
@@ -136,7 +174,9 @@
          n (long (:n-inputs q))
          m (alength phi)
          t (inc (long (or (:step q) 0)))
-         active (vec (for [i (range m)] (long (aget phi i))))
+         prune (double (or (:trace-prune q) trace-prune))
+         cap (long (or (:trace-cap q) 4096))
+         active (vec (distinct (for [i (range m)] (long (aget phi i)))))
          groups' (loop [gs (:groups q) acts action-indices out []]
                    (if (seq gs)
                      (let [g (first gs)
@@ -145,19 +185,24 @@
                            old-tr (or (:tr g) {})
                            qs (q-values g phi n)
                            qsa (aget qs a)
-                           greedy (argmax-doubles qs)
+                           maxq (loop [ai 1 mx (aget qs 0)]
+                                  (if (< ai (alength qs))
+                                    (recur (inc ai) (Math/max mx (aget qs ai)))
+                                    mx))
                            next-max (if done? 0.0 (max-q g next-phi n))
                            delta (+ (double reward) (* gamma next-max) (- qsa))
-                           cut? (not= a greedy)
-                           decayed (if cut?
-                                     {}
+                           cut? (< qsa maxq)
+                           decayed (cond
+                                     cut? {}
+                                     (== dec 1.0) old-tr
+                                     :else
                                      (into {}
                                            (for [[k e] old-tr
                                                  :let [gap (- t (long (:step e 0)))
                                                        factor (if (zero? gap) 1.0
                                                                   (Math/pow dec (double gap)))
                                                        v (* factor (double (:v e 0.0)))]
-                                                 :when (> (Math/abs v) trace-prune)]
+                                                 :when (> (Math/abs v) prune)]
                                              [k {:step t :v v}])))
                            updated (reduce (fn [tr f]
                                              (let [k [a f]
@@ -175,8 +220,9 @@
                                    idx (+ (* aa n) ff)]
                                (aset w idx (+ (aget w idx)
                                               (* step (double (:v e)))))))))
-                       (recur (next gs) (rest acts)
-                              (conj out (assoc g :tr updated))))
+                       (let [stored (cap-traces updated cap)]
+                         (recur (next gs) (rest acts)
+                                (conj out (assoc g :tr stored)))))
                      out))]
      (assoc q :step t :groups groups'))))
 

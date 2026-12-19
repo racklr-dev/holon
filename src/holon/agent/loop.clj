@@ -26,22 +26,48 @@
   (into {} (for [[id item] (:items obs)]
              [id (double (:novelty item 1.0))])))
 
-(defn- encode-phi
+(defn- validate-feature-indices
+  "Validate feature `indices` against the agent's feature width, then return a
+  sorted, deduplicated long-array. Rejects negative, out-of-bounds and
+  non-integer indices before they reach native policy/critic kernels."
+  ^longs [agent indices]
+  (let [n (long (or (:n-inputs agent)
+                    (:n-inputs (:policy agent))
+                    (:n (:critic agent))
+                    (get-in agent [:q-actor :n-inputs])))]
+    (when-not (pos? n)
+      (throw (ex-info "agent n-inputs must be positive" {:n-inputs n})))
+    (let [xs (mapv (fn [idx]
+                     (when-not (integer? idx)
+                       (throw (ex-info "feature index must be an integer"
+                                       {:index idx :n-inputs n})))
+                     (let [v (long idx)]
+                       (when (or (< v 0) (>= v n))
+                         (throw (ex-info "feature index out of bounds"
+                                         {:index v :n-inputs n})))
+                       v))
+                   (vec (or indices [])))]
+      (sdr/sdr xs))))
+
+(defn encode-phi
   "Sparse feature vector for an observation. With attention enabled and a
   non-empty focus, only focused item codes are encoded; without attention
-  all item codes (or :features) are encoded."
+  all item codes (or :features) are encoded. Indices from :feature-fn or
+  :features are validated against :n-inputs and sorted/deduplicated before
+  entering native policy/critic kernels."
   [agent obs focus]
-  (if-let [ffn (:feature-fn agent)]
-    (long-array (or (ffn agent obs) []))
-    (cond
-      (and (:attention agent) (seq focus))
-      (sdr/union-many (vec (keep #(get-in obs [:items % :code]) focus)))
+  (let [raw (if-let [ffn (:feature-fn agent)]
+              (ffn agent obs)
+              (cond
+                (and (:attention agent) (seq focus))
+                (mapcat (fn [id] (or (get-in obs [:items id :code]) [])) focus)
 
-      (seq (:items obs))
-      (sdr/union-many (vec (for [[_ it] (:items obs)] (:code it))))
+                (seq (:items obs))
+                (mapcat (fn [[_ it]] (or (:code it) [])) (:items obs))
 
-      :else
-      (long-array (or (:features obs) [])))))
+                :else
+                (:features obs)))]
+    (validate-feature-indices agent raw)))
 
 (defn make-agent
   "Build an agent over `env-instance` (a holon.agent.env/Env).
@@ -82,10 +108,15 @@
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
         obs (env/reset-env env-instance)
         attn (when attention (attention/make-attention [] attention))
+        q-opts (cond-> policy-opts
+                 (and (not (contains? policy-opts :rng-seed))
+                      (not (contains? policy-opts :seed)))
+                 (assoc :rng-seed seed))
         q-actor (when (:q-actor policy-opts)
-                  (q/make-q-actor groups n-inputs (assoc policy-opts :rng-seed seed)))]
+                  (q/make-q-actor groups n-inputs q-opts))]
     (cond-> {:env env-instance
      :obs obs
+     :n-inputs (long n-inputs)
      :policy (policy/make-policy groups n-inputs policy-opts)
      :critic (value/make-critic n-inputs critic-opts)
      :credit (credit/make-credit credit)
@@ -113,6 +144,26 @@
   [agent ^double valence]
   (assoc agent :feedback valence))
 
+(defn- effective-attention-budget [base-budget modulated? mods]
+  (if (pos? base-budget)
+    (let [budget-mod (if modulated?
+                       (max 0.1 (- 1.0 (double (:emo_selection_threshold mods 0.0))))
+                       1.0)]
+      (max 1 (long (Math/round (* (double base-budget) budget-mod)))))
+    base-budget))
+
+(defn- cycle-attention
+  [attn obs drives reward outcome-goals eff-budget modulated? base-budget]
+  (let [a (if modulated? (assoc attn :budget eff-budget) attn)
+        [a' info] (attention/cycle
+                   a {:salience (item-salience obs)
+                      :novelty (item-novelty obs)
+                      :drives drives
+                      :reward (double reward)
+                      :outcome-goals outcome-goals})
+        a' (if (pos? base-budget) (assoc a' :budget base-budget) a')]
+    [a' (:focus info)]))
+
 (defn step!
   "Advance the agent one environment step. Returns [agent' info] where info
   has :actions :reward :env-reward :goal-reward :feedback :done? :focus :phi
@@ -132,6 +183,7 @@
         mods-before (or (:mods agent) (modulators/make-modulators {}))
         modulated? (boolean (:modulators? agent))
         pol0 (:policy agent)
+        q-state (:q-actor agent)
         base-tau (if (:tau-schedule pol0)
                    (double (policy/effective-tau pol0
                                                  (inc (long (:step pol0)))))
@@ -147,32 +199,20 @@
                   1.0)
         eff-tau (* base-tau (max 0.1 tau-mod))
         eff-eta (* base-eta eta-mod)
-        budget-mod (if modulated?
-                     (max 0.1 (- 1.0 (double (:emo_selection_threshold mods-before 0.0))))
-                     1.0)
         base-budget (long (or (:base-attention-budget agent)
                               (:budget (:attention agent) 0)))
-        eff-budget (if (pos? base-budget)
-                     (max 1 (long (Math/round (* (double base-budget) budget-mod))))
-                     base-budget)
+        eff-budget (effective-attention-budget base-budget modulated? mods-before)
         [attn focus]
         (if-let [a (:attention agent)]
-          (let [a (if modulated? (assoc a :budget eff-budget) a)
-                [a' info] (attention/cycle
-                           a {:salience (item-salience obs)
-                              :novelty (item-novelty obs)
-                              :drives drives
-                              :reward (double (:last-reward agent))
-                              :outcome-goals (:last-outcome-goals agent)})
-                a' (if (pos? base-budget) (assoc a' :budget base-budget) a')]
-            [a' (:focus info)])
+          (cycle-attention a obs drives (double (:last-reward agent))
+                           (:last-outcome-goals agent)
+                           eff-budget modulated? base-budget)
           [nil nil])
         attn-agent (assoc agent :attention attn)
         phi (encode-phi attn-agent obs focus)
         schedule (:tau-schedule pol0)
         pol-for-step (cond-> (assoc pol0 :tau eff-tau :eta eff-eta)
                        schedule (dissoc :tau-schedule))
-        q-state (:q-actor agent)
         [pol' out q'] (if q-state
                         (let [[q-new acts] (q/act q-state phi)
                               probs (q/action-probabilities q-state phi)]
@@ -198,42 +238,6 @@
                                          {:drive-reduction goal-reward
                                           :env-reward env-reward
                                           :feedback feedback-total})
-        ;; next-state value uses the same encoding policy without cycling
-        ;; attention again this step
-        phi2 (encode-phi attn-agent obs2 focus)
-        v-s (when diagnostics? (value/estimate (:critic agent) phi))
-        v-s2 (when diagnostics?
-               (if done? 0.0 (value/estimate (:critic agent) phi2)))
-        [critic-updated delta critic-stats]
-        (if q-state
-          [(:critic agent) nil nil]
-          (value/learn-with-stats! (:critic agent) phi reward phi2 done?))
-        critic'' (if q-state (:critic agent)
-                     (if done? (value/clear-traces critic-updated) critic-updated))
-        [pol-updated update-stats q-updated]
-        (if q'
-          (let [q-new (if q-state
-                        (q/update q' phi actions reward phi2 done? {:eta eff-eta})
-                        (q/update q' phi actions reward phi2 done?))
-                q-new (if done? (q/clear-traces q-new) q-new)]
-            [(:policy agent) nil q-new])
-          (if diagnostics?
-            (let [[p st] (policy/update-with-stats! pol' delta)]
-              [p st nil])
-            [(policy/update! pol' delta) nil nil]))
-        pol'' (cond-> pol-updated done? policy/clear-traces)
-        advantage (when diagnostics? (double (or (:advantage update-stats) 0.0)))
-        update-signal (when diagnostics? (double (or (:update-signal update-stats) 0.0)))
-        advantage-scale-state (when diagnostics? (:advantage-scale-state update-stats))
-        critic-trace-norm (when diagnostics? (double (:trace-norm critic-stats 0.0)))
-        critic-alpha-stats (when diagnostics? (:alpha-stats critic-stats))
-        credit-state (when diagnostics?
-                       (cond-> {:raw (double (:last-raw credit' 0.0))
-                                :ema (double (:ema credit' 0.0))
-                                :scale (double (:scale credit' 0.0))}
-                         (:reward-centering credit')
-                         (assoc :loc (double (get-in credit' [:reward-centering :loc]))
-                                :dev (double (get-in credit' [:reward-centering :last-dev])))))
         drive-sum (reduce + 0.0 (map double (vals drives)))
         max-drive (reduce max 0.0 (map double (vals drives)))
         active-motives (count (filter #(pos? (double %)) (vals drives)))
@@ -255,6 +259,64 @@
                                                            (keys (:last-outcome-goals agent))))]
                                    [g reward]))
                         {})
+        ;; For non-terminal states, bootstrap with the next state's attention
+        ;; cycle/focus so phi2 matches the phi the next step will encode.
+        phi2 (if (and (:attention agent) (not done?))
+               (let [drives-next (if (seq needs)
+                                   (goals/drives needs values-after)
+                                   {})
+                     eff-budget-next (effective-attention-budget
+                                      base-budget modulated? mods')
+                     [attn-preview info-preview]
+                     (cycle-attention (:attention attn-agent) obs2
+                                      drives-next reward outcome-goals
+                                      eff-budget-next modulated? base-budget)]
+                 (encode-phi (assoc attn-agent
+                                    :attention attn-preview
+                                    :values values-after
+                                    :obs obs2)
+                             obs2 (:focus info-preview)))
+               (encode-phi attn-agent obs2 focus))
+        v-s (when (and diagnostics? (not q-state))
+              (value/estimate (:critic agent) phi))
+        v-s2 (when (and diagnostics? (not q-state))
+               (if done? 0.0 (value/estimate (:critic agent) phi2)))
+        [critic-updated delta critic-stats]
+        (if q-state
+          [(:critic agent) nil nil]
+          (value/learn-with-stats! (:critic agent) phi reward phi2 done?))
+        critic'' (if q-state (:critic agent)
+                     (if done? (value/clear-traces critic-updated) critic-updated))
+        [pol-updated update-stats q-updated]
+        (if q'
+          (let [q-new (q/update q' phi actions reward phi2 done? {:eta eff-eta})
+                q-new (if done? (q/clear-traces q-new) q-new)]
+            [(:policy agent) nil q-new])
+          (if diagnostics?
+            (let [[p st] (policy/update-with-stats! pol' delta)]
+              [p st nil])
+            [(policy/update! pol' delta) nil nil]))
+        pol'' (cond-> pol-updated done? policy/clear-traces)
+        advantage (when diagnostics? (double (or (:advantage update-stats) 0.0)))
+        update-signal (when diagnostics? (double (or (:update-signal update-stats) 0.0)))
+        advantage-scale-state (when diagnostics? (:advantage-scale-state update-stats))
+        critic-trace-norm (when diagnostics? (double (:trace-norm critic-stats 0.0)))
+        critic-alpha-stats (when diagnostics? (:alpha-stats critic-stats))
+        credit-state (when diagnostics?
+                       (cond-> {:raw (double (:last-raw credit' 0.0))
+                                :ema (double (:ema credit' 0.0))
+                                :scale (double (:scale credit' 0.0))}
+                         (:reward-centering credit')
+                         (assoc :loc (double (get-in credit' [:reward-centering :loc]))
+                                :dev (double (get-in credit' [:reward-centering :last-dev])))))
+        terminal-attn (when (and (:attention agent) done? (not= 0.0 reward))
+                        (attention/credit-reward!
+                         (:attention attn-agent)
+                         (if (seq focus) focus (:prev-focus (:attention attn-agent)))
+                         {:drives drives
+                          :outcome-goals outcome-goals
+                          :reward reward
+                          :reward-scale 1.0}))
         obs-next (if done? (env/reset-env (:env agent)) obs2)
         episode-reward (if done? 0.0 (+ (double (:episode-reward agent)) reward))
         values-next (if done? (merge (:values agent)
@@ -262,6 +324,9 @@
                       values-after)]
     [(cond-> (-> attn-agent
                  (assoc :obs obs-next
+                        :attention (if terminal-attn
+                                     terminal-attn
+                                     (:attention attn-agent))
                         :policy pol''
                         :critic critic''
                         :credit credit'

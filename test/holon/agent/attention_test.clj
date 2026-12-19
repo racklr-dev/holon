@@ -176,3 +176,29 @@
         "outcome association learned for prior focus")
     (is (approx 1.0 (get-in attn2 [:assoc [:b :goal]]))
         "current focus did not receive prior reward association")))
+
+(deftest observed-salience-spike-decays-while-learned-salience-persists
+  (let [attn (a/make-attention [:x] {:sti 1.0 :fund 10.0 :salience-rate 0.1
+                                     :rent-rate 0.0 :diffusion-rate 0.0
+                                     :lti-decay 0.0 :hebbian-rate 0.0
+                                     :bottom-up-rate 0.0 :lti-floor 0.0
+                                     :salience-decay 0.5})
+        learned (a/learn-salience! attn [:x] 1.0)
+        [spike _] (a/cycle learned {:salience {:x 1.0} :novelty {:x 1.0}})
+        [decayed1 _] (a/cycle spike {:salience {:x 0.0} :novelty {:x 1.0}})
+        [decayed2 _] (a/cycle decayed1 {:salience {:x 0.0} :novelty {:x 1.0}})
+        [decayed3 _] (a/cycle decayed2 {:salience {:x 0.0} :novelty {:x 1.0}})
+        [decayed4 _] (a/cycle decayed3 {:salience {:x 0.0} :novelty {:x 1.0}})]
+    (is (approx 0.1 (get-in learned [:items :x :learned-salience])))
+    (is (approx 1.0 (get-in spike [:items :x :salience]))
+        "observation salience spikes the effective salience")
+    (is (approx 1.0 (get-in spike [:items :x :observed-salience])))
+    (is (approx 0.1 (get-in spike [:items :x :learned-salience])))
+    (is (approx 0.5 (get-in decayed1 [:items :x :salience]))
+        "observed salience decays next cycle instead of staying sticky")
+    (is (approx 0.5 (get-in decayed1 [:items :x :observed-salience])))
+    (is (approx 0.25 (get-in decayed2 [:items :x :salience])))
+    (is (approx 0.1 (get-in decayed4 [:items :x :salience]))
+        "learned salience floor persists after observed salience decays")
+    (is (approx 0.1 (get-in decayed4 [:items :x :learned-salience]))
+        "learned salience is preserved across observation cycles")))

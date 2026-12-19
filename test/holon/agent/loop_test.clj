@@ -3,7 +3,8 @@
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]
             [holon.agent.policy :as policy]
-            [holon.agent.state :as state]))
+            [holon.agent.state :as state]
+            [holon.agent.value :as value]))
 
 (defn- seq-reward-env [rewards]
   (let [i (atom 0)]
@@ -318,3 +319,155 @@
     (is (contains? (:policy a12) :tau-schedule))
     (is (approx? (policy/effective-tau (:policy a12) (inc (long (:step (:policy a12)))))
                  0.4))))
+
+(defn- terminal-credit-env []
+  (let [ep (atom 0)
+        obs (fn [id code]
+              {:items {id {:code (long-array [code]) :salience 0.0
+                           :novelty 1.0}}
+               :features (long-array [code]) :need-values {:energy 0.0}})]
+    (reify env/Env
+      (reset-env [_]
+        (swap! ep inc)
+        (if (= 1 @ep) (obs :x 0) (obs :y 1)))
+      (step-env [_ _]
+        (if (= 1 @ep)
+          {:observation (obs :x 0) :reward 2.0 :done? true}
+          {:observation (obs :y 1) :reward 0.0 :done? false})))))
+
+(deftest terminal-reward-credits-attention-without-episode-leak
+  (let [need {:id :energy :setpoint 1.0 :range [0.5 1.5]
+              :weight 1.0 :exponent 1.0 :floor -1.0}
+        opts {:groups [{:id :act :actions 2}]
+              :n-inputs 4 :seed 1 :needs [need]
+              :attention {:budget 1 :fund 10.0 :sti 0.0 :wage-rate 0.5
+                          :salience-rate 0.1 :assoc-rate 0.1 :bottom-up-rate 0.0
+                          :rent-rate 0.0 :diffusion-rate 0.0 :lti-decay 0.0
+                          :hebbian-rate 0.0 :lti-floor 0.0 :salience-decay 0.0}
+              :policy {:eta 0.0 :lambda 0.8 :gamma 0.95 :tau 1.0}
+              :critic {:alpha 0.0 :gamma 0.0}
+              :credit {:w-drive 0.0 :w-env 1.0 :w-feedback 0.0
+                       :scale-rate 0.0 :scale-floor 1.0}}
+        a0 (loop/make-agent (terminal-credit-env) opts)
+        [a1 i1] (loop/step! a0)]
+    (is (:done? i1))
+    (is (= 2.0 (double (:reward i1))))
+    (is (= [:x] (vec (:focus i1))))
+    (is (pos? (double (get-in a1 [:attention :items :x :salience])))
+        "terminal reward learns salience for the terminal focus")
+    (is (pos? (double (get-in a1 [:attention :items :x :learned-salience])))
+        "terminal reward updates learned salience")
+    (is (pos? (double (get-in a1 [:attention :assoc [:x :energy]])))
+        "terminal outcome goals associate with the terminal focus")
+    (is (> (double (get-in a1 [:attention :items :x :sti])) 5.0)
+        "terminal reward pays wages to the terminal focus")
+    (is (= 0.0 (double (:last-reward a1))))
+    (is (= {} (:last-outcome-goals a1)))
+    (let [sal-x (double (get-in a1 [:attention :items :x :salience]))
+          assoc-x (double (get-in a1 [:attention :assoc [:x :energy]]))
+          [a2 i2] (loop/step! a1)]
+      (is (= 0.0 (double (:reward i2))))
+      (is (zero? (double (get-in a2 [:attention :items :y :learned-salience])))
+          "episode 2 item gets no terminal salience credit from episode 1")
+      (is (zero? (double (get-in a2 [:attention :assoc [:y :energy]] 0.0)))
+          "episode 2 item gets no terminal goal-association leak")
+      (is (approx? sal-x (double (get-in a2 [:attention :items :x :salience])))
+          "terminal focus is not credited a second time in episode 2")
+      (is (approx? assoc-x (double (get-in a2 [:attention :assoc [:x :energy]])))))))
+
+(defn- focus-switch-env []
+  (reify env/Env
+    (reset-env [_]
+      {:items {:a {:code (long-array [0]) :salience 0.01 :novelty 1.0}}
+       :features (long-array [0]) :need-values {}})
+    (step-env [_ _]
+      {:observation {:items {:b {:code (long-array [2]) :salience 1.0
+                                 :novelty 1.0}}
+                     :features (long-array [2]) :need-values {}}
+       :reward 0.0 :done? false})))
+
+(deftest phi2-bootstrap-uses-next-step-focus-and-phi
+  (let [opts {:groups [{:id :act :actions 2}]
+              :n-inputs 4 :seed 1
+              :attention {:budget 1 :fund 100.0 :sti 0.0
+                          :bottom-up-rate 1.0 :rent-rate 0.0
+                          :diffusion-rate 0.0 :lti-decay 0.0
+                          :hebbian-rate 0.0 :lti-floor 0.0
+                          :salience-decay 0.0}
+              :policy {:eta 0.0 :lambda 0.8 :gamma 0.95 :tau 1.0}
+              :critic {:alpha 0.0 :gamma 0.5}}
+        a0 (loop/make-agent (focus-switch-env) opts)
+        w ^doubles (get-in a0 [:critic :weights])]
+    (aset w 2 1.0)
+    (let [[a1 i1] (loop/step! a0)
+          [a2 i2] (loop/step! a1)]
+      (is (= [:a] (vec (:focus i1))))
+      (is (= [2] (vec (:phi i2))) "next step encodes the next focus :b")
+      (is (approx? 1.0 (:v-s2 i1))
+          "phi2 uses the next-state focus/features, not the current focus")
+      (is (approx? (:v-s2 i1) (:v-s i2))
+          "V(s') at step t matches V(s) at step t+1 with frozen critic weights")
+      (is (approx? (:v-s2 i1) (value/estimate (:critic a1) (:phi i2)))))))
+
+(deftest encode-phi-validates-dedups-sorts-and-bounds-feature-indices
+  (let [agent {:n-inputs 4}
+        phi (fn [a obs] (vec (loop/encode-phi a obs nil)))]
+    (is (= [0 2]
+           (phi (assoc agent :feature-fn (fn [_ _] [2 0 2])) {}))
+        "feature-fn indices are sorted and deduplicated")
+    (is (= [0 1 3]
+           (phi (assoc agent :feature-fn (fn [_ _] (long-array [3 1 3 0]))) {})))
+    (is (= [] (phi (assoc agent :feature-fn (fn [_ _] [])) {}))
+        "empty features are allowed")
+    (is (= [1 2] (phi agent {:items {} :features (long-array [2 1 2])})))
+    (is (= [] (phi agent {:items {} :features (long-array [])})))
+    (is (= [1 3]
+           (vec (loop/encode-phi (assoc agent :attention {})
+                                 {:items {:x {:code (long-array [3 1 3])}}}
+                                 [:x]))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi (assoc agent :feature-fn (fn [_ _] [-1])) {} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi (assoc agent :feature-fn (fn [_ _] [4])) {} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi (assoc agent :feature-fn (fn [_ _] [0 4])) {} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi (assoc agent :feature-fn (fn [_ _] [1.5])) {} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi agent {:items {} :features (long-array [-1])} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi agent {:items {} :features (long-array [4])} nil)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/encode-phi (assoc agent :attention {})
+                                  {:items {:x {:code (long-array [4])}}}
+                                  [:x])))))
+
+(deftest duplicate-feature-indices-deduped-before-native-policy-updates
+  (let [mk (fn [ffn]
+             (loop/make-agent
+              (bandit-env)
+              {:groups [{:id :act :actions 2}]
+               :n-inputs 4 :seed 3
+               :policy {:eta 0.1 :lambda 0.8 :gamma 0.95 :tau 1.0}
+               :critic {:alpha 0.0 :gamma 0.0}
+               :credit {:w-drive 0.0 :w-env 1.0 :w-feedback 0.0
+                        :scale-rate 0.0 :scale-floor 1.0}
+               :feature-fn ffn}))
+        run (fn [a n]
+              (reduce (fn [a _] (first (loop/step! a))) a (range n)))
+        a-dup (run (mk (fn [_ _] (long-array [2 0 2]))) 6)
+        a-uniq (run (mk (fn [_ _] (long-array [0 2]))) 6)]
+    (is (= (mapv #(vec (:weights %)) (:groups (:policy a-dup)))
+           (mapv #(vec (:weights %)) (:groups (:policy a-uniq))))
+        "duplicate feature indices do not double trace/weight updates")
+    (is (= (state/encode (:traces (:policy a-dup)))
+           (state/encode (:traces (:policy a-uniq)))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/step! (mk (fn [_ _] [-1])))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (loop/step! (mk (fn [_ _] [4])))))
+    (let [a0 (mk (fn [_ _] []))
+          [a1 i1] (loop/step! a0)]
+      (is (zero? (alength ^longs (:phi i1)))
+          "empty feature vector runs through the native kernels safely")
+      (is (every? zero? (vec (:weights (first (:groups (:policy a1))))))))))

@@ -3,6 +3,7 @@
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]
             [holon.agent.q :as q]
+            [holon.agent.state :as state]
             [holon.rng :as rng]))
 
 (defn- arr= [a b]
@@ -226,3 +227,127 @@
     (is (= out0 out1))
     (is (= (mapv (fn [g] (vec (:weights g))) (:groups (:policy a0)))
            (mapv (fn [g] (vec (:weights g))) (:groups (:policy a1)))))))
+
+(defn- approx-q [a b]
+  (< (Math/abs (- (double a) (double b))) 1e-9))
+
+(deftest q-actor-tie-actions-do-not-cut-traces
+  (let [groups [{:id :a :actions 3}]
+        opts {:eta 0.1 :lambda 0.8 :gamma 0.9 :epsilon 0.0
+              :epsilon-min 0.0 :epsilon-decay 1.0 :rng-seed 1}
+        phi (long-array [0])
+        qa0 (q/make-q-actor groups 1 opts)
+        q1 (q/update qa0 phi [0] 0.0 phi false)
+        q2 (q/update q1 phi [2] 1.0 phi false)
+        g2 (get-in q2 [:groups 0])
+        w2 ^doubles (:w g2)
+        decay (* 0.9 0.8)]
+    (is (= #{[0 0]} (set (keys (get-in q1 [:groups 0 :tr])))))
+    (is (contains? (:tr g2) [0 0])
+        "choosing a different tied action (qsa == max Q) does not cut traces")
+    (is (contains? (:tr g2) [2 0]))
+    (is (approx-q (* decay 1.0) (tr-val q2 0 0 0)))
+    (is (approx-q 1.0 (tr-val q2 0 2 0)))
+    (is (approx-q (* 0.1 1.0 decay) (aget w2 (+ (* 0 1) 0)))
+        "prior greedy action trace still contributes on an exact tie")
+    (is (approx-q 0.1 (aget w2 (+ (* 2 1) 0))))
+    (let [q4 (q/update q2 phi [1] 0.0 phi false)]
+      (is (= #{[1 0]} (set (keys (get-in q4 [:groups 0 :tr]))))
+          "strict suboptimal action still cuts all prior traces"))))
+
+(deftest q-actor-trace-table-capped-under-greedy-unit-decay
+  (let [opts {:eta 0.01 :lambda 1.0 :gamma 1.0 :epsilon 0.0
+              :epsilon-min 0.0 :epsilon-decay 1.0 :rng-seed 1
+              :trace-cap 8}
+        qa (q/make-q-actor [{:id :a :actions 2}] 10000 opts)
+        q-def (q/make-q-actor [{:id :a :actions 2}] 8
+                              {:epsilon 0.0 :epsilon-min 0.0})]
+    (is (= 8 (:trace-cap qa)))
+    (is (pos? (long (:trace-cap q-def))))
+    (let [qfinal (reduce (fn [q f]
+                           (q/update q (long-array [f]) [0] 0.0
+                                     (long-array [f]) false))
+                         qa (range 50))]
+      (is (= 8 (count (get-in qfinal [:groups 0 :tr])))
+          "gamma=lambda=1 greedy updates keep the sparse trace table capped")
+      (is (every? (fn [[a f]] (= 1.0 (tr-val qfinal 0 a f)))
+                  (keys (get-in qfinal [:groups 0 :tr])))))))
+
+(defn- q-loop-opts [extra-policy extra]
+  (merge {:groups [{:id :act :actions 2}]
+          :n-inputs 1 :seed 5 :needs []
+          :policy (merge {:q-actor true :eta 0.1 :lambda 0.8 :gamma 0.95
+                          :epsilon 0.0 :epsilon-min 0.0 :epsilon-decay 1.0}
+                         extra-policy)
+          :critic {:alpha 0.0 :gamma 0.0}
+          :credit {:w-drive 0.0 :w-env 1.0 :w-feedback 0.0
+                   :scale-rate 0.0 :scale-floor 1.0}
+          :feature-fn (fn [_ _] (long-array [0]))}
+         extra))
+
+(deftest loop-q-actor-seed-fallback-and-explicit-rng-seed-precedence
+  (let [a-fallback (loop/make-agent (const-env 1.0 false) (q-loop-opts {} {}))
+        a-explicit (loop/make-agent (const-env 1.0 false)
+                                    (q-loop-opts {:rng-seed 77} {}))
+        a-seed77 (loop/make-agent (const-env 1.0 false)
+                                  (q-loop-opts {} {:seed 77}))
+        run (fn [a n]
+              (loop [a a i 0 out []]
+                (if (< i n)
+                  (let [[a' info] (loop/step! a)]
+                    (recur a' (inc i) (conj out (:actions info))))
+                  out)))]
+    (is (= 5 (:rng-seed (:q-actor a-fallback)))
+        "absent policy :rng-seed falls back to loop :seed")
+    (is (= 77 (:rng-seed (:q-actor a-explicit)))
+        "explicit policy :rng-seed is not clobbered by loop :seed")
+    (is (= 77 (:rng-seed (:q-actor a-seed77))))
+    (let [a-ex (loop/make-agent (const-env 1.0 false)
+                                (q-loop-opts {:rng-seed 77 :epsilon 1.0
+                                              :epsilon-min 1.0} {}))
+          a-s77 (loop/make-agent (const-env 1.0 false)
+                                 (q-loop-opts {:epsilon 1.0 :epsilon-min 1.0}
+                                              {:seed 77}))]
+      (is (= (run a-ex 12) (run a-s77 12))
+          "explicit policy rng-seed drives the same action stream as loop seed"))))
+
+(deftest loop-q-actor-uses-modulated-effective-eta
+  (let [mk (fn [comp]
+             (loop/make-agent
+              (const-env 1.0 false)
+              (q-loop-opts {:eta 0.1}
+                           {:modulators {:emo_competence comp}
+                            :critic {:alpha 0.5 :gamma 0.5}})))
+        run1 (fn [a]
+               (let [[a' info] (loop/step! a)
+                     w ^doubles (get-in a' [:q-actor :groups 0 :w])]
+                 [(aget w 0) (get-in a' [:q-actor :groups 0 :tr [0 0] :v])
+                  (:eta info)]))
+        [w-full tr-full eta-full] (run1 (mk 0.5))
+        [w-low tr-low eta-low] (run1 (mk 0.05))]
+    (is (approx-q 0.1 (double eta-full)))
+    (is (approx-q 0.025 (double eta-low))
+        "emo_competence scales effective eta for the q actor")
+    (is (approx-q 1.0 (double tr-full)))
+    (is (approx-q 1.0 (double tr-low)))
+    (is (approx-q (* 0.1 1.0) w-full))
+    (is (approx-q (* 0.025 1.0) w-low)
+        "q actor weight update uses the modulated eff-eta")))
+
+(deftest loop-q-actor-skips-unused-critic-work-and-stats
+  (let [opts (q-loop-opts {}
+                          {:critic {:alpha 0.5 :gamma 0.5 :lambda 0.8}})
+        a0 (loop/make-agent (const-env 1.0 false) opts)
+        critic0 (state/encode (:critic a0))
+        [a1 i1] (loop/step! a0)
+        [a2 i2] (loop/step! a1)]
+    (is (= critic0 (state/encode (:critic a1))))
+    (is (= critic0 (state/encode (:critic a2)))
+        "critic weights/traces/step untouched while q actor is active")
+    (is (nil? (:delta i1)))
+    (is (nil? (:v-s i1)))
+    (is (nil? (:v-s2 i1)))
+    (is (nil? (:group-stats i1)))
+    (is (= 0.0 (double (:critic-trace-norm i1))))
+    (is (= 0.0 (double (:critic-trace-norm i2))))
+    (is (some? (:q-actor a2)))))
