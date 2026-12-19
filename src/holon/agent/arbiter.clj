@@ -116,6 +116,47 @@
   [arb]
   (sort-ids (keys (:archived arb))))
 
+(defn migrate-legacy-state
+  "Upgrade a decoded legacy v1 arbiter (dense :mu/:var arrays per candidate,
+  no :clock) to the sparse per-feature representation with clock 0 and
+  timestamps 0. Untouched features equal to prior variance are omitted; all
+  non-prior entries retain exact mu/variance values. Idempotent for current
+  sparse arbiters."
+  [arb]
+  (if-not (map? arb)
+    arb
+    (let [w (long (:feature-width arb 0))
+          pv (double (:prior-var arb 0.0))
+          dcls (Class/forName "[D")
+          dense->sparse
+          (fn [st active?]
+            (if (:feat st)
+              st
+              (let [^doubles mu (:mu st)
+                    ^doubles va (:var st)
+                    m (min w (alength mu) (alength va))
+                    feat (persistent!
+                          (loop [j 0 acc (transient {})]
+                            (if (< j m)
+                              (let [muj (aget mu j)
+                                    vj (aget va j)]
+                                (recur (inc j)
+                                       (if (or (not= muj 0.0) (not= vj pv))
+                                         (assoc! acc j [muj vj 0])
+                                         acc)))
+                              acc)))]
+                (if active?
+                  {:feat feat :offset 0}
+                  {:feat feat :local 0}))))]
+      (if-let [active (:active arb)]
+        (let [active' (into {} (for [[id st] active]
+                                 [id (dense->sparse st true)]))
+              archived' (into {} (for [[id st] (:archived arb {})]
+                                   [id (dense->sparse st false)]))]
+          (assoc arb :clock (long (or (:clock arb) 0))
+                 :active active' :archived archived'))
+        arb))))
+
 (defn- forget-var
   "Forget one feature variance toward the prior variance by precision
   interpolation: tau' = gamma*tau + (1-gamma)/prior, v' = 1/tau'. Bounded by

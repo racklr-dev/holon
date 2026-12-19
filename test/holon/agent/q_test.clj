@@ -596,3 +596,48 @@
         (is (identical? w0 w2) "weights array is single-owner mutable state")
         (is (= (rng/state (:rng q0)) (rng/state (:rng q2)))
             "act advances shared RNG state in place")))))
+
+(defn- q-table->legacy-tables [q]
+  (let [n (long (:n-inputs q))]
+    (assoc q :groups
+           (mapv (fn [g]
+                   (let [t (:tr g)]
+                     (assoc g :tr
+                            (if (and t (contains? t :n))
+                              (let [^longs ids (:ids t)
+                                    ^longs ts (:ts t)
+                                    ^doubles vals (:vals t)
+                                    m (long (:n t))]
+                                (into {}
+                                      (for [i (range m)
+                                            :let [key (aget ids i)
+                                                  a (quot key n)
+                                                  f (mod key n)]]
+                                        [[a f] {:step (aget ts i)
+                                                :v (aget vals i)}])))
+                              t))))
+                 (:groups q)))))
+
+(deftest legacy-trace-maps-migrate-exactly
+  (let [groups [{:id :g :actions 2}]
+        mk #(q/make-q-actor groups 8 {:eta 0.1 :lambda 0.8 :gamma 0.9
+                                      :epsilon 0.0 :epsilon-min 0.0 :rng-seed 7})
+        phi (long-array [1 3])
+        phi2 (long-array [2 4])
+        step (fn [qa]
+               (q/update qa phi [0] 1.0 phi2 false))
+        q1 (step (step (mk)))
+        q2 (step (step (mk)))
+        legacy (q-table->legacy-tables q2)
+        q2m (q/migrate-legacy-state legacy)]
+    (is (every? #(not (contains? (:tr (first (:groups legacy))) %))
+                [:ids :vals :ts :n]))
+    (doseq [gidx [0] [a f] [[0 1] [0 3] [0 2] [0 4]]]
+      (is (= (q/trace-entry q1 gidx a f)
+             (q/trace-entry q2m gidx a f))))
+    (is (= (vec (q/trace-keys q1 0)) (vec (q/trace-keys q2m 0))))
+    (let [q1b (step q1)
+          q2b (step q2m)]
+      (doseq [[g1 g2] (map vector (:groups q1b) (:groups q2b))]
+        (is (= (vec (:w g1)) (vec (:w g2)))))
+      (is (= (vec (q/trace-keys q1b 0)) (vec (q/trace-keys q2b 0)))))))

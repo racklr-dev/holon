@@ -885,3 +885,48 @@
             pol2 (p/update! pol1 1.0)]
         (is (identical? w (get-in pol2 [:groups 0 :weights])))
         (is (some #(not (zero? (aget w (long %)))) (range (alength w))))))))
+
+(defn- policy-table->legacy-traces [policy]
+  (let [traces (:traces policy)]
+    (into {}
+          (for [g (:groups policy)]
+            (let [id (:id g)
+                  na (long (:actions g))
+                  t (get traces id)]
+              [id (if (and t (contains? t :n))
+                    (let [^longs ids (:ids t)
+                          ^longs ts (:ts t)
+                          ^doubles vals (:vals t)
+                          m (long (:n t))]
+                      (into {}
+                            (for [i (range m)
+                                  :let [f (aget ids i)
+                                        off (* i na)]]
+                              [f {:step (aget ts i)
+                                  :v (double-array
+                                      (for [a (range na)] (aget vals (+ off a))))}])))
+                    t)])))))
+
+(deftest legacy-trace-maps-migrate-exactly
+  (let [groups [{:id :g :actions 2} {:id :h :actions 3}]
+        mk #(p/make-policy groups 8 {:eta 0.1 :lambda 0.8 :gamma 0.9 :tau 1.0})
+        phi (long-array [1 3 5])
+        step (fn [pol]
+               (let [[pol _] (p/act! pol phi nil)]
+                 (p/update! pol 0.7)))
+        p1 (step (step (mk)))
+        p2 (step (step (mk)))
+        legacy (policy-table->legacy-traces p2)
+        p2m (p/migrate-legacy-state (assoc p2 :traces legacy))]
+    (is (every? #(not (contains? (:traces legacy) %)) [:ids :vals :ts :n]))
+    (doseq [g (:groups p1) f [1 3 5]]
+      (is (= (p/trace-entry p1 (:id g) f)
+             (p/trace-entry p2m (:id g) f))))
+    (is (= (p/trace-count p1 :g) (p/trace-count p2m :g)))
+    (let [p1b (step p1)
+          p2b (step p2m)]
+      (doseq [[g1 g2] (map vector (:groups p1b) (:groups p2b))]
+        (is (= (vec (:weights g1)) (vec (:weights g2)))))
+      (doseq [g (:groups p1b) f [1 3 5]]
+        (is (= (p/trace-entry p1b (:id g) f)
+               (p/trace-entry p2b (:id g) f)))))))

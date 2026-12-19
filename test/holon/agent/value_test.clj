@@ -268,3 +268,37 @@
     (is (= (set (range 4096)) feats)
         "equal-magnitude traces drop highest feature ids deterministically")
     (is (every? #(= 1.0 (:v (v/trace-entry c1 %))) (range 0 4096 113)))))
+
+(defn- critic-table->legacy-traces [critic]
+  (let [t (:traces critic)]
+    (if (and t (contains? t :n))
+      (let [^longs ids (:ids t)
+            ^longs ts (:ts t)
+            ^doubles vals (:vals t)
+            m (long (:n t))]
+        (into {}
+              (for [i (range m)]
+                [(aget ids i) {:step (aget ts i) :v (aget vals i)}])))
+      t)))
+
+(deftest legacy-trace-maps-migrate-exactly
+  (let [mk #(v/make-critic 8 {:alpha 0.1 :gamma 0.9 :lambda 0.8})
+        phi (long-array [1 3 5])
+        next-phi (long-array [2 4])
+        learn (fn [c]
+                (let [[c _ _] (v/learn-with-stats! c phi 1.0 next-phi false)]
+                  c))
+        c1 (learn (learn (mk)))
+        c2 (learn (learn (mk)))
+        legacy (critic-table->legacy-traces c2)
+        c2m (v/migrate-legacy-state (assoc c2 :traces legacy))]
+    (is (every? #(not (contains? legacy %)) [:ids :vals :ts :n]))
+    (doseq [f [1 2 3 4 5]]
+      (is (= (v/trace-entry c1 f) (v/trace-entry c2m f))))
+    (is (= (v/trace-count c1) (v/trace-count c2m)))
+    (let [c1b (learn c1)
+          c2b (learn c2m)]
+      (is (= (vec (:weights c1b)) (vec (:weights c2b))))
+      (is (= (v/trace-count c1b) (v/trace-count c2b)))
+      (doseq [f [1 2 3 4 5]]
+        (is (= (v/trace-entry c1b f) (v/trace-entry c2b f)))))))

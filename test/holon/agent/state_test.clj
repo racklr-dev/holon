@@ -2,7 +2,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]
+            [holon.agent.policy :as policy]
             [holon.agent.state :as state]
+            [holon.agent.value :as value]
             [holon.store :as store]))
 
 (def ^:private dcls (Class/forName "[D"))
@@ -158,3 +160,91 @@
           (is (some? a3))
           (is (bit-equal? (state/agent-state a1)
                           (state/agent-state a3))))))))
+
+(defn- legacy-policy-traces [policy]
+  (let [traces (:traces policy)]
+    (assoc policy :traces
+           (into {}
+                 (for [g (:groups policy)]
+                   (let [id (:id g)
+                         na (long (:actions g))
+                         t (get traces id)]
+                     [id (if (and t (contains? t :n))
+                           (let [^longs ids (:ids t)
+                                 ^longs ts (:ts t)
+                                 ^doubles vals (:vals t)
+                                 m (long (:n t))]
+                             (into {}
+                                   (for [i (range m)
+                                         :let [f (aget ids i)
+                                               off (* i na)]]
+                                     [f {:step (aget ts i)
+                                         :v (double-array
+                                             (for [a (range na)]
+                                               (aget vals (+ off a))))}])))
+                           t)]))))))
+
+(defn- legacy-critic-traces [critic]
+  (let [t (:traces critic)]
+    (if (and t (contains? t :n))
+      (let [^longs ids (:ids t)
+            ^longs ts (:ts t)
+            ^doubles vals (:vals t)
+            m (long (:n t))]
+        (assoc critic :traces
+               (into {}
+                     (for [i (range m)]
+                       [(aget ids i) {:step (aget ts i) :v (aget vals i)}]))))
+      critic)))
+
+(deftest legacy-v1-trace-state-loads-and-continues
+  (let [st1 (atom {:n 0 :cue 0})
+        opts {:groups [{:id :act :actions 3}]
+              :n-inputs 16
+              :needs [{:id :health :setpoint 100.0 :range [70.0 100.0]
+                       :weight 1.0 :exponent 2.0 :floor 0.0}]
+              :attention {:budget 2 :fund 5.0 :sti 0.2}
+              :modulators {:emo_resolution 0.8 :emo_competence 0.5}
+              :policy {:eta 0.1 :lambda 0.8 :gamma 0.95 :tau 1.0}
+              :critic {:gamma 0.9 :alpha 0.05 :lambda 0.8}
+              :seed 123}
+        a0 (loop/make-agent (make-stateful-env st1) opts)
+        [a1 _] (run a0 7)
+        a1 (loop/reinforce! a1 0.5)
+        saved (state/agent-state a1)
+        decoded (state/decode (:agent saved))
+        legacy-agent (-> decoded
+                         (update :policy legacy-policy-traces)
+                         (update :critic legacy-critic-traces))
+        legacy-saved (assoc saved :agent (state/encode legacy-agent))
+        legacy-edn (state/state->edn legacy-saved)
+        env-state @st1
+        [orig-after orig-log] (run a1 18)
+        st2 (atom env-state)
+        a2 (state/load-agent (state/edn->state legacy-edn)
+                             (make-stateful-env st2))
+        [restored-after restored-log] (run a2 18)]
+    (is (not (contains? (get-in legacy-agent [:policy :traces :act]) :n))
+        "synthetic legacy state uses persistent map traces")
+    (is (pos? (long (get-in a2 [:policy :traces :act :n])))
+        "legacy policy traces migrated to table slots")
+    (is (pos? (long (get-in a2 [:critic :traces :n])))
+        "legacy critic traces migrated to table slots")
+    (is (= orig-log restored-log)
+        "continuing migrated legacy state matches uninterrupted original")
+    (is (= @st1 @st2))
+    (is (= (vec (:weights (:critic orig-after)))
+           (vec (:weights (:critic restored-after))))
+        "critic weights match after legacy migration")
+    (doseq [f (range 16)]
+      (is (= (value/trace-entry (:critic orig-after) f)
+             (value/trace-entry (:critic restored-after) f))
+          (str "critic trace " f)))
+    (doseq [g [:act]
+            f (range 16)]
+      (is (= (policy/trace-entry (:policy orig-after) g f)
+             (policy/trace-entry (:policy restored-after) g f))
+          (str "policy trace " g " " f)))
+    (is (= (mapv (fn [g] (vec (:weights g))) (:groups (:policy orig-after)))
+           (mapv (fn [g] (vec (:weights g))) (:groups (:policy restored-after))))
+        "policy weights match after legacy migration")))

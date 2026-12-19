@@ -578,3 +578,42 @@
                         (not (Double/isNaN (double %))))
                   (vals (:vars info))))
       (is (= [0 1] (arb/active-candidates a))))))
+
+(defn- dense-legacy-arbiter [arb]
+  (let [dense-of (fn [id]
+                   (let [cs (arb/candidate-state arb id)]
+                     {:mu (double-array (:mu cs))
+                      :var (double-array (:var cs))}))]
+    (-> (dissoc arb :clock)
+        (assoc :active (into {} (for [[id _] (:active arb)] [id (dense-of id)])))
+        (assoc :archived (into {} (for [[id _] (:archived arb)] [id (dense-of id)]))))))
+
+(deftest legacy-dense-arbiter-migrates-to-sparse
+  (let [a0 (-> (arb/make-arbiter {:feature-width 8 :prior-var 0.01 :sigma2 0.02
+                                  :forget 0.9 :seed 7})
+               (arb/add-candidate 0)
+               (arb/add-candidate 1))
+        [a1 _] (arb/select a0 {0 [0 1] 1 [1 2]})
+        a2 (arb/observe a1 0 [0 1] 1.5)
+        legacy (dense-legacy-arbiter a2)
+        migrated (arb/migrate-legacy-state legacy)]
+    (is (not (contains? legacy :clock)))
+    (is (= 0 (:clock migrated)))
+    (doseq [id [0 1]]
+      (is (= (arb/candidate-state a2 id)
+             (arb/candidate-state migrated id))))
+    (is (= (arb/active-candidates a2) (arb/active-candidates migrated)))
+    (let [[a3 info3] (arb/select a2 {0 [0 1] 1 [1 2]})
+          [a4 info4] (arb/select migrated {0 [0 1] 1 [1 2]})]
+      (is (= (:chosen info3) (:chosen info4)))
+      (let [a5 (arb/observe a3 1 [1 2] -0.5)
+            a6 (arb/observe a4 1 [1 2] -0.5)]
+        (doseq [id [0 1]]
+          (let [c5 (arb/candidate-state a5 id)
+                c6 (arb/candidate-state a6 id)]
+            (is (every? true?
+                        (map (fn [x y] (< (Math/abs (- (double x) (double y))) 1e-12))
+                             (:mu c5) (:mu c6))))
+            (is (every? true?
+                        (map (fn [x y] (< (Math/abs (- (double x) (double y))) 1e-12))
+                             (:var c5) (:var c6))))))))))

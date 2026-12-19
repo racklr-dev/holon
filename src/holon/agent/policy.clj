@@ -661,6 +661,60 @@
         (vec (for [i (range m)] (aget ids i))))
       [])))
 
+(defn- legacy-trace->table
+  "Convert a pre-c1t.6 feature->{:step :v double-array} trace map to the flat
+  primitive table layout, preserving sorted feature/slot order and steps."
+  [legacy n-inputs na]
+  (let [entries (sort-by (comp long key) legacy)
+        m (count entries)
+        cap (loop [c 8] (if (< c m) (recur (* c 2)) c))
+        ids (long-array cap)
+        vals (double-array (* cap na))
+        ts (long-array cap)
+        slot (long-array (long n-inputs))
+        dcls (Class/forName "[D")
+        varr (fn [v]
+               (cond
+                 (instance? dcls v) v
+                 (sequential? v) (double-array (map double v))
+                 :else (double-array (repeat na (double (or v 0.0))))))]
+    (loop [i 0 xs entries]
+      (if (seq xs)
+        (let [[f e] (first xs)
+              fi (long f)
+              arr (varr (:v e))
+              off (* i na)]
+          (aset ids i fi)
+          (aset ts i (long (or (:step e) 0)))
+          (dotimes [a na]
+            (aset vals (+ off a) (aget ^doubles arr a)))
+          (when (and (>= fi 0) (< fi (long n-inputs)))
+            (aset ^longs slot fi (inc i)))
+          (recur (inc i) (rest xs)))))
+    {:ids ids :slot slot :vals vals :ts ts :n m}))
+
+(defn migrate-legacy-state
+  "Upgrade a decoded legacy v1 policy (persistent map traces) to flat
+  primitive sparse trace tables. Idempotent for current tables and empty maps;
+  preserves every feature's values and step timestamps."
+  [policy]
+  (if-not (map? policy)
+    policy
+    (let [traces (:traces policy)]
+      (if-not (map? traces)
+        policy
+        (let [n (long (:n-inputs policy 0))
+              actions-by-id (into {} (for [g (:groups policy)] [(:id g) (long (:actions g))]))
+              traces' (reduce-kv
+                       (fn [m gid t]
+                         (let [na (long (get actions-by-id gid 0))]
+                           (if (and na (pos? na) (map? t) (seq t)
+                                    (not (table? t)))
+                             (assoc m gid (legacy-trace->table t n na))
+                             m)))
+                       traces traces)]
+          (assoc policy :traces traces'))))))
+
 (defn- row-max-abs ^double [^doubles vals ^long off ^long na]
   (loop [a 0 mx 0.0]
     (if (< a na)

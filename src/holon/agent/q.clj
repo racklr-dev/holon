@@ -257,6 +257,50 @@
                [(quot key n) (mod key n)])))
       [])))
 
+(defn- legacy-trace->table
+  "Convert a pre-c1t.6 [action feature]->{:step :v scalar} trace map to the
+  flat table layout keyed by action*n-inputs+feature, sorted by action then
+  feature to match old deterministic weight-update order and steps."
+  [legacy na n-inputs]
+  (let [entries (sort-by (fn [[[a f] _]] [(long a) (long f)]) legacy)
+        m (count entries)
+        cap (loop [c 8] (if (< c m) (recur (* c 2)) c))
+        ids (long-array cap)
+        vals (double-array cap)
+        ts (long-array cap)
+        lookup (long-array (* (long na) (long n-inputs)))]
+    (loop [i 0 xs entries]
+      (if (seq xs)
+        (let [[k e] (first xs)
+              key (if (vector? k)
+                    (+ (* (long (nth k 0)) (long n-inputs))
+                       (long (nth k 1)))
+                    (long k))]
+          (aset ids i key)
+          (aset vals i (double (or (:v e) 0.0)))
+          (aset ts i (long (or (:step e) 0)))
+          (when (and (>= key 0) (< key (alength lookup)))
+            (aset ^longs lookup key (inc i)))
+          (recur (inc i) (rest xs)))))
+    {:ids ids :lookup lookup :vals vals :ts ts :n m}))
+
+(defn migrate-legacy-state
+  "Upgrade a decoded legacy v1 q actor (persistent map traces) to flat
+  primitive sparse trace tables per group. Idempotent for current tables and
+  empty maps; preserves keys/values/steps and sorted order."
+  [q]
+  (if-not (map? q)
+    q
+    (let [n (long (:n-inputs q 0))]
+      (assoc q :groups
+             (mapv (fn [g]
+                     (let [t (:tr g)]
+                       (if (and (map? t) (seq t) (not (table? t)))
+                         (assoc g :tr (legacy-trace->table
+                                       t (long (:actions g)) n))
+                         g)))
+                   (:groups q))))))
+
 (defn- q-worse?
   "True when slot i is worse for cap eviction than slot j under ascending
   trace sort key [(- |v|) action feature] (worst is smallest |v|, then

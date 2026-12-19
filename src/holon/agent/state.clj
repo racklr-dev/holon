@@ -8,6 +8,10 @@
   saved mid-episode and continuing produces bit-exact actions, rewards and
   state when the host restores its environment state as well."
   (:require [clojure.edn :as edn]
+            [holon.agent.arbiter :as arbiter]
+            [holon.agent.policy :as policy]
+            [holon.agent.q :as q]
+            [holon.agent.value :as value]
             [holon.store :as store]))
 
 (def format-version 1)
@@ -70,10 +74,21 @@
    :feature-fn? (some? (:feature-fn agent))
    :agent (encode (dissoc agent :env :rng :feature-fn))})
 
+(defn- migrate-legacy-agent
+  "Upgrade pre-c1t.6 v1 saved component trace maps/arbiter shapes in place-
+  free copies during load. Current table/sparse maps are returned unchanged."
+  [agent]
+  (cond-> agent
+    (contains? agent :policy) (update :policy policy/migrate-legacy-state)
+    (contains? agent :critic) (update :critic value/migrate-legacy-state)
+    (contains? agent :q-actor) (update :q-actor #(when % (q/migrate-legacy-state %)))
+    (contains? agent :arbiter) (update :arbiter #(when % (arbiter/migrate-legacy-state %)))))
+
 (defn load-agent
   "Build an agent from `state` (a map from `agent-state`, optionally after
   EDN round-trip) over host environment `env`. Options: :feature-fn (must
-  be supplied when the saved agent had one)."
+  be supplied when the saved agent had one). Legacy v1 trace maps/dense
+  arbiter states are migrated on load preserving trace steps and values."
   ([state env] (load-agent state env nil))
   ([state env feature-fn]
    (when-not (and (map? state) (= state-format (:format state)))
@@ -85,6 +100,7 @@
      (throw (ex-info "saved agent used a :feature-fn; supply :feature-fn on load"
                      {})))
    (-> (decode (:agent state))
+       migrate-legacy-agent
        (assoc :env env
               :rng (decode (:rng state))
               :feature-fn feature-fn))))
