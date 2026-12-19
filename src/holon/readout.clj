@@ -10,7 +10,8 @@
   readout maps predicted/active cells or any SDR bits to a class distribution;
   it is trained one example at a time, online."
   (:refer-clojure :exclude [update])
-  (:require [jolt.native :refer [native]]))
+  (:require [holon.numeric :as numeric]
+            [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
 
@@ -40,23 +41,6 @@
                 (recur (inc i) (+ acc (aget w (+ off bit)))))
               (aset out j acc)))))
       out)))
-
-(defn- softmax-region ^doubles [^long n ^doubles z]
-  (native ^{:specialize [n]} [^long n ^doubles z]
-    (let [ex (double-array n)
-          mx (loop [i 0 m (- 1.7976931348623157E308)]
-               (if (< i n)
-                 (let [v (aget z i)]
-                   (recur (inc i) (if (> v m) v m)))
-                 m))
-          total (loop [i 0 s 0.0]
-                  (if (< i n)
-                    (let [e (Math/exp (- (aget z i) mx))]
-                      (aset ex i e)
-                      (recur (inc i) (+ s e)))
-                    s))]
-      (dotimes [i n] (aset ex i (/ (aget ex i) total)))
-      ex)))
 
 (defn- predict-region ^doubles [^long nc ^long ni ^longs x ^doubles w]
   (native ^{:specialize [nc ni] :max-variants 16} [^long nc ^long ni ^longs x ^doubles w]
@@ -125,7 +109,7 @@
   (logits-region (long n-classes) (long n-inputs) (as-longs x) weights))
 
 (defn softmax ^doubles [^doubles z]
-  (softmax-region (long (alength z)) z))
+  (numeric/softmax-region (long (alength z)) z))
 
 (defn predict
   "Class probabilities for sparse input `x`."

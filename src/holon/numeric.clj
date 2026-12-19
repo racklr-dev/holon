@@ -1,0 +1,25 @@
+(ns holon.numeric
+  "Shared native numeric primitives."
+  (:require [jolt.native :refer [native]]))
+
+(set! *unchecked-math* true)
+
+(defn softmax-region
+  "Numerically stable softmax over a flat double-array of length n. Returns a
+  fresh double-array."
+  ^doubles [^long n ^doubles z]
+  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles z]
+    (let [out (double-array n)
+          mx (loop [i 0 m (- 1.7976931348623157E308)]
+               (if (< i n)
+                 (let [v (aget z i)]
+                   (recur (inc i) (if (> v m) v m)))
+                 m))
+          s (loop [i 0 s 0.0]
+              (if (< i n)
+                (let [e (Math/exp (- (aget z i) mx))]
+                  (aset out i e)
+                  (recur (inc i) (+ s e)))
+                s))]
+      (dotimes [i n] (aset out i (/ (aget out i) s)))
+      out)))

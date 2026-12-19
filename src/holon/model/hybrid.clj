@@ -31,6 +31,7 @@
             [holon.lattice.calibrate :as cal]
             [holon.memory.delta :as delta]
             [holon.memory.gla :as gla]
+            [holon.numeric :as numeric]
             [holon.readout :as ro]
             [holon.rng :as rng]
             [holon.sdr :as sdr]
@@ -48,25 +49,8 @@
     (dotimes [i V] (aset a i u))
     a))
 
-(defn- softmax-region ^doubles [^long n ^doubles z]
-  (native ^{:specialize [n] :max-variants 16} [^long n ^doubles z]
-    (let [out (double-array n)
-          mx (loop [i 0 m (- 1.7976931348623157E308)]
-               (if (< i n)
-                 (let [v (aget z i)]
-                   (recur (inc i) (if (> v m) v m)))
-                 m))
-          s (loop [i 0 s 0.0]
-              (if (< i n)
-                (let [e (Math/exp (- (aget z i) mx))]
-                  (aset out i e)
-                  (recur (inc i) (+ s e)))
-                s))]
-      (dotimes [i n] (aset out i (/ (aget out i) s)))
-      out)))
-
 (defn- softmax ^doubles [^doubles z]
-  (softmax-region (long (alength z)) z))
+  (numeric/softmax-region (long (alength z)) z))
 
 (defn- argmax-region ^long [^long n ^doubles p]
   (native ^{:specialize [n] :max-variants 16} [^long n ^doubles p]
