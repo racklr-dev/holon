@@ -18,12 +18,20 @@
 
 (set! *unchecked-math* true)
 
-(defn- sort-keys [ks] (vec (sort-by pr-str ks)))
-(defn- sort-ids [xs] (vec (sort-by pr-str xs)))
-(defn- sort-id-vectors [vs] (sort-by (fn [v] (mapv pr-str (sort-ids v))) vs))
-(defn- region-pair [a b] (sort-ids [a b]))
+(defn- sort-keys [ks] (ids/sorted-ids ks))
+(defn- sort-ids [xs] (ids/sorted-ids xs))
+(defn- sort-id-vectors [vs] (ids/sort-id-vectors vs))
+(defn- region-pair [a b] (ids/sorted-ids [a b]))
 
-(defn- shift-key [xs] (vec xs))
+(defn- atom-sort-key [a]
+  (let [s (if (keyword? a) (name a) (str a))
+        m (re-matches #"(.*?)(\d+)" s)]
+    (if m
+      [(nth m 1) (long (or (parse-long (nth m 2)) 0)) s]
+      [s -1 s])))
+
+(defn- sort-atoms [xs]
+  (sort-by atom-sort-key xs))
 
 (defn- phase-rank [kind]
   (case kind
@@ -37,11 +45,14 @@
     9))
 
 (defn- ledger-key [e]
-  [(phase-rank (:kind e)) (pr-str (:kind e))
-   (pr-str (get-in e [:from :region-id])) (pr-str (get-in e [:to :region-id]))
-   (pr-str (get-in e [:from :channel-id])) (pr-str (get-in e [:to :channel-id]))
-   (long (or (get-in e [:from :slot]) -1)) (long (or (get-in e [:to :slot]) -1))
-   (long (or (get-in e [:from :block-index]) 0))])
+  (let [f (:from e) t (:to e)
+        pr (long (or (:phase-rank e) (phase-rank (:kind e))))
+        rid (or (:region-id f) (:region-id t))
+        cid (or (:channel-id f) (:channel-id t))
+        slot (or (:slot f) (:slot t) -1)
+        blk (or (:block-index f) (:block-index t) 0)]
+    [pr (pr-str (:kind e)) (pr-str rid) (pr-str cid)
+     (long slot) (long blk)]))
 
 (defn- split-partition
   "Components after removing edges with raw effective affinity < split_cut;
@@ -258,8 +269,9 @@
                  (recur (rest rids) occ out)
                  (let [raw (long (:placement-raw-cell p))
                        assigned (if (contains? occ raw) (life/nearest-free-cell raw occ) raw)
-                       p2 (assoc p :placement-raw-cell raw :placement-cell assigned
-                                 :placement-candidate-cell raw)]
+                       p2 (cond-> (assoc p :placement-raw-cell raw :placement-cell assigned)
+                            (nil? (:placement-candidate-cell p))
+                            (assoc :placement-candidate-cell raw))]
                    (recur (rest rids) (conj occ assigned)
                           (assoc-in out [rid :placement] p2)))))
              out))
@@ -325,7 +337,7 @@
 ;; --- slot / transfer helpers ------------------------------------------------
 
 (defn- alloc-slots-for-channel!
-  [state rid cid node entries]
+  [state rid cid node]
   (let [blocks (cs/block-count (:K node))
         reqs (vec (for [b (range blocks)]
                     {:kind :channel :region-id rid :channel-id cid :block-index b}))
@@ -333,48 +345,57 @@
         slots (mapv :slot (sort-by :block-index allocs))]
     [(assoc state :codespace cs')
      slots
-     (for [a allocs]
-       {:kind :slot-alloc :from {}
-        :to {:region-id rid :channel-id cid :slot (:slot a)
-             :block-index (:block-index a)}
-        :state-hashes {} :state-transfer {:mode :fresh}})]))
+     (vec (for [a (sort-by :block-index allocs)]
+            {:kind :slot-alloc :from {}
+             :to {:region-id rid :channel-id cid :slot (:slot a)
+                  :block-index (:block-index a)}
+             :schema-hashes {} :state-transfer {:mode :fresh}}))]))
 
 
 (defn- tombstone-region-slots
   "Tombstone meta and channel slots for a retired region. Returns [state entries out-epoch-change]."
   ([state rid] (tombstone-region-slots state rid (get-in state [:regions rid])))
   ([state rid r]
-  (let [r (or r (get-in state [:regions rid]))
-        cs0 (:codespace state)
-        entries (volatile! [])
-        out-changed (volatile! false)
-        tomb (fn [cs key from-map]
-               (if (get-in cs [:owners key])
-                 (let [slot (get-in cs [:owners key])
-                       cs' (cs/tombstone-slot cs slot :kind :slot-retire
-                                              :from (assoc from-map :slot slot)
-                                              :to {}
-                                              :schema-hashes
-                                              {:lattice (get-in r [:schema-hashes :lattice] "")
-                                               :decision (get-in r [:schema-hashes :decision] "")
-                                               :output (schema/output-schema-hash (:version cs) (:capacity cs) (:slot-width cs))}
-                                              :state-transfer {:mode :archive :summary {:region-id rid}})]
-                   (vreset! out-changed true)
-                   (vswap! entries conj
-                           {:kind :slot-retire :from (assoc from-map :slot slot) :to {}
-                            :state-transfer {:mode :archive :summary {:region-id rid}}})
-                   cs')
-                 cs))]
-    (let [cs1 (if r
-                (let [cs1 (tomb cs0 (cs/request-key :meta rid nil 0) {:region-id rid :slot (:meta-slot r)})]
-                  (reduce (fn [cs [cid slots]]
-                            (reduce (fn [cs [b slot]]
-                                      (tomb cs (cs/request-key :channel rid cid b)
-                                            {:region-id rid :channel-id cid :block-index b}))
-                                    cs (map-indexed vector slots)))
-                          cs1 (:channel-slots r)))
-                cs0)]
-      [(assoc state :codespace cs1) (vec @entries) @out-changed]))))
+   (let [r (or r (get-in state [:regions rid]))
+         cs0 (:codespace state)
+         entries (volatile! [])
+         out-changed (volatile! false)
+         schema-hashes
+         (fn [cs-map]
+           {:lattice (get-in r [:schema-hashes :lattice] "")
+            :decision (get-in r [:schema-hashes :decision] "")
+            :output (schema/output-schema-hash (:version cs-map) (:capacity cs-map)
+                                               (:slot-width cs-map))})
+         tomb (fn [cs key from-map]
+                (if-let [slot (get-in cs [:owners key])]
+                  (let [sh (schema-hashes cs)
+                        from (assoc from-map :slot slot)
+                        cs' (cs/tombstone-slot cs slot :kind :slot-retire
+                                               :from from
+                                               :to {}
+                                               :schema-hashes sh
+                                               :state-transfer {:mode :archive
+                                                                :summary {:region-id rid}})]
+                    (vreset! out-changed true)
+                    (vswap! entries conj
+                            {:kind :slot-retire :from from :to {}
+                             :schema-hashes sh
+                             :state-transfer {:mode :archive
+                                              :summary {:region-id rid}}})
+                    cs')
+                  cs))]
+     (let [cs1 (if r
+                 (let [cs1 (tomb cs0 (cs/request-key :meta rid nil 0) {:region-id rid})]
+                   (reduce (fn [cs cid]
+                             (let [slots (get-in r [:channel-slots cid])]
+                               (reduce (fn [cs [b _slot]]
+                                         (tomb cs (cs/request-key :channel rid cid b)
+                                               {:region-id rid :channel-id cid
+                                                :block-index b}))
+                                       cs (map-indexed vector slots))))
+                           cs1 (sort-keys (keys (:channel-slots r)))))
+                 cs0)]
+       [(assoc state :codespace cs1) (vec @entries) @out-changed]))))
 
 (defn- remove-col-edges [affg col]
   (let [pairs (vec (for [[pair _] (:edges affg)
@@ -388,16 +409,8 @@
                       (update-in [:adj y] disj x)))))
             affg pairs)))
 
-(defn- combine-channel-entries [state sid rid sid-spec rNode dNode]
-  (let [[combined status] (belief/combine-nodes rNode dNode)]
-    (if (= status :combined)
-      [(assoc-in state [:regions sid :channels (:channel-id rNode)] combined)
-       :combined nil]
-      [state :incompatible (assoc (or sid-spec {}) :channel-id (:channel-id rNode)
-                                  :reason :schema-incompatible)])))
-
 (defn- merge-regions
-  "Merge retired region into survivor. Returns [state entries output?]."
+  "Merge retired region into survivor. Returns [state entries output? incompat?]."
   [state survivor-id retired-id t]
   (let [s (get-in state [:regions survivor-id])
         d (get-in state [:regions retired-id])
@@ -406,81 +419,128 @@
         incompat (volatile! [])
         regs1 (assoc (dissoc (:regions state) retired-id)
                      survivor-id
-                     (assoc (get-in state [:regions survivor-id]) :members members))
+                     (assoc s :members members))
         state1 (assoc state :regions regs1)
         state2 (update state1 :columns
                        (fn [cols]
-                         (into cols (for [m (:members d)]
+                         (into cols (for [m (:members d)
+                                          :when (contains? cols m)]
                                       [m (assoc (get cols m) :region-id survivor-id)]))))
         state3 (update state2 :ids ids/retire-region retired-id)
-        state4 (assoc-in state3 [:archived-regions retired-id] (assoc d :archived? true :retired-epoch t))
-        ;; merge channels
+        state4 (assoc-in state3 [:archived-regions retired-id]
+                         (assoc d :archived? true :retired-epoch t))
+        n-eff (+ (count (:members s)) (count (:members d)))
+        out-hash (fn [st]
+                   (let [csm (:codespace st)]
+                     (schema/output-schema-hash (:version csm) (:capacity csm)
+                                                (:slot-width csm))))
+        ;; merge channels lexicographically for deterministic transfers/ledger
         state5
-        (reduce (fn [st [cid dnode]]
-                  (let [snode (get-in st [:regions survivor-id :channels cid])]
-                    (if snode
-                      (let [[st' status incompat-record] (combine-channel-entries st survivor-id retired-id {:region-id survivor-id} snode dnode)]
-                        (when (= status :incompatible)
-                          (vswap! entries conj
-                                  {:kind :merge :from {:region-id retired-id :channel-id cid}
-                                   :to {:region-id survivor-id :channel-id cid}
-                                   :schema-hashes {:lattice (schema/digest (:schema snode))
-                                                   :decision (schema/digest (:schema (:decision-head s)))
-                                                   :output ""}
-                                   :state-transfer {:mode :archive :summary {:incompatible_state_retained true}}})
-                          (vswap! incompat conj (assoc incompat-record :channel-id cid)))
-                        (when (= status :combined)
-                          (vswap! entries conj
-                                  {:kind :merge :from {:region-id retired-id :channel-id cid}
-                                   :to {:region-id survivor-id :channel-id cid}
-                                   :state-transfer {:mode :combine
-                                                    :summary {:n-eff (+ (count (:members s)) (count (:members d)))}}}))
-                        (assoc-in st' [:archived-channels [retired-id cid]] (belief/archive-node dnode)))
-                      (let [[st' slots alloc-entries] (alloc-slots-for-channel! st survivor-id cid dnode entries)
-                            st'' (-> st'
-                                     (assoc-in [:regions survivor-id :channels cid] dnode)
-                                     (assoc-in [:regions survivor-id :channel-slots cid] slots))]
-                        (vswap! entries conj
-                                {:kind :merge :from {:region-id retired-id :channel-id cid}
-                                 :to {:region-id survivor-id :channel-id cid}
-                                 :state-transfer {:mode :copy :summary {:moved true}}})
-                        (doseq [e alloc-entries] (vswap! entries conj e))
-                        (assoc-in st'' [:archived-channels [retired-id cid]] (belief/archive-node dnode))))))
-                state4 (:channels d))
+        (reduce
+         (fn [st cid]
+           (let [dnode (get-in d [:channels cid])
+                 snode (get-in st [:regions survivor-id :channels cid])]
+             (if snode
+               (let [[combined status] (belief/combine-nodes snode dnode)
+                     sh {:lattice (schema/digest (:schema snode))
+                         :decision (get-in s [:schema-hashes :decision] "")
+                         :output (out-hash st)}]
+                 (if (= status :combined)
+                   (do
+                     (vswap! entries conj
+                             {:kind :merge
+                              :from {:region-id retired-id :channel-id cid}
+                              :to {:region-id survivor-id :channel-id cid}
+                              :schema-hashes sh
+                              :state-transfer {:mode :combine
+                                               :summary {:n-eff n-eff}}})
+                     (-> st
+                         (assoc-in [:regions survivor-id :channels cid] combined)
+                         (assoc-in [:archived-channels [retired-id cid]]
+                                   (belief/archive-node dnode))))
+                   (do
+                     (vswap! incompat conj
+                             {:channel-id cid :reason :schema-incompatible
+                              :survivor-schema-digest (schema/digest (:schema snode))
+                              :retired-schema-digest (schema/digest (:schema dnode))})
+                     (vswap! entries conj
+                             {:kind :merge
+                              :from {:region-id retired-id :channel-id cid}
+                              :to {:region-id survivor-id :channel-id cid}
+                              :schema-hashes sh
+                              :state-transfer {:mode :archive
+                                               :summary {:incompatible_state_retained true}}})
+                     (assoc-in st [:archived-channels [retired-id cid]]
+                               (belief/archive-node dnode)))))
+               (let [[st' slots alloc-entries]
+                     (alloc-slots-for-channel! st survivor-id cid dnode)
+                     st'' (-> st'
+                              (assoc-in [:regions survivor-id :channels cid] dnode)
+                              (assoc-in [:regions survivor-id :channel-slots cid] slots))]
+                 (vswap! entries conj
+                         {:kind :merge
+                          :from {:region-id retired-id :channel-id cid}
+                          :to {:region-id survivor-id :channel-id cid}
+                          :schema-hashes {:lattice (schema/digest (:schema dnode))
+                                          :decision ""
+                                          :output (out-hash st)}
+                          :state-transfer {:mode :copy :summary {:moved true}}})
+                 (doseq [e alloc-entries] (vswap! entries conj e))
+                 (assoc-in st'' [:archived-channels [retired-id cid]]
+                           (belief/archive-node dnode))))))
+         state4 (sort-keys (keys (:channels d))))
         ;; decision head combine
-        [head' head-status incompat-head]
-        (decision/combine-heads (:decision-head s) (:decision-head d))
+        [head' head-status] (decision/combine-heads (:decision-head s) (:decision-head d))
         state6 (if (= head-status :combined)
                  (assoc-in state5 [:regions survivor-id :decision-head] head')
-                 (do (vswap! incompat conj
-                             {:channel-id :decision-head :reason :schema-incompatible})
-                     state5))
-        _ (when (= head-status :combined)
+                 state5)
+        _ (if (= head-status :combined)
             (vswap! entries conj
-                    {:kind :merge :from {:region-id retired-id :channel-id :decision-head}
+                    {:kind :merge
+                     :from {:region-id retired-id :channel-id :decision-head}
                      :to {:region-id survivor-id :channel-id :decision-head}
+                     :schema-hashes {:decision (schema/digest (:schema (:decision-head s)))
+                                     :lattice "" :output ""}
                      :state-transfer {:mode :combine
                                       :summary {:n-a (:visits (:decision-head s))
-                                                :n-b (:visits (:decision-head d))}}}))
+                                                :n-b (:visits (:decision-head d))}}})
+            (do
+              (vswap! incompat conj
+                      {:channel-id :decision-head :reason :schema-incompatible
+                       :survivor-schema-digest (schema/digest (:schema (:decision-head s)))
+                       :retired-schema-digest (schema/digest (:schema (:decision-head d)))})
+              (vswap! entries conj
+                      {:kind :merge
+                       :from {:region-id retired-id :channel-id :decision-head}
+                       :to {:region-id survivor-id :channel-id :decision-head}
+                       :schema-hashes {:decision (schema/digest (:schema (:decision-head s)))
+                                       :lattice "" :output ""}
+                       :state-transfer {:mode :archive
+                                        :summary {:incompatible_state_retained true}}})))
         ;; tombstone retired slots (meta + channels)
         [state7 tomb-entries out-changed] (tombstone-region-slots state6 retired-id d)
         _ (doseq [e tomb-entries] (vswap! entries conj e))
-        ;; link survivor head archive
+        ;; archive retired decision head
         state8 (assoc state7 :archived-regions
                       (assoc-in (:archived-regions state7) [retired-id :decision-head]
                                 (decision/archive-head (:decision-head d))))
         state9 (update state8 :consumer-remap assoc retired-id survivor-id)
         state10 (assoc-in state9 [:regions survivor-id :schema-hashes]
-                          {:lattice (schema/lattice-schema-hash (get-in state9 [:regions survivor-id :channels]))
-                           :decision (schema/digest (:schema (get-in state9 [:regions survivor-id :decision-head])))})
-        state11 (assoc state10 :remap-ledger
-                       (into (vec (:remap-ledger state10))
-                             (map #(assoc % :tx-id t)) @entries))
+                          {:lattice (schema/lattice-schema-hash
+                                     (get-in state9 [:regions survivor-id :channels]))
+                           :decision (schema/digest
+                                      (:schema (get-in state9 [:regions survivor-id :decision-head])))})
         _ (when (seq @incompat)
-            (vswap! entries conj {:kind :merge :from {:region-id retired-id} :to {:region-id survivor-id}
-                                 :state-transfer {:mode :archive :summary {:incompatible_state_retained true
-                                                                           :records @incompat}}}))]
-    [state11 (vec @entries) true (seq @incompat)]))
+            (vswap! entries conj
+                    {:kind :merge
+                     :from {:region-id retired-id}
+                     :to {:region-id survivor-id}
+                     :schema-hashes {}
+                     :state-transfer {:mode :archive
+                                      :summary {:incompatible_state_retained true
+                                                :records @incompat}}}))]
+    [state10 (vec @entries)
+     (boolean (or out-changed (seq @entries))) (seq @incompat)]))
 
 ;; --- commit -----------------------------------------------------------------
 
@@ -493,10 +553,11 @@
         ckal (get-in state [:channel-calibration [rid cid]] (cal/make-benchmark-channel-cal))
         ckal' (case (:type node)
                 :count (cal/benchmark-count-step ckal (:mean pred) (:variance pred) outcome)
-                (:categorical :binned :binary)
-                (let [q (if (= :binary (:type node))
-                          [(:mean pred) (- 1.0 (:mean pred))]
-                          (:probs pred))]
+                :binary (let [q (belief/predictive-probs node)
+                              idx (if (or (= outcome true) (= outcome 1)) 1 0)]
+                          (cal/benchmark-cat-step ckal q idx))
+                (:categorical :binned)
+                (let [q (belief/predictive-probs node)]
                   (cal/benchmark-cat-step ckal q (long outcome)))
                 ckal)
         node' (belief/update-node node outcome)]
@@ -587,7 +648,8 @@
                                    st))
                                st)]
                       (add-entry! {:kind :death :from {:column-id cid :region-id rid}
-                                   :to {} :state-transfer {:mode :archive :summary {:column-id cid}}})
+                                   :to {} :phase-rank 0
+                                   :state-transfer {:mode :archive :summary {:column-id cid}}})
                       [st true])))
                 [st2 false] dead-cols)
         ;; region deaths: empty members or inactivity >=200
@@ -602,26 +664,37 @@
                         [st tomb-entries out?] (tombstone-region-slots st rid)
                         st (update st :regions dissoc rid)
                         st (update st :ids ids/retire-region rid)
-                        st (assoc-in st [:archived-regions rid] (assoc r :archived? true :retired-epoch t))]
+                        st (assoc-in st [:archived-regions rid]
+                                     (-> r
+                                         (assoc :archived? true :retired-epoch t
+                                                :decision-head
+                                                (decision/archive-head (:decision-head r)))))
+                        st (reduce (fn [st [cid node]]
+                                     (assoc-in st [:archived-channels [rid cid]]
+                                               (belief/archive-node node)))
+                                   st (:channels r))]
                     (vswap! region-map-change (constantly true))
                     (when out? (vreset! output-change true))
                     (add-entry! {:kind :death :from {:region-id rid} :to {}
+                                 :phase-rank 0
                                  :state-hashes {} :state-transfer {:mode :archive
                                                                    :summary {:region-id rid}}})
-                    (doseq [e tomb-entries] (add-entry! e))
+                    (doseq [e tomb-entries] (add-entry! (assoc e :phase-rank 0)))
                     (let [st (update st :columns
-                                     (fn [cols] (into cols (for [cid (:members r)]
-                                                              [cid (if (contains? cols cid)
-                                                                     (assoc (get cols cid) :region-id nil)
-                                                                     (get cols cid))]))))]
+                                     (fn [cols]
+                                       (reduce (fn [cs cid]
+                                                 (if (contains? cs cid)
+                                                   (assoc-in cs [cid :region-id] nil)
+                                                   cs))
+                                               cols (:members r))))]
                       [st true])))
                 [st3 false] dead-regions)
         ;; --- PHASE 2: BIRTH ------------------------------------------------
         ;; column births from pending >=2, excluding atoms now owned
-        ready-atoms (sort-keys (for [[atom evs] (:pending st4)
-                                     :when (and (>= (count evs) life/col-birth-min-obs)
-                                                (not (get (:atom->col st4) atom)))]
-                                 atom))
+        ready-atoms (vec (sort-atoms (for [[atom evs] (:pending st4)
+                                           :when (and (>= (count evs) life/col-birth-min-obs)
+                                                      (not (get (:atom->col st4) atom)))]
+                                       atom)))
         [st5 new-cols]
         (reduce (fn [[st allocated] atom]
                   (let [evs (get-in st [:pending atom])
@@ -639,6 +712,7 @@
                                (update :pending dissoc atom))]
                     (vswap! region-map-change (constantly true))
                     (add-entry! {:kind :birth :from {} :to {:column-id cid}
+                                 :phase-rank 1
                                  :state-transfer {:mode :fresh :summary {:atom atom}}})
                     [(assoc-in st [:columns cid] col) (conj allocated cid)]))
                 [st4 []] ready-atoms)
@@ -677,7 +751,7 @@
                                        :placement-cell nil :placement-candidate-cell nil
                                        :placement-stable-counter 0 :placement-pending? true}
                            :schema-hashes {:lattice (schema/lattice-schema-hash {})
-                                           :decision (schema/digest (:schema schema/decision-schema))}
+                                           :decision (schema/decision-schema-hash)}
                            :archived? false :parent-region-id nil}
                         st (-> st
                                (assoc-in [:regions rid] r)
@@ -688,8 +762,11 @@
                         _ (vswap! region-map-change (constantly true))
                         _ (vreset! output-change true)
                         _ (add-entry! {:kind :birth :from {} :to {:region-id rid :slot meta-slot}
+                                       :phase-rank 1
                                        :state-transfer {:mode :fresh :summary {:members members}}})
-                        _ (add-entry! {:kind :slot-alloc :from {} :to {:region-id rid :slot meta-slot :block-index 0}
+                        _ (add-entry! {:kind :slot-alloc :from {}
+                                       :to {:region-id rid :slot meta-slot :block-index 0}
+                                       :phase-rank 1
                                        :state-transfer {:mode :fresh}})]
                     [st (conj born rid)]))
                 [st5 []] birth-eligible)
@@ -758,7 +835,7 @@
                           [st1 entries out? incompat?] (merge-regions st surv ret t)]
                       (vswap! region-map-change (constantly true))
                       (when out? (vreset! output-change true))
-                      (doseq [e entries] (add-entry! e))
+                      (doseq [e entries] (add-entry! (assoc e :phase-rank 2)))
                       (touch-region! surv)
                       (let [counters (reduce dissoc oldmc
                                              (filter (fn [pair]
@@ -888,14 +965,15 @@
                        (let [meta-slot (get alloc-map (cs/request-key :meta sid nil 0))
                              copied (into {}
                                           (for [[cid node] (:copied sd)]
-                                            [cid (assoc node :channel-id cid :copied? true)]))
+                                            [cid node]))
                              fresh (into {}
                                          (for [cid (:fresh sd)
                                                :let [node (get-in r [:channels cid])
                                                      schema (or (:schema node)
                                                                 (get (:channel-schemas st) cid))]]
                                            [cid (assoc (belief/make-channel-node schema)
-                                                       :partial-channel-split true)]))
+                                                       :partial-channel-split true
+                                                       :partial_channel_split true)]))
                              channels (merge copied fresh)
                              ch-slots (into {}
                                             (for [[cid node] channels
@@ -917,28 +995,41 @@
                                              :placement-stable-counter 0 :placement-pending? true}
                                  :schema-hashes
                                  {:lattice (schema/lattice-schema-hash channels)
-                                  :decision (schema/digest (:schema schema/decision-schema))}
+                                  :decision (schema/decision-schema-hash)}
                                  :archived? false :parent-region-id rid}]
                          (vswap! region-map-change (constantly true))
                          (vreset! output-change true)
                          (vswap! ledger conj {:kind :split
                                               :from {:region-id rid :slot (:meta-slot r)}
                                               :to {:region-id sid :slot meta-slot}
+                                              :phase-rank 3
                                               :state-transfer {:mode :fresh
                                                                :summary {:component (:comp sd)}}})
                          (when meta-slot
                            (vswap! ledger conj {:kind :slot-alloc :from {}
                                                 :to {:region-id sid :slot meta-slot :block-index 0}
+                                                :phase-rank 3
                                                 :state-transfer {:mode :fresh}}))
-                         (doseq [[cid node] channels]
-                           (vswap! ledger conj {:kind :slot-alloc :from {}
-                                                :to {:region-id sid :channel-id cid
-                                                     :slot (first (get ch-slots cid))
-                                                     :block-index 0}
-                                                :state-transfer {:mode (if (contains? copied cid)
-                                                                         :copy :fresh)
-                                                                 :summary {:partial-channel-split
-                                                                           (contains? fresh cid)}}}))
+                         (doseq [cid (sort-keys (keys channels))
+                                 :let [node (get channels cid)
+                                       slots (get ch-slots cid)]]
+                           (doseq [[b slot] (map-indexed vector slots)]
+                             (vswap! ledger conj
+                                     {:kind :slot-alloc :from {}
+                                      :to {:region-id sid :channel-id cid
+                                           :slot slot :block-index b}
+                                      :schema-hashes
+                                      {:lattice (schema/digest (:schema node))
+                                       :decision (get-in sr [:schema-hashes :decision])
+                                       :output (schema/output-schema-hash
+                                                (:version (:codespace st))
+                                                (:capacity (:codespace st))
+                                                (:slot-width (:codespace st)))}
+                                      :phase-rank 3
+                                      :state-transfer
+                                      {:mode (if (contains? copied cid) :copy :fresh)
+                                       :summary {:partial-channel-split
+                                                 (contains? fresh cid)}}})))
                          (-> st
                              (assoc-in [:regions sid] sr)
                              (update :columns
@@ -950,15 +1041,24 @@
                  [st drop-entries]
                  (reduce (fn [[st es] [cid slots]]
                            (reduce (fn [[st es] [b slot]]
-                                     (let [st (update st :codespace cs/tombstone-slot slot
+                                     (let [from {:region-id rid :channel-id cid
+                                                 :slot slot :block-index b}
+                                           sh {:lattice (schema/digest
+                                                         (:schema (get-in r [:channels cid])))
+                                               :decision (get-in r [:schema-hashes :decision] "")
+                                               :output (schema/output-schema-hash
+                                                        (:version (:codespace st))
+                                                        (:capacity (:codespace st))
+                                                        (:slot-width (:codespace st)))}
+                                           st (update st :codespace cs/tombstone-slot slot
                                                       :kind :slot-retire
-                                                      :from {:region-id rid :channel-id cid
-                                                             :slot slot :block-index b}
-                                                      :to {})]
+                                                      :from from :to {}
+                                                      :schema-hashes sh)]
                                        [st (conj es {:kind :slot-retire
-                                                     :from {:region-id rid :channel-id cid
-                                                            :slot slot :block-index b}
-                                                     :to {} :state-transfer {:mode :archive}})]))
+                                                     :from from
+                                                     :to {} :schema-hashes sh
+                                                     :phase-rank 3
+                                                     :state-transfer {:mode :archive}})]))
                                    [st es] (map-indexed vector slots)))
                          [st []] old-slots-to-drop)
                  _ (when (seq drop-entries)
@@ -987,13 +1087,17 @@
                                           0)
                                    [p status] (life/update-placement-state (:placement r) cand)]]
                          {:rid rid :p p :status status :raw (:placement-raw-cell p)}))
-              committers (vec (filter #(contains? #{:immediate :commit} (:status %)) upd))
+              committers (vec (sort-by (comp pr-str :rid)
+                                       (filter #(contains? #{:immediate :commit} (:status %)) upd)))
               non-comm (filter #(not (contains? #{:immediate :commit} (:status %))) upd)
+              committer-set (set (map :rid committers))
               ;; apply non-comm updates first
               st (reduce (fn [st {:keys [rid p]}] (assoc-in st [:regions rid :placement] p)) st9 non-comm)
-              occ0 (set (keep (fn [[_ r]]
-                                (let [p (:placement r)]
-                                  (when (:placement-valid? p) (:placement-cell p))))
+              ;; occupancy excludes committing regions so swaps/vacated cells resolve
+              occ0 (set (keep (fn [[rid r]]
+                                (when-not (contains? committer-set rid)
+                                  (let [p (:placement r)]
+                                    (when (:placement-valid? p) (:placement-cell p)))))
                               (:regions st)))
               [st _]
               (reduce (fn [[st occ] {:keys [rid raw status]}]
@@ -1008,13 +1112,14 @@
                               _ (add-entry! {:kind :placement
                                              :from {:region-id rid}
                                              :to {:region-id rid :cell assigned}
+                                             :phase-rank 4
                                              :state-transfer {:mode :copy
                                                               :summary {:raw-cell raw
                                                                         :cell assigned
                                                                         :displaced displaced?}}})]
                           [(assoc-in st [:regions rid :placement] p)
                            (conj occ assigned)]))
-                      [st occ0] (sort-by (comp pr-str :rid) committers))]
+                      [st occ0] committers)]
           [st (vec committers)])
         ;; --- channel observations / lazy attach / decision updates ---------
         st11
@@ -1031,27 +1136,41 @@
                           (if-not schema-map
                             (throw (ex-info "lazy channel attach missing schema"
                                             {:error :missing-channel-schema :channel-id cid}))
-                            (let [node (belief/make-channel-node schema-map)
+                            (let [schema-map (cond-> schema-map
+                                               (nil? (:channel-id schema-map))
+                                               (assoc :channel-id cid))
+                                  node (belief/make-channel-node schema-map)
                                   blocks (cs/block-count (:K node))
-                                  reqs (for [b (range blocks)]
-                                         {:kind :channel :region-id rid
-                                          :channel-id cid :block-index b})
+                                  reqs (vec (for [b (range blocks)]
+                                              {:kind :channel :region-id rid
+                                               :channel-id cid :block-index b}))
                                   [cs' allocs] (cs/allocate-requests (:codespace st) reqs)
+                                  allocs (vec (sort-by :block-index allocs))
                                   slots (mapv :slot allocs)
                                   st (-> st
                                          (assoc :codespace cs')
                                          (assoc-in [:regions rid :channels cid] node)
                                          (assoc-in [:regions rid :channel-slots cid] slots)
-                                         (assoc-in [:channel-schemas cid] (:schema node)))
+                                         (assoc-in [:channel-schemas cid] (:schema node))
+                                         (assoc-in [:regions rid :schema-hashes :lattice]
+                                                   (schema/lattice-schema-hash
+                                                    (assoc (get-in st [:regions rid :channels]) cid node))))
                                   _ (vreset! output-change true)
                                   _ (vswap! region-map-change (constantly true))]
                               (doseq [a allocs]
-                                (vswap! ledger conj {:kind :slot-alloc :from {}
-                                                     :to {:region-id rid :channel-id cid
-                                                          :slot (:slot a)
-                                                          :block-index (get (zipmap (range) (range))
-                                                                            (:block-index a) 0)}
-                                                     :state-transfer {:mode :fresh}}))
+                                (vswap! ledger conj
+                                        {:kind :slot-alloc :from {}
+                                         :to {:region-id rid :channel-id cid
+                                              :slot (:slot a)
+                                              :block-index (long (:block-index a))}
+                                         :schema-hashes
+                                         {:lattice (schema/lattice-schema-hash
+                                                    (assoc (get-in st [:regions rid :channels]) cid node))
+                                          :decision (schema/digest
+                                                     (:schema (get-in st [:regions rid :decision-head])))
+                                          :output (schema/output-schema-hash
+                                                   (:version cs') (:capacity cs') (:slot-width cs'))}
+                                         :state-transfer {:mode :fresh}}))
                               (update-channel! st rid cid outcome))))))))
                 st10 (:channel-events ev))
         ;; scalar channels map update existing region channels
@@ -1097,16 +1216,60 @@
                                 :schema-hashes (or (:schema-hashes e) {})
                                 :state-transfer (or (:state-transfer e) {:mode :keep :summary {}})
                                 :code-space-version (:version (:codespace st14))}
-                               e))
+                               (dissoc e :phase-rank)))
                       entries)
         st15 (-> st14
                  (update :observation-epoch + 1)
                  (update :stream-event-index + 1)
                  (assoc :region-map-epoch new-rm :output-epoch new-out)
                  (update :ledger into entries)
+                 (update :remap-ledger into entries)
                  (assoc :last-event-index t)
                  (assoc :last-merged-ledger-count (count entries)))]
     ;; initialize split counters for newly born split partitions? no
     (into {} st15)))
+
+(defn expand-codespace
+  "Explicit versioned code-space expansion amendment on a state. Tombstones old
+  slots, allocates requested new-version slots, records code-space-expand remap
+  entries, and bumps the output epoch. Request opts same as
+  holon.region.codespace/expand-codespace."
+  ([state opts] (expand-codespace state opts (:tx-id opts 0)))
+  ([state opts tx-id]
+   (let [cs0 (:codespace state)
+         old-version (long (:version cs0))
+         [cs' allocs] (cs/expand-codespace cs0 opts)
+         new-version (long (:version cs'))
+         out-epoch (inc (long (:output-epoch state 0)))
+         entry {:ledger-version 1
+                :tx-id (long tx-id)
+                :region-map-epoch (long (:region-map-epoch state 0))
+                :output-epoch out-epoch
+                :kind :code-space-expand
+                :from {:code-space-version old-version}
+                :to {:code-space-version new-version}
+                :schema-hashes {:output (schema/output-schema-hash
+                                         (:version cs') (:capacity cs') (:slot-width cs'))}
+                :state-transfer {:mode :copy :summary {:expanded true}}
+                :code-space-version new-version}
+         slot-entries (vec (for [a allocs]
+                             {:ledger-version 1
+                              :tx-id (long tx-id)
+                              :region-map-epoch (long (:region-map-epoch state 0))
+                              :output-epoch out-epoch
+                              :kind :slot-alloc
+                              :from {}
+                              :to {:region-id (:region-id a)
+                                   :channel-id (:channel-id a)
+                                   :slot (:slot a)
+                                   :block-index (:block-index a)}
+                              :schema-hashes {}
+                              :state-transfer {:mode :fresh}
+                              :code-space-version new-version}))
+         entries (vec (concat [entry] slot-entries))]
+     (-> state
+         (assoc :codespace cs' :output-epoch out-epoch)
+         (update :ledger into entries)
+         (update :remap-ledger into entries)))))
 
 (defn step [state event] (commit state event))

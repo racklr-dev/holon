@@ -45,12 +45,18 @@
                            (pr-str (or channel-id :meta))
                            (long (or block-index 0))])
                         requests)
-        cap (long (:capacity cs))]
+        cap (long (:capacity cs))
+        alloc-entry (fn [key slot dedup?]
+                      {:key key :slot slot :dedup? dedup?
+                       :kind (nth key 0) :region-id (nth key 1)
+                       :channel-id (nth key 2) :block-index (long (nth key 3))})]
     (loop [state cs reqs sorted allocs []]
-      (if-let [{:keys [kind region-id channel-id block-index]} (first reqs)]
-        (let [key (request-key kind region-id channel-id (or block-index 0))]
+      (if (empty? reqs)
+        [state allocs]
+        (let [{:keys [kind region-id channel-id block-index]} (first reqs)
+              key (request-key kind region-id channel-id (or block-index 0))]
           (if-let [existing (get-in state [:owners key])]
-            (recur state (rest reqs) (conj allocs {:key key :slot existing :dedup? true}))
+            (recur state (rest reqs) (conj allocs (alloc-entry key existing true)))
             (let [used (set (keys (:slots state)))
                   free (first (remove used (range cap)))]
               (if (nil? free)
@@ -58,11 +64,11 @@
                                 {:error :region-code-space-exhausted
                                  :capacity cap :requested key}))
                 (let [rec (slot-record free key (:version state))
-                      state (-> state
-                                (assoc-in [:slots free] rec)
-                                (assoc-in [:owners key] free))]
-                  (recur state (rest reqs) (conj allocs {:key key :slot free :dedup? false})))))))
-        [state allocs]))))
+                      state' (-> state
+                                 (assoc-in [:slots free] rec)
+                                 (assoc-in [:owners key] free))]
+                  (recur state' (rest reqs)
+                         (conj allocs (alloc-entry key free false))))))))))))
 
 (defn allocate-meta [cs region-id]
   (let [[ns a] (allocate-requests cs [{:kind :meta :region-id region-id}])]
@@ -92,11 +98,21 @@
         (throw (ex-info "channel block slot not allocated" {:error :missing-slot :key key})))
       {:slot slot :block block :bit bit})))
 
-(defn tombstone-slot [cs slot & {:keys [kind from to schema-hashes] :as entry}]
-  (let [rec (get-in cs [:slots (long slot)])]
+(defn tombstone-slot [cs slot & args]
+  (let [entry (if (and (= 1 (count args)) (map? (first args)))
+                (first args)
+                (apply hash-map args))
+        {:keys [kind from to schema-hashes]} entry
+        rec (get-in cs [:slots (long slot)])]
     (if (or (nil? rec) (:tombstoned? rec))
       cs
       (let [key (:key rec)
+            [k kind-id cid block-idx] key
+            default-from (cond-> {:slot (long slot)}
+                           kind-id (assoc :region-id kind-id)
+                           cid (assoc :channel-id cid)
+                           (some? block-idx) (assoc :block-index (long block-idx)))
+            from (or from default-from)
             cs (-> cs
                    (assoc-in [:slots (long slot) :tombstoned?] true)
                    (update :owners dissoc key)
@@ -104,7 +120,7 @@
                    (update :ledger conj
                            (merge {:ledger-version 1
                                    :kind (or kind :slot-retire)
-                                   :from (or from {:slot (long slot)})
+                                   :from from
                                    :to (or to {})
                                    :schema-hashes (or schema-hashes {})
                                    :state-transfer {:mode :archive :summary {:slot (long slot)}}
@@ -153,9 +169,23 @@
   (reduce (fn [m bit] (bit-or (long m) (bit-shift-left 1 (long bit)))) 0 (slot-bits cs slot)))
 
 (defn update-slot-meta [cs slot meta-map]
-  (if (get-in cs [:slots (long slot) :tombstoned?])
-    cs
-    (assoc-in cs [:slots (long slot) :meta] meta-map)))
+  (let [slot (long slot)
+        rec (get-in cs [:slots slot])]
+    (if (or (nil? rec) (:tombstoned? rec))
+      cs
+      (let [key (:key rec)
+            [kind rid cid _] key
+            same-channel? (fn [other]
+                            (let [ok (:key other)]
+                              (and (= (nth ok 0) kind)
+                                   (= (nth ok 1) rid)
+                                   (= (nth ok 2) cid))))]
+        ;; Metadata bits 0-16 replicate across every block slot of a channel.
+        (reduce (fn [c [s other]]
+                  (if (and (not (:tombstoned? other)) (same-channel? other))
+                    (assoc-in c [:slots (long s) :meta] meta-map)
+                    c))
+                cs (:slots cs))))))
 
 (defn update-support
   "Update support bits for a channel given bin masses (vector length K) with

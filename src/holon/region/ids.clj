@@ -82,12 +82,17 @@
   (let [ep (long (:region-map-epoch state 0))
         old (get-in state [:scope-mappings :entries scope-id])]
     (when (and old (= (long ep) (long (:mapping-epoch old)))
-               (not= (set columns) (:columns old)))
+               (or (not= (set columns) (:columns old))
+                   (not= (set regions) (:regions old))))
       (throw (ex-info "scope mapping change requires a new region-map epoch"
                       {:error :scope-mapping-epoch})))
     (add-scope-mapping state scope-id {:columns columns :regions regions
                                       :provenance provenance})))
 
 (defn scope-id? [id]
-  (let [s (if (keyword? id) (name id) (str id))]
+  (let [s (cond
+            (keyword? id) (if-let [ns (namespace id)]
+                            (str ns "/" (name id))
+                            (name id))
+            :else (str id))]
     (or (str/starts-with? s "scope/") (str/starts-with? s "scope:"))))

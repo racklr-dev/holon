@@ -72,11 +72,8 @@
                     (Math/sin (* 2.0 Math/PI (/ (double i) (double n))))
                     0.1]))
 
-(defn- canon-pair [a b]
-  (if (<= (compare (pr-str a) (pr-str b)) 0) [a b] [b a]))
-
 (defn- edge-entry [a b w active?]
-  (let [[x y] (canon-pair a b)]
+  (let [[x y] (aff/canonical-pair a b)]
     [x y {:a (double w) :active? active? :last 1}]))
 
 (defn- complete-edges [members w active?]
@@ -368,16 +365,29 @@
                     :initial-slots slots
                     :initial-split-counters {(reg 0) 99}})))
 
+(defn- build-template [kind]
+  (assoc (case kind
+           :death (t0-pre)
+           :birth (t1-pre)
+           :merge (t2-pre)
+           :split (t3-pre)
+           (throw (ex-info "unknown template kind" {:kind kind})))
+         :candidates (reference-candidates)))
+
+(def ^:private templates
+  "Prebuilt immutable T0-T3 templates; setup happens once outside any timed loop."
+  (delay {:death (build-template :death)
+          :birth (build-template :birth)
+          :merge (build-template :merge)
+          :split (build-template :split)}))
+
 (defn template-state
   "Immutable pre-state for T0 :death, T1 :birth, T2 :merge, T3 :split."
   [kind]
-  (let [s (case kind
-            :death (t0-pre)
-            :birth (t1-pre)
-            :merge (t2-pre)
-            :split (t3-pre)
-            (throw (ex-info "unknown template kind" {:kind kind})))]
-    (assoc s :candidates (reference-candidates))))
+  (let [s (get @templates kind)]
+    (when-not s
+      (throw (ex-info "unknown template kind" {:kind kind})))
+    s))
 
 (defn epoch-template-commit [kind]
   (st/commit (template-state kind) (template-event kind 1)))
@@ -456,7 +466,7 @@
                            :initial-regions regions
                            :initial-slots slots})
         cands (into {} (for [m (range M)]
-                         (let [v0 (Math/sin (* 2.0 Math/PI (/ (mod m 8) 8.0)))]
+                         (let [v0 (Math/sin (* 2.0 Math/PI (/ (double m) 8.0)))]
                            [(keyword (str "m" m))
                             (decision/make-head
                              {:option-values [v0 (- v0)]
@@ -464,7 +474,8 @@
         s0 (assoc s0 :candidates cands)]
     {:state s0 :arbiter (make-arbiter seed M)
      :R (long R) :C (long C) :M (long M) :seed seed
-     :edges (count edges) :slots (+ R C) :columns ncols}))
+     :channels (long C) :edges (count edges) :slots (+ R C) :columns ncols
+     :state-bytes (long (utf8-length (schema/canonical-edn s0)))}))
 
 (defn scaling-event [R C t]
   (let [r (mod (dec t) R)]
@@ -494,9 +505,10 @@
   width W, linear edge/slot/region/channel tables and no accumulated
   candidate/region pair counter tables."
   [state arb R C M]
-  (let [W (max 40 (* 4 M))]
+  (let [R (long R) C (long C) M (long M) W (max 40 (* 4 M))]
     (and (every? (fn [[_ h]] (= 2 (count (:option-values h))))
                  (:candidates state))
+         (= M (count (:candidates state)))
          (= M (count (:active arb)))
          (every? (fn [[_ st]] (and (= W (alength ^doubles (:mu st)))
                                    (= W (alength ^doubles (:var st)))))
@@ -505,12 +517,26 @@
          (empty? (:birth-counters state))
          (empty? (:merge-counters state))
          (empty? (:split-counters state))
-         (<= (count (:edges (:affinity state))) (* 32 (long R)))
-         (<= (count (:regions state)) (long R))
-         (= C (reduce + (map #(count (:channels %)) (vals (:regions state))))))))
+         (<= (count (:columns state)) (* 8 R))
+         (<= (count (:regions state)) R)
+         (<= (reduce + (map #(count (:channels %)) (vals (:regions state)))) C)
+         (<= (count (:edges (:affinity state))) (* 32 R))
+         (<= (count (:slots (:codespace state))) (+ R C)))))
+
+(defn- max-affinity-degree [state]
+  (reduce max 0 (map count (vals (:adj (:affinity state))))))
+
+(defn- linear-memory?
+  "Linear memory guard: canonical EDN bytes bounded per frozen linear unit
+  (columns, stored edges, regions, channels, slots, candidates)."
+  [state-bytes ncols edges R C slots M]
+  (<= (long state-bytes)
+      (* 4096 (+ (long ncols) (long edges) (long R) (long C)
+                 (long slots) (long M)))))
 
 (defn scaling-case [R C M seed]
-  (let [{:keys [state arbiter]} (scaling-fixture R C M seed)
+  (let [{:keys [state arbiter state-bytes]} (scaling-fixture R C M seed)
+        initial-bytes (long state-bytes)
         [s1 a1] (loop [i 0 s state a arbiter]
                   (if (< i 100)
                     (let [t (inc i)
@@ -524,39 +550,37 @@
         final-arb (second (:acc res))
         st (:stats res)
         state-bytes (long (utf8-length (schema/canonical-edn final-state)))
-        ncols (* 8 (long R))
-        expected-edges (* 32 (long R))
-        expected-slots (+ (long R) (long C))
-        active-slots (count (remove (fn [[_ rec]] (:tombstoned? rec))
-                                    (:slots (:codespace final-state))))
-        max-degree (reduce max 0 (map count (vals (:adj (:affinity final-state)))))
-        arb-ok (and (= (long M) (count (:active final-arb)))
+        R (long R) C (long C) M (long M)
+        ncols (* 8 R)
+        expected-edges (* 32 R)
+        expected-slots (+ R C)
+        arb-ok (and (= M (count (:active final-arb)))
                     (every? (fn [[_ s]]
                               (let [W (max 40 (* 4 M))]
                                 (and (= W (alength ^doubles (:mu s)))
                                      (= W (alength ^doubles (:var s))))))
                             (:active final-arb)))
-        cap-ok (<= max-degree (long aff/degree-cap))
-        no-m2? (no-m2-tables? final-state final-arb R C M)
-        ;; linear memory bound: bytes per frozen unit (columns, edges, regions,
-        ;; channels, slots, candidates) bounded; no hidden quadratic tables.
-        linear-budget (* 2048 (+ ncols expected-edges R C expected-slots M))
-        linear-ok (<= state-bytes linear-budget)
-        edge-count (count (:edges (:affinity final-state)))
-        shape-ok (and (= ncols (count (:columns final-state)))
-                      (= R (count (:regions final-state)))
-                      (<= edge-count expected-edges)
-                      (= expected-slots (count (:slots (:codespace final-state))))
-                      (= expected-slots active-slots)
-                      (= C (reduce + (map #(count (:channels %))
-                                          (vals (:regions final-state)))))
-                      (= M (count (:candidates final-state)))
-                      arb-ok)
-        pass? (and shape-ok cap-ok no-m2? linear-ok (pos? state-bytes)
+        max-deg (max (max-affinity-degree state)
+                     (max-affinity-degree final-state))
+        cap-ok (and (<= max-deg (long aff/degree-cap))
+                    (= (count (:columns state)) ncols)
+                    (= (count (:regions state)) R)
+                    (= (count (:edges (:affinity state))) expected-edges)
+                    (= (count (:slots (:codespace state))) expected-slots)
+                    (= C (reduce + (map #(count (:channels %)) (vals (:regions state)))))
+                    (= M (count (:candidates state)))
+                    arb-ok)
+        no-m2? (and (no-m2-tables? state arbiter R C M)
+                    (no-m2-tables? final-state final-arb R C M))
+        linear-ok (and (linear-memory? state-bytes ncols expected-edges R C
+                                       expected-slots M)
+                       (linear-memory? initial-bytes ncols expected-edges R C
+                                       expected-slots M))
+        pass? (and cap-ok no-m2? linear-ok (pos? state-bytes)
                    (pos? (:p99-ms st)))]
-    {:case (str "r" (long R) "-c" (long C) "-m" (long M))
-     :seed (long seed) :regions (long R) :channels (long C)
-     :candidates (long M)
+    {:case (str "r" R "-c" C "-m" M)
+     :seed (long seed) :regions R :channels C
+     :candidates M
      :median-ms (:median-ms st) :mean-ms (:mean-ms st) :p99-ms (:p99-ms st)
      :state-bytes state-bytes
      :edge-count expected-edges

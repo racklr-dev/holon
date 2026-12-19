@@ -44,16 +44,19 @@
   (let [o outcome]
     (case (:type node)
       :count
-      (let [c (double o)]
-        (when (or (neg? c) (not (number? o)))
+      (do
+        (when-not (and (number? o) (>= (double o) 0.0))
           (throw (ex-info "count outcome must be non-negative" {:error :invalid-outcome :outcome o})))
-        (-> node (update :sum-counts + c) (update :exposure + 1.0)))
+        (let [c (double o)]
+          (-> node (update :sum-counts + c) (update :exposure + 1.0))))
       :binary
-      (let [b (long o)]
-        (when-not (or (= b 0) (= b 1) (= o false) (= o true))
+      (let [b (cond
+                (or (= o true) (= o 1) (= o 1.0)) 1
+                (or (= o false) (= o 0) (= o 0.0)) 0
+                :else nil)]
+        (when (nil? b)
           (throw (ex-info "binary outcome must be 0/1" {:error :invalid-outcome :outcome o})))
-        (let [b (if (or (= o true) (= b 1)) 1 0)]
-          (if (= b 1) (update node :successes inc) (update node :failures inc))))
+        (if (= b 1) (update node :successes inc) (update node :failures inc)))
       (:categorical :binned)
       (let [k (long o)]
         (when-not (and (>= k 0) (< k (long (:K node))))

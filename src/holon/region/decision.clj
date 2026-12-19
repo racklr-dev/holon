@@ -3,16 +3,24 @@
   or proposal logic (deferred to C1)."
   (:require [holon.region.schema :as schema]))
 
+(defn- head-confidence
+  "Frozen inert confidence formula: margin * visits/(visits+1), where
+  margin = |v0-v1|/(1+|v0-v1|)."
+  [option-values visits]
+  (let [v0 (double (nth option-values 0 0.0))
+        v1 (double (nth option-values 1 0.0))
+        margin (Math/abs (- v0 v1))
+        m (/ margin (+ 1.0 margin))
+        visits (long visits)]
+    (* m (/ (double visits) (+ 1.0 (double visits))))))
+
 (defn make-head
   ([] (make-head {}))
   ([{:keys [option-values visits confidence schema last-event]
      :or {option-values [0.0 0.0] visits 0}}]
    (let [sch (or schema schema/decision-schema)
-         margin (Math/abs (- (double (nth option-values 0 0.0))
-                             (double (nth option-values 1 0.0))))
-         m (/ margin (+ 1.0 margin))
          conf (if (some? confidence) (double confidence)
-                  (* m (/ (double visits) (+ 1.0 (double visits)))))]
+                  (head-confidence option-values visits))]
      {:schema-version schema/schema-version
       :schema sch
       :schema-hash (schema/digest sch)
@@ -26,12 +34,8 @@
   "Frozen C0 inert bookkeeping update: visits++, confidence from stored option
   values and visits, last-event; option values unchanged."
   [head t]
-  (let [vs (mapv double (:option-values head))
-        v0 (double (nth vs 0 0.0)) v1 (double (nth vs 1 0.0))
-        visits (inc (long (:visits head 0)))
-        margin (Math/abs (- v0 v1))
-        m (/ margin (+ 1.0 margin))
-        conf (* m (/ (double visits) (+ 1.0 (double visits))))]
+  (let [visits (inc (long (:visits head 0)))
+        conf (head-confidence (:option-values head) visits)]
     (assoc head :visits visits :confidence conf :last-event (long t))))
 
 (defn compatible? [a b]
@@ -47,7 +51,7 @@
     (let [na (double (:visits a 0)) nb (double (:visits b 0))
           n (+ na nb)]
       [(if (zero? n)
-         (assoc a :last-event nil)
+         a
          (let [v (mapv (fn [x y] (/ (+ (* na (double x)) (* nb (double y))) n))
                        (:option-values a) (:option-values b))
                conf (/ (+ (* na (double (:confidence a 0.0)))

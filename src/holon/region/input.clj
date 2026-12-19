@@ -52,14 +52,18 @@
       (when-not (and (map? e) (:channel-id e) (contains? e :outcome))
         (fail "channel-event requires :region-id/:channel-id/:outcome"
               {:channel-event e}))))
-  (cond-> {:observations (mapv normalize-observation (or (:observations ev) []))
-           :channels (or (:channels ev) {})
-           :actions (or (:actions ev) {})
-           :hints (or (:hints ev) {})
-           :channel-events (vec (or (:channel-events ev) []))}
-    (some? (:event-index ev)) (assoc :event-index (long (:event-index ev)))
-    (some? (:goals ev)) (assoc :goals (:goals ev))
-    (some? (:outcome ev)) (assoc :outcome (:outcome ev))))
+  (let [normalized
+        (cond-> {:observations (mapv normalize-observation (or (:observations ev) []))
+                 :channels (or (:channels ev) {})
+                 :actions (or (:actions ev) {})
+                 :hints (or (:hints ev) {})
+                 :channel-events (vec (or (:channel-events ev) []))}
+          (some? (:event-index ev)) (assoc :event-index (long (:event-index ev)))
+          (some? (:goals ev)) (assoc :goals (:goals ev))
+          (some? (:outcome ev)) (assoc :outcome (:outcome ev)))]
+    ;; Preserve generic extra event attributes (e.g. adapter record lists) while
+    ;; normalizing the frozen generic fields.
+    (merge ev normalized)))
 
 (defn validate-channel-schema
   "Validate a declared generic channel schema map."
@@ -97,5 +101,6 @@
      :goals (or (:goals input) [])}))
 
 (defn self-label? [input entity-id]
-  (some #(and (= entity-id (:entity-id %)) (:self-label? %))
+  (some #(and (or (= entity-id (:id %)) (= entity-id (:entity-id %)))
+              (:self-label? %))
         (:entities input)))

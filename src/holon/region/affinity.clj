@@ -56,13 +56,14 @@
 (defn- remove-edge [aff pair]
   (let [edge (get-in aff [:edges pair])
         [a b] pair]
-    (when edge
+    (if edge
       (let [aff (unschedule aff pair)]
         (-> aff
             (update :edges dissoc pair)
             (update-in [:adj a] disj b)
             (update-in [:adj b] disj a)
-            (update :adj (fn [m] (into {} (for [[k v] m :when (seq v)] [k v])))))))))
+            (update :adj (fn [m] (into {} (for [[k v] m :when (seq v)] [k v]))))))
+      aff)))
 
 (defn- add-adj [adj pair]
   (let [[a b] pair]

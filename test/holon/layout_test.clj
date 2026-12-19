@@ -62,13 +62,20 @@
           (let [p (ns->src-path sym)]
             (when-not (.exists (io/file root p))
               (swap! violations conj {:file rel :require sym :path p :kind :missing-src-ns}))))
-        ;; The generic S1c region module legitimately uses :region-* generic
-        ;; identifiers; its stricter domain-token scan lives in
-        ;; holon.region.input-test. Keep the historical engine check elsewhere.
-        (when-not (str/starts-with? rel "src/holon/region/")
+        ;; The generic S1c region module legitimately uses sanctioned generic
+        ;; :region / :region-* identifiers. Exempt only the generic :region
+        ;; prefix in region paths and keep scanning any suffix (so a domain
+        ;; keyword such as :region-country still violates :country); all
+        ;; other forbidden domain mentions/requires remain enforced everywhere
+        ;; (and the stricter token scan lives in holon.region.input-test).
+        (let [scan-text (if (str/starts-with? rel "src/holon/region/")
+                          (-> text
+                              (str/replace #":region(?![A-Za-z0-9_-])" "")
+                              (str/replace #":region-" ":"))
+                          text)]
           (when-let [m (re-find
                         #"(?i)holon\.bench|\bbnm\b|\bdoom\b|\bnewsroom\b|bayesian-news-model|:verbal-coop|:material-coop|:verbal-conflict|:protest|:coercion|:violence|:gdelt|:newsroom|:dyad|:subregion|:actor\b|:province\b|:country\b|:region\b|:world\b"
-                        text)]
+                        scan-text)]
             (swap! violations conj {:file rel :match m :kind :forbidden-mention})))))
     @violations))
 
@@ -87,6 +94,42 @@
         (is (contains? kinds :forbidden-mention))
         (is (contains? kinds :missing-src-ns))
         (is (>= (count vs) 2)))
+      (finally
+        (doseq [file (reverse (file-seq (io/file tmp)))]
+          (.delete ^java.io.File file))))))
+
+(deftest region-path-still-policed
+  (let [tmp-base (str/replace (System/getProperty "java.io.tmpdir") #"/+$" "")
+        tmp (str tmp-base "/holon-layout-region-test-" (System/nanoTime))
+        ok-file (io/file tmp "src/holon/region/ok.clj")
+        bad-file (io/file tmp "src/holon/region/bad.clj")
+        bad-domain-file (io/file tmp "src/holon/region/bad_domain.clj")
+        bad-doom-file (io/file tmp "src/holon/region/bad_doom.clj")]
+    (.mkdirs (.getParentFile ok-file))
+    (spit ok-file
+          "(ns holon.region.ok)\n(def kinds [:region :region-id :region-code-space-exhausted])\n")
+    (spit bad-file
+          "(ns holon.region.bad\n  \"mentions holon.bench and doom\"\n  (:require [holon.bench.perf :as p]))\n(def y :region)\n")
+    (spit bad-domain-file
+          "(ns holon.region.bad-domain)\n(def y :region-country)\n")
+    (spit bad-doom-file
+          "(ns holon.region.bad-doom)\n(def z :region-doom)\n")
+    (try
+      (let [vs (layout-violations tmp)
+            ok-vs (filter #(= "src/holon/region/ok.clj" (:file %)) vs)
+            bad-vs (filter #(= "src/holon/region/bad.clj" (:file %)) vs)
+            dom-vs (filter #(= "src/holon/region/bad_domain.clj" (:file %)) vs)
+            doom-vs (filter #(= "src/holon/region/bad_doom.clj" (:file %)) vs)
+            bad-kinds (set (map :kind bad-vs))
+            bad-matches (set (map :match bad-vs))]
+        (is (empty? ok-vs))
+        (is (contains? bad-kinds :forbidden-mention))
+        (is (contains? bad-kinds :missing-src-ns))
+        (is (some #(re-find #"(?i)holon\.bench|doom" (str %)) bad-matches))
+        (is (some #(= :forbidden-mention (:kind %)) dom-vs))
+        (is (some #(= ":country" (:match %)) dom-vs))
+        (is (some #(= :forbidden-mention (:kind %)) doom-vs))
+        (is (some #(= "doom" (:match %)) doom-vs)))
       (finally
         (doseq [file (reverse (file-seq (io/file tmp)))]
           (.delete ^java.io.File file))))))

@@ -1,33 +1,260 @@
 (ns holon.region.belief-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
-            [holon.region.calibration :as cal]
+            [holon.region.schema :as schema]
+            [holon.region.state :as st]
+            [holon.region.checkpoint :as cp]
             [holon.lattice.ledger :as ledger]))
 
-(defn- sch [id type K] {:channel-id id :type type :K K :prior (if (= type :count) {:alpha 1.0 :beta 1.0} (vec (repeat K 1.0)))
-                       :support-bins (mapv (fn [i] {:lo i :hi (inc i)}) (range K))})
+(defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-12))
 
-(deftest channel-types-and-combine
-  (let [g (b/update-node (b/make-channel-node (assoc (sch :c :count 1) :support-bins [{:lo 0 :hi :inf}])) 3)
-        gm (b/update-node g 2)]
-    (is (not (nil? (b/predictive g))))
-    (is (> (:variance (b/predictive g)) (:variance (b/predictive gm))))
-    (is (= 5.0 (:sum-counts gm))) (is (= 2.0 (:exposure gm))))
-  (let [x (b/make-channel-node (sch :p :binary 2))
-        x1 (b/update-node x 1)
-        x2 (b/update-node (b/make-channel-node (sch :p :binary 2)) 0)
-        [comb st] (b/combine-nodes x1 x2)]
-    (is (= :combined st)) (is (= 1 (:successes comb))) (is (= 1 (:failures comb))))
-  (let [a (b/make-channel-node (sch :k :categorical 4))
-        c (b/make-channel-node (sch :k :categorical 5))
-        [comb st] (b/combine-nodes a c)]
-    (is (nil? comb)) (is (= :incompatible st)))
-  (testing "forecast ledger hook"
+(defn- sch
+  ([id type K] (sch id type K (if (= type :count)
+                                {:alpha 1.0 :beta 1.0}
+                                (vec (repeat K 1.0)))))
+  ([id type K prior]
+   {:channel-id id :type type :K K :prior prior
+    :support-bins (if (= type :count)
+                    [{:lo 0 :hi :inf}]
+                    (mapv (fn [i] {:outcome i}) (range K)))}))
+
+(deftest all-v1-channel-types-and-priors
+  (testing "Gamma-Poisson count prior Gamma(1,1), additive sufficient stats"
+    (let [n0 (b/make-channel-node (sch :c :count 1))
+          p0 (b/predictive n0)]
+      (is (= schema/schema-version (get-in n0 [:schema :schema-version])))
+      (is (= :negative-binomial (:type p0)))
+      (is (= {:alpha 1.0 :beta 1.0} (:prior n0)))
+      (is (approx= 1.0 (:mean p0)))
+      (is (approx= 2.0 (:variance p0)))
+      (let [n1 (b/update-node n0 3)
+            p1 (b/predictive n1)
+            n2 (b/update-node n1 2)
+            p2 (b/predictive n2)]
+        (is (= 3.0 (:sum-counts n1)))
+        (is (= 1.0 (:exposure n1)))
+        (is (approx= 2.0 (:mean p1)))
+        (is (approx= 3.0 (:variance p1)))
+        (is (= 5.0 (:sum-counts n2)))
+        (is (= 2.0 (:exposure n2)))
+        (is (approx= 2.0 (:mean p2)))
+        (is (approx= (/ 8.0 3.0) (:variance p2)))
+        (is (thrown? Exception (b/update-node n2 -1))))
+      (testing "custom prior"
+        (let [nc (b/make-channel-node (assoc (sch :c :count 1) :prior {:alpha 2.0 :beta 3.0}))
+              p (b/predictive nc)
+              nc1 (b/update-node nc 4)]
+          (is (approx= (/ 2.0 3.0) (:mean p)))
+          (is (approx= (+ (/ 2.0 3.0) (/ 2.0 9.0)) (:variance p)))
+          (is (approx= 4.0 (:sum-counts nc1)))
+          (is (approx= 1.0 (:exposure nc1)))
+          (is (approx= 1.5 (:mean (b/predictive nc1))))
+          (is (approx= 1.875 (:variance (b/predictive nc1))))))))
+  (testing "Beta-Binomial binary prior Beta(1,1)"
+    (let [n0 (b/make-channel-node (sch :p :binary 2))
+          p0 (b/predictive n0)
+          n1 (b/update-node n0 1)
+          p1 (b/predictive n1)
+          n2 (b/update-node n1 0)
+          p2 (b/predictive n2)]
+      (is (= {:alpha 1.0 :beta 1.0} (:prior n0)))
+      (is (approx= 0.5 (:mean p0)))
+      (is (approx= (/ 1.0 12.0) (:variance p0)))
+      (is (= 1 (:successes n1)) (= 0 (:failures n1)))
+      (is (approx= (/ 2.0 3.0) (:mean p1)))
+      (is (approx= (/ 1.0 18.0) (:variance p1)))
+      (is (= 1 (:successes n2)) (= 1 (:failures n2)))
+      (is (approx= 0.5 (:mean p2)))
+      (is (approx= 0.05 (:variance p2)))
+      (is (thrown? Exception (b/update-node n2 2)))
+      (testing "custom prior"
+        (let [nc (b/make-channel-node (assoc (sch :p :binary 2) :prior {:alpha 2.0 :beta 3.0}))]
+          (is (approx= 0.4 (:mean (b/predictive nc))))
+          (is (approx= 0.04 (:variance (b/predictive nc))))))))
+  (testing "Dirichlet-Multinomial categorical K=4"
+    (let [n0 (b/make-channel-node (sch :k :categorical 4))
+          p0 (b/predictive n0)
+          n1 (b/update-node (b/update-node n0 2) 2)
+          p1 (b/predictive n1)]
+      (is (= [1.0 1.0 1.0 1.0] (:prior n0)))
+      (is (= [0.25 0.25 0.25 0.25] (:probs p0)))
+      (is (approx= 1.5 (:mean p0)))
+      (is (approx= 1.25 (:variance p0)))
+      (is (= [0 0 2 0] (:counts n1)))
+      (is (= 4 (count (:probs p1))))
+      (doseq [[got exp] (map vector (:probs p1)
+                                  [0.16666666666666666 0.16666666666666666
+                                   0.5 0.16666666666666666])]
+        (is (approx= exp got)))
+      (is (approx= (/ 5.0 3.0) (:mean p1)))
+      (is (approx= (/ 8.0 9.0) (:variance p1)))
+      (is (= (:probs (b/predictive n1)) (b/predictive-probs n1)))
+      (is (thrown? Exception (b/update-node n1 4)))
+      (testing "custom prior"
+        (let [nc (b/make-channel-node (assoc (sch :k :categorical 3) :prior [2.0 1.0 1.0]))
+              p (b/predictive nc)]
+          (is (= [0.5 0.25 0.25] (:probs p)))))))
+  (testing "binned categorical K<=64"
+    (let [spec (assoc (sch :b :binned 5)
+                      :support-bins (mapv (fn [i] {:lo i :hi (inc i)}) (range 5))
+                      :bin-edges [1.0 2.0 3.0 4.0])
+          n0 (b/make-channel-node spec)
+          p0 (b/predictive n0)
+          n1 (b/update-node n0 3)
+          p1 (b/predictive n1)]
+      (is (= :binned (:type n0)))
+      (is (= :binned (get-in n0 [:schema :type])))
+      (is (= 5 (get-in n0 [:schema :K])))
+      (is (= (:support-bins spec) (:support p0)))
+      (is (approx= 2.0 (:mean p0)))
+      (is (= 1 (get-in n1 [:counts 3])))
+      (is (= 5 (count (:probs p1))))
+      (doseq [[got exp] (map vector (:probs p1)
+                                  [0.16666666666666666 0.16666666666666666
+                                   0.16666666666666666 0.3333333333333333
+                                   0.16666666666666666])]
+        (is (approx= exp got)))
+      (is (approx= (/ 13.0 6.0) (:mean p1)))
+      (is (thrown? Exception (b/update-node n1 5))))))
+
+(deftest predictive-props-precision-regime-uncertainty
+  (let [n0 (b/make-channel-node (sch :k :categorical 4))
+        peaked (assoc (b/make-channel-node (sch :k :categorical 4))
+                      :counts [1000 0 0 0])
+        bin0 (b/make-channel-node (sch :p :binary 2))
+        cnt (b/make-channel-node (sch :c :count 1))]
+    (is (= [0.5 0.5] (b/predictive-probs bin0)))
+    (is (= [1.0] (b/predictive-probs cnt)))
+    (is (approx= 0.0 (b/precision-norm n0)))
+    (is (approx= 0.0 (b/precision-norm bin0)))
+    (is (= 1.0 (b/precision-norm cnt)))
+    (let [probs (b/predictive-probs peaked)
+          H (- (reduce + 0.0 (for [q probs :when (> q 0.0)] (* q (Math/log q)))))
+          exp (max 0.0 (min 1.0 (- 1.0 (/ H (Math/log 4.0)))))]
+      (is (approx= exp (b/precision-norm peaked)))
+      (is (approx= 0.9829500781515211 (b/precision-norm peaked)))
+      (is (> (b/precision-norm peaked) 0.98))
+      (is (<= (b/precision-norm peaked) 1.0)))
+    (is (= (:variance (b/predictive n0)) (b/uncertainty n0)))
+    (is (= {} (b/source-weights n0)))
+    (is (= {:flag :stable :probability 1.0} (b/regime n0)))
+    (is (= {:flag :rising :probability 0.7}
+           (b/regime (assoc n0 :regime {:flag :rising :probability 0.7}))))
+    (is (= (:schema n0) (b/schema-of n0)))
+    (is (= {:src 1.0} (b/source-weights (assoc n0 :source-weights {:src 1.0}))))))
+
+(deftest lazy-attach-same-map-and-idempotent
+  (let [spec (sch :new :binary 2)
+        ch0 {}
+        ch1 (b/lazy-attach ch0 spec)
+        n1 (get ch1 :new)
+        ch2 (b/lazy-attach ch1 spec)
+        existing (b/update-node n1 1)
+        ch3 (b/lazy-attach (assoc ch1 :new existing) spec)]
+    (is (= {} ch0))
+    (is (contains? ch1 :new))
+    (is (= :new (:channel-id n1)))
+    (is (= 0 (:successes n1) (:failures n1)))
+    (is (= ch1 ch2))
+    (is (= existing (get ch3 :new)))
+    (is (= 1 (:successes (get ch3 :new))))))
+
+(deftest combine-nodes-sufficient-stats-transfer-and-guards
+  (testing "count additive stats and recomputed posterior from prior"
+    (let [a (-> (b/make-channel-node (sch :c :count 1))
+                (b/update-node 3))
+          b (-> (b/make-channel-node (sch :c :count 1))
+                (b/update-node 2))
+          [m st] (b/combine-nodes a b)]
+      (is (= :combined st))
+      (is (= 5.0 (:sum-counts m)))
+      (is (= 2.0 (:exposure m)))
+      (is (approx= 2.0 (:mean (b/predictive m))))
+      (is (approx= (/ 8.0 3.0) (:variance (b/predictive m))))
+      (is (= a (-> (b/make-channel-node (sch :c :count 1)) (b/update-node 3))))))
+  (testing "binary additive successes/failures"
+    (let [x (b/make-channel-node (sch :p :binary 2))
+          x1 (b/update-node x 1)
+          x2 (b/update-node (b/make-channel-node (sch :p :binary 2)) 0)
+          [comb st] (b/combine-nodes x1 x2)]
+      (is (= :combined st))
+      (is (= 1 (:successes comb)))
+      (is (= 1 (:failures comb)))
+      (is (approx= 0.5 (:mean (b/predictive comb))))))
+  (testing "categorical and binned counts add"
+    (let [a (b/update-node (b/make-channel-node (sch :k :categorical 4)) 1)
+          c (b/update-node (b/make-channel-node (sch :k :categorical 4)) 2)
+          [m st] (b/combine-nodes a c)]
+      (is (= :combined st))
+      (is (= [0 1 1 0] (:counts m))))
+    (let [a (b/update-node (b/make-channel-node (sch :b :binned 3)) 0)
+          c (b/update-node (b/make-channel-node (sch :b :binned 3)) 2)
+          [m st] (b/combine-nodes a c)]
+      (is (= :combined st))
+      (is (= [1 0 1] (:counts m)))))
+  (testing "incompatibility on type/channel/K/prior/support-bins"
+    (let [base (b/make-channel-node (sch :k :categorical 4))
+          variants [(b/make-channel-node (sch :k :binary 2))
+                    (b/make-channel-node (sch :other :categorical 4))
+                    (b/make-channel-node (sch :k :categorical 5))
+                    (b/make-channel-node (assoc (sch :k :categorical 4) :prior [2.0 1.0 1.0 1.0]))
+                    (b/make-channel-node (assoc (sch :k :categorical 4)
+                                                :support-bins [{:outcome 0} {:outcome 1}
+                                                               {:outcome 2} {:outcome 3 :extra 1}]))]]
+      (doseq [v variants]
+        (is (= [nil :incompatible] (b/combine-nodes base v)))
+        (is (false? (b/compatible? base v)))))
+    (testing "SHA-256 digest collision guard uses full canonical schema equality"
+      (let [a (b/make-channel-node (sch :k :categorical 4))
+            c (b/make-channel-node (sch :k :categorical 5))]
+        (with-redefs [schema/digest (constantly "same-digest")]
+          (is (= "same-digest" (schema/digest (:schema a)) (schema/digest (:schema c))))
+          (is (false? (b/compatible? a c)))
+          (is (= [nil :incompatible] (b/combine-nodes a c)))))))
+  (testing "archive keeps state inspectable"
+    (let [n (b/update-node (b/make-channel-node (sch :p :binary 2)) 1)
+          a (b/archive-node n)]
+      (is (true? (:archived? a)))
+      (is (false? (:active? a)))
+      (is (= (:successes n) (:successes a)))
+      (is (= (:schema n) (:schema a)))
+      (is (false? (:archived? n)))))
+  (testing "forecast ledger hooks"
     (let [node (b/make-channel-node (sch :p :binary 2))
-          [n l id] (b/issue-forecast node 0.5 nil)
-          [n2 l2] (b/resolve-forecast n l id 1)]
+          [n l id] (b/issue-forecast node 0.5 nil)]
       (is (= id (:forecast-ledger-id n)))
-      (is (nil? (:forecast-ledger-id n2)))
-      (is (= 1 (count (ledger/resolved l2))))))
-  (testing "lazy attach same map"
-    (is (contains? (b/lazy-attach {} (sch :new :binary 2)) :new))))
+      (is (= 2 (:next-id l)))
+      (is (= 1 (count (:entries l))))
+      (let [[n2 l2] (b/resolve-forecast n l id 1)]
+        (is (nil? (:forecast-ledger-id n2)))
+        (is (= 1 (count (ledger/resolved l2))))
+        (is (= 1 (:outcome (first (ledger/resolved l2)))))
+        (is (= id (:id (first (ledger/resolved l2)))))))))
+
+(deftest belief-state-checkpoint-and-continuation
+  (let [p-schema (sch :p :binary 2)
+        c-schema (sch :c :count 1)
+        s0 (st/make-state
+            {:seed 777
+             :initial-columns [{:id :col:0 :atom :a}]
+             :initial-regions
+             [{:id :region:0 :members [:col:0]
+               :channels {:p p-schema :c c-schema}}]})
+        s1 (st/commit s0 {:channels {:p 1 :c 3}})
+        s2 (st/commit s1 {:channels {:p 0 :c 2}})
+        text (cp/encode (cp/checkpoint s2))
+        r (cp/restore text)]
+    (is (= (cp/encode (cp/checkpoint s2)) (cp/encode (cp/checkpoint r))))
+    (is (= (get-in s2 [:regions :region:0 :channels])
+           (get-in r [:regions :region:0 :channels])))
+    (is (= 1 (get-in s2 [:regions :region:0 :channels :p :successes])))
+    (is (= 1 (get-in s2 [:regions :region:0 :channels :p :failures])))
+    (is (= 5.0 (get-in s2 [:regions :region:0 :channels :c :sum-counts])))
+    (is (= 2.0 (get-in s2 [:regions :region:0 :channels :c :exposure])))
+    (let [next-ev {:channels {:p 1 :c 1}}
+          orig (st/commit s2 next-ev)
+          cont (st/commit r next-ev)]
+      (is (= (cp/encode (cp/checkpoint orig))
+             (cp/encode (cp/checkpoint cont))))
+      (is (= 2 (get-in orig [:regions :region:0 :channels :p :successes])))
+      (is (= 6.0 (get-in orig [:regions :region:0 :channels :c :sum-counts]))))))

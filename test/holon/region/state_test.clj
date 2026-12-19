@@ -1,17 +1,320 @@
 (ns holon.region.state-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.state :as st]
-            [holon.region.ids :as ids]))
+            [holon.region.ids :as ids]
+            [holon.region.schema :as schema]
+            [holon.region.calibration :as cal]
+            [holon.region.checkpoint :as cp]
+            [holon.bench.s1c-c0-fixtures :as fx]))
 
-(deftest shared-event-counter-and-rollback
+(defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-9))
+
+(defn- error-of [f]
+  (try
+    (f)
+    nil
+    (catch Throwable e
+      (or (:error (ex-data e)) (ex-message e)))))
+
+(defn- enc [s] (cp/encode (cp/checkpoint s)))
+
+(deftest shared-event-counter-empty-batches-and-epochs
   (let [s0 (st/make-state {:seed 1})
         s1 (st/commit s0 {})
-        s2 (st/commit s1 {})]
+        s2 (st/commit s1 {})
+        s3 (st/step s2 {})]
+    (is (= 0 (:observation-epoch s0) (:stream-event-index s0)))
+    (is (= 0 (:region-map-epoch s0) (:output-epoch s0)))
+    (is (= 1 (:observation-epoch s1) (:stream-event-index s1) (:last-event-index s1)))
+    (is (= 2 (:observation-epoch s2) (:stream-event-index s2) (:last-event-index s2)))
+    (is (= 3 (:observation-epoch s3) (:stream-event-index s3) (:last-event-index s3)))
+    (is (= 0 (:region-map-epoch s1) (:output-epoch s1) (:region-map-epoch s2) (:output-epoch s2)))
+    (is (empty? (:ledger s1)))
+    (is (empty? (:ledger s2)))
+    (testing "disabled bridge is untouched by empty commits"
+      (is (= (:bridge s0) (:bridge s1) (:bridge s2)))
+      (is (false? (get-in s2 [:bridge :enabled?]))))))
+
+(deftest epochs-only-on-changes-and-independent
+  (testing "column birth changes region-map epoch only"
+    (let [s0 (st/make-state {:seed 2})
+          s1 (st/commit s0 {:observations [{:entity-id :a :features [0]}]})
+          s2 (st/commit s1 {:observations [{:entity-id :a :features [0]}]})]
+      (is (= 0 (:region-map-epoch s1) (:output-epoch s1)))
+      (is (empty? (:regions s1)))
+      (is (empty? (:columns s1)) "first observation only stages pending")
+      (is (= {:a [1]} (:pending s1)))
+      (is (= [:col:0] (vec (keys (:columns s2)))))
+      (is (= 1 (:region-map-epoch s2)))
+      (is (= 0 (:output-epoch s2)))
+      (is (= :birth (:kind (first (:ledger s2)))))
+      (is (= 2 (:tx-id (first (:ledger s2)))))))
+  (testing "stable activity batch changes no structural/output epoch"
+    (let [s0 (st/make-state {:seed 3 :initial-columns [{:id (ids/col-id 0) :atom :a}]})
+          s1 (st/commit s0 {:observations [{:entity-id :a :features [0]}]})
+          s2 (st/commit s1 {})]
+      (is (= 1 (:observation-epoch s1)))
+      (is (= 2 (:observation-epoch s2)))
+      (is (= 0 (:region-map-epoch s1) (:region-map-epoch s2)))
+      (is (= 0 (:output-epoch s1) (:output-epoch s2)))
+      (is (empty? (:ledger s1)))
+      (is (empty? (:ledger s2)))
+      (is (= 1 (:last-active-event (get-in s1 [:columns (ids/col-id 0)]))))
+      (is (= 1 (:last-active-event (get-in s2 [:columns (ids/col-id 0)]))))
+      (is (= 1 (:inactivity-count (get-in s2 [:columns (ids/col-id 0)]))))))
+  (testing "region birth allocates a meta slot: both region-map and output epochs bump"
+    (let [c4 (mapv ids/col-id (range 4))
+          e (fx/complete-edges c4 0.9 true)
+          s0 (st/make-state {:seed 4 :initial-columns (fx/cols 4) :initial-edges e})
+          states (reductions st/commit s0 (repeat 50 {}))
+          s49 (nth states 49)
+          s50 (nth states 50)]
+      (is (empty? (:regions s49)))
+      (is (= 0 (:region-map-epoch s49) (:output-epoch s49)))
+      (is (= #{:region:0} (set (keys (:regions s50)))))
+      (is (= 1 (:region-map-epoch s50)))
+      (is (= 1 (:output-epoch s50)))
+      (is (= 0 (get-in s50 [:regions :region:0 :meta-slot])))
+      (is (= [:col:0 :col:1 :col:2 :col:3]
+             (get-in s50 [:regions :region:0 :members])))
+      (is (every? #(= 50 (:tx-id %)) (:ledger s50)))))
+  (testing "membership change without slot change bumps region-map only"
+    (let [c0 (ids/col-id 0) c1 (ids/col-id 1)
+          s0 (st/make-state
+              {:seed 5
+               :initial-columns [{:id c0 :atom :a0 :inactivity-count 199}
+                                 {:id c1 :atom :a1}]
+               :initial-regions [{:id :region:0 :members [c0 c1]}]})
+          s1 (st/commit s0 {:observations [{:entity-id :col:1 :features [0]}]})]
+      (is (= 1 (:observation-epoch s1) (:stream-event-index s1)))
+      (is (not (contains? (:columns s1) c0)))
+      (is (contains? (:columns s1) c1))
+      (is (= [:col:1] (get-in s1 [:regions :region:0 :members])))
+      (is (= 1 (:region-map-epoch s1)))
+      (is (= 0 (:output-epoch s1)))
+      (is (= [:death] (mapv :kind (:ledger s1))))))
+  (testing "region death tombstones slots and leaves active ungrouped columns alive"
+    (let [c0 (ids/col-id 0)
+          s0 (st/make-state {:seed 6
+                             :initial-columns [{:id c0 :atom :a0}]
+                             :initial-regions [{:id :region:0 :members []}]})
+          s1 (st/commit s0 {:observations [{:entity-id :a0 :features [0]}]})]
+      (is (empty? (:regions s1)))
+      (is (contains? (:columns s1) c0))
+      (is (:active? (get-in s1 [:columns c0])))
+      (is (= 1 (:region-map-epoch s1) (:output-epoch s1)))
+      (is (contains? (get-in s1 [:ids :tombstones :regions]) :region:0))
+      (is (= [:meta :region:0 nil 0]
+             (get-in s1 [:codespace :tombstones 0])))
+      (is (true? (get-in s1 [:codespace :slots 0 :tombstoned?])))
+      (is (empty? (:owners (:codespace s1)))))))
+
+(deftest column-before-region-death-order-and-never-reuse
+  (let [c0 (ids/col-id 0) c4 (ids/col-id 4) c10 (ids/col-id 10)
+        s0 (st/make-state
+            {:seed 7
+             :initial-columns [{:id c0 :atom :a0 :inactivity-count 199}
+                               {:id c4 :atom :a4 :inactivity-count 199}
+                               {:id c10 :atom :a10 :inactivity-count 199}]
+             :initial-regions [{:id :region:0 :members [c0 c4 c10]}
+                               {:id :region:10 :members []}]})
+        s1 (st/commit s0 {})
+        deaths (filter #(= :death (:kind %)) (:ledger s1))
+        col-deaths (filter #(contains? (:from %) :column-id) deaths)
+        reg-deaths (filter #(and (contains? (:from %) :region-id)
+                                 (not (contains? (:from %) :column-id)))
+                           deaths)
+        slot-retires (filter #(= :slot-retire (:kind %)) (:ledger s1))]
+    (is (= [:col:0 :col:10 :col:4] (mapv #(get-in % [:from :column-id]) col-deaths)))
+    (is (every? #(= :region:0 (get-in % [:from :region-id])) col-deaths))
+    (is (= [:region:0 :region:10] (mapv #(get-in % [:from :region-id]) reg-deaths)))
+    (is (= 2 (count slot-retires)))
+    (is (= 0 (count (:columns s1))))
+    (is (= 0 (count (:regions s1))))
+    (is (= #{:col:0 :col:4 :col:10} (get-in s1 [:ids :tombstones :columns])))
+    (is (= #{:region:0 :region:10} (get-in s1 [:ids :tombstones :regions])))
+    (is (empty? (:owners (:codespace s1))))
+    (is (every? #(get-in (:slots (:codespace s1)) [% :tombstoned?]) [0 1]))
+    (is (map? (get-in s1 [:archived-regions :region:0])))
+    (is (map? (get-in s1 [:archived-regions :region:10])))
+    (is (every? #(map? (get-in s1 [:archived-regions [:column %]])) [c0 c4 c10]))
+    (testing "retired IDs are never reused"
+      (is (= (ids/col-id 11) (first (ids/allocate-col (:ids s1)))))
+      (is (= (ids/region-id 11) (first (ids/allocate-region (:ids s1))))))))
+
+(deftest rollback-leaves-state-bit-identical
+  (testing "validation error"
+    (let [s0 (st/make-state {:seed 8 :initial-columns [{:id (ids/col-id 0) :atom :a}]})
+          before (enc s0)]
+      (is (= :invalid-input
+             (error-of #(st/commit s0 {:observations [{:features [0]}]}))))
+      (is (= before (enc s0)))))
+  (testing "resource exhaustion during lazy channel attach"
+    (let [ex (fx/code-exhaustion)
+          s0 (:state ex)
+          before (enc s0)
+          schema {:channel-id :ch3 :type :binary :K 2 :prior {:alpha 1.0 :beta 1.0}
+                  :support-bins [{:outcome 0} {:outcome 1}]}
+          ev {:channel-events [{:region-id :region:0 :channel-id :ch3
+                                :outcome 1 :schema schema}]}]
+      (is (= :region-code-space-exhausted
+             (error-of #(st/commit s0 ev))))
+      (is (= before (enc s0)))
+      (is (= 0 (:observation-epoch s0) (:stream-event-index s0)))
+      (is (= 0 (:region-map-epoch s0) (:output-epoch s0)))
+      (is (empty? (:ledger s0)))))
+  (testing "resource error rolls back earlier phases of the same batch"
+    (let [ex (fx/code-exhaustion)
+          s0 (:state ex)
+          s1 (st/commit s0 {:observations [{:entity-id :new :features [3]}]})
+          before (enc s1)
+          schema {:channel-id :ch3 :type :binary :K 2 :prior {:alpha 1.0 :beta 1.0}
+                  :support-bins [{:outcome 0} {:outcome 1}]}
+          ev {:observations [{:entity-id :new :features [3]}]
+              :channel-events [{:region-id :region:0 :channel-id :ch3
+                                :outcome 1 :schema schema}]}]
+      (is (= :region-code-space-exhausted (error-of #(st/commit s1 ev))))
+      (is (= before (enc s1)))
+      (is (= 1 (:observation-epoch s1) (:stream-event-index s1)))
+      (is (= 1 (:last-event-index s1)))
+      (is (= [:new] (keys (:pending s1)))))))
+
+(deftest lazy-channel-attach-kgt15-block-index-and-same-epoch
+  (let [k31 {:channel-id :ch-k31 :type :categorical :K 31
+             :prior (vec (repeat 31 1.0))
+             :support-bins (mapv (fn [i] {:outcome i}) (range 31))}
+        c0 (ids/col-id 0)
+        s0 (st/make-state {:seed 10
+                           :initial-columns [{:id c0 :atom :a0}]
+                           :initial-regions [{:id (fx/reg 0) :members [c0]}]})
+        s1 (st/commit s0 {:channel-events
+                          [{:region-id (fx/reg 0) :channel-id :ch-k31
+                            :outcome 17 :schema k31}]})
+        r1 (get-in s1 [:regions (fx/reg 0)])
+        slots (get-in r1 [:channel-slots :ch-k31])
+        allocs (filterv #(and (= :slot-alloc (:kind %))
+                              (= :ch-k31 (get-in % [:to :channel-id])))
+                        (:ledger s1))]
+    (is (= 0 (:meta-slot r1)))
+    (is (= [1 2 3] slots))
+    (is (= 1 (get-in r1 [:channels :ch-k31 :counts 17])))
+    (is (= 31 (get-in r1 [:channels :ch-k31 :K])))
+    (is (= (schema/lattice-schema-hash (:channels r1))
+           (get-in r1 [:schema-hashes :lattice])))
+    (is (= [0 1 2] (mapv #(get-in % [:to :block-index]) allocs)))
+    (is (= [1 2 3] (mapv #(get-in % [:to :slot]) allocs)))
+    (is (= 3 (count allocs)))
     (is (= 1 (:observation-epoch s1) (:stream-event-index s1)))
-    (is (= 2 (:observation-epoch s2) (:stream-event-index s2)))
-    (is (= (:observation-epoch s2) (:stream-event-index s2)))
-    (is (= 0 (:region-map-epoch s1) (:output-epoch s1)))
-    (testing "rollback leaves state untouched"
-      (let [before (st/make-state {:seed 2 :initial-columns [{:id (ids/col-id 0)}]})]
-        (is (thrown? Exception (st/commit before {:observations [{:features [0]}]})))
-        (is (= before before))))))
+    (is (= 1 (:region-map-epoch s1) (:output-epoch s1)))
+    (is (every? #(= 1 (get-in s1 [:codespace :slots % :version])) [1 2 3]))
+    (is (= :ch-k31 (get-in s1 [:channel-schemas :ch-k31 :channel-id])))
+    (testing "second observation updates existing node without allocating again"
+      (let [s2 (st/commit s1 {:channel-events
+                              [{:region-id (fx/reg 0) :channel-id :ch-k31
+                                :outcome 0 :schema k31}]})
+            r2 (get-in s2 [:regions (fx/reg 0)])]
+        (is (= slots (get-in r2 [:channel-slots :ch-k31])))
+        (is (= 1 (get-in r2 [:channels :ch-k31 :counts 17])))
+        (is (= 1 (get-in r2 [:channels :ch-k31 :counts 0])))
+        (is (= 2 (:observation-epoch s2)))
+        (is (= 1 (:region-map-epoch s2) (:output-epoch s2)))
+        (is (= 3 (count (filter #(and (= :slot-alloc (:kind %))
+                                      (= :ch-k31 (get-in % [:to :channel-id])))
+                                (:ledger s2)))))))
+    (testing "binary channel lazy attach K=2 blocks one and type stats"
+      (let [c2 {:channel-id :ch-bin :type :binary :K 2
+                :prior {:alpha 1.0 :beta 1.0}
+                :support-bins [{:outcome 0} {:outcome 1}]}
+            s3 (st/commit s1 {:channel-events
+                              [{:region-id (fx/reg 0) :channel-id :ch-bin
+                                :outcome 1 :schema c2}]})
+            r3 (get-in s3 [:regions (fx/reg 0)])]
+        (is (= [4] (get-in r3 [:channel-slots :ch-bin])))
+        (is (= 1 (get-in r3 [:channels :ch-bin :successes])))
+        (is (= 0 (get-in r3 [:channels :ch-bin :failures])))))))
+
+(deftest binary-channel-calibration-uses-predictive-probs
+  (let [bin {:channel-id :p :type :binary :K 2
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:outcome 0} {:outcome 1}]}
+        c0 (ids/col-id 0)
+        s0 (st/make-state {:seed 11
+                           :initial-columns [{:id c0 :atom :a0}]
+                           :initial-regions
+                           [{:id (fx/reg 0) :members [c0]
+                             :channels {:p bin}}]})
+        s1 (st/commit s0 {:channels {:p 1}})
+        cal1 (get (:channel-calibration s1) [(fx/reg 0) :p])
+        s2 (st/commit s1 {:channels {:p 1}})
+        cal2 (get (:channel-calibration s2) [(fx/reg 0) :p])
+        s3 (st/commit s2 {:channels {:p 0}})
+        cal3 (get (:channel-calibration s3) [(fx/reg 0) :p])
+        ell1 (Math/log 0.5)
+        mean0 (- (Math/log 4.0))
+        var0 1.0
+        mean1 (+ (* 0.99 mean0) (* 0.01 ell1))
+        var1 (+ (* 0.99 var0) (* 0.01 (Math/pow (- ell1 mean0) 2)))
+        exp-z1 (/ (- ell1 mean0) 1.0)
+        ell2 (Math/log (/ 2.0 3.0))
+        exp-z2 (/ (- ell2 mean1) (Math/sqrt var1))
+        bad-z2 (/ (- (Math/log (/ 1.0 3.0)) mean1) (Math/sqrt var1))
+        mean2 (+ (* 0.99 mean1) (* 0.01 ell2))
+        var2 (+ (* 0.99 var1) (* 0.01 (Math/pow (- ell2 mean1) 2)))
+        ell3 (Math/log 0.25)
+        exp-z3 (/ (- ell3 mean2) (Math/sqrt var2))]
+    (is (approx= exp-z1 (:last-z cal1)))
+    (is (approx= mean1 (:mean-ell cal1)))
+    (is (approx= var1 (:var-ell cal1)))
+    (is (approx= exp-z2 (:last-z cal2)))
+    (is (not (approx= bad-z2 (:last-z cal2)))
+        "outcome1 must be scored with predictive P(1)=2/3 not P(0)=1/3")
+    (is (approx= mean2 (:mean-ell cal2)))
+    (is (approx= var2 (:var-ell cal2)))
+    (is (approx= exp-z3 (:last-z cal3)))
+    (is (= 2 (get-in s2 [:regions (fx/reg 0) :channels :p :successes])))
+    (is (= 0 (get-in s2 [:regions (fx/reg 0) :channels :p :failures])))
+    (is (= 2 (get-in s3 [:regions (fx/reg 0) :channels :p :successes])))
+    (is (= 1 (get-in s3 [:regions (fx/reg 0) :channels :p :failures])))))
+
+(deftest region-birth-decision-schema-hash-not-nil
+  (let [c4 (mapv ids/col-id (range 4))
+        e (fx/complete-edges c4 0.9 true)
+        s0 (st/make-state {:seed 12 :initial-columns (fx/cols 4) :initial-edges e})
+        s50 (last (reductions st/commit s0 (repeat 50 {})))]
+    (is (= #{:region:0} (set (keys (:regions s50)))))
+    (is (= (schema/decision-schema-hash)
+           (get-in s50 [:regions :region:0 :schema-hashes :decision])))
+    (is (= (schema/lattice-schema-hash {})
+           (get-in s50 [:regions :region:0 :schema-hashes :lattice])))
+    (is (= (schema/digest schema/decision-schema)
+           (schema/decision-schema-hash)))
+    (testing "partial column death never leaves nil in members"
+      (let [c0 (ids/col-id 0) c1 (ids/col-id 1)
+            s0 (st/make-state {:seed 13
+                               :initial-columns [{:id c0 :atom :a :inactivity-count 199}
+                                                 {:id c1 :atom :b}]
+                               :initial-regions [{:id (fx/reg 0) :members [c0 c1]}]})
+            s1 (st/commit s0 {})]
+        (is (= [c1] (get-in s1 [:regions (fx/reg 0) :members])))
+        (is (not-any? nil? (get-in s1 [:regions (fx/reg 0) :members])))
+        (is (= 1 (:region-map-epoch s1)))
+        (is (= 0 (:output-epoch s1)))
+        (is (= [:death] (mapv :kind (:ledger s1))))
+        (is (= (cp/encode (cp/checkpoint s1))
+               (cp/encode (cp/checkpoint (cp/restore (cp/encode (cp/checkpoint s1)))))))))
+    (testing "global :initial-channels schema supports lazy attach without per-event schema"
+      (let [gsch {:channel-id :ch-global :type :categorical :K 2
+                  :prior [1.0 1.0]
+                  :support-bins [{:outcome 0} {:outcome 1}]}
+            c0 (ids/col-id 0)
+            s0 (st/make-state {:seed 14
+                               :initial-columns [{:id c0 :atom :a0}]
+                               :initial-channels {:ch-global gsch}
+                               :initial-regions [{:id (fx/reg 0) :members [c0]}]})
+            s1 (st/commit s0 {:channel-events
+                              [{:region-id (fx/reg 0) :channel-id :ch-global
+                                :outcome 1}]})]
+        (is (= [1] (get-in s1 [:regions (fx/reg 0) :channel-slots :ch-global])))
+        (is (= [0 1] (get-in s1 [:regions (fx/reg 0) :channels :ch-global :counts])))
+        (is (= 1 (:observation-epoch s1) (:output-epoch s1)))
+        (is (= 1 (:region-map-epoch s1)))))))

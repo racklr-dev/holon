@@ -68,24 +68,26 @@
   ([diffs] (paired-bootstrap diffs 20261217 10000))
   ([diffs seed reps]
    (let [diffs (vec (map double diffs))
-         n (count diffs)
-         r (rng/make-rng (long seed))
-         means (loop [i 0 acc (transient [])]
-                 (if (< i (long reps))
-                   (let [sum (loop [j 0 s 0.0]
-                               (if (< j n)
-                                 (let [idx (mod (bit-and (rng/next-long! r) 0x7fffffff) n)]
-                                   (recur (inc j) (+ s (double (nth diffs idx)))))
-                                 s))]
-                     (recur (inc i) (conj! acc (/ sum (double n)))))
-                   (persistent! acc)))
-         sorted (vec (sort means))
-         li (percentile-index 0.025 (count sorted))
-         ui (percentile-index 0.975 (count sorted))]
-     {:lower (double (nth sorted li))
-      :upper (double (nth sorted ui))
-      :mean (/ (reduce + 0.0 means) (double reps))
-      :reps (long reps)})))
+         n (count diffs)]
+     (if (zero? n)
+       {:lower 0.0 :upper 0.0 :mean 0.0 :reps (long reps)}
+       (let [r (rng/make-rng (long seed))
+             means (loop [i 0 acc (transient [])]
+                     (if (< i (long reps))
+                       (let [sum (loop [j 0 s 0.0]
+                                   (if (< j n)
+                                     (let [idx (mod (bit-and (rng/next-long! r) 0x7fffffff) n)]
+                                       (recur (inc j) (+ s (double (nth diffs idx)))))
+                                     s))]
+                         (recur (inc i) (conj! acc (/ sum (double n)))))
+                       (persistent! acc)))
+             sorted (vec (sort means))
+             li (percentile-index 0.025 (count sorted))
+             ui (percentile-index 0.975 (count sorted))]
+         {:lower (double (nth sorted li))
+          :upper (double (nth sorted ui))
+          :mean (/ (reduce + 0.0 means) (double reps))
+          :reps (long reps)})))))
 
 (defn signal
   "Construct a generic CalibratedSignal map with all contract base fields."
@@ -262,12 +264,12 @@
   [{:keys [max-window recent sorted history] :as cal} r]
   (let [n (min (long max-window) (long history))]
     (if (< (long history) (long (get cal :min 100)))
-      {:calibrated? false :abstain? true :p-tail nil
+      {:calibrated? false :abstain? true :p-tail nil :anomaly-pvalue nil
        :anomaly-log-likelihood nil :anomaly-score nil :n-history history}
       (let [cnt (- (count sorted) (lower-bound sorted r))
             p (/ (+ (long cnt) 1.0) (+ (long n) 2.0))
             lp (Math/log p)]
-        {:calibrated? true :abstain? false :p-tail p
+        {:calibrated? true :abstain? false :p-tail p :anomaly-pvalue p
          :anomaly-log-likelihood lp :anomaly-score (- lp) :n-history history}))))
 
 (defn anomaly-observe
@@ -351,18 +353,25 @@
             s (reduce + 0.0 pool)
             pc (mapv #(/ (double %) s) pool)]
         {:p-cal pc :p-t pT :q q :T T :calibrated? true :abstain? false :scope :context})
-      (if (>= (long (:total global 0)) (long min))
-        (let [q (scope-q global K)
+      (if (>= (long (:total channel 0)) (long min))
+        (let [q (scope-q channel K)
               pT (temp-dist raw T)
               pool (mapv * q pT)
               s (reduce + 0.0 pool)
               pc (mapv #(/ (double %) s) pool)]
-          {:p-cal pc :p-t pT :q q :T T :calibrated? true :abstain? false :scope :global})
-        (let [q (if (pos? (long (:total global 0)))
-                  (scope-q global K)
-                  (vec (repeat K (/ 1.0 (double K)))))
-              pT (temp-dist raw T)]
-          {:p-cal q :p-t pT :q q :T T :calibrated? false :abstain? true :scope :none})))))
+          {:p-cal pc :p-t pT :q q :T T :calibrated? true :abstain? false :scope :channel})
+        (if (>= (long (:total global 0)) (long min))
+          (let [q (scope-q global K)
+                pT (temp-dist raw T)
+                pool (mapv * q pT)
+                s (reduce + 0.0 pool)
+                pc (mapv #(/ (double %) s) pool)]
+            {:p-cal pc :p-t pT :q q :T T :calibrated? true :abstain? false :scope :global})
+          (let [q (if (pos? (long (:total global 0)))
+                    (scope-q global K)
+                    (vec (repeat K (/ 1.0 (double K)))))
+                pT (temp-dist raw T)]
+            {:p-cal q :p-t pT :q q :T T :calibrated? false :abstain? true :scope :none}))))))
 
 (defn readout-observe
   [{:keys [K ctx channel global history] :as cal} {:keys [context raw outcome t]}]
@@ -459,21 +468,27 @@
 (def cusum-k 0.5)
 (def cusum-h 5.0)
 
-(defn make-cusum [] {:cp 0.0 :cn 0.0 :n 0 :alarms []})
+(defn make-cusum [] {:cp 0.0 :cn 0.0 :n 0 :alarms [] :last-alarm nil})
 
 (defn cusum-step
-  "Two-sided CUSUM with drift .5 threshold 5; reset alarmed side only."
-  [{:keys [cp cn n] :as st} r]
+  "Two-sided CUSUM with drift .5 threshold 5; reset alarmed side only.
+  Records alarm history and clears last-alarm on non-alarm events."
+  [{:keys [cp cn n alarms] :as st} r]
   (let [r (double r)
         cp1 (max 0.0 (+ (double cp) (- r cusum-k)))
         cn1 (max 0.0 (+ (double cn) (- (- r) cusum-k)))
-        n1 (inc (long n))]
+        n1 (inc (long n))
+        record-alarm (fn [side]
+                       (conj (vec (or alarms []))
+                             {:event n1 :side side :kind side}))]
     (cond
       (>= cp1 cusum-h)
-      (assoc st :cp 0.0 :cn cn1 :n n1 :last-alarm :positive)
+      (assoc st :cp 0.0 :cn cn1 :n n1 :last-alarm :positive
+             :alarms (record-alarm :positive))
       (>= cn1 cusum-h)
-      (assoc st :cp cp1 :cn 0.0 :n n1 :last-alarm :negative)
-      :else (assoc st :cp cp1 :cn cn1 :n n1))))
+      (assoc st :cp cp1 :cn 0.0 :n n1 :last-alarm :negative
+             :alarms (record-alarm :negative))
+      :else (assoc st :cp cp1 :cn cn1 :n n1 :last-alarm nil))))
 
 ;; --- O(1) benchmark channel calibration update -----------------------------
 

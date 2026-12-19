@@ -40,12 +40,14 @@
 (defn state-with-rng-registry [state]
   (if (:rng-registry state)
     state
-    (assoc state :rng-registry {:sampling {:seed (long (or (:seed state 1)) 1) :state (long (:seed state 1))}
-                                 :birth-jitter {:seed (+ 1 (long (or (:seed state 1)))) :state (+ 1 (long (or (:seed state 1))))}
-                                 :slot-allocation {:seed (+ 2 (long (or (:seed state 1)))) :state (+ 2 (long (or (:seed state 1))))}
-                                 :arbiter {:seed (long (or (:seed state 1)) 1) :state (long (or (:seed state 1)))}
-                                 :calibration {:seed (+ 3 (long (or (:seed state 1)))) :state (+ 3 (long (or (:seed state 1))))}
-                                 :bootstrap {:seed 20261217 :state 20261217}})))
+    (let [seed (long (or (:seed state) 1))]
+      (assoc state :rng-registry
+             {:sampling {:seed seed :state seed}
+              :birth-jitter {:seed (+ 1 seed) :state (+ 1 seed)}
+              :slot-allocation {:seed (+ 2 seed) :state (+ 2 seed)}
+              :arbiter {:seed seed :state seed}
+              :calibration {:seed (+ 3 seed) :state (+ 3 seed)}
+              :bootstrap {:seed 20261217 :state 20261217}}))))
 
 (defn checkpoint
   "Build a checkpoint envelope map for state."
@@ -84,40 +86,44 @@
   ([cp {:keys [expected-checkpoint-version expected-schema-hashes expected-epochs
                expected-rng-registry explicit-remap] :as opts}]
    (let [cp (decode cp)]
-     (when-not (and (map? cp) (= checkpoint-version (long (:checkpoint-version cp 0))))
+     (when-not (and (map? cp) (some? (:checkpoint-version cp)))
        (mismatch! :checkpoint-version-mismatch "invalid checkpoint schema/version"
                   {:got (:checkpoint-version cp)}))
-     (let [cv (long (:checkpoint-version cp))]
-       (when (and expected-checkpoint-version
-                  (not= (long expected-checkpoint-version) cv))
-         (if (and explicit-remap
-                  (= cv (long (:from-version explicit-remap)))
-                  (= (long expected-checkpoint-version) (long (:to-version explicit-remap)))
-                  (sequential? (:entries explicit-remap)))
-           :accepted
-           (mismatch! :checkpoint-version-mismatch "checkpoint version mismatch"
-                      {:expected expected-checkpoint-version :got cv}))))
-     (when (and expected-schema-hashes
-                (not= expected-schema-hashes (serialize-value (:schema-hashes cp))))
-       (mismatch! :checkpoint-schema-mismatch "checkpoint schema hashes mismatch"
-                  {:expected expected-schema-hashes :got (:schema-hashes cp)}))
-     (when (and expected-epochs
-                (not= expected-epochs (:epochs cp)))
-       (mismatch! :checkpoint-epoch-mismatch "checkpoint epoch mismatch"
-                  {:expected expected-epochs :got (:epochs cp)}))
-     (when (and expected-rng-registry
-                (not= (serialize-value expected-rng-registry) (:rng-registry cp)))
-       (mismatch! :checkpoint-rng-mismatch "checkpoint RNG registry mismatch"
-                  {:expected (serialize-value expected-rng-registry) :got (:rng-registry cp)}))
-     (let [state (deserialize-value (:state cp))
-           state (if (and explicit-remap
-                          expected-checkpoint-version
-                          (not= (long expected-checkpoint-version) (long (:checkpoint-version cp))))
-                   (-> state
-                       (update :ledger (fnil conj []) (assoc explicit-remap :kind :schema-migrate))
-                       (update :remap-ledger (fnil conj []) explicit-remap))
-                   state)]
-       state))))
+     (let [cv (long (:checkpoint-version cp))
+           target-version (long (or expected-checkpoint-version checkpoint-version))
+           is-current? (= cv (long checkpoint-version))
+           expected-mismatch? (and expected-checkpoint-version
+                                   (not= (long expected-checkpoint-version) cv))
+           valid-remap? (and (map? explicit-remap)
+                             (= cv (long (or (:from-version explicit-remap) -1)))
+                             (= target-version (long (or (:to-version explicit-remap) -1)))
+                             (sequential? (:entries explicit-remap)))
+           migration? (or (not is-current?) expected-mismatch?)]
+       (when (and migration? (not valid-remap?))
+         (mismatch! :checkpoint-version-mismatch "checkpoint version mismatch"
+                    {:expected (or expected-checkpoint-version checkpoint-version)
+                     :got cv}))
+       (when (and expected-schema-hashes
+                  (not= expected-schema-hashes (serialize-value (:schema-hashes cp))))
+         (mismatch! :checkpoint-schema-mismatch "checkpoint schema hashes mismatch"
+                    {:expected expected-schema-hashes :got (:schema-hashes cp)}))
+       (when (and expected-epochs
+                  (not= expected-epochs (:epochs cp)))
+         (mismatch! :checkpoint-epoch-mismatch "checkpoint epoch mismatch"
+                    {:expected expected-epochs :got (:epochs cp)}))
+       (when (and expected-rng-registry
+                  (not= (serialize-value expected-rng-registry) (:rng-registry cp)))
+         (mismatch! :checkpoint-rng-mismatch "checkpoint RNG registry mismatch"
+                    {:expected (serialize-value expected-rng-registry) :got (:rng-registry cp)}))
+       (let [state (deserialize-value (:state cp))
+             record (assoc explicit-remap :kind :schema-migrate :ledger-version 1
+                           :tx-id (long (or (:observation-epoch state 0) 0)))
+             state (if (and migration? valid-remap?)
+                     (-> state
+                         (update :ledger (fnil conj []) record)
+                         (update :remap-ledger (fnil conj []) record))
+                     state)]
+         state)))))
 
 (defn roundtrip [state]
   (restore (encode (checkpoint state))))
