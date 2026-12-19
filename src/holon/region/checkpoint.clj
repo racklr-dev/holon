@@ -41,10 +41,10 @@
   (if (:rng-registry state)
     state
     (assoc state :rng-registry {:sampling {:seed (long (or (:seed state 1)) 1) :state (long (:seed state 1))}
-                                 :birth-jitter {:seed (+ 2 (long (or (:seed state 1)))) :state (+ 2 (long (or (:seed state 1))))}
-                                 :slot-allocation {:seed (+ 3 (long (or (:seed state 1)))) :state (+ 3 (long (or (:seed state 1))))}
+                                 :birth-jitter {:seed (+ 1 (long (or (:seed state 1)))) :state (+ 1 (long (or (:seed state 1))))}
+                                 :slot-allocation {:seed (+ 2 (long (or (:seed state 1)))) :state (+ 2 (long (or (:seed state 1))))}
                                  :arbiter {:seed (long (or (:seed state 1)) 1) :state (long (or (:seed state 1)))}
-                                 :calibration {:seed (+ 4 (long (or (:seed state 1)))) :state (+ 4 (long (or (:seed state 1))))}
+                                 :calibration {:seed (+ 3 (long (or (:seed state 1)))) :state (+ 3 (long (or (:seed state 1))))}
                                  :bootstrap {:seed 20261217 :state 20261217}})))
 
 (defn checkpoint

@@ -68,8 +68,8 @@
                          [a b {:a 0.2 :active? false :last 1}]
                          [b a {:a 0.2 :active? false :last 1}]))))
          regions (vec (for [r (range 8)]
-                        (let [cat (belief/make-channel-node (cat-schema 4))
-                              cnt (belief/make-channel-node (cnt-schema))
+                        (let [cat (belief/make-channel-node (assoc (cat-schema 4) :channel-id (keyword (str "ch-cat-" r))))
+                              cnt (belief/make-channel-node (assoc (cnt-schema) :channel-id (keyword (str "ch-count-" r))))
                               cat (-> cat (assoc :counts (vec (mapv + [1 2 3 4] [r 0 0 0]))))
                               cnt (-> cnt (assoc :sum-counts (+ 1 (* 2 r)) :exposure (+ 1 r)))]
                           {:id (reg r) :members (mapv col (range (* 8 r) (+ 8 (* 8 r))))
@@ -86,18 +86,6 @@
          s0 (assoc s0 :candidates cands)]
      {:state s0 :arbiter (make-arbiter seed 8) :columns 64 :regions 8
       :edges 256 :channels 16 :candidates 8 :seed seed})))
-
-(defn reference-event [t]
-  (let [r (mod (dec t) 8)]
-    {:observations (mapv (fn [k]
-                           (let [i (+ (* 8 r) k)]
-                             {:entity-id (col i) :features [i] :value 1.0}))
-                         (range 8))
-     :channels (into {} (for [rr (range 8)
-                              :let [cat (keyword (str "ch-cat-" rr))
-                                    cnt (keyword (str "ch-count-" rr))]]
-                          [cat (mod (+ t rr) 4)]))
-     :actions {:action (mod t 4) :efference (mod (inc t) 4)}}))
 
 (defn reference-event [t]
   (let [r (mod (dec t) 8)]

@@ -70,7 +70,7 @@
     (let [a (+ (double (:sum-counts node)) (double (get-in node [:prior :alpha] 1.0)))
           b (+ (double (:exposure node)) (double (get-in node [:prior :beta] 1.0)))
           mean (/ a b)
-          var (+ mean (/ (* mean mean) (max b 1e-12)))]
+          var (+ mean (/ mean (max b 1e-12)))]
       {:type :negative-binomial :params {:alpha a :beta b}
        :support (vec (:support-bins (:schema node)))
        :mean mean :variance var})

@@ -5,20 +5,21 @@
 
 (defn make-head
   ([] (make-head {}))
-  ([{:keys [option-values visits confidence schema]
-     :or {option-values [0.0 0.0] visits 0 confidence 0.0}}]
+  ([{:keys [option-values visits confidence schema last-event]
+     :or {option-values [0.0 0.0] visits 0}}]
    (let [sch (or schema schema/decision-schema)
          margin (Math/abs (- (double (nth option-values 0 0.0))
                              (double (nth option-values 1 0.0))))
          m (/ margin (+ 1.0 margin))
-         conf (or confidence (* m (/ (double visits) (+ 1.0 (double visits)))))]
+         conf (if (some? confidence) (double confidence)
+                  (* m (/ (double visits) (+ 1.0 (double visits)))))]
      {:schema-version schema/schema-version
       :schema sch
       :schema-hash (schema/digest sch)
       :option-values (mapv double option-values)
       :visits (long visits)
       :confidence (double conf)
-      :last-event nil
+      :last-event (or last-event 0)
       :archived? false})))
 
 (defn inert-advance

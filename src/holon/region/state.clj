@@ -313,10 +313,10 @@
           :bridge (bridge/make-bridge {:enabled? false})
           :position-schedule (vec (or position-schedule []))
           :rng-registry {:sampling {:seed seed :state seed}
-                         :birth-jitter {:seed (+ 2 seed) :state (+ 2 seed)}
-                         :slot-allocation {:seed (+ 3 seed) :state (+ 3 seed)}
+                         :birth-jitter {:seed (+ 1 seed) :state (+ 1 seed)}
+                         :slot-allocation {:seed (+ 2 seed) :state (+ 2 seed)}
                          :arbiter {:seed seed :state seed}
-                         :calibration {:seed (+ 4 seed) :state (+ 4 seed)}
+                         :calibration {:seed (+ 3 seed) :state (+ 3 seed)}
                          :bootstrap {:seed 20261217 :state 20261217}}
           :last-event-index 0
           :initialized? true}]
@@ -342,8 +342,9 @@
 
 (defn- tombstone-region-slots
   "Tombstone meta and channel slots for a retired region. Returns [state entries out-epoch-change]."
-  [state rid]
-  (let [r (get-in state [:regions rid])
+  ([state rid] (tombstone-region-slots state rid (get-in state [:regions rid])))
+  ([state rid r]
+  (let [r (or r (get-in state [:regions rid]))
         cs0 (:codespace state)
         entries (volatile! [])
         out-changed (volatile! false)
@@ -354,8 +355,8 @@
                                               :from (assoc from-map :slot slot)
                                               :to {}
                                               :schema-hashes
-                                              {:lattice (get-in state [:regions rid :schema-hashes :lattice] "")
-                                               :decision (get-in state [:regions rid :schema-hashes :decision] "")
+                                              {:lattice (get-in r [:schema-hashes :lattice] "")
+                                               :decision (get-in r [:schema-hashes :decision] "")
                                                :output (schema/output-schema-hash (:version cs) (:capacity cs) (:slot-width cs))}
                                               :state-transfer {:mode :archive :summary {:region-id rid}})]
                    (vreset! out-changed true)
@@ -373,7 +374,7 @@
                                     cs (map-indexed vector slots)))
                           cs1 (:channel-slots r)))
                 cs0)]
-      [(assoc state :codespace cs1) (vec @entries) @out-changed])))
+      [(assoc state :codespace cs1) (vec @entries) @out-changed]))))
 
 (defn- remove-col-edges [affg col]
   (let [pairs (vec (for [[pair _] (:edges affg)
@@ -462,7 +463,7 @@
                                       :summary {:n-a (:visits (:decision-head s))
                                                 :n-b (:visits (:decision-head d))}}}))
         ;; tombstone retired slots (meta + channels)
-        [state7 tomb-entries out-changed] (tombstone-region-slots state6 retired-id)
+        [state7 tomb-entries out-changed] (tombstone-region-slots state6 retired-id d)
         _ (doseq [e tomb-entries] (vswap! entries conj e))
         ;; link survivor head archive
         state8 (assoc state7 :archived-regions
@@ -473,8 +474,8 @@
                           {:lattice (schema/lattice-schema-hash (get-in state9 [:regions survivor-id :channels]))
                            :decision (schema/digest (:schema (get-in state9 [:regions survivor-id :decision-head])))})
         state11 (assoc state10 :remap-ledger
-                       (conj (vec (:remap-ledger state10))
-                             (assoc (last @entries) :tx-id t :region-map-epoch nil :output-epoch nil)))
+                       (into (vec (:remap-ledger state10))
+                             (map #(assoc % :tx-id t)) @entries))
         _ (when (seq @incompat)
             (vswap! entries conj {:kind :merge :from {:region-id retired-id} :to {:region-id survivor-id}
                                  :state-transfer {:mode :archive :summary {:incompatible_state_retained true
@@ -576,16 +577,18 @@
                                (update :ids ids/retire-col cid)
                                (update :affinity remove-col-edges cid)
                                (assoc-in [:archived-regions [:column cid]] (assoc c :archived? true :retired-epoch t)))]
-                    (when rid
-                      (touch-region! rid)
-                      (vswap! region-map-change (constantly true))
-                      (if (contains? (:regions st) rid)
-                        (let [members (vec (remove #(= cid %) (get-in st [:regions rid :members])))]
-                          (assoc-in st [:regions rid :members] members))
-                        st))
-                    (do (add-entry! {:kind :death :from {:column-id cid :region-id rid}
-                                     :to {} :state-transfer {:mode :archive :summary {:column-id cid}}})
-                        [st true])))
+                    (let [st (if rid
+                               (do
+                                 (touch-region! rid)
+                                 (vswap! region-map-change (constantly true))
+                                 (if (contains? (:regions st) rid)
+                                   (let [members (vec (remove #(= cid %) (get-in st [:regions rid :members])))]
+                                     (assoc-in st [:regions rid :members] members))
+                                   st))
+                               st)]
+                      (add-entry! {:kind :death :from {:column-id cid :region-id rid}
+                                   :to {} :state-transfer {:mode :archive :summary {:column-id cid}}})
+                      [st true])))
                 [st2 false] dead-cols)
         ;; region deaths: empty members or inactivity >=200
         dead-regions (sort-ids (for [[rid r] (:regions st3)
