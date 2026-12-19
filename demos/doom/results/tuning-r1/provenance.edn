@@ -1,0 +1,39 @@
+{:schema-version 1
+ :kind :doom-tuning-r1-provenance
+ :label "PRE-FIX baseline: predates Wave 1+ agent/HTM correctness fixes (holon-k1z, holon-yw9, holon-bwo, holon-d50, holon-hmf, holon-tu2, holon-rfn)"
+ :base-commit "3812bdc7e9b54eb9fa566c0e492be025c9d218ec"
+ :runner-commit "41ac1f4"
+ :protocol-file "demos/doom/results/tuning-r1/README.md"
+ :results-dir "demos/doom/results/tuning-r1"
+ :scenarios
+ {:basic {:config-hash "fnv1a32-5b25066f" :threshold 0.0}
+  :defend_the_center {:config-hash "fnv1a32-42f1f773" :threshold 2.0}}
+ :seeds [1 2 3 4 5]
+ :episodes-per-config-seed 40
+ :configs
+ [{:columns 64 :cells-per-column 4 :size 256}
+  {:columns 64 :cells-per-column 8 :size 512}
+  {:columns 64 :cells-per-column 16 :size 1024}
+  {:columns 64 :cells-per-column 32 :size 2048}
+  {:columns 128 :cells-per-column 4 :size 512}
+  {:columns 128 :cells-per-column 8 :size 1024}
+  {:columns 256 :cells-per-column 4 :size 1024}
+  {:columns 256 :cells-per-column 8 :size 2048}]
+ :fixed {:agent "default Doom agent (attention + TM context, no teacher)" 
+         :frame-skip 4 :sidecar-resolution "160x120 GRAY8" :sidecar-mode "sync PLAYER"
+         :tuning-axis "TM context block only (:tm-size); all other feature blocks/scenario/reward/needs unchanged"
+         :paired-bootstrap {:reps 10000 :seed 20261217 :margin 0.0}}
+ :sidecar {:python "doom-venv (Python 3.11)" :vizdoom "1.3.3"}
+ :wall-time-seconds 212
+ :commands
+ ["DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.size-sweep --scenario basic --seeds 1,2,3,4,5 --episodes 40 --configs 64x4,64x8,64x16,64x32,128x4,128x8,256x4,256x8 --out-dir results/tuning-r1"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.size-sweep --scenario defend_the_center --seeds 1,2,3,4,5 --episodes 40 --configs 64x4,64x8,64x16,64x32,128x4,128x8,256x4,256x8 --out-dir results/tuning-r1"]
+ :artifacts
+ {:per-scenario ["summary.edn" "sweep.edn" "runs.edn" "telemetry.edn" "telemetry.jsonl" "report.html"]
+  :root ["README.md" "provenance.edn"]}
+ :determinism {:rerun "basic seed 1 64x4 40 episodes repeated"
+               :result "metrics, episode rows and learning diagnostics equal (timing excluded)"}
+ :outcome {:recommended-basic {:size 256 :columns 64 :cells-per-column 4}
+           :recommended-defend {:size 256 :columns 64 :cells-per-column 4}
+           :superior-configs []
+           :note "No larger TM config significantly superior; all healthy with capacity headroom; basic all plateaued, defend mostly plateaued and baseline/256x8 peaked-declining; no default/config changes proposed."}}
