@@ -355,7 +355,7 @@
      :delta-beta (double delta-beta)
      :spatial-pooler-state sp-state}))
 
-(defn- delta-forecast ^doubles [{:keys [^long vocab ^doubles temp] :as h} prev]
+(defn- delta-forecast ^doubles [{:keys [^long vocab ^double temp] :as h} prev]
   (if (nil? prev)
     (uniform (long (:vocab h)))
     (let [scores (delta/read (:delta h) (onehot (long (:vocab h)) (long prev)))
@@ -382,12 +382,12 @@
          apical (when (pos? apo) (apical-input-sdr h prev ctx opts))
          n-exp (long (:n-experts h))
          pred-cells (tm/get-next-predicted-cells (:tm h))
-         burst (metrics/burst-rate (:tm h))
+         prev-burst (metrics/burst-rate (:tm h))
          p-tm (ro/predict (:readout h) pred-cells)
          p-delta (delta-forecast h prev)
          p-gla (when gla
                  (if-let [gs (:gla-state h)]
-                   ^double-array (:probs gs)
+                   (let [^doubles probs (:probs gs)] probs)
                    (gla/next-probs gla ctx)))
          expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
          w (blend/weights (:pool h))
@@ -415,7 +415,7 @@
          input-temp (double (or (:mix-temperature opts) 1.0))
          ;; optional TM burst-rate warmth: a surprising context flattens it
          burst-mult (if (:burst-temperature? h)
-                      (+ 1.0 (* 0.15 (double burst)))
+                      (+ 1.0 (* 0.15 (double prev-burst)))
                       1.0)
          temp (max 0.25 (min 4.0 (* input-temp burst-mult)))
          mix-temp (apply-temperature mix-raw temp)
@@ -449,6 +449,7 @@
              (assoc h :tm (if (pos? apo)
                             (tm/compute (:tm h) sym apical apical false)
                             (tm/compute (:tm h) sym nil nil false))))
+         burst (metrics/burst-rate (:tm h))
          h (if calibrator (assoc h :calibrator calibrator') h)
          h (if gla
              (assoc h :gla-state

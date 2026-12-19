@@ -41,6 +41,40 @@
         (is (= 8 (get-in (store/read-part s :header) [:config :k])) "part rolled back"))
       (finally (sqlite/close db)))))
 
+(deftest sqlite-preserves-namespaced-part-keys
+  (let [db (sqlite/open ":memory:")
+        s (sqlite/sqlite-store db)]
+    (try
+      (store/write! s {:a/x 1 :b/x 2 :x 3 :plain "p"} [(node "n" 0)] [])
+      (is (= 1 (store/read-part s :a/x)))
+      (is (= 2 (store/read-part s :b/x)))
+      (is (= 3 (store/read-part s :x)))
+      (is (= "p" (store/read-part s :plain)))
+      (is (nil? (store/read-part s :c/x)))
+      (testing "replacing one namespaced part leaves the others alone"
+        (store/write! s {:a/x 10} [] [])
+        (is (= 10 (store/read-part s :a/x)))
+        (is (= 2 (store/read-part s :b/x)))
+        (is (= 3 (store/read-part s :x))))
+      (testing "namespaced keys survive reopening the database"
+        (let [path (str (System/getProperty "java.io.tmpdir") "/holon-sqlite-ns-test.db")]
+          (doseq [suffix ["" "-wal" "-shm"]] (io/delete-file (str path suffix) true))
+          (try
+            (let [db2 (sqlite/open path)]
+              (try
+                (store/write! (sqlite/sqlite-store db2) {:ns/part "v" :part "u"} [] [])
+                (finally (sqlite/close db2))))
+            (let [db3 (sqlite/open path)
+                  s3 (sqlite/sqlite-store db3)]
+              (try
+                (is (= "v" (store/read-part s3 :ns/part)))
+                (is (= "u" (store/read-part s3 :part)))
+                (finally (sqlite/close db3))))
+            (finally
+              (doseq [suffix ["" "-wal" "-shm"]]
+                (io/delete-file (str path suffix) true))))))
+      (finally (sqlite/close db)))))
+
 (deftest sqlite-persists-across-opens
   (let [path (str (System/getProperty "java.io.tmpdir") "/holon-sqlite-test.db")]
     (io/delete-file path true)

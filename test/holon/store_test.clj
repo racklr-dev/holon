@@ -148,6 +148,152 @@
       (is (= [1.5 -2.0] (vec (:b typed))))
       (is (= [1.0 2.0 3.0] (vec (:a plain)))))))
 
+(deftest namespaced-array-keys-round-trip-distinct
+  (let [arrays {:a/w (double-array [1.0 2.0])
+                :b/w (double-array [3.0 4.0])
+                :w (double-array [5.0 6.0])}
+        back (store/decode-arrays (store/encode-arrays arrays))
+        mixed (store/decode-arrays (store/encode-arrays-mixed arrays))
+        typed (store/decode-arrays-typed (store/encode-arrays-mixed arrays) #{})]
+    (is (= #{:a/w :b/w :w} (set (keys back))))
+    (is (= [1.0 2.0] (vec (:a/w back))))
+    (is (= [3.0 4.0] (vec (:b/w back))))
+    (is (= [5.0 6.0] (vec (:w back))))
+    (is (= #{:a/w :b/w :w} (set (keys mixed))))
+    (is (= [1.0 2.0] (vec (:a/w mixed))))
+    (is (= [3.0 4.0] (vec (:b/w mixed))))
+    (is (= [5.0 6.0] (vec (:w mixed))))
+    (is (= (set (keys arrays)) (set (keys typed))))
+    (doseq [k (keys arrays)]
+      (is (= (vec (get arrays k)) (vec (get typed k))))))
+  (testing "slow paths preserve qualified keyword names too"
+    (let [data (store/encode-arrays {:ns/x (double-array [7.0])})
+          slow-enc (var-get #'holon.store/encode-arrays-slow)
+          raw (slow-enc {:ns/x (double-array [7.0])})
+          dec (store/decode-arrays raw)]
+      (is (= [7.0] (vec (:ns/x dec))))
+      (is (= [7.0] (vec (:ns/x (store/decode-arrays data))))))))
+
+(deftest empty-long-array-type-tag-round-trips
+  (testing "empty long arrays are tagged even when long-keys is empty"
+    (let [data (store/encode-arrays-mixed {:empty (long-array 0)
+                                           :d (double-array [1.0])})
+          typed (store/decode-arrays-typed data #{})
+          typed-slow ((var-get #'holon.store/decode-arrays-typed-slow) data #{})
+          plain (store/decode-arrays data)]
+      (is (instance? (Class/forName "[J") (:empty typed))
+          "typed decoder preserves long-array type without a key hint")
+      (is (zero? (alength ^longs (:empty typed))))
+      (is (instance? (Class/forName "[J") (:empty typed-slow))
+          "slow decoder preserves the type tag too")
+      (is (zero? (alength ^longs (:empty typed-slow))))
+      (is (instance? (Class/forName "[D") (:empty plain))
+          "plain decoder still yields a double array")
+      (is (= [1.0] (vec (:d typed))))))
+  (testing "non-empty long arrays remain tagged independently of key hints"
+    (let [data (store/encode-arrays-mixed {:l (long-array [42])
+                                           :empty (long-array 0)})
+          typed (store/decode-arrays-typed data #{})]
+      (is (= [42] (vec (:l typed))))
+      (is (= [] (vec (:empty typed))))
+      (is (instance? (Class/forName "[J") (:l typed)))
+      (is (instance? (Class/forName "[J") (:empty typed))))))
+
+(defn- raw-model-bytes [blocks]
+  (let [total (reduce (fn [^long acc ^bytes b] (+ acc 4 (alength b))) 4 blocks)
+        bb (java.nio.ByteBuffer/allocate (int total))]
+    (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+    (.putInt bb (unchecked-int 0x484C4E46))
+    (doseq [^bytes b blocks]
+      (.putInt bb (alength b))
+      (.put bb b))
+    (.array bb)))
+
+(defn- write-tmp-bytes! [path ^bytes bs]
+  (let [p (java.nio.file.Paths/get path (make-array String 0))]
+    (java.nio.file.Files/write p bs
+                                (into-array java.nio.file.OpenOption
+                                            [java.nio.file.StandardOpenOption/CREATE
+                                             java.nio.file.StandardOpenOption/TRUNCATE_EXISTING
+                                             java.nio.file.StandardOpenOption/WRITE])))
+  path)
+
+(deftest file-store-read-bounds-are-validated
+  (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-bounds-test.bin")
+        cleanup (fn []
+                  (io/delete-file path true)
+                  (io/delete-file (str path ".part") true))
+        utf8 (fn [^String s] (.getBytes s "UTF-8"))
+        read-path (fn [] (store/read-file path))]
+    (try
+      (testing "a file shorter than the magic is a deterministic error"
+        (write-tmp-bytes! path (byte-array [1 2 3]))
+        (is (thrown-with-msg? Exception #"truncated holon model file"
+                              (read-path))))
+      (testing "a file with magic but no parts block is truncated"
+        (write-tmp-bytes! path (raw-model-bytes []))
+        (is (thrown-with-msg? Exception #"truncated"
+                              (read-path))))
+      (testing "a block length larger than remaining bytes is rejected before allocation"
+        (let [bb (java.nio.ByteBuffer/allocate 9)]
+          (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+          (.putInt bb (unchecked-int 0x484C4E46))
+          (.putInt bb 1000000)
+          (.put bb (byte 120))
+          (write-tmp-bytes! path (.array bb)))
+        (is (thrown-with-msg? Exception #"block length exceeds remaining"
+                              (read-path))))
+      (testing "negative block lengths are rejected"
+        (let [bb (java.nio.ByteBuffer/allocate 8)]
+          (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+          (.putInt bb (unchecked-int 0x484C4E46))
+          (.putInt bb -5)
+          (write-tmp-bytes! path (.array bb)))
+        (is (thrown-with-msg? Exception #"negative block length"
+                              (read-path))))
+      (testing "a valid file truncated mid-block is rejected deterministically"
+        (let [good (raw-model-bytes [(utf8 "{}") (utf8 "a") (utf8 "0")
+                                     (utf8 "{}") (utf8 "payload")])
+              cut (java.util.Arrays/copyOf ^bytes good (- (alength ^bytes good) 2))]
+          (write-tmp-bytes! path cut)
+          (is (thrown-with-msg? Exception #"block length exceeds remaining"
+                                (read-path)))))
+      (testing "trailing bytes after a valid record are rejected"
+        (let [good (raw-model-bytes [(utf8 "{}")])
+              with-tail (java.util.Arrays/copyOf ^bytes good (inc (alength ^bytes good)))]
+          (write-tmp-bytes! path with-tail)
+          (is (thrown-with-msg? Exception #"truncated block length"
+                                (read-path)))))
+      (testing "an overlarge node block length is rejected"
+        (let [good (store/encode-arrays {:a (double-array [1.0])})
+              raw (raw-model-bytes [(utf8 "{}") (utf8 "a") (utf8 "0")
+                                    (utf8 "{}") good])
+              bb (java.nio.ByteBuffer/wrap raw)]
+          (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+          ;; walk to last block's length field: magic, then four blocks before data
+          (.position bb 4)
+          (dotimes [_ 4]
+            (let [n (.getInt bb)] (.position bb (+ (.position bb) n))))
+          (let [off (.position bb)]
+            (.putInt bb off 2000000000)
+            (write-tmp-bytes! path raw)
+            (is (thrown-with-msg? Exception #"block length exceeds remaining"
+                                  (read-path))))))
+      (finally (cleanup))))
+  (testing "a valid raw file still reads"
+    (let [path (str (System/getProperty "java.io.tmpdir") "/holon-store-bounds-valid.bin")
+          utf8 (fn [^String s] (.getBytes s "UTF-8"))
+          data (store/encode-arrays {:a (double-array [2.0])})]
+      (io/delete-file path true)
+      (try
+        (write-tmp-bytes! path (raw-model-bytes [(utf8 "{}") (utf8 "a") (utf8 "0")
+                                                 (utf8 "{}") data]))
+        (let [{:keys [parts rows]} (store/read-file path [:header])]
+          (is (= {} parts))
+          (is (= "a" (:id (first rows))))
+          (is (= [2.0] (vec (:a (store/decode-arrays (:data (first rows))))))))
+        (finally (io/delete-file path true))))))
+
 (deftest blob-format-is-little-endian-hln1
   (is (= [0x31 0x4E 0x4C 0x48 1 0 0 0 1 0 0 0 97 1 0 0 0 0 0 0 0 0 0 0xF0 0x3F]
          (mapv #(bit-and (long %) 0xff)

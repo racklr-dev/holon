@@ -267,7 +267,6 @@
   ^doubles [encoded ^doubles w ^long out-dim ^long in-dim]
   (let [{:keys [encoding T spikes two-complement?]} encoded
         y (double-array out-dim)
-        ^longs spikes spikes
         T (long T)]
     (dotimes [t T]
       (let [^longs s (nth spikes (int t))

@@ -44,7 +44,7 @@
   (reify store/ModelStore
     (read-part [_ part]
       (locking lock
-        (some-> (jdbc/fetch-one conn ["select value from model_parts where name = ?" (name part)])
+        (some-> (jdbc/fetch-one conn ["select value from model_parts where name = ?" (store/key-name part)])
                 :value store/<-text)))
     (read-nodes [_ ids]
       (locking lock
@@ -64,7 +64,7 @@
         (jdbc/atomic conn
           (doseq [[part v] parts]
             (jdbc/execute! conn ["insert or replace into model_parts (name, value, saved_at) values (?, ?, ?)"
-                                 (name part) (store/->text v) (now-ms)]))
+                                 (store/key-name part) (store/->text v) (now-ms)]))
           (doseq [{:keys [id level links data]} rows]
             (jdbc/execute! conn ["insert or replace into model_nodes (id, level, links, data) values (?, ?, ?, ?)"
                                  id (long (or level 0)) (or links "{}") data]))

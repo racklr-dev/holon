@@ -16,6 +16,38 @@
 
 (def ^:private long-array-class (Class/forName "[J"))
 
+(defn- normalize-bits
+  "Canonical sorted distinct long-array of active bits. Sorted unique inputs
+  are returned as-is (no copy); duplicates and unsorted inputs are sorted and
+  deduplicated so each bit contributes once."
+  ^longs [bits]
+  (let [^longs a (if (instance? long-array-class bits)
+                   bits
+                   (long-array (map long bits)))
+        n (alength a)]
+    (if (<= n 1)
+      a
+      (let [sorted-unique?
+            (loop [i 1]
+              (if (< i n)
+                (if (< (aget a (dec i)) (aget a i))
+                  (recur (inc i))
+                  false)
+                true))]
+        (if sorted-unique?
+          a
+          (let [copy (java.util.Arrays/copyOf a n)
+                _ (java.util.Arrays/sort copy)
+                out (long-array n)
+                k (loop [i 0 k 0]
+                    (if (< i n)
+                      (let [v (aget copy i)]
+                        (if (and (pos? k) (= v (aget out (dec k))))
+                          (recur (inc i) k)
+                          (do (aset out k v) (recur (inc i) (inc k)))))
+                      k))]
+            (if (= k n) out (java.util.Arrays/copyOf out (int k)))))))))
+
 (defn- make-level [^long n ^double threshold ^double alpha max-centroids]
   (let [mc (long (or max-centroids 1))]
     {:n n :threshold threshold :alpha alpha :max max-centroids
@@ -147,34 +179,49 @@
             (assoc :flat nflat :cap new-cap :sims sims :count next-count)
             (update :centroids conj c))))))
 
-(defn- observe-level
-  "Assign one SDR to a level. Returns [level' {:id :similarity :created?}]."
-  [{:keys [^long n :threshold :alpha :centroids :max] :as level} ^longs bits]
-  (let [thr (double threshold)
-        nc (long (:count level))
+(defn- scan-plan
+  "Scan one level without mutating it; returns the outcome observe-level would
+  choose: {:outcome :update/:capped/:new :id :similarity}."
+  [{:keys [^long n :threshold] :as level} ^longs bits]
+  (let [nc (long (:count level))
         ^doubles flat (:flat level)
         cap (long (:cap level))
-        ^doubles sims (:sims level)
-        ^doubles out (:out level)
+        sims (double-array (max 1 nc))
+        out (double-array 1)
         best-id (scan-region flat cap nc (long n) bits sims out)
         best-sim (aget out 0)
-        max-n (when max (long max))]
+        max-n (when-let [m (:max level)] (long m))
+        clamped (if (neg? best-sim) 0.0 best-sim)]
     (cond
-      (and (>= best-id 0) (>= best-sim thr))
-      (do
-        (update-centroid! level best-id bits)
-        [level {:id best-id :similarity best-sim :created? false}])
+      (and (>= best-id 0) (>= best-sim (double threshold)))
+      {:outcome :update :id best-id :similarity best-sim}
 
       (and max-n (>= nc max-n) (>= best-id 0))
-      (do
-        (update-centroid! level best-id bits)
-        [(update level :capped inc)
-         {:id best-id :similarity (if (neg? best-sim) 0.0 best-sim)
-          :created? false :capped? true}])
+      {:outcome :capped :id best-id :similarity clamped}
 
       :else
+      {:outcome :new :id nc :similarity clamped})))
+
+(defn- observe-level
+  "Assign one SDR to a level. Returns [level' {:id :similarity :created?}]."
+  [level ^longs bits]
+  (let [{:keys [outcome id similarity]} (scan-plan level bits)
+        id (long id)]
+    (case outcome
+      :update
+      (do
+        (update-centroid! level id bits)
+        [level {:id id :similarity similarity :created? false}])
+
+      :capped
+      (do
+        (update-centroid! level id bits)
+        [(update level :capped inc)
+         {:id id :similarity similarity :created? false :capped? true}])
+
+      :new
       [(add-centroid level bits)
-       {:id nc :similarity (if (neg? best-sim) 0.0 best-sim) :created? true}])))
+       {:id id :similarity similarity :created? true}])))
 
 (defn- force-level
   "Allocate a new centroid for `bits` regardless of threshold (unless at
@@ -206,7 +253,7 @@
   growth even if the SDR is above the similarity threshold. Returns
   [scope' result] with the same shape as observe!."
   [{:keys [fine coarse] :as scope} bits]
-  (let [^longs bits (if (instance? long-array-class bits) bits (long-array (map long bits)))
+  (let [^longs bits (normalize-bits bits)
         [fine' fres] (force-level fine bits)
         [coarse' cres] (force-level coarse bits)
         c-id (:id cres) f-id (:id fres)]
@@ -226,7 +273,7 @@
   where result is {:path [coarse-id fine-id] :created [coarse? fine?]
   :fine-similarity :coarse-similarity}."
   [{:keys [fine coarse] :as scope} bits]
-  (let [^longs bits (if (instance? long-array-class bits) bits (long-array (map long bits)))
+  (let [^longs bits (normalize-bits bits)
         [fine' fres] (observe-level fine bits)
         [coarse' cres] (observe-level coarse bits)]
     (let [c-id (:id cres) f-id (:id fres)]
@@ -239,6 +286,23 @@
         :capped [(boolean (:capped? cres)) (boolean (:capped? fres))]
         :fine-similarity (:similarity fres)
         :coarse-similarity (:similarity cres)}])))
+
+(defn preview-scope
+  "Compute the result `observe!` would return for `bits` without mutating the
+  scope or incrementing :observations. Uses the same canonicalized bits and
+  assignment rules as observe! so callers can resolve pre-observation paths
+  before deciding whether to force-grow."
+  [{:keys [fine coarse]} bits]
+  (let [^longs bits (normalize-bits bits)
+        fplan (scan-plan fine bits)
+        cplan (scan-plan coarse bits)
+        c-id (long (:id cplan))
+        f-id (long (:id fplan))]
+    {:path [c-id f-id]
+     :created [(= :new (:outcome cplan)) (= :new (:outcome fplan))]
+     :capped [(= :capped (:outcome cplan)) (= :capped (:outcome fplan))]
+     :fine-similarity (:similarity fplan)
+     :coarse-similarity (:similarity cplan)}))
 
 (defn fine-count [scope] (count (:centroids (:fine scope))))
 (defn coarse-count [scope] (count (:centroids (:coarse scope))))

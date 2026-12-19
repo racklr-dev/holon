@@ -52,12 +52,11 @@
     (loop [i 0 found -1]
       (if (< i n)
         (let [x (aget key i)]
-          (if (== x 0.0)
-            (recur (inc i) found)
-            (if (and (== x 1.0) (neg? found))
-              (recur (inc i) i)
-              (recur (inc i) -2))))
-        (if (and (>= found 0) (not= found -2)) found -1)))))
+          (cond
+            (== x 0.0) (recur (inc i) found)
+            (and (== x 1.0) (= found -1)) (recur (inc i) i)
+            :else (recur (inc i) -2)))
+        (if (>= found 0) found -1)))))
 
 (defn- read-general ^doubles [^long key-dim ^long value-dim ^doubles state ^doubles key]
   (let [y (double-array value-dim)]

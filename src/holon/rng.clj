@@ -61,6 +61,10 @@
   Rejection sampling for sparse samples (k << n), partial Fisher-Yates when
   k is a large fraction of n (where rejection would be slow)."
   [^longs rng ^long n ^long k]
+  (when (neg? n)
+    (throw (ex-info "n must be non-negative" {:n n})))
+  (when (neg? k)
+    (throw (ex-info "k must be non-negative" {:k k})))
   (let [k (min k n)]
     (cond
       (zero? k) []

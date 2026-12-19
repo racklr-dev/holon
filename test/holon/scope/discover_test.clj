@@ -75,6 +75,54 @@
     (is (= 2 (scope/fine-count sc3)))
     (is (= 2 (scope/coarse-count sc3)))))
 
+(deftest duplicate-bits-match-deduped-input-and-stay-bounded
+  (let [sc0 (scope/make-scope {:n 64 :fine-threshold 0.99 :coarse-threshold 0.99
+                               :alpha 0.5})
+        dup [1 1 2 2 3 3]
+        uniq [1 2 3]]
+    (testing "repeated observations with duplicate bits equal the deduped input"
+      (let [run (fn [bits]
+                  (reduce (fn [sc _]
+                            (let [[sc' _] (scope/observe! sc bits)] sc'))
+                          sc0 (range 5)))
+            sc-dup (run dup)
+            sc-uniq (run uniq)]
+        (is (= (scope/fine-count sc-dup) (scope/fine-count sc-uniq)))
+        (is (= (scope/coarse-count sc-dup) (scope/coarse-count sc-uniq)))
+        (is (= (:observations sc-dup) (:observations sc-uniq)))
+        (doseq [level [:fine :coarse]]
+          (is (= (vec ^doubles (get-in sc-dup [level :flat]))
+                 (vec ^doubles (get-in sc-uniq [level :flat])))
+              (str "flat mismatch on " level))
+          (is (= (mapv #(vec ^doubles %) (get-in sc-dup [level :centroids]))
+                 (mapv #(vec ^doubles %) (get-in sc-uniq [level :centroids])))
+              (str "centroid mismatch on " level)))))
+    (testing "centroid entries and similarities remain bounded in [0, 1]"
+      (let [sc (reduce (fn [sc _]
+                         (let [[sc' _] (scope/observe! sc [1 1 1 2 2 3])] sc'))
+                       (scope/make-scope {:n 64 :fine-threshold 0.99 :coarse-threshold 0.99
+                                          :alpha 0.25})
+                       (range 20))
+            [_ res] (scope/observe! sc [1 1 1 2 2 3])]
+        (doseq [level [:fine :coarse]]
+          (doseq [c (get-in sc [level :centroids])]
+            (is (every? #(and (>= (double %) 0.0) (<= (double %) 1.0))
+                        (vec ^doubles c))
+                (str "unbounded centroid entry on " level))))
+        (is (<= 0.0 (:fine-similarity res) 1.0))
+        (is (<= 0.0 (:coarse-similarity res) 1.0))))
+    (testing "force-observe! also canonicalizes duplicate bits"
+      (let [frun (fn [bits]
+                   (let [[sc1 _] (scope/force-observe! sc0 bits)
+                         [sc2 _] (scope/force-observe! sc1 bits)]
+                     sc2))
+            sc-dup (frun [4 4 5 5 6 6])
+            sc-uniq (frun [4 5 6])]
+        (is (= (scope/fine-count sc-dup) (scope/fine-count sc-uniq)))
+        (doseq [level [:fine :coarse]]
+          (is (= (vec ^doubles (get-in sc-dup [level :flat]))
+                 (vec ^doubles (get-in sc-uniq [level :flat])))))))))
+
 (deftest nan-alpha-growth-grows-sims-buffer
   (let [sc0 (scope/make-scope {:n 16 :fine-threshold 0.99 :coarse-threshold 0.99
                                :alpha Double/NaN :max-fine 1 :max-coarse 1})

@@ -38,9 +38,23 @@
 (defn ->text "A part as text, for a host to store." [v] (pr-str v))
 (defn <-text "A part from its text." [s] (when s (edn/read-string s)))
 
+(defn key-name
+  "The string key stored for a keyword or symbol, preserving its namespace
+  (`ns/name` when qualified, `name` otherwise)."
+  ^String [k]
+  (if-let [ns (namespace k)]
+    (str ns "/" (name k))
+    (name k)))
+
 ;; --- node data: named double arrays ---------------------------------------------------------
 
 (def ^:private blob-magic 0x484C4E31) ; "HLN1"
+
+;; Signed length tag for an empty long array. Non-empty long arrays use
+;; `(- alen)`; zero cannot distinguish an empty long array from an untagged
+;; empty double array, so empty long arrays use this sentinel (never produced
+;; by older encoders for a valid length).
+(def ^:private empty-long-tag -2147483648)
 
 (defn- put-doubles! [^java.nio.ByteBuffer bb ^doubles a]
   (dotimes [i (alength a)]
@@ -60,7 +74,7 @@
         with-names (mapv (fn [e]
                            (let [k (key e)
                                  a (val e)]
-                             [(.getBytes (str (name k)) "UTF-8") k a]))
+                             [(.getBytes (key-name k) "UTF-8") k a]))
                          entries)
         total (reduce (fn [acc e]
                         (let [nm (nth e 0)
@@ -91,7 +105,7 @@
     (let [entries (sort-by (comp str key) arrays)
           with-names (mapv (fn [e]
                              (let [k (key e) a (val e)]
-                               [(.getBytes (str (name k)) "UTF-8") k a]))
+                               [(.getBytes (key-name k) "UTF-8") k a]))
                            entries)
           total (reduce (fn [acc e]
                           (let [nm (nth e 0) a (nth e 2)]
@@ -133,14 +147,15 @@
 
 (defn encode-arrays-mixed
   "Encode a map of keyword -> (double-array or long-array) into the same
-  envelope as `encode-arrays`. Non-empty long arrays are type-tagged with a
-  negative length and stored as little-endian int64 payloads, so every long
-  value round-trips bit-exact; double arrays store little-endian float64.
-  Blobs with non-negative lengths decode as doubles (old encoding)."
+  envelope as `encode-arrays`. Long arrays (including empty ones) are type-tagged with a negative
+  length (empty long arrays use a sentinel tag) and stored as little-endian
+  int64 payloads, so every long value and the element type round-trip
+  bit-exact; double arrays store little-endian float64. Blobs with
+  non-negative lengths decode as doubles (old encoding)."
   ^bytes [arrays]
   (let [entries (sort-by (comp str key) arrays)
         named (mapv (fn [[k a]]
-                      (let [nm (.getBytes (str (name k)) "UTF-8")
+                      (let [nm (.getBytes (key-name k) "UTF-8")
                             ^long alen (if (long-array? a)
                                          (alength ^longs a)
                                          (alength ^doubles a))]
@@ -157,7 +172,7 @@
       (.putInt bb (int (alength nm)))
       (.put bb nm)
       (if (long-array? a)
-        (do (.putInt bb (int (- alen)))
+        (do (.putInt bb (unchecked-int (if (zero? alen) empty-long-tag (- alen))))
             (dotimes [i alen] (.putLong bb (aget ^longs a i))))
         (do (.putInt bb (int alen))
             (dotimes [i alen] (.putDouble bb (aget ^doubles a i))))))
@@ -186,8 +201,10 @@
                             (throw (ex-info "truncated array length in holon node blob" {:index i})))
                           (let [k (keyword (String. nb "UTF-8"))
                                 signed (.getInt bb)
-                                long? (neg? signed)
-                                alen (if long? (- (long signed)) (long signed))]
+                                empty-long? (= (long signed) (long empty-long-tag))
+                                long? (or empty-long? (neg? signed))
+                                alen (if empty-long? 0
+                                         (if long? (- (long signed)) (long signed)))]
                             (when (or (< alen 0)
                                       (> alen (quot (long (.remaining bb)) 8)))
                               (throw (ex-info "array length exceeds holon node blob payload"
@@ -237,8 +254,10 @@
                             (throw (ex-info "truncated array length in holon node blob" {:index i})))
                           (let [k (keyword (String. nb "UTF-8"))
                                 signed (.getInt bb)
-                                tagged (neg? signed)
-                                alen (if tagged (- (long signed)) (long signed))]
+                                empty-long? (= (long signed) (long empty-long-tag))
+                                tagged (or empty-long? (neg? signed))
+                                alen (if empty-long? 0
+                                         (if tagged (- (long signed)) (long signed)))]
                             (when (or (< alen 0)
                                       (> alen (quot (long (.remaining bb)) 8)))
                               (throw (ex-info "array length exceeds holon node blob payload"
@@ -310,21 +329,39 @@
     (if-not (.exists f)
       {:parts {} :rows {}}
       (let [bs (java.nio.file.Files/readAllBytes (.toPath f))
-            bb (java.nio.ByteBuffer/wrap bs)
-            _ (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
-            block (fn [] (let [b (byte-array (.getInt bb))] (.get bb b) b))
-            text (fn [] (String. ^bytes (block) "UTF-8"))]
-        (when-not (= (.getInt bb) (unchecked-int file-magic))
-          (throw (ex-info "not a holon model file" {:path path})))
-        (let [parts (edn/read-string (text))]
-          (loop [rows {}]
-            (if (pos? (.remaining bb))
-              (let [id (text)
-                    level (parse-long (text))
-                    links (text)
-                    data (block)]
-                (recur (assoc rows id {:id id :level level :links links :data data})))
-              {:parts parts :rows rows})))))))
+            nb (alength bs)]
+        (when (< nb 4)
+          (throw (ex-info "truncated holon model file"
+                          {:path path :length nb})))
+        (let [bb (java.nio.ByteBuffer/wrap bs)
+              _ (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
+              block (fn []
+                      (when (< (.remaining bb) 4)
+                        (throw (ex-info "truncated block length in holon model file"
+                                        {:path path :remaining (.remaining bb)})))
+                      (let [n (.getInt bb)
+                            rem (.remaining bb)]
+                        (when (neg? n)
+                          (throw (ex-info "negative block length in holon model file"
+                                          {:path path :length n :remaining rem})))
+                        (when (> (long n) (long rem))
+                          (throw (ex-info "block length exceeds remaining bytes in holon model file"
+                                          {:path path :length n :remaining rem})))
+                        (let [b (byte-array (int n))]
+                          (.get bb b)
+                          b)))
+              text (fn [] (String. ^bytes (block) "UTF-8"))]
+          (when-not (= (.getInt bb) (unchecked-int file-magic))
+            (throw (ex-info "not a holon model file" {:path path})))
+          (let [parts (edn/read-string (text))]
+            (loop [rows {}]
+              (if (pos? (.remaining bb))
+                (let [id (text)
+                      level (parse-long (text))
+                      links (text)
+                      data (block)]
+                  (recur (assoc rows id {:id id :level level :links links :data data})))
+                {:parts parts :rows rows}))))))))
 
 (defn- write-file-store! [path {:keys [parts rows]}]
   (io/make-parents path)

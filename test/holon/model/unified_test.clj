@@ -1,10 +1,12 @@
 (ns holon.model.unified-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.metrics :as metrics]
             [holon.controller :as ctl]
             [holon.lattice.model :as lat]
             [holon.memory.gla :as gla]
             [holon.model.hybrid :as hybrid]
-            [holon.model.unified :as unified]))
+            [holon.model.unified :as unified]
+            [holon.scope.discover :as scope]))
 
 (defn- lattice-cfg []
   {:channels 1 :decays [0.5 0.93] :forget 0.995 :level-discount 0.95 :prior-weight 6.0
@@ -254,3 +256,76 @@
     (is (zero? (long (get-in i2 [:forecast-check :total])))
         "the next sequence's first token does not resolve a previous forecast")
     (is (map? (:forecast i2)))))
+
+(defn- grow-test-unified [controller]
+  (unified/make-unified
+   {:hybrid-opts {:vocab 6 :seed 61 :controller controller}
+    :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+    :lattice-cfg {:channels 1}}))
+
+(deftest grow-step-observes-scope-once-and-creates-exactly-one-node-pair
+  (testing "growing on the first token creates one scope pair and one observation"
+    (let [ctrl (ctl/make-controller {:surprise-threshold 0.0 :growth-streak 1
+                                     :growth-budget 1})
+          [u1 info] (unified/step! (grow-test-unified ctrl) 0 true)
+          sc (get-in u1 [:runtime :scope])
+          model (get-in u1 [:runtime :model])
+          coarse (filter #(= 1 (:level %)) (:nodes model))
+          fine (filter #(= 0 (:level %)) (:nodes model))]
+      (is (true? (:growth? info)))
+      (is (= 1 (long (:observations sc))))
+      (is (= 1 (scope/fine-count sc)))
+      (is (= 1 (scope/coarse-count sc)))
+      (is (= 2 (count (:nodes model))))
+      (is (= 1 (count coarse)))
+      (is (= 1 (count fine)))
+      (is (seq (:children (first coarse))))
+      (is (seq (:parents (first fine))))
+      (testing "a following non-growing repeat observes once more without extra nodes"
+        (let [[u2 info2] (unified/step! u1 0 true)
+              sc2 (get-in u2 [:runtime :scope])
+              model2 (get-in u2 [:runtime :model])]
+          (is (false? (:growth? info2)))
+          (is (= 2 (long (:observations sc2))))
+          (is (= 1 (scope/fine-count sc2)))
+          (is (= 1 (scope/coarse-count sc2)))
+          (is (= 2 (count (:nodes model2))))))))
+  (testing "growing on a later token does not double-observe the prepared scope"
+    (let [ctrl (ctl/make-controller {:surprise-threshold 0.0 :growth-streak 2
+                                     :growth-budget 1})
+          [u1 i1] (unified/step! (grow-test-unified ctrl) 0 true)
+          sc1 (get-in u1 [:runtime :scope])
+          [u2 i2] (unified/step! u1 1 true)
+          sc2 (get-in u2 [:runtime :scope])
+          model2 (get-in u2 [:runtime :model])]
+      (is (false? (:growth? i1)))
+      (is (= 1 (long (:observations sc1))))
+      (is (true? (:growth? i2)))
+      (is (= 2 (long (:observations sc2))))
+      (is (= 2 (scope/fine-count sc2)))
+      (is (= 2 (scope/coarse-count sc2)))
+      (is (= 4 (count (:nodes model2))))
+      (is (every? #(seq (:children %)) (filter #(= 1 (:level %)) (:nodes model2)))))))
+
+(deftest unified-burst-rate-aligns-with-post-step-tm-state
+  (let [mk (fn [] (unified/make-unified
+                   {:hybrid-opts {:vocab 6 :seed 61}
+                    :scope-opts {:n 128 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+                    :lattice-cfg {:channels 2}}))
+        u0 (mk)
+        [u1 i1] (unified/step! u0 0 true)
+        post1 (metrics/burst-rate (get-in u1 [:hybrid :tm]))
+        [u2 i2] (unified/step! u1 1 true)
+        post2 (metrics/burst-rate (get-in u2 [:hybrid :tm]))]
+    (is (= 1.0 (:burst-rate i1))
+        "first token bursts fully instead of reporting the previous 0.0")
+    (is (= post1 (:burst-rate i1)))
+    (is (= post2 (:burst-rate i2)))
+    (is (number? (:burst-rate i2)))
+    (testing "replaying the same tokens yields the same burst alignment"
+      (let [v0 (mk)
+            [v1 j1] (unified/step! v0 0 true)
+            [v2 j2] (unified/step! v1 1 true)]
+        (is (= [(:burst-rate i1) (:burst-rate i2)]
+               [(:burst-rate j1) (:burst-rate j2)]))
+        (is (= (:burst-rate j2) (metrics/burst-rate (get-in v2 [:hybrid :tm]))))))))

@@ -150,6 +150,72 @@
                   (str "state mismatch V " V " trial " trial " index " i)))
             (is (= (delta/writes fast-mem) (delta/writes dense-mem)))))))))
 
+(deftest one-hot-detection-rejects-non-one-hot-keys
+  (testing "a trailing 1.0 does not make a non-one-hot key look one-hot"
+    (let [V 4
+          mem (delta/make-delta-memory V V)
+          col0 (double-array [1.0 2.0 3.0 4.0])
+          col1 (double-array [10.0 20.0 30.0 40.0])
+          col2 (double-array [100.0 200.0 300.0 400.0])]
+      (delta/observe! mem (double-array [1.0 0.0 0.0 0.0]) col0 1.0 1.0)
+      (delta/observe! mem (double-array [0.0 1.0 0.0 0.0]) col1 1.0 1.0)
+      (delta/observe! mem (double-array [0.0 0.0 1.0 0.0]) col2 1.0 1.0)
+      (let [key (double-array [0.5 1.0 0.0 0.0])
+            got (delta/read mem key)]
+        (dotimes [i V]
+          (is (< (Math/abs (- (aget got i)
+                              (+ (* 0.5 (aget col0 i)) (aget col1 i))))
+                 1e-12))
+              (str "dense read mismatch at " i)))
+      (testing "multiple 1.0 entries are dense, not a single-column copy"
+        (let [key (double-array [1.0 1.0 1.0 0.0])
+              got (delta/read mem key)]
+          (dotimes [i V]
+            (is (< (Math/abs (- (aget got i)
+                                (+ (aget col0 i) (aget col1 i) (aget col2 i))))
+                   1e-12))
+                (str "sum-column read mismatch at " i)))))
+    (testing "observe! uses the dense update for [1.0 1.0] keys"
+      (let [V 3
+            mem (delta/make-delta-memory V V)
+            key (double-array [1.0 1.0 0.0])
+            val (double-array [2.0 4.0 6.0])
+            dense-key (double-array [1.0 1.0 0.0])
+            dense-mem (delta/make-delta-memory V V)
+            dst ^doubles (:state dense-mem)]
+        (delta/observe! mem key val 1.0 1.0)
+        ;; dense reference update of zero state: coef=beta/2; err=val; S += coef*err*k^T
+        (dotimes [i V]
+          (dotimes [j V]
+            (aset dst (+ (* i V) j)
+                  (+ (aget dst (+ (* i V) j))
+                     (* (/ 1.0 2.0) (aget val i) (aget dense-key j))))))
+        (dotimes [i (alength ^doubles (:state mem))]
+          (is (< (Math/abs (- (aget ^doubles (:state mem) i)
+                              (aget dst i)))
+                 1e-12)))
+        (is (= 1 (delta/writes mem)))))
+    (testing "valid one-hot keys still take the fast path"
+      (let [V 3
+            mem (delta/make-delta-memory V V)]
+        (delta/observe! mem (double-array [0.0 1.0 0.0]) (double-array [1.0 2.0 3.0]) 1.0 1.0)
+        (is (= [1.0 2.0 3.0] (vec (delta/read mem (double-array [0.0 1.0 0.0])))))
+        (is (= 1 (delta/writes mem)))))
+    (testing "all-zero and invalid keys stay dense"
+      (let [V 2
+            mem (delta/make-delta-memory V V)
+            st ^doubles (:state mem)]
+        (aset st 0 5.0)
+        (aset st 1 7.0)
+        (aset st 2 2.0)
+        (aset st 3 3.0)
+        (is (= [0.0 0.0] (vec (delta/read mem (double-array [0.0 0.0])))))
+        (delta/observe! mem (double-array [0.0 0.0]) (double-array [1.0 1.0]) 1.0 1.0)
+        (is (= 0 (delta/writes mem)))
+        (let [got (delta/read mem (double-array [0.5 0.5]))]
+          (is (= 6.0 (aget got 0)))
+          (is (= 2.5 (aget got 1))))))))
+
 (deftest one-hot-beta-infinity-falls-back-to-dense-update
   (let [V 3
         key (double-array [1.0 0.0 0.0])

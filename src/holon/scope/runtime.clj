@@ -49,6 +49,23 @@
   (let [[scope' res] (scope/observe! scope sdr)]
     (attach! (assoc rt :scope scope') res)))
 
+(defn preview!
+  "Resolve the scope path `sdr` would be assigned by prepare! without
+  mutating the scope, lattice model or node counts. Returns [runtime info]
+  with the same :path/:node/:coarse-node keys as prepare!, so callers can
+  check pending forecasts before deciding whether to prepare! or force-grow!."
+  [{:keys [scope] :as rt} sdr]
+  (let [res (scope/preview-scope scope sdr)
+        [c-id f-id] (:path res)]
+    [rt {:path [c-id f-id]
+         :node (str "scope/f" f-id)
+         :coarse-node (str "scope/c" c-id)
+         :created (:created res)
+         :capped (:capped res)
+         :fine-similarity (:fine-similarity res)
+         :coarse-similarity (:coarse-similarity res)
+         :forced? false}]))
+
 (defn force-grow!
   "Force a fresh fine/coarse scope pair for `sdr` (surprise growth), creating
   and linking its lattice nodes. Returns [runtime' info]."

@@ -1,5 +1,6 @@
 (ns holon.model.hybrid-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.columns.metrics :as metrics]
             [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
             [holon.lattice.calibrate :as cal]
@@ -342,3 +343,52 @@
         "reusing the old hybrid after a learning step throws instead of hanging")
     (is (some? (hybrid/step-token h1 0 [] 1 true))
         "the returned hybrid continues learning")))
+
+(deftest burst-rate-aligns-with-current-token
+  (testing "token 0 reports its own post-compute burst, not the prior zero burst"
+    (let [h0 (hybrid/make-hybrid {:vocab 6 :seed 61})
+          pre0 (metrics/burst-rate (:tm h0))
+          [h1 info] (hybrid/step-token h0 nil [] 0 true)
+          post1 (metrics/burst-rate (:tm h1))]
+      (is (= 0.0 pre0))
+      (is (> post1 0.0))
+      (is (= post1 (:burst-rate info)))
+      (is (= 1.0 (:burst-rate info)))))
+  (testing "changing burst patterns align per token and replay deterministically"
+    (let [train-seq [0 1 2 3 4 5 0 1 2 3 4 5]
+          replay [0 1 2 4 5 3 0 1 4 5 2 3]
+          run (fn []
+                (let [trained (hybrid/train (hybrid/make-hybrid {:vocab 6 :seed 61})
+                                            [train-seq] 20)]
+                  (loop [h (assoc trained :tm (tm/reset (:tm trained)))
+                         prev nil ctx [] i 0 rows []]
+                    (if (< i (count replay))
+                      (let [x (long (nth replay i))
+                            pre (metrics/burst-rate (:tm h))
+                            [h' info] (hybrid/step-token h prev ctx x false)
+                            post (metrics/burst-rate (:tm h'))]
+                        (recur h' x (conj ctx x) (inc i)
+                               (conj rows {:x x :pre pre :post post
+                                           :info (:burst-rate info)
+                                           :loss (:loss info)})))
+                      rows))))
+          r1 (run)
+          r2 (run)
+          bursts (mapv :info r1)]
+      (doseq [{:keys [x pre post info]} r1]
+        (is (= post info)
+            (str "token " x " reported burst " info " but post TM burst is " post)))
+      (is (> (count (distinct bursts)) 1)
+          (str "replay should exercise a changing burst pattern: " bursts))
+      (is (some (fn [{:keys [pre post]}] (not= pre post)) r1))
+      (is (= bursts (mapv :info r2)) "same seed yields the same burst alignment")
+      (is (= (mapv :loss r1) (mapv :loss r2)) "same seed yields identical losses"))))
+
+(deftest delta-forecast-handles-scalar-temp-hint
+  (let [h0 (hybrid/make-hybrid {:vocab 4 :seed 61 :temp 2.5})
+        h (hybrid/train h0 [[0 1 2 3 0 1 2 3] [0 1 2 3 0 1 2 3]] 6)
+        forecast (var-get #'holon.model.hybrid/delta-forecast)
+        ^doubles p (forecast h 2)]
+    (is (= 4 (alength p)))
+    (is (< (Math/abs (- 1.0 (reduce + (vec p)))) 1e-9))
+    (is (every? #(and (>= (double %) 0.0) (<= (double %) 1.0)) (vec p)))))

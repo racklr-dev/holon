@@ -179,8 +179,8 @@
         sdr (nth (:symbols h') (long x))
         st
         (if learn?
-          (let [[rt1 info2] (srt/prepare! runtime sdr)
-                pre-path-ids [(:node info2) (:coarse-node info2)]
+          (let [[_ preview-info] (srt/preview! runtime sdr)
+                pre-path-ids [(:node preview-info) (:coarse-node preview-info)]
                 resolved (resolve-pending pending-forecasts pre-path-ids surprise)
                 forecast-miss? (and (pos? (long (:total resolved)))
                                     (< (long (:covered resolved)) (long (:total resolved))))
@@ -191,8 +191,8 @@
                 grow? (boolean (and ctrl (ctl/should-grow? ctrl)))
                 ctrl (if grow? (ctl/grow! ctrl) ctrl)
                 [rt2 info2] (if grow?
-                              (srt/force-grow! rt1 sdr)
-                              [rt1 info2])
+                              (srt/force-grow! runtime sdr)
+                              (srt/prepare! runtime sdr))
                 model (get-in rt2 [:model])
                 path-ids (vec (distinct [(:node info2) (:coarse-node info2)]))
                 rt (srt/observe-model! rt2 info2

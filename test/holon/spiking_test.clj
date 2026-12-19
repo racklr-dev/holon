@@ -153,6 +153,19 @@
     (is (= [0 0 0 0] (vec (spk/decode (spk/ternary-spikes zeros 5)))))
     (is (= [0 0 0 0] (vec (spk/decode (spk/bitwise-spikes zeros {:bidirectional? true})))))))
 
+(deftest spike-accumulate-accepts-ordinary-vector-spike-trains
+  (let [w (double-array [1.0 2.0 3.0 4.0])
+        enc {:encoding :binary :T 2 :n 2
+             :spikes (vector (long-array [1 0]) (long-array [0 1]))}
+        y (spk/spike-accumulate enc w 2 2)]
+    (is (< (Math/abs (- (aget y 0) 3.0)) 1e-12))
+    (is (< (Math/abs (- (aget y 1) 7.0)) 1e-12)))
+  (testing "a single-timestep train stored in a vector also works"
+    (let [w (double-array [2.0 5.0])
+          enc {:encoding :ternary :T 1 :n 2 :spikes [(long-array [1 -1])]}
+          y (spk/spike-accumulate enc w 1 2)]
+      (is (< (Math/abs (- (aget y 0) (- 2.0 5.0))) 1e-12)))))
+
 (deftest spike-accumulate-matches-two-complement-dense
   (let [r (rng/make-rng 31)
         in-dim 16
