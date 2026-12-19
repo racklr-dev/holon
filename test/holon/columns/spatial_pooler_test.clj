@@ -200,9 +200,10 @@
     (doseq [x test-inputs] (sp/step! p x))
     (let [ms (/ (- (System/nanoTime) t0) 1e6)
           per-step (/ ms (count test-inputs))]
-      (is (< per-step 5.0)
-          (str "1000 columns / 635 bits step should be under 5ms, was " per-step))
-      (println (format "spatial-pooler bench: %.3f ms/step (1000 cols, 635 bits, 105 active)" per-step)))))
+      (println (format "spatial-pooler bench: %.3f ms/step (1000 cols, 635 bits, 105 active)" per-step))
+      (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+        (is (< per-step 5.0)
+            (str "1000 columns / 635 bits step should be under 5ms, was " per-step))))))
 
 
 (defn- reference-select

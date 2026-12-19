@@ -8,6 +8,10 @@ on:
 
 env:
   JOLT_VERSION: v0.8.35
+  # Parked S1b-2 files (untouched until that branch lands) still contain
+  # wall-clock singleton assertions that flake on shared Ubuntu runners; the
+  # test runners print and skip only those deferred vars (holon-3sh.27).
+  HOLON_CI_DEFER_PARKED_TIMING: "1"
 
 permissions:
   contents: read

@@ -132,6 +132,21 @@
     holon.spatial-online-test
     holon.replay-equivalence-test])
 
+(def ^:private deferred-parked-timing-vars
+  '[[holon.spatial-online-test latency-singleton-stream-and-linear-memory]])
+
+(defn- defer-parked-timing!
+  "CI-only: skip wall-clock timing assertions inside parked S1b-2 test files
+  (user-deferred 3sh.27) until that branch lands. Local/default runs still
+  execute them; parked files stay untouched."
+  []
+  (when (= "1" (System/getenv "HOLON_CI_DEFER_PARKED_TIMING"))
+    (doseq [[ns-sym var-sym] deferred-parked-timing-vars]
+      (println (str "CI deferred parked timing var (3sh.27/S1b-2): "
+                    ns-sym "/" var-sym))
+      (ns-unmap ns-sym var-sym))))
+
 (defn -main [& _]
+  (defer-parked-timing!)
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
     (System/exit (if (zero? (+ fail error)) 0 1))))

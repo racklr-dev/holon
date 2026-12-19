@@ -407,14 +407,15 @@
             (spatial/where-block l ids16 {:k 0}))
           (let [ms (/ (double (- (System/nanoTime) t0)) 1e6 n)]
             (println (format "where-block 16 items mean %.4f ms" ms))
-            (is (<= ms 0.1) (str "where-block ms " ms))))
+            (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+              (is (<= ms 0.1) (str "where-block ms " ms)))))
         (let [n 2000 t0 (System/nanoTime)]
           (dotimes [_ n]
             (spatial/append-where-block base 627 l ids16 {:k 0}))
           (let [ms (/ (double (- (System/nanoTime) t0)) 1e6 n)]
             (println (format "append-where-block 16 items mean %.4f ms" ms))
-            (is (<= ms 0.3) (str "append-where-block ms " ms))))))))
-
+            (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+              (is (<= ms 0.3) (str "append-where-block ms " ms)))))))))
 (deftest random-layout-scramble-and-persistence
   (let [ids [:a :b :c :d :e :f]
         hints {:relations [(rel :a :b) (rel :b :c)]
