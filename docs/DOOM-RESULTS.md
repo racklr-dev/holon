@@ -1008,3 +1008,148 @@ did not transfer to defend.
   fixtures and region<->decision-node lifecycle) are recorded for the S1c
   amendment draft after v5; they did not alter any frozen v5 mechanism/value.
   Hand-picked v5 modules are an interim arbiter test, not end-state regions.
+
+## Post-remediation v5 retest: Doom learning effectiveness (2026-12-19)
+
+### Provenance and protocol
+
+Re-ran the frozen v5 protocol from `demos/doom/PREREGISTRATION.md` on the
+remediated engine base commit `a0b251e` (post-review fixes, S1b-2 cleanup,
+scope amendment, final gate). Accepted artifacts under
+`demos/doom/results/effectiveness-v5/` were left untouched; new artifacts are
+under `demos/doom/results/effectiveness-v5-post-remediation/`
+(`summary.edn`, 60 60-episode arm shards + 5 200-episode curve shards under
+`shards/`, `latency.edn`, `telemetry-summary.edn/jsonl`, `report.html`,
+`provenance.edn`).
+
+Scenarios/config hashes are unchanged (`basic` `fnv1a32-5b25066f`,
+`health_gathering` `fnv1a32-e3db6126`, `defend_the_center`
+`fnv1a32-42f1f773`), seeds 1-5, 60 episodes/arm/scenario, arms A-D and
+adoption rule identical (paired-seed bootstrap 10k seed 20261217; NI deltas
+15/15/0.3; floors basic mean >= 0 + reached >= 240/300, defend mean >= 4.0,
+health mean >= 500 + reached >= 180/300; strongest baselines fixed from
+accepted v2-A; no gate changes). Default-off telemetry recorded compact
+per-episode utilization summaries during arm shards (Q trace occupancy/cap
+hits, module trace norms/weight means, arbiter posterior mu/var summaries,
+action entropy) and a self-contained HTML report was generated from them.
+
+### 60-episode arms (300 episodes/arm/scenario; strongest baselines fixed as in v5)
+
+| Arm | Basic mean/reached (diff [CI]) | Health mean/reached (diff [CI]) | Defend mean/reached (diff [CI]) | NI all / SUP any / floors | Adopt? |
+|---|---|---|---|---|---|
+| A `arbiter-needs-env` | -41.27/177 (-98.29 [-125.84,-70.69]) | 561.77/232 (+45.51 [+16.23,+74.79]) | 1.88/139 (-4.00 [-4.90,-2.99]) | no / yes / no | no |
+| B `arbiter-needs-env-greedy` | -52.06/167 (-109.08 [-116.17,-98.93]) | 524.79/203 (+8.52 [-32.25,+53.71]) | 1.19/104 (-4.68 [-5.33,-4.01]) | no / no / no | no |
+| C `arbiter-needs-env-explore` | -95.60/139 (-152.63 [-179.33,-122.65]) | 521.83/202 (+5.56 [-61.36,+62.65]) | 1.52/133 (-4.35 [-4.61,-4.03]) | no / no / no | no |
+| D control `modular-fixed` | -33.38/203 (-90.41 [-105.90,-64.07]) | 518.45/198 (+2.19 [-28.16,+31.96]) | 2.52/175 (-3.35 [-3.95,-3.00]) | no / no / no | not a candidate |
+
+**Adopted arm: none.** No candidate satisfies NI on all three scenarios or
+the absolute floors; control D alone also fails (no control-alone finding).
+A keeps the health superiority over linear-Q (`+45.51`, CI
+`[+16.23,+74.79]`, floor 232/300 >= 180) but fails basics and defend
+non-inferiority/floors; B/C have no passing scenario. Full per-seed and block
+means are in `summary.edn`; per-seed means (seeds 1-5):
+
+- A: basic `-62.70, -23.33, -90.93, -30.55, 1.18`; health `551.87, 555.60, 576.07, 577.27, 548.07`; defend `4.37, 0.30, 2.00, 1.85, 0.87`.
+- B: basic `-27.75, -48.97, -57.23, -63.98, -62.35`; health `551.87, 583.73, 442.80, 489.47, 556.07`; defend `0.75, 1.92, 0.83, 0.92, 1.53`.
+- C: basic `-98.07, -133.63, -106.62, -92.30, -47.38`; health `519.20, 587.40, 525.07, 406.13, 571.33`; defend `1.78, 0.98, 1.72, 1.78, 1.33`.
+- D: basic `-41.10, -43.08, -53.40, -46.60, 17.27`; health `563.67, 499.93, 487.53, 516.60, 524.53`; defend `2.00, 2.43, 2.48, 3.03, 2.67`.
+
+Comparison to accepted v5 (pre-remediation, same protocol):
+
+| Arm | Basic mean old -> new | Health mean old -> new | Defend mean old -> new |
+|---|---:|---:|---:|
+| A `arbiter-needs-env` | -68.42 -> -41.27 | 553.17 -> 561.77 | 2.05 -> 1.88 |
+| B `arbiter-needs-env-greedy` | -54.50 -> -52.06 | 526.72 -> 524.79 | 1.54 -> 1.19 |
+| C `arbiter-needs-env-explore` | -105.58 -> -95.60 | 524.35 -> 521.83 | 1.95 -> 1.52 |
+| D `modular-fixed` | -11.69 -> -33.38 | 558.49 -> 518.45 | 3.26 -> 2.52 |
+
+Qualitatively the outcome is unchanged: remediation gave A a better basic
+mean and slightly higher health mean but did not remove the basic/defend
+gap, and the other arms are flat or lower. Controls/default/linear-Q/
+scripted/random are reused from accepted v2-A (embedded in `summary.edn`):
+default basic 17.72/237, health 466.65/142, defend 3.18/216; linear-Q basic
+-72.08/164, health 516.27/194, defend 5.87/251; scripted basic 57.03/287,
+health 457.64/105, defend 0.98/79; random basic -142.70/108, health 396.63/67,
+defend 0.58/52.
+
+### Module-choice diagnostics (fraction of decisions; candidate arms)
+
+| Arm | Basic | Health | Defend |
+|---|---|---|---|
+| A | env .225 / threat .376 / aim .399 | env .206 / health .794 | env .389 / health .337 / ammo .043 / aim .231 |
+| B | env .561 / threat .141 / aim .298 | env .995 / health .005 | env .052 / health .050 / ammo .377 / aim .521 |
+| C | env .325 / threat .148 / aim .229 / explore .298 | env .202 / health .256 / explore .543 | env .070 / health .317 / ammo .206 / aim .213 / explore .193 |
+
+A now relies more on needs modules (`aim`/`health`) than accepted v5;
+B's greedy arbiter collapses almost entirely onto `:env` on health (99.5%);
+C's explore module takes 19-54% of decisions. None rescues basic.
+
+### Utilization telemetry summary (arm shards, 3600 episodes)
+
+| Arm | Mean Q trace occupancy (max) | Trace capacity | Cap-hit groups | Mean action entropy (nats) | Arbiter posterior mu max (mean over shards) | Posterior var mean |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 0.093 (0.141) | 9,405 | 0 | 0.687 | 0.460 | 0.00672 |
+| B | 0.090 (0.139) | 9,405 | 0 | 0.648 | 0.437 | 0.00695 |
+| C | 0.095 (0.142) | 12,540 | 0 | 0.710 | 0.375 | 0.00690 |
+| D | 0.087 (0.137) | 9,405 | 0 | 0.551 | n/a (no arbiter) | n/a |
+
+Q sparse traces are far below capacity and never hit caps (occupancy ~9%,
+max ~14%), so trace-table capacity is not the v5 bottleneck. Module weight
+means are near zero for `:aim` while `:env`/`:threat` carry more weight
+(detail in `telemetry-summary.edn`). Per-shard summaries are committed rather
+than raw per-episode streams to keep the artifact small; streaming form is
+available with `--telemetry-out`/`--telemetry-jsonl`.
+
+### Latency (defend_the_center seed 1, 400 non-reset decisions; ms)
+
+| Arm | End-to-end median / p99 (mean) | V5 agent-side median / p99 (mean) | Env step median / p99 (mean) |
+|---|---|---|---|
+| A | 0.438 / 0.848 (0.490) | 0.205 / 0.386 (0.224) | 0.232 / 0.453 (0.267) |
+| B | 0.433 / 0.825 (0.492) | 0.200 / 0.410 (0.238) | 0.231 / 0.473 (0.253) |
+| C | 0.472 / 0.708 (0.512) | 0.237 / 0.372 (0.242) | 0.237 / 0.415 (0.269) |
+| D | 0.402 / 0.601 (0.420) | 0.174 / 0.254 (0.175) | 0.229 / 0.355 (0.244) |
+
+All arms remain within the frozen realtime budget (median <= 2 ms, p99 <= 5
+ms). Latency files are excluded from deterministic artifact equality.
+
+### 200-episode defend_the_center curve (best candidate A)
+
+By the frozen rule the best candidate defender among A-C is A (highest
+60-episode defend pooled mean: A 1.88 > C 1.52 > B 1.19). Seeds 1-5, 200
+episodes each (1000 total), 20-episode block means:
+
+| Policy/arm | Mean | Reached | Per-seed means | 20-episode blocks |
+|---|---:|---:|---|---|
+| A `arbiter-needs-env` (post-remediation) | 2.508 | 539/1000 | 6.305, 0.625, 2.045, 2.060, 1.505 | 1.60 / 1.94 / 2.09 / 2.97 / 2.49 / 2.72 / 2.74 / 2.82 / 2.96 / 2.75 |
+| A accepted v5 reference | 2.105 | 516/1000 | -0.105, 2.875, 2.345, 2.670, 2.740 | 1.85 / 2.41 / 1.89 / 2.16 / 2.51 / 2.37 / 2.18 / 2.41 / 1.57 / 1.70 |
+| agent (v3 reference) | 4.48 | 770/1000 | 6.425, 6.435, 0.025, 3.215, 6.300 | 2.14 / 3.40 / 4.00 / 4.70 / 5.00 / 4.98 / 4.99 / 4.93 / 5.14 / 5.52 |
+| linear-Q (v3 reference) | 7.27 | 909/1000 | 7.265, 7.335, 6.725, 7.065, 7.970 | 3.95 / 6.28 / 7.39 / 7.18 / 8.19 / 8.30 / 7.64 / 8.22 / 7.27 / 8.30 |
+| tau-anneal (v4 reference) | 5.31 | 945/1000 | 6.425, 5.555, 6.725, 3.165, 4.670 | 3.03 / 4.68 / 5.08 / 5.18 / 5.85 / 5.99 / 5.65 / 5.93 / 5.76 / 5.93 |
+
+A improves modestly over its accepted v5 curve (2.508/539 vs 2.105/516,
+mainly seed 1), but remains far below agent, linear-Q and tau-anneal
+references and far below the adoption floor (defend mean floor 4.0,
+reached floor 240/300 in 60-ep criterion equivalent; curve 539/1000 meets no
+adoption gate and adoption is evaluated only on the 60-ep arms).
+
+### Operations, determinism and answer
+
+- Checks on remediated HEAD: engine/bench/doom unit suites plus Doom sidecar
+  integration tests (to be re-run from clean archive after committing this
+  batch; results recorded in final review).
+- Deterministic same-seed rerun: all 12 seed-1 arm shards (4 arms x 3
+  scenarios) and the A defend 200-episode curve seed-1 shard reproduced
+  committed EDN shards **byte-identically** (timing/latency excluded).
+- Default-off telemetry emits values snapshots/summaries and leaves v5
+  artifacts unchanged; accepted `effectiveness-v5/` files were not modified.
+- **Does Holon learn to play Doom after remediation?** Honest answer: not to
+  the frozen adoption standard. The remediated engine reproduces the same
+  qualitative picture — candidate modular arms still fail basic and defend
+  non-inferiority/floors; A retains a health-only superiority over linear-Q;
+  no arm is adopted and no default changes are made. The health gain does not
+  generalize into basic/defend competence, and the 200-episode defender curve
+  remains well below both the default agent reference and the linear-Q /
+  tau-anneal baselines. Telemetry shows v5 Q traces at ~9% of capacity with no
+  cap hits, so further trace-table scaling is not indicated; health remains
+  the only scenario where modular arbiter selection is competitive with
+  linear-Q.

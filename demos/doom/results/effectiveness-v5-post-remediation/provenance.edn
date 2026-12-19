@@ -1,0 +1,49 @@
+{:schema-version 1
+ :kind :v5-post-remediation-provenance
+ :base-commit "a0b251e836a4a1f329441ca6f05fc97fe5355e5c"
+ :protocol "demos/doom/PREREGISTRATION.md effectiveness round v5 (frozen)"
+ :accepted-reference-dir "demos/doom/results/effectiveness-v5"
+ :results-dir "demos/doom/results/effectiveness-v5-post-remediation"
+ :runner "doom.effectiveness-v5"
+ :scenarios
+ {:basic {:config-hash "fnv1a32-5b25066f" :threshold 0.0}
+  :health_gathering {:config-hash "fnv1a32-e3db6126" :threshold 450.0}
+  :defend_the_center {:config-hash "fnv1a32-42f1f773" :threshold 2.0}}
+ :arms ["arbiter-needs-env" "arbiter-needs-env-greedy"
+        "arbiter-needs-env-explore" "modular-fixed"]
+ :candidate-arms ["arbiter-needs-env" "arbiter-needs-env-greedy"
+                  "arbiter-needs-env-explore"]
+ :control-arm "modular-fixed"
+ :seeds [1 2 3 4 5]
+ :episodes-per-arm-seed 60
+ :block-size 12
+ :curve {:scenario :defend_the_center
+         :arm "arbiter-needs-env"
+         :selection-rule "highest 60-episode defend pooled mean among candidate arms"
+         :episodes 200
+         :block-size 20}
+ :controls {:source "accepted results/effectiveness-v2/summary.edn (strongest baselines fixed from v2-A)"
+            :baselines {:basic :scripted
+                        :health_gathering :linear-q
+                        :defend_the_center :linear-q}}
+ :adoption-rule "exact v3/v4 rule; paired-seed bootstrap 10000 seed 20261217; NI deltas 15/15/0.3; floors basic mean>=0 reached>=240/300, defend mean>=4.0, health mean>=500 reached>=180/300; no gate changes"
+ :sidecar {:python "doom-venv (Python 3.11)" :vizdoom "1.3.3"
+           :resolution "160x120 GRAY8" :frame-skip 4 :mode "synchronous PLAYER"}
+ :telemetry {:kind :v5-episode-telemetry
+             :schema-version 1
+             :summary-file "telemetry-summary.edn"
+             :summary-jsonl "telemetry-summary.jsonl"
+             :report "report.html"
+             :records-per-shard 60
+             :shards 60
+             :notes "Per-episode compact telemetry captured at episode end (Q trace occupancy/capacity, module trace norms/weight means, arbiter posterior mu/var summaries, action entropy); default v5 behavior unchanged when disabled."}
+ :commands
+ ["DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 arm --scenario <id> --arm <arm> --seed <1-5> --episodes 60 --out <shard.edn>"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 curve-arm --scenario defend_the_center --arm arbiter-needs-env --seed <1-5> --episodes 200 --out <curve.edn>"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 latency --scenario defend_the_center --seed 1 --decisions 400 --out latency.edn"
+  "DOOM_PYTHON=<doom-venv>/bin/python jolt -M:doom -m doom.effectiveness-v5 report --shards results/effectiveness-v5-post-remediation/shards --v2-summary results/effectiveness-v2/summary.edn --v3-summary results/effectiveness-v3/summary.edn --v4-summary results/effectiveness-v4/summary.edn --latency results/effectiveness-v5-post-remediation/latency.edn --out results/effectiveness-v5-post-remediation/summary.edn"]
+ :determinism {:rerun "seed 1 for all 4 arms x 3 scenarios plus best-candidate 200-episode defend curve seed 1"
+               :result "all 13 rerun EDN shards byte-identical to committed shards (timing/latency excluded from shard equality)"}
+ :adoption-outcome {:adopted-arm nil :adopted? false
+                    :control-alone-would-pass? false
+                    :note "No candidate arm met non-inferiority on all scenarios; no adoption or default change."}}
