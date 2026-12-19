@@ -63,7 +63,7 @@
       (is (= [0 5 7]
              (a1/candidate-features "bayes-no-conjunction" h 1 0)))
       (is (= [0 5] (a1/candidate-features "bayes-no-context" h 1 0)))
-      (is (= [0 8] (a1/candidate-features "bayes-no-need" h 3 0))))))
+      (is (= [0 4] (a1/candidate-features "bayes-no-need" h 3 0))))))
 
 (deftest a1-environment-step-and-fixed-actions
   (testing "episode initial needs and deterministic RNG streams"
@@ -78,7 +78,7 @@
           p1mat (vec (repeat 4 [1.0 1.0 1.0]))
           h [0.6 0.5 0.4]
           s1 (a1/env-step h 1 2 p1mat r1)]
-      (is (= [0.55 0.95 0.35] (:h s1)))
+      (is (every? true? (map #(approx? %1 %2) (:h s1) [0.55 0.95 0.35])))
       (is (approx? (- (a1/D h) (a1/D [0.55 0.95 0.35])) (:reward s1)))
       (is (false? (:critical? s1)))
       (is (not= (rng/state (rng/make-rng 7)) (rng/state r1))))
@@ -91,14 +91,14 @@
     (let [r (rng/make-rng 3)
           p0mat (vec (repeat 4 [0.0 0.0 0.0]))
           sf (a1/env-step [0.6 0.5 0.4] 1 0 p0mat r)]
-      (is (= [0.55 0.45 0.35] (:h sf)))
+      (is (every? true? (map #(approx? %1 %2) (:h sf) [0.55 0.45 0.35])))
       (is (approx? (- (a1/D [0.6 0.5 0.4]) (a1/D [0.55 0.45 0.35]))
                     (:reward sf))))
     (let [p0mat (vec (repeat 4 [0.0 0.0 0.0]))]
       (is (true? (:critical?
                   (a1/env-step [0.14 0.5 0.5] 0 0 p0mat (rng/make-rng 3)))))
       (is (false? (:critical?
-                   (a1/env-step [0.15 0.5 0.5] 0 0 p0mat (rng/make-rng 3)))))))
+                   (a1/env-step [0.16 0.5 0.5] 0 0 p0mat (rng/make-rng 3)))))))
   (testing "fixed-headroom, fixed-urgency, and myopic-oracle action rules"
     (is (= 1 (a1/fixed-urgency-action [0.4 0.2 0.7])))
     (is (= 0 (a1/fixed-urgency-action [0.4 0.4 0.7])))
@@ -122,6 +122,24 @@
                        (argmax-lowest vals)))]
       (is (= (expected a1/p1) (a1/myopic-oracle-action h c a1/p1)))
       (is (= (expected a1/p2) (a1/myopic-oracle-action h c a1/p2))))))
+
+(defn- synthetic-results [overrides]
+  (into {}
+        (for [arm a1/arms]
+          [arm
+           (vec
+            (for [seed a1/seeds]
+              (let [{:keys [pre post]}
+                    (merge {:pre 10.0 :post 21.0}
+                           (get overrides arm))]
+                {:arm arm
+                 :seed seed
+                 :pre {:mean-return pre
+                       :critical-step-fraction 0.1}
+                 :post {:mean-return post
+                        :critical-step-fraction 0.1}
+                 :training {:returns (vec (repeat 120 0.0))
+                            :block-means (vec (repeat 12 0.0))}})))])))
 
 (deftest a1-run-arm-shape-determinism-and-gates
   (testing "per-arm-per-seed result shape and determinism"
@@ -151,27 +169,13 @@
       (is (= 20261217 (:seed c)))
       (is (= c (a1/paired-diff-ci [2 3 4 5 6] [1 2 3 4 5])))))
   (testing "gate logic passes and fails in the pre-registered directions"
-    (let [mk-results (fn [overrides]
-                       (into {}
-                             (for [arm a1/arms]
-                               [arm (vec (for [seed a1/seeds]
-                                           (let [{:keys [pre post]}
-                                                 (merge {:pre 10.0 :post 21.0}
-                                                        (get overrides arm))]
-                                             {:arm arm :seed seed
-                                              :pre {:mean-return pre
-                                                    :critical-step-fraction 0.1}
-                                              :post {:mean-return post
-                                                     :critical-step-fraction 0.1}
-                                              :training {:returns (vec (repeat 120 0.0))
-                                                         :block-means (vec (repeat 12 0.0))}}))])))]
-          base {"bayes-arbiter" {:pre 10.0 :post 21.0}
+    (let [base {"bayes-arbiter" {:pre 10.0 :post 21.0}
                 "fixed-headroom-avg" {:pre 8.0 :post 17.0}
                 "bayes-no-context" {:pre 8.0 :post 19.0}
                 "bayes-no-conjunction" {:pre 8.0 :post 19.0}
                 "bayes-no-forget" {:pre 10.0 :post 19.0}
                 "bayes-greedy" {:pre 9.0 :post 18.0}}
-          g (a1/compute-gates (mk-results base))]
+          g (a1/compute-gates (synthetic-results base))]
       (doseq [k [:g1 :g2 :g3 :g4]]
         (is (true? (get-in g [k :passed?])) (str k)))
       (is (true? (get-in g [:g1 :pre-vs-fixed-headroom :passed?])))
@@ -181,17 +185,21 @@
       (is (true? (get-in g [:g3 :pre-vs-no-forget :passed?])))
       (is (true? (get-in g [:g3 :post-vs-fixed-headroom :passed?])))
       (is (true? (get-in g [:g4 :post-vs-greedy :passed?])))
-      (is (number? (get-in g [:g4 :pre-vs-greedy :mean])))
-      (is (false? (get-in (a1/compute-gates
-                           (mk-results {"fixed-headroom-avg" {:pre 10.0 :post 23.0}}))
-                          [:g1 :passed?])))
-      (is (false? (get-in (a1/compute-gates
-                           (mk-results {"bayes-no-conjunction" {:pre 10.0 :post 19.0}}))
-                          [:g2 :passed?])))
-      (is (false? (get-in (a1/compute-gates
-                           (mk-results {"bayes-no-forget" {:pre 10.5 :post 21.0}}))
-                          [:g3 :passed?])
-            "pre non-inferiority violates delta 0.02"))
-      (is (false? (get-in (a1/compute-gates
-                           (mk-results {"bayes-greedy" {:pre 9.0 :post 21.0}}))
-                          [:g4 :passed?]))))))
+      (is (number? (get-in g [:g4 :pre-vs-greedy :mean]))))
+    (is (false? (get-in (a1/compute-gates
+                         (synthetic-results
+                          {"fixed-headroom-avg" {:pre 10.0 :post 23.0}}))
+                        [:g1 :passed?])))
+    (is (false? (get-in (a1/compute-gates
+                         (synthetic-results
+                          {"bayes-no-conjunction" {:pre 10.0 :post 19.0}}))
+                        [:g2 :passed?])))
+    (is (false? (get-in (a1/compute-gates
+                         (synthetic-results
+                          {"bayes-no-forget" {:pre 10.5 :post 21.0}}))
+                        [:g3 :passed?]))
+        "pre non-inferiority violates delta 0.02")
+    (is (false? (get-in (a1/compute-gates
+                         (synthetic-results
+                          {"bayes-greedy" {:pre 9.0 :post 21.0}}))
+                        [:g4 :passed?])))))

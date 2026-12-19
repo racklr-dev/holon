@@ -13,8 +13,7 @@
 
 (deftest arbiter-defaults-validation-and-construction
   (testing "defaults and initial prior state"
-    (let [a (arb/make-arbiter {:feature-width 4 :seed 11})
-          _ (arb/add-candidate a 0)
+    (let [a (arb/add-candidate (arb/make-arbiter {:feature-width 4 :seed 11}) 0)
           st (arb/candidate-state a 0)]
       (is (= 4 (:feature-width a)))
       (is (= 0.01 (:prior-var a)))
@@ -43,7 +42,7 @@
           [a1 info] (arb/select a {0 [0 1] 1 [1 2]})]
       (is (= 0 (:chosen info)))
       (is (= {0 0.0 1 0.0} (:means info)))
-      (is (every? true? (map #(approx? %1 %2) [(:vars info 0) (:vars info 1)] [0.08 0.08])))
+      (is (every? true? (map #(approx? %1 %2) [(get (:vars info) 0) (get (:vars info) 1)] [0.08 0.08])))
       (is (approx? (get-in info [:sds 0]) (Math/sqrt 0.08)))
       (is (approx? (get-in info [:precisions 0]) (/ 1.0 (+ 0.08 1e-12))))
       (is (= {0 0.0 1 0.0} (:scores info)))
@@ -60,7 +59,7 @@
                 (arb/add-candidate 0)
                 (arb/add-candidate 1))
           [a1 i1] (arb/select a {0 [0] 1 [1]})
-          [a2 i2] (arb/select a {0 [0] 1 [1]})
+          [a2 i2] (arb/select a1 {0 [0] 1 [1]})
           [a3 i3] (arb/select
                    (-> (arb/make-arbiter opts)
                        (arb/add-candidate 0)
