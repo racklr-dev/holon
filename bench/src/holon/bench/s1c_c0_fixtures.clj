@@ -431,7 +431,7 @@
           (if (> t 1000)
             [s200 s]
             (let [s' (st/commit s (nth evs (dec t)))]
-              (recur (inc t) s' (if (= t 200) s' s200))))
+              (recur (inc t) s' (if (= t 200) s' s200)))))
         ref-comps (aff/active-edge-components (:affinity s1000) (mapv col (range 8)))
         reference (into {} (for [[i comp] (map-indexed vector ref-comps)]
                              [(reg i) (set comp)]))
