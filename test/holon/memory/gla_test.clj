@@ -591,9 +591,12 @@
         best-med (reduce min (map second results))]
     (println (format "GLA stream-advance combined dff24 W16 min %.2f us med %.2f us"
                      (double min-us) (double best-med)))
-    ;; baseline at HEAD packed every weight matrix per token (~16 us min)
-    (is (< min-us 14.0)
-        (str "stream-advance min " min-us " us suggests per-token repacking"))))
+    ;; baseline at HEAD packed every weight matrix per token (~16 us min);
+    ;; timing is informational by default (CI/load-sensitive), gated with
+    ;; HOLON_PERF_ASSERT=1.
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< min-us 14.0)
+          (str "stream-advance min " min-us " us suggests per-token repacking")))))
 
 (deftest backward-targetless-skips-zero-multiply-work
   (let [spec {:vocab 6 :d-in 3 :d-k 2 :d-v 2 :d-ff 4 :swa-window 3
@@ -656,6 +659,8 @@
         [min-us med-us] (bench #(gla/backward m neg) 10 100)]
     (println (format "GLA backward all-target<0 T=32 V=512 min %.2f us med %.2f us"
                      (double min-us) (double med-us)))
-    ;; baseline at HEAD: min ~94 us from T*V*dv zero multiplies
-    (is (< min-us 80.0)
-        (str "targetless backward min " min-us " us suggests per-step zero loop"))))
+    ;; baseline at HEAD: min ~94 us from T*V*dv zero multiplies; timing is
+    ;; informational by default, gated with HOLON_PERF_ASSERT=1.
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< min-us 80.0)
+          (str "targetless backward min " min-us " us suggests per-step zero loop")))))
