@@ -1,6 +1,54 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `949774c` (2026-12-19)
+## Current baseline: refreshed from clean commit `5f95418` (2026-12-19)
+
+Refreshed from a clean archive of commit `5f95418` (audit fix batch:
+within-block noise floor + explicit override + finite rewards, SP/RL
+capacity guards, deep nested-snapshot pooling, sweep finite/common-seed
+comparisons and fallback key, report attention-local cleanup and regenerated
+artifacts) using `jolt metrics-baseline` with pinned jolt-metrics v0.9.0 and
+the deterministic static profile (`:git false :abstractions false`). No dirty
+or uncommitted files were involved and no source code was changed for the
+baseline refresh.
+
+- Clean analysis at `5f95418`: files=265, unreadable=0, functions=3952,
+  loc=88327, maintainability-avg=55.263, queue=870 (321 critical / 549
+  warning), lints=77 (new-or-worse warning/error=0), duplicate families=129,
+  duplicate-top-level-defs=0.
+- Queue delta vs previous baseline `ff5a78f` / source `949774c`: fixed=0,
+  improved=1, worse=0, new=1, unchanged=868, not-analyzed=0. The only new
+  entry is `deep-pool-values` (critical; recursive nested snapshot numeric
+  average / boolean OR used by `pool-episode-rows` to preserve all-seed
+  capacity state). No new lint warnings or duplicate families; one prior
+  entry improved.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+
+Review disposition:
+
+- Diagnostics correctness fixes: pooled within-block standard error replaces
+  self-inflating across-block noise so noiseless slopes classify improving and
+  clean post-peak collapse classifies peaked-declining; explicit non-negative
+  finite `:noise` override honored; NaN/Inf filtered. SP over-capacity no
+  longer double-counts never-active as stalled; absent q/value RL layers no
+  longer emit phantom headroom; qa-only saturation stays saturated. Deep
+  pooling retains all seeds' nested snapshot saturation/pressure via numeric
+  averaging + boolean OR. Sweep ignores NaN/Inf, returns nil per-seed means
+  when no finite observations exist (paired comparisons use common seeds), and
+  fallback snapshot keys use `(or (:kind tele) :temporal-memory)`. Report
+  attention local removed.
+- Clean-archive verification at `5f95418`: engine **613 tests / 200,415
+  assertions**, bench **41 / 2,827**, Doom unit **84 / 3,629**, Doom+sidecar
+  **93 / 3,665** — all green; C0 PASS (Revision 3, all 20 checks true;
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical; `perf.edn`
+  timing varies); v5 aggregate rerun byte-identical; synthetic sweep
+  deterministic ignoring timing; pdt shards/summary unchanged.
+- Future changes fail on any new duplicate family or duplicate top-level
+  definition, any new/worse warning/error lint, and any new/worse queue entry
+  relative to this reviewed baseline.
+
+## Previous baseline: refreshed from clean commit `949774c` (2026-12-19)
 
 Refreshed from a clean archive of commit `949774c` (user-approved
 learning-health diagnostics batch plus multi-seed episode-index pooling)
