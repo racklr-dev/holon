@@ -315,6 +315,8 @@
     (testing "active columns are sorted, unique and match old selection"
       (is (= expected (vec active)))
       (is (= expected (vec (:active-columns info))))
+      (is (not (identical? active (:active-columns info)))
+          "return value and info active-columns are independent arrays")
       (dotimes [i (dec (alength ^longs active))]
         (is (< (aget ^longs active i) (aget ^longs active (inc i)))
             "active columns strictly ascending")))
@@ -328,6 +330,7 @@
       (let [pl (sp/make-sp (assoc opts :spatial-pooling :local-inhibition))
             [al infol] (sp/active-columns pl input)]
         (is (= (vec al) (vec (:active-columns infol))))
+        (is (not (identical? al (:active-columns infol))))
         (dotimes [i (dec (alength ^longs al))]
           (is (< (aget ^longs al i) (aget ^longs al (inc i)))
               "local active columns strictly ascending"))

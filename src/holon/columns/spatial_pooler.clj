@@ -652,7 +652,7 @@
                     chosen
                     (java.util.Arrays/copyOf chosen (int w)))))))]
       [selected
-       {:active-columns selected
+       {:active-columns (aclone ^longs selected)
         :overlaps overlaps
         :boosts (aclone boosts)}])))
 
