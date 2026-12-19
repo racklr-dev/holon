@@ -1134,12 +1134,18 @@ adoption gate and adoption is evaluated only on the 60-ep arms).
 
 ### Operations, determinism and answer
 
-- Checks on remediated HEAD: engine/bench/doom unit suites plus Doom sidecar
-  integration tests (to be re-run from clean archive after committing this
-  batch; results recorded in final review).
+- Clean-archive checks at `4ce844b` (base `a0b251e` plus default-off
+  telemetry/sweep tooling): engine **588 tests / 200,160 assertions**, bench
+  **40 / 2,822**, demo unit **76 / 3,545**, demo+sidecar **85 / 3,581** — all
+  green. C0 runner PASS (Revision 3, all 20 checks true; `summary.edn`,
+  `rows.edn`, `calibration.edn` byte-identical to committed artifacts;
+  `perf.edn` timing varies by run); engine generic/no domain tokens; accepted
+  `effectiveness-v5/` artifacts unchanged.
 - Deterministic same-seed rerun: all 12 seed-1 arm shards (4 arms x 3
   scenarios) and the A defend 200-episode curve seed-1 shard reproduced
-  committed EDN shards **byte-identically** (timing/latency excluded).
+  committed EDN shards **byte-identically** (timing/latency excluded); one
+  defend seed-1 arm shard was also re-run from the clean `4ce844b` archive
+  and matched byte-for-byte.
 - Default-off telemetry emits values snapshots/summaries and leaves v5
   artifacts unchanged; accepted `effectiveness-v5/` files were not modified.
 - **Does Holon learn to play Doom after remediation?** Honest answer: not to

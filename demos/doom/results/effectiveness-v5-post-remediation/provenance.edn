@@ -1,6 +1,7 @@
 {:schema-version 1
  :kind :v5-post-remediation-provenance
  :base-commit "a0b251e836a4a1f329441ca6f05fc97fe5355e5c"
+ :telemetry-tooling-commit "e270eea"
  :protocol "demos/doom/PREREGISTRATION.md effectiveness round v5 (frozen)"
  :accepted-reference-dir "demos/doom/results/effectiveness-v5"
  :results-dir "demos/doom/results/effectiveness-v5-post-remediation"
