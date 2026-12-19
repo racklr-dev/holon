@@ -81,7 +81,7 @@
     (if (< n (* 2 life/min-region-cols))
       [nil Long/MAX_VALUE]
       (let [edges (:edges affgraph)
-            total (* n (dec n))
+            total (quot (* n (dec n)) 2)
             parent (long-array n)
             _ (dotimes [i n] (aset ^longs parent i (long i)))
             [qual-count qual-list qual-set expiry]
@@ -597,17 +597,9 @@
      [(assoc state :codespace cs1) (vec @entries) @out-changed])))
 
 (defn- remove-col-edges [affg col]
-  (let [pairs (vec (for [[pair _] (:edges affg)
-                         :when (some #(= col %) pair)] pair))
-        af' (reduce (fn [a pair]
-                      (let [[x y] pair
-                            a (aff/unschedule-public a pair)]
-                        (-> a
-                            (update :edges dissoc pair)
-                            (update-in [:adj x] disj y)
-                            (update-in [:adj y] disj x))))
-                    affg pairs)]
-    (if (seq pairs) (aff/bump-topology af') af')))
+  (reduce (fn [a nb]
+            (aff/remove-edge-public a (aff/canonical-pair col nb)))
+          affg (get-in affg [:adj col])))
 
 (defn- merge-regions
   "Merge retired region into survivor. Returns [state entries output? incompat?]."
@@ -986,11 +978,10 @@
             (let [c (get cols-base cid)]
               (if (and c (not (contains? active-cols cid)))
                 (let [l (:last-active-event c)
-                      c' (assoc c :active? false
-                                   :inactivity-count
-                                   (if (some? l)
-                                     (- t (long l))
-                                     (inc (long (:inactivity-count c 0)))))]
+                      c' (if (some? l)
+                           (assoc c :active? false
+                                    :inactivity-count (- t (long l)))
+                           (assoc c :active? false))]
                   (recur (rest xs) (assoc cols cid c')))
                 (recur (rest xs) cols)))
             cols))
@@ -1278,7 +1269,7 @@
         ;; region births: ungrouped columns active-edge connected components
         ungrouped (if (and (empty? (:dead-cols ctx))
                            (empty? (:dead-regions ctx))
-                           (empty? (:new-cols ctx))
+                           (empty? new-cols)
                            (contains? (:cache1 ctx) :ungrouped))
                     (sort-ids (:ungrouped (:cache1 ctx)))
                     (sort-ids (for [[cid c] (:columns st5)
@@ -1878,9 +1869,8 @@
                               (:regions st9)))
         touched-rids9
         (if need-touched9?
-          (let [tp (get (meta (:affinity st9)) :holon.region.affinity.last-touched-pairs)
-                tp (or tp (get (meta (:affinity st9))
-                               :holon.region.affinity/last-touched-pairs))
+          (let [tp (get (meta (:affinity st9))
+                        :holon.region.affinity/last-touched-pairs)
                 cols9 (:columns st9)]
             (set (keep (fn [[a b]]
                          (let [ra (get-in cols9 [a :region-id])]

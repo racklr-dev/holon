@@ -466,6 +466,78 @@
       (is (contains? (:regions (nth states 199)) r0))
       (is (not (contains? (:regions (nth states 200)) r0))))))
 
+(deftest birth-tick-ungrouped-cache-includes-new-columns-in-region-birth
+  (let [c0..c3 (mapv ids/col-id (range 4))
+        atoms [:a0 :a1 :a2 :a3]
+        obs (vec (for [i (range 4)]
+                   {:entity-id (nth atoms i) :features [i]}))
+        s0 (st/make-state
+            {:seed 40
+             :initial-columns []
+             :initial-edges (fx/complete-edges c0..c3 0.9 true)
+             :initial-birth-counters [{:columns c0..c3 :counter 49}]})
+        s1 (assoc s0 :pending (into {} (for [a atoms] [a [0]])))
+        s2 (st/commit s1 {:observations obs})]
+    (is (= (set c0..c3) (set (keys (:columns s2)))))
+    (is (contains? (:regions s2) (fx/reg 0))
+        "new columns participate in ungrouped region birth on their birth tick")
+    (is (= c0..c3 (get-in s2 [:regions (fx/reg 0) :members])))
+    (is (every? #(= (fx/reg 0) (get-in s2 [:columns % :region-id])) c0..c3))))
+
+(deftest restore-inactive-column-with-nil-last-active-dies-on-schedule
+  (let [c0 (ids/col-id 0)
+        s0 (st/make-state
+            {:seed 41
+             :initial-columns [{:id c0 :atom :a0 :active? true
+                                :last-active-event nil :inactivity-count 197}]})
+        s1 (st/commit s0 {})
+        r1 (cp/restore (cp/encode (cp/checkpoint s1)))
+        s2 (st/commit r1 {})
+        s3 (st/commit s2 {})]
+    (is (contains? (:columns s1) c0))
+    (is (false? (get-in s2 [:columns c0 :active?])))
+    (is (= 197 (get-in s2 [:columns c0 :inactivity-count]))
+        "deactivation with nil last-active-event must not advance inactivity-count")
+    (is (empty? (:columns s3))
+        "restored column still dies at its scheduled due time")
+    (is (= 200 (get-in s3 [:archived-regions [:column c0] :inactivity-count])))))
+
+(deftest split-compute-complete-graph-fast-path
+  (let [members (mapv ids/col-id (range 8))
+        s0 (st/make-state
+            {:seed 42
+             :initial-columns (fx/cols 8)
+             :initial-regions [{:id (fx/reg 0) :members members}]
+             :initial-edges (fx/complete-edges members 0.5 true)})
+        [part expiry qual-set] (#'st/split-compute
+                                members (:columns s0) (:affinity s0) 10)]
+    (is (nil? part))
+    (is (= 28 (count qual-set)) "all pairs qualified")
+    (is (> (long expiry) 10))))
+
+(deftest remove-col-edges-prunes-adjacency-cleanly
+  (let [c0 (ids/col-id 0) c1 (ids/col-id 1)
+        c2 (ids/col-id 2) c3 (ids/col-id 3)
+        s0 (st/make-state
+            {:seed 43
+             :initial-columns [{:id c0 :atom :a0 :inactivity-count 199}
+                               {:id c1 :atom :a1}
+                               {:id c2 :atom :a2}
+                               {:id c3 :atom :a3}]
+             :initial-edges [[c0 c1 {:a 0.5 :active? true :last 1}]
+                             [c2 c3 {:a 0.5 :active? true :last 1}]]})
+        s1 (st/commit s0 {})
+        adj (get-in s1 [:affinity :adj])
+        edges (get-in s1 [:affinity :edges])]
+    (is (not (contains? (:columns s1) c0)))
+    (is (not (contains? adj c0)) "dead column removed from adjacency")
+    (is (not (contains? adj c1)) "isolated neighbor entry pruned, not left empty")
+    (is (every? seq (vals adj)) "no empty adjacency sets remain")
+    (is (= #{c3} (get adj c2)))
+    (is (= #{c2} (get adj c3)))
+    (is (not (contains? edges [c0 c1])))
+    (is (contains? edges [c2 c3]))))
+
 (deftest phase-functions-isolated-threaded-parity
   (letfn [(run-phases [s0 ev]
             (let [[s1 ctx1] (st/phase-prepare s0 ev)
