@@ -92,14 +92,21 @@ The gate compares the current static analysis against
 `quality/metrics-baseline.edn` and exits non-zero on: any new or worse
 refactoring-queue entry; any new or worse warning/error lint (line-shift-
 insensitive `[path rule level message]` multiset counts; info-level lints are
-reported only); any analyzer error/unreadable file; or a baseline
-tool-version/config-SHA-256/analyze-dir mismatch. Duplicates, abstractions,
-cleanup, hotspots, and summary deltas are informational. Update the baseline
-only intentionally via `jolt metrics-baseline` and commit the result for
-review; the gate never rewrites it. Use `#_:jolt-metrics/ignore` markers (or
-the documented rule-specific form) for justified exceptions. The baseline
-stores the pinned tool tag/sha, config SHA-256, analyze-dir, summary, queue
-entries, and lint multiset; its compact canonical EDN is deterministic.
+reported only); any new duplicate function family (line/distance/endpoint-
+order independent); any duplicate top-level definition in a file (ignoring
+`declare` and `defmethod` dispatch entries; parked S1b-2 files excluded until
+they land); any analyzer error/unreadable file; or a baseline
+tool-version/config-SHA-256/analyze-dir/schema mismatch. Abstractions, cleanup,
+hotspots, and summary deltas are informational. Update the baseline only
+intentionally via `jolt metrics-baseline` on a reviewed clean commit and commit
+the result for review; the gate never rewrites it. Use `#_:jolt-metrics/ignore`
+markers (or the documented rule-specific form) for justified exceptions. The
+baseline (schema version 2) stores the pinned tool tag/sha, config SHA-256,
+analyze-dir, summary, queue entries, lint multiset, and canonical duplicate
+family list; its compact canonical EDN is deterministic. See
+`docs/HELPER-REUSE-CHECKLIST.md` for the helper-reuse and before/after metrics
+workflow, and `docs/OWNERSHIP-SERIALIZATION-CONTRACTS.md` for array ownership
+and persistence boundaries.
 
 ## Still to do
 

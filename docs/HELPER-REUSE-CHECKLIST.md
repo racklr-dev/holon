@@ -49,12 +49,12 @@ copying it.
   outcome order. See `holon.region.state` update-channel and the regression
   test in `test/holon/region/state_test.clj`
   (`binary-channel-calibration-uses-predictive-probs`).
-- **Canonical EDN and SHA-256** — use
-  `holon.region.schema/canonical-edn`, `sha256`, and `digest` for deterministic
-  canonical text/hashing rather than writing another sorter/hash inline. Note:
-  `holon.quality` currently carries its own standalone `canonical-edn`/`sha256`
-  for the opt-in metrics tool; that duplicate is known and tracked under
-  holon-3sh.22 / holon-85q.28, not a license to add more copies.
+- **Canonical EDN and SHA-256** — use the shared
+  `holon.canonical/canonical-edn` and `holon.canonical/sha256` (also exposed as
+  `holon.region.schema/canonical-edn`, `sha256`, and `digest`) for
+  deterministic canonical text/hashing rather than writing another
+  sorter/hash inline. The quality runner aliases the shared helpers; region
+  schema dedup is tracked under holon-85q.28.
 - **Serialization/store codecs** — use the shared codec in `holon.store`
   (`encode-arrays`, `encode-arrays-mixed`, `decode-arrays`,
   `decode-arrays-typed`) and the existing typed/value serialization helpers in
