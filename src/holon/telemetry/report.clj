@@ -211,7 +211,8 @@
          "<td>" (fmt (:mean-reward s) 3) "</td>"
          "<td>" (esc (str (or (:reached s) 0) "/"
                           (or (:n s) (:episodes s) 0))) "</td>"
-         "<td>" (esc (or (:state-bytes run) (when tm (:state-bytes tm)) 0)) "</td>"
+         "<td>" (esc (let [sb (or (:state-bytes run) (when tm (:state-bytes tm)))]
+                       (if (some? sb) sb "-"))) "</td>"
          "<td>" (if p50 (fmt p50 3) "-") " / " (if p99 (fmt p99 3) "-") "</td>"
          "<td>" (esc (str (boolean (get-in ind [:spatial-pooler :under-capacity?])))) " / "
          (esc (str (boolean (get-in ind [:spatial-pooler :over-capacity?])))) "</td>"

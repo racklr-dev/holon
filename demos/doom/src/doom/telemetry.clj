@@ -497,7 +497,7 @@
           :indicators indicators
           :latency-ms [(get-in lat [:end-to-end :median-ms])
                        (get-in lat [:end-to-end :p99-ms])]
-          :state-bytes (or (:trace-capacity seed1) 0)
+          :state-bytes nil
           :config {:feature-width (get-in seed1 [:feature-width])
                    :module-ids (:module-ids seed1)
                    :trace-capacity (:trace-capacity seed1)
