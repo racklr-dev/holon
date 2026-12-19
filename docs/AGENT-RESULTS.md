@@ -229,3 +229,33 @@ new tuning experiments use new result directories):
 - Doom adapter `doom.agent/make-feature-fn` accepts `[agent obs focus]` for
   the loop while retaining its present-item focus restriction; direct adapter
   tests updated for the 3-arity call.
+
+## Wave 1 RL step-size normalization and clipped importance traces (holon-yw9)
+
+Default behavior intentionally changed (pre-fix tuning artifacts remain
+baseline-only):
+
+- `holon.agent.value` TD(0), TD(lambda), C2 visit-scaled updates,
+  `holon.agent.q` Q(lambda) updates and `holon.agent.policy` trace weight
+  updates now divide the per-step learning rate by `max(1, |phi|)` (active
+  feature count on the current step). Dense 30-40 bit SDRs therefore keep
+  bounded effective gain (`alpha` or `eta` total per step) instead of
+  multiplying by popcount. Visit-scaled alpha and lambda trace updates use
+  the same per-feature scaling; policy/coarser update-norm stats report the
+  normalized effective step. Setting `:step-normalize? false` on a critic,
+  Q actor or policy restores the legacy unscaled per-bit updates bit-exactly
+  (opt-in only; default keys stay absent when enabled).
+- `holon.agent.policy` clips per-decision importance ratios for mixed
+  epsilon-greedy behavior to `rho = min(1, pi(a*)/b(a*))` before using them
+  as the new trace gain and as carried/inactive trace factors. `rho-history`
+  stores cumulative logs of these clipped ratios (all `<= 0`), so carried
+  trace products are bounded instead of growing exponentially when
+  `lambda*gamma/(1-epsilon) > 1`; long-episode trace-norm regression test
+  covers the bounded behavior. Trace-only inspection/stats remain unchanged;
+  zero-advantage exploration drift and bandit learning tests stay green.
+- Regression tests cover dense-SDR convergence and one-step magnitude in
+  value/q/policy (both default and legacy opt-in), followed by updated
+  reference parity and C1 chain expected values under the normalized default.
+- The Doom linear-Q reference baseline (`doom.baselines/linear-q-update`)
+  mirrors the normalized engine Q step so the parity test stays exact
+  (opt-out `:step-normalize? false` remains available there too).

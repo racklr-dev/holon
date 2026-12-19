@@ -5,6 +5,8 @@
   per-group flat primitive sparse tables keyed by (action * n-inputs +
   feature) with lazy decay by gamma*lambda; strictly suboptimal
   (exploratory) actions cut the group's traces while tied actions do not.
+  Per-step weight updates normalize eta by max(1, |phi|) (default
+  :step-normalize? true; false opts into legacy unscaled per-bit updates).
   Traces are bounded per group by :trace-cap (dropping smallest max-|trace|
   entries) and :trace-prune. Targets use the composed learning reward passed
   by the loop/credit layer (needs/event shaping/credit apply). Opt-in; no
@@ -82,11 +84,13 @@
                    groups))]
       (when-not (= (count gs) (count (distinct (map :id gs))))
         (throw (ex-info "duplicate q-actor group ids" {:ids (mapv :id gs)})))
-      {:n-inputs n :groups gs
-       :rng (rng/make-rng seed)
-       :steps 0 :step 0 :epsilon eps :epsilon-min eps-min :epsilon-decay eps-dec
-       :eta eta :lambda lam :gamma gam :rng-seed seed
-       :trace-cap cap :trace-prune prune})))
+      (cond-> {:n-inputs n :groups gs
+               :rng (rng/make-rng seed)
+               :steps 0 :step 0 :epsilon eps :epsilon-min eps-min :epsilon-decay eps-dec
+               :eta eta :lambda lam :gamma gam :rng-seed seed
+               :trace-cap cap :trace-prune prune}
+        (false? (:step-normalize? opts))
+        (assoc :step-normalize? false)))))
 
 (defn- q-values ^doubles [g ^longs phi n]
   (let [na (long (:actions g))
@@ -389,6 +393,10 @@
          decay (* gamma lam)
          n (long (:n-inputs q))
          m (alength phi)
+         norm (if (false? (:step-normalize? q))
+                1.0
+                (max 1.0 (double m)))
+         eta (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (or (:step q) 0)))
          prune (double (or (:trace-prune q) trace-prune))
          cap (long (or (:trace-cap q) 4096))

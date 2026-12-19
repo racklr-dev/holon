@@ -32,9 +32,12 @@
 (defn make-critic
   "Create a critic. Options: :alpha (default 0.05), :gamma (default 1.0),
   :lambda (default 0.0 = TD(0), bit-identical and no trace state),
-  :visit-kappa (default nil = off; C2 visit-scaled step)."
+  :visit-kappa (default nil = off; C2 visit-scaled step),
+  :step-normalize? (default true; divide the per-step alpha by max(1,|phi|)
+  so dense SDR updates keep bounded effective gain; false opts into legacy
+  unscaled per-bit updates)."
   ([n] (make-critic n {}))
-  ([n {:keys [alpha gamma lambda visit-kappa]
+  ([n {:keys [alpha gamma lambda visit-kappa step-normalize?]
        :or {alpha 0.05 gamma 1.0}}]
    (let [n (long n)
          lam (double (or lambda 0.0))
@@ -51,7 +54,9 @@
              (assoc :lambda lam :step 0 :traces {})
              (some? visit-kappa)
              (assoc :visit-kappa (double visit-kappa)
-                    :visits (long-array n)))]
+                    :visits (long-array n))
+             (false? step-normalize?)
+             (assoc :step-normalize? false))]
      c)))
 
 ;; --- flat primitive sparse trace table helpers -----------------------------------------
@@ -228,6 +233,9 @@
     (* alpha0 (+ 1.0 (/ kappa (+ 1.0 (double (aget ^longs visits f))))))
     alpha0))
 
+(defn- scaled-alpha ^double [^double a ^double norm]
+  (if (== norm 1.0) a (/ a norm)))
+
 (defn- alpha-stats-map [n ^double mn ^double mx ^double sum]
   {:n n
    :min (if (pos? n) mn 0.0)
@@ -321,16 +329,21 @@
         kappa (double (or (:visit-kappa critic) 0.0))
         alpha0 (double (:alpha critic))
         ^doubles w (:weights critic)
-        gamma (double (:gamma critic))]
+        gamma (double (:gamma critic))
+        nphi (alength phi)
+        norm (if (false? (:step-normalize? critic))
+               1.0
+               (max 1.0 (double nphi)))
+        eff-alpha0 (scaled-alpha alpha0 norm)]
     (if (and (<= lambda 0.0) (nil? visits))
       ;; Exact original TD(0) path (bit-identical, no trace/step state).
       (let [nphi (alength phi)]
         (dotimes [i nphi]
           (let [idx (aget phi i)]
-            (aset w idx (+ (aget w idx) (* alpha0 delta)))))
+            (aset w idx (+ (aget w idx) (* eff-alpha0 delta)))))
         [critic delta
          {:trace-norm 0.0
-          :alpha-stats {:n nphi :min alpha0 :mean alpha0 :max alpha0}}])
+          :alpha-stats {:n nphi :min eff-alpha0 :mean eff-alpha0 :max eff-alpha0}}])
       (let [nphi (alength phi)]
         (if (pos? lambda)
           ;; TD(lambda): lazy-decay dense sparse-table traces, set active to 1,
@@ -378,7 +391,8 @@
                           (let [f (aget ids i)
                                 active? (< (aget ts i) 0)
                                 e (aget vals i)
-                                a (feature-alpha visits alpha0 kappa f)
+                                a (scaled-alpha (feature-alpha visits alpha0 kappa f)
+                                                norm)
                                 _ (when (and visits active?)
                                     (aset ^longs visits f
                                           (inc (aget ^longs visits f))))
@@ -442,7 +456,8 @@
                        sum 0.0]
                   (if (< i k)
                     (let [f (aget active i)
-                          a (feature-alpha visits alpha0 kappa f)
+                          a (scaled-alpha (feature-alpha visits alpha0 kappa f)
+                                          norm)
                           _ (aset ^longs visits f (inc (aget ^longs visits f)))
                           _ (aset w f (+ (aget w f) (* a delta)))]
                       (recur (inc i) (inc cnt)

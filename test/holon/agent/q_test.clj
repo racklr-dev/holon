@@ -53,10 +53,11 @@
         w-turn ^doubles (:w g-turn)
         w-fire ^doubles (:w g-fire)]
     (is (= 1 (:step q1)))
-    (is (< (Math/abs (- 0.2 (aget w-turn (+ (* 1 4) 0)))) 1e-12))
-    (is (< (Math/abs (- 0.2 (aget w-turn (+ (* 1 4) 2)))) 1e-12))
-    (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 0)))) 1e-12))
-    (is (< (Math/abs (- 0.2 (aget w-fire (+ (* 0 4) 2)))) 1e-12))
+    ;; phi1 has two active features, so eta/|phi| = 0.1/2 = 0.05 -> 0.1/bit
+    (is (< (Math/abs (- 0.1 (aget w-turn (+ (* 1 4) 0)))) 1e-12))
+    (is (< (Math/abs (- 0.1 (aget w-turn (+ (* 1 4) 2)))) 1e-12))
+    (is (< (Math/abs (- 0.1 (aget w-fire (+ (* 0 4) 0)))) 1e-12))
+    (is (< (Math/abs (- 0.1 (aget w-fire (+ (* 0 4) 2)))) 1e-12))
     (is (< (Math/abs (- 1.0 (tr-val q1 0 1 0))) 1e-12))
     (is (= #{[1 0] [1 2]} (set (q/trace-keys q1 0)))
         "sparse trace table stores only chosen action active features")
@@ -405,6 +406,8 @@
          dec (* gamma lam)
          n (long (:n-inputs q))
          m (alength phi)
+         norm (if (false? (:step-normalize? q)) 1.0 (max 1.0 (double m)))
+         eta (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (or (:step q) 0)))
          prune (double (or (:trace-prune q) 1e-12))
          cap (long (or (:trace-cap q) 4096))
@@ -641,3 +644,29 @@
       (doseq [[g1 g2] (map vector (:groups q1b) (:groups q2b))]
         (is (= (vec (:w g1)) (vec (:w g2)))))
       (is (= (vec (q/trace-keys q1b 0)) (vec (q/trace-keys q2b 0)))))))
+
+(deftest q-actor-dense-sdr-normalizes-step-and-legacy-opt-out
+  (let [groups [{:id :a :actions 2}]
+        phi (long-array (range 40))
+        qa (q/make-q-actor groups 40 {:eta 0.1 :lambda 0.8 :gamma 0.9
+                                      :epsilon 0.0 :epsilon-min 0.0
+                                      :epsilon-decay 1.0 :rng-seed 1})
+        q1 (q/update qa phi [1] 1.0 (long-array []) true)
+        w ^doubles (get-in q1 [:groups 0 :w])]
+    (is (< (Math/abs (- (/ 0.1 40.0) (aget w (+ (* 1 40) 0)))) 1e-12)
+        "dense Q step update scales eta by 1/|phi|")
+    (is (< (Math/abs (- (/ 0.1 40.0) (aget w (+ (* 1 40) 39)))) 1e-12))
+    (is (< (Math/abs (aget w (+ (* 0 40) 0))) 1e-12)))
+  (let [groups [{:id :a :actions 2}]
+        phi (long-array (range 40))
+        qa (q/make-q-actor groups 40 {:eta 0.1 :lambda 0.8 :gamma 0.9
+                                      :epsilon 0.0 :epsilon-min 0.0
+                                      :epsilon-decay 1.0 :rng-seed 1
+                                      :step-normalize? false})
+        q1 (q/update qa phi [1] 1.0 (long-array []) true)
+        w ^doubles (get-in q1 [:groups 0 :w])]
+    (is (< (Math/abs (- 0.1 (aget w (+ (* 1 40) 0)))) 1e-12)
+        "legacy opt-in preserves unscaled Q updates")
+    (is (< (Math/abs (- 4.0 (reduce + (for [i (range 40)]
+                                        (aget w (+ (* 1 40) i))))))
+           1e-9))))

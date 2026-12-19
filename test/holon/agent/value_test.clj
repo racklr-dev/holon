@@ -82,15 +82,20 @@
         kappa (double (or (:visit-kappa critic) 0.0))
         alpha0 (double (:alpha critic))
         ^doubles w (:weights critic)
-        gamma (double (:gamma critic))]
+        gamma (double (:gamma critic))
+        norm (if (false? (:step-normalize? critic))
+               1.0
+               (max 1.0 (double (alength phi))))
+        eff (fn [a] (if (== norm 1.0) (double a) (/ (double a) norm)))]
     (if (and (<= lambda 0.0) (nil? visits))
-      (let [nphi (alength phi)]
+      (let [nphi (alength phi)
+            a0 (eff alpha0)]
         (dotimes [i nphi]
           (let [idx (aget phi i)]
-            (aset w idx (+ (aget w idx) (* alpha0 delta)))))
+            (aset w idx (+ (aget w idx) (* a0 delta)))))
         [critic delta
          {:trace-norm 0.0
-          :alpha-stats {:n nphi :min alpha0 :mean alpha0 :max alpha0}}])
+          :alpha-stats {:n nphi :min a0 :mean a0 :max a0}}])
       (let [nphi (alength phi)
             active (vec (for [i (range nphi)] (long (aget phi i))))
             active-set (set active)]
@@ -117,7 +122,7 @@
                   (if (seq xs)
                     (let [f (long (first xs))
                           e (double (:v (get with-active f)))
-                          a (feature-alpha-ref visits alpha0 kappa f)
+                          a (eff (feature-alpha-ref visits alpha0 kappa f))
                           _ (when (and visits (contains? active-set f))
                               (aset ^longs visits f (inc (aget ^longs visits f))))
                           _ (aset w f (+ (aget w f) (* a delta e)))
@@ -145,7 +150,7 @@
                                   :max Double/NEGATIVE_INFINITY :sum 0.0}]
                   (if (seq xs)
                     (let [f (long (first xs))
-                          a (feature-alpha-ref visits alpha0 kappa f)
+                          a (eff (feature-alpha-ref visits alpha0 kappa f))
                           _ (aset ^longs visits f (inc (aget ^longs visits f)))
                           _ (aset w f (+ (aget w f) (* a delta)))
                           acc' (update-alpha-acc-ref acc a)]
@@ -302,3 +307,38 @@
       (is (= (v/trace-count c1b) (v/trace-count c2b)))
       (doseq [f [1 2 3 4 5]]
         (is (= (v/trace-entry c1b f) (v/trace-entry c2b f)))))))
+
+(deftest dense-sdr-normalizes-step-size-and-legacy-opt-out
+  (let [phi (long-array (range 40))
+        c (v/make-critic 40 {:alpha 0.1 :gamma 0.0})
+        [c1 _ _] (v/learn-with-stats! c phi 1.0 (long-array []) true)
+        w ^doubles (:weights c1)]
+    (is (< (Math/abs (- 0.1 (v/estimate c1 phi))) 1e-9)
+        "one dense TD(0) step changes V by alpha*delta")
+    (dotimes [i 40]
+      (is (< (Math/abs (- (/ 0.1 40.0) (aget w i))) 1e-12))))
+  (let [phi (long-array (range 40))
+        c (v/make-critic 40 {:alpha 0.1 :gamma 0.0})]
+    (dotimes [_ 200]
+      (v/learn! c phi 1.0 phi false))
+    (is (< (Math/abs (- 1.0 (v/estimate c phi))) 1e-6)
+        "repeated dense updates converge instead of diverging"))
+  (let [phi (long-array (range 40))
+        c (v/make-critic 40 {:alpha 0.1 :gamma 0.9 :lambda 0.8})
+        [c1 _ _] (v/learn-with-stats! c phi 1.0 (long-array []) true)]
+    (is (< (Math/abs (- 0.1 (v/estimate c1 phi))) 1e-9)
+        "TD(lambda) traces are scaled by the same dense-SDR step norm"))
+  (let [phi (long-array (range 40))
+        c (v/make-critic 40 {:alpha 0.1 :gamma 0.9 :lambda 0.8 :visit-kappa 2.0})
+        [c1 _ st] (v/learn-with-stats! c phi 1.0 (long-array []) true)]
+    (is (< (Math/abs (- 0.3 (v/estimate c1 phi))) 1e-9)
+        "visit-scaled alpha is also normalized by active feature count")
+    (is (< (Math/abs (- (/ 0.3 40.0) (double (get-in st [:alpha-stats :mean]))))
+           1e-12)))
+  (let [phi (long-array (range 40))
+        c (v/make-critic 40 {:alpha 0.1 :gamma 0.0 :step-normalize? false})
+        [c1 _ _] (v/learn-with-stats! c phi 1.0 (long-array []) true)
+        w ^doubles (:weights c1)]
+    (is (< (Math/abs (- 0.1 (aget w 0))) 1e-12))
+    (is (< (Math/abs (- 4.0 (v/estimate c1 phi))) 1e-9)
+        "legacy opt-in preserves unscaled per-bit updates")))

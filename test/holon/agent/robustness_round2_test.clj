@@ -71,9 +71,10 @@
           [c2 _] (v/learn-with-state! c1 (long-array [1]) 0.5
                                       (long-array [0 1]) true)
           w (weights c2)]
-      (is (approx? (nth w 0) 0.2))
+      ;; phi [0 2] has two active features: normalized alpha 0.2/2 = 0.1.
+      (is (approx? (nth w 0) 0.1))
       (is (approx? (nth w 1) 0.1))
-      (is (approx? (nth w 2) 0.2))))
+      (is (approx? (nth w 2) 0.1))))
   (testing "two-step delayed reward: TD(lambda) backs value up faster"
     (let [run (fn [lambda]
                 (let [c (v/make-critic 4 {:alpha 0.5 :gamma 1.0 :lambda lambda})
@@ -130,10 +131,10 @@
           kill (fn [c] (v/estimate c (long-array [1 2])))
           td0 (run-chain [[0 2] [1 2]] 3 0.0 50)
           lam (run-chain [[0 2] [1 2]] 3 0.8 50)]
-      (is (< (Math/abs (- (early td0) 0.98665)) 1e-3) (str (early td0)))
-      (is (< (Math/abs (- (kill td0) 1.85332)) 1e-3) (str (kill td0)))
-      (is (< (Math/abs (- (early lam) 1.61015)) 1e-3) (str (early lam)))
-      (is (< (Math/abs (- (kill lam) 1.82179)) 1e-3) (str (kill lam)))))
+      (is (< (Math/abs (- (early td0) 0.49709)) 1e-3) (str (early td0)))
+      (is (< (Math/abs (- (kill td0) 0.96268)) 1e-3) (str (kill td0)))
+      (is (< (Math/abs (- (early lam) 0.84145)) 1e-3) (str (early lam)))
+      (is (< (Math/abs (- (kill lam) 0.95411)) 1e-3) (str (kill lam)))))
   (testing "pre-registered 3-state chain: lambda=0.8 early V >= 1.25x TD(0)"
     (let [states [[0 3] [1 3] [2 3]]
           td0 (run-chain states 4 0.0 200)
@@ -141,8 +142,8 @@
           td0-early (v/estimate td0 (long-array [0 3]))
           lam-early (v/estimate lam (long-array [0 3]))
           ratio (/ lam-early td0-early)]
-      (is (< (Math/abs (- td0-early 3.2365)) 1e-2) (str td0-early))
-      (is (< (Math/abs (- lam-early 4.5611)) 1e-2) (str lam-early))
+      (is (< (Math/abs (- td0-early 1.7881)) 1e-2) (str td0-early))
+      (is (< (Math/abs (- lam-early 2.6701)) 1e-2) (str lam-early))
       (is (>= ratio 1.25) (str "early ratio " ratio))
       (is (> ratio 1.0) (str "early ratio " ratio))))
   (testing "lambda=0 chain is bit-identical to TD(0)"

@@ -147,6 +147,11 @@
                        bi))))))
            gs)]))
 
+(defn- linear-q-eta ^double [lq ^double eta ^long m]
+  (if (false? (:step-normalize? lq))
+    eta
+    (/ eta (double (max 1 m)))))
+
 (defn linear-q-update [lq ^longs phi action-indices reward next-phi done?]
   (let [gamma (double (:gamma lq))
         lam (double (:lambda lq))
@@ -169,7 +174,7 @@
         (let [off (* (long a) n)]
           (dotimes [i m] (aset tr (+ off (aget phi i)) (+ (aget tr (+ off (aget phi i))) 1.0))))
         (when (not= delta 0.0)
-          (let [step (* eta delta)
+          (let [step (* (linear-q-eta lq eta m) delta)
                 total (alength tr)]
             ;; full Q(lambda): every nonzero trace entry, across all actions
             ;; and features, contributes to the weight update.

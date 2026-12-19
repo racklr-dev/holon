@@ -199,7 +199,7 @@
                                   (- (if (= a a*) 1.0 0.0)
                                      (aget probs a)))))))))
         (let [delta (double (nth deltas t))
-              ed (* eta delta)]
+              ed (* (/ eta (double (max 1 (alength ^longs phi)))) delta)]
           (dotimes [i (alength w)]
             (aset w i (+ (aget w i) (* ed (aget tr i))))))))
     {:weights w :probs @probs-hist}))
@@ -477,7 +477,7 @@
         p2 (p/update! p2 1.0)
         w2 ^doubles (get-in p2 [:groups 0 :weights])
         decay (* 0.9 0.8)
-        rho1 (* 2.0 pi1)
+        rho1 (min 1.0 (* 2.0 pi1))
         rho2 (* 2.0 pi0)
         row1 [(* rho1 (- pi0)) (* rho1 pi0)]
         grad0 [pi1 (- pi1)]
@@ -510,7 +510,7 @@
         p2 (p/update! p2 1.0)
         w2 ^doubles (get-in p2 [:groups 0 :weights])
         decay (* 0.9 0.8)
-        rho1 (* 2.0 pi1)
+        rho1 (min 1.0 (* 2.0 pi1))
         rho2 (* 2.0 pi0)
         row1 [(* rho1 (- pi0)) (* rho1 pi0)]
         carried0 [(* decay rho2 (nth row1 0))
@@ -620,7 +620,7 @@
               rho (if (and r (pos? eps))
                     (let [pa (aget probs a*)
                           b (+ (* (- 1.0 eps) pa) (/ eps (double na)))]
-                      (if (pos? b) (/ pa b) 0.0))
+                      (min 1.0 (if (pos? b) (/ pa b) 0.0)))
                     1.0)
               hist-g (when track? (get rho-hist id {}))
               chosen (long-array [a*])
@@ -667,7 +667,9 @@
                  (conj probs-out probs)
                  (conj logits-out logits)))
         [(cond-> (assoc policy :step t :traces traces)
-           track? (assoc :rho-history rho-hist))
+           track? (assoc :rho-history rho-hist)
+           (not (false? (:step-normalize? policy)))
+           (assoc :step-norm (max 1 m)))
          {:actions actions-out :probs probs-out :logits logits-out}]))))
 
 (defn- max-abs-pure-ref ^double [^doubles a]
@@ -681,7 +683,11 @@
 (defn- ref-update! [policy delta]
   (let [t (long (:step policy))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
-        eta (double (:eta policy))
+        eta-base (double (:eta policy))
+        step-norm (if (false? (:step-normalize? policy))
+                    1.0
+                    (max 1.0 (double (or (:step-norm policy) 1))))
+        eta (if (== step-norm 1.0) eta-base (/ eta-base step-norm))
         n (long (:n-inputs policy))
         prune (double (:trace-prune policy))
         cap (long (:trace-cap policy))
@@ -932,3 +938,76 @@
       (doseq [g (:groups p1b) f [1 3 5]]
         (is (= (p/trace-entry p1b (:id g) f)
                (p/trace-entry p2b (:id g) f)))))))
+
+(deftest dense-sdr-policy-normalizes-step-and-legacy-opt-out
+  (let [phi (long-array (range 40))
+        mk (fn [opts]
+             (p/make-policy [{:id :a :actions 2}] 40
+                            (merge {:eta 0.5 :lambda 0.0 :gamma 0.0
+                                    :tau 1.0 :trace-prune 0.0} opts)))
+        run (fn [pol]
+              (let [[p1 _] (p/act! pol phi (rng/make-rng 3))
+                    [_ st] (p/update-with-stats! p1 1.0)]
+                (get-in st [:groups :a])))]
+    (let [st (run (mk {}))]
+      (is (< (Math/abs (- (double (:update-norm st))
+                          (* (/ 0.5 40.0) (double (:trace-norm st)))))
+             1e-9)
+          "policy update norm uses eta/|phi| for dense SDR traces"))
+    (let [st (run (mk {:step-normalize? false}))]
+      (is (< (Math/abs (- (double (:update-norm st))
+                          (* 0.5 (double (:trace-norm st)))))
+             1e-9)
+          "legacy opt-in preserves unscaled policy update norm"))))
+
+(defn- policy-trace-norm [pol gid]
+  (Math/sqrt
+   (reduce + 0.0
+           (for [f (p/trace-features pol gid)
+                 :let [v (:v (p/trace-entry pol gid f))]
+                 x v]
+             (* (double x) (double x))))))
+
+(deftest policy-clips-importance-ratios-and-bounds-long-episode-traces
+  (let [groups [{:id :a :actions 3}]
+        opts {:eta 0.1 :lambda 0.99 :gamma 0.99 :tau 1.0
+              :epsilon 0.05 :trace-prune 0.0 :trace-cap 100000
+              :step-normalize? true}
+        pol0 (let [pol (p/make-policy groups 2 opts)
+                   w ^doubles (get-in pol [:groups 0 :weights])]
+               (aset w 4 5.0)
+               (aset w 5 5.0)
+               pol)
+        r (rng/make-rng 17)
+        step (fn [pol]
+               (let [[pol' _] (p/act! pol (long-array [0 1]) r)]
+                 (p/update! pol' 0.0)))
+        norms (loop [pol pol0 i 0 out {}]
+                (if (< i 1000)
+                  (let [pol' (step pol)]
+                    (recur pol' (inc i)
+                           (if (contains? #{499 999} i)
+                             (assoc out i (policy-trace-norm pol' :a))
+                             out)))
+                  out))]
+    (is (pos? (double (get norms 499))))
+    (is (< (double (get norms 999)) 10.0)
+        "clipped importance ratios keep traces bounded over a long episode")
+    (is (< (double (get norms 999)) (* 5.0 (double (get norms 499))))
+        "trace norm does not grow exponentially once rho is clipped")))
+
+(deftest policy-rho-clipped-to-one-in-trace-updates
+  (let [pi0 (/ 1.0 (+ 1.0 (Math/exp 4.0)))
+        pi1 (- 1.0 pi0)
+        phi (long-array [0])
+        seed (seed-for-actions [1 0] 2)
+        opts {:eta 0.0 :lambda 0.8 :gamma 0.9 :tau 1.0 :epsilon 1.0}
+        pol0 (make-logit-policy 1 2 [{0 0.0 1 4.0}] opts)
+        r (rng/make-rng seed)
+        [p1 o1] (p/act! pol0 phi r)
+        e1 (:v (p/trace-entry p1 :a 0))]
+    ;; chosen action1 has raw rho = 2*pi1 > 1 -> clipped to 1
+    (is (= [1] (:actions o1)))
+    (is (< (Math/abs (- (- pi0) (double (first e1)))) 1e-9))
+    (is (< (Math/abs (- pi0 (double (second e1)))) 1e-9)
+        "raw rho above one is clipped to one in trace updates")))

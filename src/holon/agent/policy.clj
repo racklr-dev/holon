@@ -407,14 +407,19 @@
   (default off/0; with probability epsilon choose a uniform random action per
   group, else sample from softmax logits/tau; reported :probs remain the
   softmax policy probabilities and traces accumulate the importance-weighted
-  policy-gradient increment rho*(e_a*-pi), rho=pi/b, for mixed behavior b),
+  policy-gradient increment rho_c*(e_a*-pi) with V-trace/Retrace-style
+  clipped ratio rho_c = min(1, pi(a*)/b(a*)) for mixed behavior b; the same
+  clipped ratios scale carried/inactive traces through :rho-history),
   :tau-schedule optional {:start :end :decisions} linear tau annealing
   tau(n)=max(end, start-(start-end)*min(1,(n-1)/decisions)) for 1-based
-  decision n (default off, fixed :tau)."
+  decision n (default off, fixed :tau),
+  :step-normalize? default true divides the per-step eta by max(1,|phi|)
+  from the latest act! (bounded effective gain on dense SDRs; false opts
+  into legacy unscaled per-bit updates)."
   ([groups n-inputs] (make-policy groups n-inputs {}))
   ([groups n-inputs {:keys [eta lambda gamma tau trace-cap trace-prune
                             advantage-baseline advantage-scale epsilon
-                            tau-schedule]
+                            tau-schedule step-normalize?]
                      :or {eta 0.05 lambda 0.8 gamma 0.95 tau 1.0
                           trace-cap 4096 trace-prune 1e-5}}]
    (let [n (long n-inputs)
@@ -480,7 +485,9 @@
        (assoc :tau-schedule
               {:start (double (:start tau-schedule))
                :end (double (:end tau-schedule))
-               :decisions (long (:decisions tau-schedule))})))))
+               :decisions (long (:decisions tau-schedule))})
+       (false? step-normalize?)
+       (assoc :step-normalize? false)))))
 
 (defn effective-tau
   "Policy temperature for 1-based decision n; linear tau-schedule when set,
@@ -548,7 +555,11 @@
             0.0
             (Math/exp (- (double (:log b)) (double (:log a))))))))))
 
-(defn- append-rho [hist t ^double rho]
+(defn- append-rho
+  "Append the cumulative log of the *clipped* per-step importance ratio
+  min(1, rho) at step t. Cumulative logs are non-positive and products are
+  bounded <= 1, so carried traces cannot grow exponentially off-policy."
+  [hist t ^double rho]
   (let [t (long t)
         prev (rho-cum hist (dec t))
         zero? (<= rho 0.0)
@@ -817,12 +828,14 @@
   "Select one action per group for sparse features `phi`. `rng` may be nil
   for greedy argmax; otherwise actions are sampled from the mixed behavior
   distribution (epsilon uniform, else softmax logits/tau). For epsilon > 0
-  and a sampled action the trace update is importance-weighted by
-  rho = pi(a*)/b(a*) applied to both the carried trace and the new policy
-  gradient increment; inactive traces are lazily adjusted in update! using
-  per-step rho history. Updates eligibility traces for the active features
-  and returns [policy' {:actions [..] :probs [double-array ..] :logits
-  [double-array ..]}]."
+  and a sampled action the trace update is importance-weighted by the
+  clipped V-trace/Retrace-style ratio rho = min(1, pi(a*)/b(a*)) applied to
+  both the carried trace and the new policy gradient increment; inactive
+  traces are lazily adjusted in update! using per-step clipped rho history.
+  Also records :step-norm = max(1, |phi|) for update! step-size normalization
+  unless :step-normalize? is false. Updates eligibility traces for the active
+  features and returns [policy' {:actions [..] :probs [double-array ..]
+  :logits [double-array ..]}]."
   [policy ^longs phi rng]
   ;; Mutates trace table arrays in place and returns the updated policy; older
   ;; policy values are stale after this call.
@@ -864,7 +877,7 @@
                     (let [pa (aget probs a*)
                           b (+ (* (- 1.0 eps) pa)
                                (/ eps (double na)))]
-                      (if (pos? b) (/ pa b) 0.0))
+                      (min 1.0 (if (pos? b) (/ pa b) 0.0)))
                     1.0)
               hist-g (when track? (get rho-hist id {}))
               chosen (long-array [a*])
@@ -921,8 +934,17 @@
                  (conj probs-out probs)
                  (conj logits-out logits)))
         [(cond-> (assoc policy :step t :traces traces)
-           track? (assoc :rho-history rho-hist))
+           track? (assoc :rho-history rho-hist)
+           (not (false? (:step-normalize? policy)))
+           (assoc :step-norm (max 1 (long m))))
          {:actions actions-out :probs probs-out :logits logits-out}]))))
+
+(defn- normalized-eta ^double [policy]
+  (let [eta (double (:eta policy))]
+    (if (false? (:step-normalize? policy))
+      eta
+      (let [norm (max 1.0 (double (or (:step-norm policy) 1)))]
+        (if (== norm 1.0) eta (/ eta norm))))))
 
 (defn update-with-stats!
   "Same update as `update!`, returning [policy' stats] where stats is
@@ -946,7 +968,7 @@
           [policy advantage nil])
         t (long (:step policy))
         decay (* (double (:lambda policy)) (double (:gamma policy)))
-        eta (double (:eta policy))
+        eta (normalized-eta policy)
         n (long (:n-inputs policy))
         prune (double (:trace-prune policy))
         cap (long (:trace-cap policy))
@@ -1020,10 +1042,12 @@
 
 (defn update!
   "Apply reward/TD `delta` (or its R1 advantage when :advantage-baseline is
-  enabled) to all trace entries: W += eta * delta * trace. Decays traces
-  lazily to the current step, prunes entries below :trace-prune, and caps
-  each group's sparse table at :trace-cap entries (dropping the smallest
-  max-|trace| entries). Weights and trace tables update in place; returns
-  policy' with updated traces and advantage-baseline state."
+  enabled) to all trace entries: W += (eta/max(1,|phi|)) * delta * trace
+  (unless :step-normalize? false for legacy unscaled updates). Decays traces
+  lazily to the current step using clipped importance ratios, prunes entries
+  below :trace-prune, and caps each group's sparse table at :trace-cap
+  entries (dropping the smallest max-|trace| entries). Weights and trace
+  tables update in place; returns policy' with updated traces and
+  advantage-baseline state."
   [policy ^double delta]
   (first (update-with-stats! policy delta)))
