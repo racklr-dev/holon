@@ -1141,18 +1141,25 @@ adoption gate and adoption is evaluated only on the 60-ep arms).
 
 ### Operations, determinism and answer
 
-- Clean-archive checks at `4ce844b` (base `a0b251e` plus default-off
-  telemetry/sweep tooling): engine **588 tests / 200,160 assertions**, bench
-  **40 / 2,822**, demo unit **76 / 3,545**, demo+sidecar **85 / 3,581** — all
-  green. C0 runner PASS (Revision 3, all 20 checks true; `summary.edn`,
+- Clean-archive checks at `b631e08` (base `a0b251e` plus telemetry, report,
+  sweep and v5-aggregation fixes): engine **594 tests / 200,247 assertions**,
+  bench **41 / 2,827**, demo unit **82 / 3,606**, demo+sidecar **91 / 3,642**
+  — all green. C0 runner PASS (Revision 3, all 20 checks true; `summary.edn`,
   `rows.edn`, `calibration.edn` byte-identical to committed artifacts;
   `perf.edn` timing varies by run); engine generic/no domain tokens; accepted
-  `effectiveness-v5/` artifacts unchanged.
+  `effectiveness-v5/` artifacts unchanged. Quality gate baseline refreshed
+  with clean-archive provenance and rationale in
+  `docs/QUALITY-BASELINE-REVIEW.md`.
 - Deterministic same-seed rerun: all 12 seed-1 arm shards (4 arms x 3
   scenarios) and the A defend 200-episode curve seed-1 shard reproduced
   committed EDN shards **byte-identically** (timing/latency excluded); one
-  defend seed-1 arm shard was also re-run from the clean `4ce844b` archive
-  and matched byte-for-byte.
+  defend seed-1 arm shard was also re-run from the clean archive and matched
+  byte-for-byte. Re-running the committed `doom.telemetry v5-aggregate` CLI
+  from the clean archive on the raw `-tel.edn` streams reproduced
+  `telemetry-summary.edn`, `telemetry-summary.jsonl` and `report.html`
+  **byte-identically**. Example telemetry artifacts reproduce from the
+  committed `doom.telemetry example` command with identical data excluding
+  timing fields (`:decision-ms` and `:latency-ms`).
 - Default-off telemetry emits values snapshots/summaries and leaves v5
   artifacts unchanged; accepted `effectiveness-v5/` files were not modified.
 - **Does Holon learn to play Doom after remediation?** Honest answer: not to
