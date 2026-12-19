@@ -19,6 +19,17 @@
     (is (>= (double (:pattern-entropy (:metrics r))) 0.0))
     (is (= :spatial-pooler (get-in r [:snapshot :kind])))))
 
+(deftest entry-health-predicate-rejects-unhealthy-snapshots
+  (let [healthy {:temporal-memory {:kind :temporal-memory
+                                   :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                                   :live-cells 100 :used-cells 20 :unused-cells 80
+                                   :dead-cells 0
+                                   :connections {:basal {:segments {:synapse-cap-bounded? false}}}}}
+        unhealthy (assoc-in healthy [:temporal-memory :activity :burst-rate] 0.9)]
+    (is (true? (ss/entry-healthy? {:full-snapshots [healthy]})))
+    (is (false? (ss/entry-healthy? {:full-snapshots [unhealthy]})))
+    (is (false? (ss/entry-healthy? {:full-snapshots []})))))
+
 (deftest sweep-summary-and-recommendation
   (let [configs [{:size 128 :columns 32 :cells-per-column 4}
                  {:size 256 :columns 64 :cells-per-column 4}]

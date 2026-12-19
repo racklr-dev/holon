@@ -183,6 +183,8 @@
                                          (for [i (range (alength sh))] (aget sh i))))]
      {:schema-version schema-version
       :kind :connections
+      :segment-cap-bounded? (some? maxseg)
+      :synapse-cap-bounded? (some? maxsyn)
       :capacities {:seg-cap seg-cap
                    :seg-high-water seg-count
                    :live-segments (count live-segs)
@@ -199,21 +201,22 @@
       :segments {:per-cell (assoc (summary-stats cell-counts)
                                   :zero zero-cells
                                   :max-segments-per-cell maxseg
-                                  :saturated (if maxseg
+                                  :segment-cap-bounded? (some? maxseg)
+                                  :saturated (when maxseg
                                                (count (filter #(>= (long %) maxseg)
-                                                              cell-counts))
-                                               0))
+                                                              cell-counts))))
                  :per-segment-synapses (summary-stats per-seg-counts)
                  :max-synapses-per-segment maxsyn
-                 :saturated-segments (if maxsyn
+                 :synapse-cap-bounded? (some? maxsyn)
+                 :saturated-segments (when maxsyn
                                        (count (filter #(>= (long %) maxsyn)
-                                                      per-seg-counts))
-                                       0)
-                 :saturation-rate (if (and maxsyn (seq per-seg-counts))
-                                    (/ (double (count (filter #(>= (long %) maxsyn)
-                                                              per-seg-counts)))
-                                       (double (count per-seg-counts)))
-                                    0.0)}
+                                                      per-seg-counts)))
+                 :saturation-rate (when maxsyn
+                                    (if (seq per-seg-counts)
+                                      (/ (double (count (filter #(>= (long %) maxsyn)
+                                                                per-seg-counts)))
+                                         (double (count per-seg-counts)))
+                                      0.0))}
       :synapses {:permanence (summary-stats perms)
                  :permanence-histogram (histogram perms 10)
                  :connected connected
@@ -479,7 +482,9 @@
          pfrac (if (pos? ncols) (/ (double nact) (double ncols)) 0.0)
          stim (long (get-in p [:proximal :stimulus-threshold] 2))
          ov-vals (vec (for [i (range (alength overlaps))] (long (aget overlaps i))))
-         overlaps-n (count (filter #(>= (long %) stim) ov-vals))]
+         overlaps-n (count (filter #(>= (long %) stim) ov-vals))
+         excess (max 0 (- (long overlaps-n) (long target)))
+         pressure (if (pos? target) (/ (double excess) (double target)) 0.0)]
      {:schema-version schema-version
       :kind :spatial-pooler-step
       :step (long step)
@@ -488,7 +493,9 @@
       :active-columns act-vec
       :active-fraction pfrac
       :target-active-columns target
-      :selection-saturated? (>= nact target)
+      :selection-saturated? (pos? excess)
+      :selection-pressure (double pressure)
+      :excess-overlapping-columns excess
       :stimulus-threshold stim
       :overlapping-columns overlaps-n
       :entropy (binary-entropy pfrac)
@@ -520,6 +527,8 @@
      :overlap-mean (summary-stats (map #(get-in % [:overlap :mean]) rs))
      :boosts-mean (summary-stats (map #(get-in % [:boosts :mean]) rs))
      :overlapping-columns (summary-stats (map :overlapping-columns rs))
+     :selection-pressure (summary-stats (map :selection-pressure rs))
+     :excess-overlapping-columns (summary-stats (map :excess-overlapping-columns rs))
      :saturated-steps sat
      :saturation-step-rate (if (pos? n) (/ (double sat) (double n)) 0.0)}))
 
@@ -956,9 +965,13 @@
     [r (/ (double (- (System/nanoTime) t0)) 1.0e6)]))
 
 (defn capacity-indicators
-  "Heuristic informational under/over-capacity indicators derived from
-  snapshots. These are not gates: they flag dead/unused units and saturated
-  capacities for human review."
+  "Informational under/over-capacity indicators derived from snapshots.
+  `:under-capacity?` means pressure/too small or faulty (dead fraction/burst/
+  bounded-cap saturation for TM; synapse-cap/competition pressure for SP;
+  near-full or cap-hit trace tables for RL). `:over-capacity?` means unused
+  headroom (unused TM cells, never-active/stalled SP columns, mostly empty RL
+  trace tables). These are not gates; see capacity-health for rejection of
+  under-capacity pressure."
   [snaps]
   (let [sp (:spatial-pooler snaps)
         tm (:temporal-memory snaps)
@@ -968,50 +981,132 @@
         agent (:agent snaps)
         attention (:attention snaps)
         base {:schema-version schema-version :kind :capacity-indicators}
-          base (if sp
-                 (let [u (:utilization sp)]
-                   (assoc base :spatial-pooler
-                          {:under-capacity? (or (pos? (long (:never-active u 0)))
-                                                (pos? (long (:stalled u 0))))
-                           :over-capacity? (or (>= (double (:always-active-rate u 0.0)) 0.2)
-                                               (pos? (long (get-in sp [:proximal :columns-at-synapse-cap] 0))))
-                           :dead-columns (long (:never-active u 0))
-                           :stalled-columns (long (:stalled u 0))
-                           :always-active-columns (long (:always-active u 0))}))
-                 base)
-          base (if tm
-                 (let [a (:activity tm)
-                       b (get-in tm [:connections :basal])]
-                   (assoc base :temporal-memory
-                          {:under-capacity? (or (> (double (:burst-rate a 0.0)) 0.5)
-                                                (pos? (long (:unused-cells tm 0)))
-                                                (pos? (long (:dead-cells tm 0))))
-                           :over-capacity? (or (pos? (long (get-in b [:segments :saturated-segments] 0)))
-                                               (pos? (long (get-in b [:segments :per-cell :saturated] 0))))
-                           :burst-rate (double (:burst-rate a 0.0))
-                           :prediction-accuracy (double (:prediction-accuracy a 0.0))
-                           :unused-cells (long (:unused-cells tm 0))
-                           :dead-cells (long (:dead-cells tm 0))
-                           :live-synapses (long (or (get-in b [:capacities :live-synapses]) 0))
-                           :live-segments (long (or (get-in b [:capacities :live-segments]) 0))}))
-                 base)
-          base (if pol
+        base (if sp
+               (let [u (:utilization sp)
+                     columns (long (or (get-in sp [:config :columns]) 0))
+                     never (long (:never-active u 0))
+                     stalled (long (:stalled u 0))
+                     always (long (:always-active u 0))
+                     always-rate (double (:always-active-rate u 0.0))
+                     at-cap (long (or (get-in sp [:proximal :columns-at-synapse-cap]) 0))
+                     under? (or (pos? at-cap) (>= always-rate 0.2))
+                     over? (and (pos? columns)
+                                (>= (+ never stalled) (* 0.5 (double columns))))]
+                 (assoc base :spatial-pooler
+                        {:under-capacity? under?
+                         :over-capacity? over?
+                         :deep-columns at-cap
+                         :dead-columns never
+                         :stalled-columns stalled
+                         :always-active-columns always
+                         :columns-at-synapse-cap at-cap}))
+               base)
+        base (if tm
+               (let [a (:activity tm)
+                     b (get-in tm [:connections :basal])
+                     live (max 0 (long (:live-cells tm 0)))
+                     dead (long (:dead-cells tm 0))
+                     unused (long (:unused-cells tm 0))
+                     total (max 1 (+ live dead))
+                     live-den (max 1 live)
+                     dead-frac (/ (double dead) (double total))
+                     unused-frac (/ (double unused) (double live-den))
+                     sat-seg (get-in b [:segments :saturated-segments])
+                     sat-cell (get-in b [:segments :per-cell :saturated])
+                     sat-rate (get-in b [:segments :saturation-rate])
+                     bounded? (or (true? (get-in b [:segments :synapse-cap-bounded?]))
+                                  (true? (get-in b [:segments :per-cell :segment-cap-bounded?])))
+                     pressure-sat (or (pos? (long (or sat-seg 0)))
+                                      (pos? (long (or sat-cell 0)))
+                                      (and bounded? (pos? (double (or sat-rate 0.0)))))
+                     under? (or (>= (double (:burst-rate a 0.0)) 0.5)
+                                (>= dead-frac 0.25)
+                                pressure-sat)
+                     over? (>= unused-frac 0.5)]
+                 (assoc base :temporal-memory
+                        {:under-capacity? under?
+                         :over-capacity? over?
+                         :burst-rate (double (:burst-rate a 0.0))
+                         :prediction-accuracy (double (:prediction-accuracy a 0.0))
+                         :unused-cells unused
+                         :dead-cells dead
+                         :live-cells live
+                         :used-cells (long (:used-cells tm 0))
+                         :dead-fraction dead-frac
+                         :unused-fraction unused-frac
+                         :cap-bounded? bounded?
+                         :saturated-segments sat-seg
+                         :saturated-cells sat-cell
+                         :live-synapses (long (or (get-in b [:capacities :live-synapses]) 0))
+                         :live-segments (long (or (get-in b [:capacities :live-segments]) 0))}))
+               base)
+        base (if pol
+               (let [occ (double (:trace-occupancy pol 0.0))
+                     hits (long (:cap-hit-groups pol 0))]
                  (assoc base :policy
-                        {:under-capacity? (>= (double (:trace-occupancy pol 0.0)) 0.8)
-                         :over-capacity? (pos? (long (:cap-hit-groups pol 0)))
-                         :trace-occupancy (double (:trace-occupancy pol 0.0))
-                         :cap-hit-groups (long (:cap-hit-groups pol 0))})
-                 base)
-          base (if (or value qa)
+                        {:under-capacity? (or (>= occ 0.8) (pos? hits))
+                         :over-capacity? (< occ 0.1)
+                         :trace-occupancy occ
+                         :cap-hit-groups hits}))
+               base)
+        base (if (or value qa)
+               (let [vocc (double (or (:trace-occupancy value) 0.0))
+                     qocc (double (or (:trace-occupancy qa) 0.0))
+                     qhits (long (or (:cap-hit-groups qa) 0))
+                     vhits (long (or (:cap-hit-groups value) 0))]
                  (assoc base :rl
-                        {:value-trace-occupancy (double (or (:trace-occupancy value) 0.0))
-                         :q-trace-occupancy (double (or (:trace-occupancy qa) 0.0))
-                         :q-cap-hit-groups (long (or (:cap-hit-groups qa) 0))})
-                 base)
-          base (if agent
-                 (assoc base :agent {:episode-reward (:episode-reward agent)})
-                 base)]
-      (if attention
-        (assoc base :attention {:focus-count (:focus-count attention)
-                                :item-count (:item-count attention)})
-        base)))
+                        {:value-trace-occupancy vocc
+                         :q-trace-occupancy qocc
+                         :q-cap-hit-groups qhits
+                         :q-under-capacity? (or (>= qocc 0.8) (pos? qhits))
+                         :q-over-capacity? (< qocc 0.1)
+                         :value-under-capacity? (or (>= vocc 0.8) (pos? vhits))
+                         :value-over-capacity? (< vocc 0.1)}))
+               base)
+        base (if agent
+               (assoc base :agent {:episode-reward (:episode-reward agent)})
+               base)]
+    (if attention
+      (assoc base :attention {:focus-count (:focus-count attention)
+                              :item-count (:item-count attention)})
+      base)))
+
+(defn health-assessment
+  "Assess whether snapshots show capacity/pressure health problems. Rejects
+  under-capacity pressure (burst/dead/bounded saturation, SP pressure, RL
+  near-full/cap-hit traces) while allowing unused headroom (over-capacity
+  flags). Missing snapshots yield an unhealthy result; use
+  `healthy-snapshots?` for per-run collections."
+  [snaps]
+  (let [ind (capacity-indicators snaps)
+        reasons (vec (concat
+                      (when (get-in ind [:spatial-pooler :under-capacity?])
+                        [:spatial-under-capacity])
+                      (when (get-in ind [:temporal-memory :under-capacity?])
+                        [:temporal-memory-under-capacity])
+                      (when (get-in ind [:policy :under-capacity?])
+                        [:policy-under-capacity])
+                      (when (get-in ind [:rl :q-under-capacity?])
+                        [:q-under-capacity])
+                      (when (get-in ind [:rl :value-under-capacity?])
+                        [:value-under-capacity])))
+        present? (boolean (some #(contains? snaps %) [:spatial-pooler :temporal-memory
+                                                           :policy :value :q-actor]))]
+    {:schema-version schema-version
+     :kind :health-assessment
+     :healthy? (and present? (empty? reasons))
+     :reasons (if present? reasons [:no-snapshots])
+     :indicators ind}))
+
+(defn healthy-snapshots?
+  "True only when `snapshots` is non-empty and every snapshot map passes
+  `health-assessment`."
+  [snapshots]
+  (let [xs (cond
+             (nil? snapshots) []
+             (map? snapshots) [snapshots]
+             (sequential? snapshots) (vec snapshots)
+             :else [])]
+    (boolean
+     (and (seq xs)
+          (every? #(boolean (:healthy? (health-assessment %))) xs)))))

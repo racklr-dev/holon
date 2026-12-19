@@ -40,6 +40,16 @@
         (is (contains? tm-cur :active-cells))
         (is (pos? (alength ^longs (tm/get-active-cells tm-cur))))))))
 
+(deftest health-predicate-rejects-unhealthy-doom-snapshots
+  (let [healthy {:temporal-memory {:kind :temporal-memory
+                                   :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                                   :live-cells 100 :used-cells 20 :unused-cells 80
+                                   :dead-cells 0
+                                   :connections {:basal {:segments {:synapse-cap-bounded? false}}}}}
+        unhealthy (assoc-in healthy [:temporal-memory :activity :burst-rate] 0.9)]
+    (is (true? (size-sweep/entry-healthy? {:full-snapshots [healthy]})))
+    (is (false? (size-sweep/entry-healthy? {:full-snapshots [unhealthy]})))))
+
 (deftest linear-q-and-modular-snapshots
   (let [lq (baselines/make-linear-q [{:id :a :actions 2}] (agent/make-space) 8
                                      {:eta 0.1})

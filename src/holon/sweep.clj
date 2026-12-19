@@ -106,6 +106,7 @@
      :latency-ms (tel/summary-stats (map :elapsed-ms rs))
      :state-bytes (tel/summary-stats (map :state-bytes rs))
      :snapshots (vec (keep :snapshot rs))
+     :full-snapshots (vec (keep :snapshots rs))
      :metrics (into {}
                     (for [m metric-keys]
                       [m (mean (map #(result-metric % m) rs))]))}))

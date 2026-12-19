@@ -1,6 +1,7 @@
 (ns holon.sweep-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.sweep :as sweep]))
+            [holon.sweep :as sweep]
+            [holon.telemetry :as tel]))
 
 (deftest grid-expansion-is-deterministic-and-ordered
   (is (= [{:a 1 :b 10} {:a 1 :b 20} {:a 2 :b 10} {:a 2 :b 20}]
@@ -89,3 +90,33 @@
                                          :healthy-fn #(:healthy %)})]
         (is (= 1 (-> (sweep/capacity-recommendation sum2)
                      (get-in [:recommended :config :size]))))))))
+
+(deftest entry-health-predicate-rejects-unhealthy-configs
+    (let [healthy-tm {:kind :temporal-memory
+                      :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                      :live-cells 100 :used-cells 20 :unused-cells 80
+                      :dead-cells 0
+                      :connections {:basal {:segments {:synapse-cap-bounded? false}}}}
+          unhealthy-tm (assoc-in healthy-tm [:activity :burst-rate] 0.9)
+          sw {:schema-version 1 :kind :sweep
+              :configs [{:size 1} {:size 2} {:size 4}]
+              :seeds [1 2 3]
+              :results
+              (vec
+               (for [[cfg tm v] [[{:size 1} healthy-tm 1.0]
+                                 [{:size 2} unhealthy-tm 10.0]
+                                 [{:size 4} healthy-tm 1.0]]
+                     s [1 2 3]]
+                 {:config cfg :seed s :metrics {:reward v}
+                  :state-bytes 10 :elapsed-ms 1.0
+                  :snapshot (:temporal-memory tm)
+                  :snapshots {:temporal-memory tm}}))}
+          sum (sweep/summarize-sweep
+               sw {:primary-metric :reward :metrics [:reward]
+                   :seed 7 :reps 50
+                   :entry-healthy-fn
+                   #(tel/healthy-snapshots? (:full-snapshots %))
+                   }) ]
+      (is (false? (get (:healthy sum) (pr-str (sorted-map :size 2)))))
+      (is (true? (get (:healthy sum) (pr-str (sorted-map :size 1)))))
+      (is (not-any? #(= 2 (get-in % [:config :size])) (:candidates sum)))))

@@ -6,6 +6,7 @@
             [holon.agent.q :as q]
             [holon.agent.state :as state]
             [holon.columns.checkpoint]
+            [holon.columns.connections :as conn]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
             [holon.lattice.model :as lat]
@@ -311,6 +312,124 @@
         (.delete (java.io.File. edn-path))
         (.delete (java.io.File. json-path))
         (.delete (java.io.File. dir))))))
+
+(deftest connection-summary-handles-bounded-and-unbounded-caps
+  (let [c (conn/empty-connections 4 8)
+        unbounded (tel/connection-summary
+                   c {:connected-permanence 0.5
+                      :max-synapses-per-segment -1})
+        bounded (tel/connection-summary
+                 c {:connected-permanence 0.5
+                  :max-synapses-per-segment 8
+                  :max-segments-per-cell 1})]
+    (testing "unbounded caps are reported honestly as nil, not 0 saturation"
+      (is (false? (:synapse-cap-bounded? unbounded)))
+      (is (false? (:segment-cap-bounded? unbounded)))
+      (is (nil? (get-in unbounded [:segments :max-synapses-per-segment])))
+      (is (nil? (get-in unbounded [:segments :saturated-segments])))
+      (is (nil? (get-in unbounded [:segments :saturation-rate])))
+      (is (nil? (get-in unbounded [:segments :per-cell :max-segments-per-cell])))
+      (is (nil? (get-in unbounded [:segments :per-cell :saturated]))))
+    (testing "bounded caps expose counts and flags"
+      (is (true? (:synapse-cap-bounded? bounded)))
+      (is (true? (:segment-cap-bounded? bounded)))
+      (is (= 8 (get-in bounded [:segments :max-synapses-per-segment])))
+      (is (= 0 (get-in bounded [:segments :saturated-segments])))
+      (is (= 1 (get-in bounded [:segments :per-cell :max-segments-per-cell]))))))
+
+(deftest spatial-step-pressure-distinguishes-normal-and-excess-demand
+  (let [pooler (sp/make-sp {:column-dimensions [16] :input-size 32
+                            :activation-level 0.25 :random-seed 3
+                            :proximal {:stimulus-threshold 1}})
+        boosts (double-array 16)
+        _ (dotimes [i 16] (aset boosts i 1.0))
+        overlaps-low (long-array [2 2 2 2 0 0 0 0 0 0 0 0 0 0 0 0])
+        overlaps-high (long-array (repeat 16 2))
+        rec-low (tel/spatial-step-telemetry
+                 pooler {:active-columns (long-array [0 1 2 3])
+                         :overlaps overlaps-low :boosts boosts} 0)
+        rec-high (tel/spatial-step-telemetry
+                  pooler {:active-columns (long-array [0 1 2 3])
+                          :overlaps overlaps-high :boosts boosts} 1)
+        agg (tel/spatial-aggregate [rec-low rec-high])]
+    (is (false? (:selection-saturated? rec-low))
+        "demand equal to target slots is not saturation pressure")
+    (is (approx? 0.0 (:selection-pressure rec-low) 1e-12))
+    (is (true? (:selection-saturated? rec-high))
+        "demand exceeding target slots is saturation pressure")
+    (is (approx? 3.0 (:selection-pressure rec-high) 1e-12))
+    (is (= 12 (:excess-overlapping-columns rec-high)))
+    (is (= 1 (:saturated-steps agg)))
+    (is (approx? 0.5 (:saturation-step-rate agg) 1e-12))))
+
+(deftest capacity-indicator-semantics-are-not-constant
+  (let [base-tm {:activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                 :live-cells 100 :used-cells 20 :unused-cells 80 :dead-cells 0
+                 :connections {:basal {:segments {:saturated-segments 0
+                                                  :saturation-rate 0.0
+                                                  :synapse-cap-bounded? false}
+                                       :capacities {:live-synapses 10}}}}
+        pressure-tm (update-in base-tm [:activity :burst-rate] (constantly 0.8))
+        dead-tm (assoc base-tm :dead-cells 40 :live-cells 60
+                       :used-cells 50 :unused-cells 10)
+        saturated-tm (assoc-in base-tm [:connections :basal :segments
+                                        :saturated-segments] 2)
+        bounded-sat-tm (-> base-tm
+                           (assoc-in [:connections :basal :segments :synapse-cap-bounded?] true)
+                           (assoc-in [:connections :basal :segments :saturation-rate] 0.2))
+        ind (fn [tm] (tel/capacity-indicators {:temporal-memory tm}))
+        hcfg (tel/health-assessment {:temporal-memory base-tm})
+        hp (tel/health-assessment {:temporal-memory pressure-tm})
+        hd (tel/health-assessment {:temporal-memory dead-tm})
+        hs (tel/health-assessment {:temporal-memory saturated-tm})
+        hb (tel/health-assessment {:temporal-memory bounded-sat-tm})]
+    (testing "unused cells are over-capacity headroom, not under-capacity"
+      (is (false? (get-in (ind base-tm) [:temporal-memory :under-capacity?])))
+      (is (true? (get-in (ind base-tm) [:temporal-memory :over-capacity?]))))
+    (testing "burst/dead/bounded-saturation pressure sets under-capacity"
+      (is (true? (get-in (ind pressure-tm) [:temporal-memory :under-capacity?])))
+      (is (true? (get-in (ind dead-tm) [:temporal-memory :under-capacity?])))
+      (is (false? (get-in (ind dead-tm) [:temporal-memory :over-capacity?])))
+      (is (true? (get-in (ind saturated-tm) [:temporal-memory :under-capacity?])))
+      (is (true? (get-in (ind bounded-sat-tm) [:temporal-memory :under-capacity?]))))
+    (testing "health predicate accepts headroom and rejects pressure/dead/saturation"
+      (is (true? (:healthy? hcfg)))
+      (is (false? (:healthy? hp)))
+      (is (contains? (set (:reasons hp)) :temporal-memory-under-capacity))
+      (is (false? (:healthy? hd)))
+      (is (false? (:healthy? hs)))
+      (is (false? (:healthy? hb)))
+      (is (false? (tel/healthy-snapshots? [{:temporal-memory pressure-tm}])))
+      (is (true? (tel/healthy-snapshots? [{:temporal-memory base-tm}])))
+      (is (false? (tel/healthy-snapshots? []))
+          "missing snapshots must not pass health vacuously"))
+    (testing "SP and RL flags use pressure vs headroom semantics"
+      (let [sp-under (tel/capacity-indicators
+                      {:spatial-pooler {:config {:columns 16}
+                                        :utilization {:never-active 0 :stalled 0
+                                                      :always-active-rate 0.0}
+                                        :proximal {:columns-at-synapse-cap 2}}})
+            sp-over (tel/capacity-indicators
+                     {:spatial-pooler {:config {:columns 16}
+                                       :utilization {:never-active 10 :stalled 0
+                                                     :always-active-rate 0.0}
+                                       :proximal {:columns-at-synapse-cap 0}}})
+            pol-under (tel/capacity-indicators
+                       {:policy {:trace-occupancy 0.9 :cap-hit-groups 0 :trace-cap 10}})
+            pol-over (tel/capacity-indicators
+                      {:policy {:trace-occupancy 0.05 :cap-hit-groups 0 :trace-cap 10}})
+            q-under (tel/capacity-indicators
+                     {:q-actor {:trace-occupancy 0.9 :cap-hit-groups 1 :trace-cap 10}})]
+        (is (true? (get-in sp-under [:spatial-pooler :under-capacity?])))
+        (is (false? (get-in sp-under [:spatial-pooler :over-capacity?])))
+        (is (false? (get-in sp-over [:spatial-pooler :under-capacity?])))
+        (is (true? (get-in sp-over [:spatial-pooler :over-capacity?])))
+        (is (true? (get-in pol-under [:policy :under-capacity?])))
+        (is (false? (get-in pol-under [:policy :over-capacity?])))
+        (is (false? (get-in pol-over [:policy :under-capacity?])))
+        (is (true? (get-in pol-over [:policy :over-capacity?])))
+        (is (true? (get-in q-under [:rl :q-under-capacity?])))
+        (is (false? (get-in q-under [:rl :q-over-capacity?])))))))
 
 (deftest structural-model-snapshots
   (let [lm (lat/create {:nodes [{:id "n" :level 0}]}

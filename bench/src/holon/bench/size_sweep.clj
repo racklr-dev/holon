@@ -90,6 +90,7 @@
                :dead-cells (:dead-cells snap)
                :live-synapses (get-in snap [:connections :basal :capacities :live-synapses])}
      :snapshot snap
+     :snapshots {:temporal-memory snap}
      :telemetry snap
      :state-bytes (:state-bytes snap)}))
 
@@ -126,6 +127,7 @@
                :stalled (get-in snap [:utilization :stalled])
                :always-active (get-in snap [:utilization :always-active])}
      :snapshot snap
+     :snapshots {:spatial-pooler snap}
      :telemetry snap
      :state-bytes (:state-bytes snap)}))
 
@@ -136,6 +138,13 @@
 
 (def default-sp-configs
   [{:size 32 :columns 32} {:size 64 :columns 64} {:size 128 :columns 128}])
+
+(defn entry-healthy?
+  "Sweep health predicate: every seed's snapshots must pass
+  holon.telemetry/health-assessment (no under-capacity/burst/dead/saturation
+  pressure; unused headroom is allowed)."
+  [entry]
+  (tel/healthy-snapshots? (:full-snapshots entry)))
 
 (defn run-sequence-sweep
   [{:keys [configs seeds epochs metric margin]
@@ -153,14 +162,7 @@
                            :live-synapses]
                  :margin margin :seed 20261217 :reps 2000
                  :baseline-config (first configs)
-                 :entry-healthy-fn (fn [entry]
-                                     (let [snaps (:snapshots entry)
-                                           dead (reduce + 0 (map :dead-cells snaps))
-                                           saturated (reduce + 0
-                                                             (map #(get-in % [:connections :basal :segments :saturated-segments] 0)
-                                                                  snaps))]
-                                       (and (zero? (long dead))
-                                            (zero? (long saturated)))))} )]
+                 :entry-healthy-fn entry-healthy?})]
     {:schema-version tel/schema-version :kind :sequence-size-sweep
      :sweep sw :summary sum
      :recommendation (sweep/capacity-recommendation sum)}))
@@ -181,13 +183,7 @@
                            :pattern-entropy :never-active :stalled]
                  :margin margin :seed 20261217 :reps 2000
                  :baseline-config (first configs)
-                 :healthy-fn (fn [cfg]
-                               (let [rs (filter #(= cfg (:config %)) (:results sw))
-                                     snaps (map :snapshot rs)
-                                     dead (reduce + 0 (map #(get-in % [:utilization :never-active]) snaps))
-                                     cols (* (count rs) (long (:columns cfg)))]
-                                 (< (double dead) (* 0.25 (double cols)))))})
-        ]
+                 :entry-healthy-fn entry-healthy?})]
     {:schema-version tel/schema-version :kind :association-size-sweep
      :sweep sw :summary sum
      :recommendation (sweep/capacity-recommendation sum)}))

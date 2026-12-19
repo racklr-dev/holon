@@ -105,6 +105,14 @@
      :state-bytes (:state-bytes ts)
      :episodes rows}))
 
+(defn entry-healthy?
+  "Sweep health predicate for Doom trials: every seed's snapshots must pass
+  holon.telemetry/health-assessment (rejects burst/dead/bounded-saturation/
+  trace-pressure configs; unused headroom is allowed and reported as
+  over-capacity)."
+  [entry]
+  (tel/healthy-snapshots? (:full-snapshots entry)))
+
 (defn run-doom-sweep
   "Run the Doom TM size sweep. opts: :scenario (keyword, default :basic),
   :configs, :seeds (default [1 2 3]), :episodes (default 12), :max-steps,
@@ -128,16 +136,7 @@
                            :action-entropy]
                  :margin margin :seed 20261217 :reps 2000
                  :baseline-config (first configs)
-                 :entry-healthy-fn
-                 (fn [entry]
-                   (let [snaps (:snapshots entry)
-                         dead (reduce + 0 (map :dead-cells snaps))
-                         saturated (reduce + 0
-                                           (map #(get-in % [:connections :basal
-                                                            :segments :saturated-segments] 0)
-                                                snaps))]
-                     (and (zero? (long dead))
-                          (zero? (long saturated)))))})
+                 :entry-healthy-fn entry-healthy?})
         rec (sweep/capacity-recommendation sum)]
     {:schema-version tel/schema-version
      :kind :doom-tm-size-sweep
