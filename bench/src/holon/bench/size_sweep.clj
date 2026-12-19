@@ -141,47 +141,44 @@
   [entry]
   (tel/healthy-snapshots? (:full-snapshots entry)))
 
-(defn run-sequence-sweep
-  [{:keys [configs seeds epochs metric margin]
-    :or {configs default-configs seeds [1 2 3] epochs 15
-         metric :precision margin 0.0}}]
+(defn- run-task-sweep
+  [kind configs seeds run-fn metric metrics margin]
   (let [configs (vec configs)
         sw (sweep/run-sweep
             {:configs configs
              :seeds seeds
-             :run-fn (fn [cfg s]
-                       (sequence-trial cfg s :epochs epochs))})
+             :run-fn run-fn})
         sum (sweep/summarize-sweep
              sw {:primary-metric metric
-                 :metrics [:precision :hit-rate :burst-rate :used-cells
-                           :unused-cells :dead-cells :live-synapses]
+                 :metrics metrics
                  :margin margin :seed 20261217 :reps 2000
                  :baseline-config (first configs)
                  :entry-healthy-fn entry-healthy?})]
-    {:schema-version tel/schema-version :kind :sequence-size-sweep
+    {:schema-version tel/schema-version :kind kind
      :sweep sw :summary sum
      :recommendation (sweep/capacity-recommendation sum)}))
+
+(defn run-sequence-sweep
+  [{:keys [configs seeds epochs metric margin]
+    :or {configs default-configs seeds [1 2 3] epochs 15
+         metric :precision margin 0.0}}]
+  (run-task-sweep :sequence-size-sweep configs seeds
+                  (fn [cfg s] (sequence-trial cfg s :epochs epochs))
+                  metric
+                  [:precision :hit-rate :burst-rate :used-cells
+                   :unused-cells :dead-cells :live-synapses]
+                  margin))
 
 (defn run-association-sweep
   [{:keys [configs seeds epochs metric margin]
     :or {configs default-sp-configs seeds [1 2 3] epochs 6
          metric :distinct-patterns margin 0.0}}]
-  (let [configs (vec configs)
-        sw (sweep/run-sweep
-            {:configs configs
-             :seeds seeds
-             :run-fn (fn [cfg s]
-                       (association-trial cfg s :epochs epochs))})
-        sum (sweep/summarize-sweep
-             sw {:primary-metric metric
-                 :metrics [:distinct-patterns :pattern-collision-rate
-                           :pattern-entropy :never-active :stalled]
-                 :margin margin :seed 20261217 :reps 2000
-                 :baseline-config (first configs)
-                 :entry-healthy-fn entry-healthy?})]
-    {:schema-version tel/schema-version :kind :association-size-sweep
-     :sweep sw :summary sum
-     :recommendation (sweep/capacity-recommendation sum)}))
+  (run-task-sweep :association-size-sweep configs seeds
+                  (fn [cfg s] (association-trial cfg s :epochs epochs))
+                  metric
+                  [:distinct-patterns :pattern-collision-rate
+                   :pattern-entropy :never-active :stalled]
+                  margin))
 
 (defn -main [& args]
   (let [opts (into {} (for [[k v] (partition 2 args)]
