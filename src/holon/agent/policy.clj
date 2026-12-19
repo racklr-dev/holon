@@ -690,8 +690,8 @@
             (aset vals (+ off a) (aget ^doubles arr a)))
           (when (and (>= fi 0) (< fi (long n-inputs)))
             (aset ^longs slot fi (inc i)))
-          (recur (inc i) (rest xs))))
-        nil)
+          (recur (inc i) (rest xs)))
+        nil))
     {:ids ids :slot slot :vals vals :ts ts :n m}))
 
 (defn migrate-legacy-state
