@@ -4,6 +4,7 @@
   (:require [bnm-ab.b1 :as b1]
             [bnm-ab.lattice-adapter :as la]
             [bnm-ab.newsroom-stream :as news]
+            [bnm-ab.report-util :as ru]
             [bnm-ab.sequence-expert :as se]
             [bnm-ab.world :as w]
             [clojure.edn :as edn]
@@ -58,30 +59,13 @@
 (defn- to-doubles ^doubles [x]
   (if (instance? dcls x) x (double-array (vec x))))
 
-(defn- period-series
-  [bins ids period-bins]
-  (let [nper (quot (count bins) (long period-bins))]
-    (into {}
-          (for [id ids
-                c (range C)
-                :let [vals
-                      (vec
-                       (for [k (range nper)]
-                         (loop [j 0 s 0.0]
-                           (if (< j (long period-bins))
-                             (let [b (nth bins (+ (* (long k) (long period-bins)) j))
-                                   ^doubles arr (get b id)]
-                               (recur (inc j) (+ s (aget arr c))))
-                             s))))]]
-            [[id c] vals]))))
-
 (defn- period-sequences
   "Token sequences for a period-aggregated slice. Returns
   {:seqs [{:series :symbols :eval-idxs :edges}] :edges ...}."
   [{:keys [structure bins ids eval-start edge-hist scored-only? series-prefix]}]
   (let [period-bins H
         nper (quot (count bins) (long period-bins))
-        totals (period-series bins ids period-bins)
+        totals (ru/period-series bins ids period-bins C)
         levels (into {} (for [n (:nodes (la/annotate-structure structure))]
                           [(:id n) (:kind n)]))
         scored-ids (if scored-only?

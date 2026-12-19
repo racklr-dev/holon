@@ -1,25 +1,5 @@
 (ns bnm-ab.report-mw
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]))
-
-(defn mean [xs] (if (seq xs) (/ (reduce + (map double xs)) (double (count xs))) 0.0))
-(defn sd [xs]
-  (let [n (count xs)]
-    (if (< n 2) 0.0
-      (let [m (mean xs)
-            v (/ (reduce + (map #(let [d (- (double %) m)] (* d d)) xs)) (double (dec n)))]
-        (Math/sqrt v)))))
-(defn fmt [x & [digits]]
-  (let [d (or digits 4)
-        scale (Math/pow 10.0 d)
-        v (double x)]
-    (format (str "%." (int d) "f") (/ (Math/round (* v scale)) scale))))
-
-(defn load-result [path]
-  (let [lines (str/split-lines (slurp path))
-        [before after] (split-with #(not= "===RESULT===" %) lines)
-        line (if (seq after) (second after) (first (remove str/blank? lines)))]
-    (edn/read-string line)))
+  (:require [bnm-ab.report-util :refer [mean sd fmt load-result]]))
 
 (def all-tags [:base-full-holon :base-full-bnm :base-flat-holon :base-flat-bnm
                :base-clean-holon :base-clean-bnm :legacy-default-holon

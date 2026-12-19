@@ -9,6 +9,7 @@
             [bnm-ab.lattice-adapter :as la]
             [bnm-ab.metrics :as mt]
             [bnm-ab.newsroom-stream :as news]
+            [bnm-ab.report-util :as ru :refer [quantile-of]]
             [bnm-ab.sequence-expert :as se]
             [bnm-ab.stage3-real :as s3]
             [bnm-ab.world :as w]
@@ -56,24 +57,6 @@
 
 (defn- scored-kind? [kind]
   (contains? (:scored-kinds la/eval-options) kind))
-
-(defn- period-series
-  "Map [id channel-index] -> vector of complete 13-bin period totals."
-  [bins ids period-bins]
-  (let [nper (quot (count bins) (long period-bins))]
-    (into {}
-          (for [id ids
-                c (range C)
-                :let [vals
-                      (vec
-                       (for [k (range nper)]
-                         (loop [j 0 s 0.0]
-                           (if (< j (long period-bins))
-                             (let [b (nth bins (+ (* (long k) (long period-bins)) j))
-                                   ^doubles arr (get b id)]
-                               (recur (inc j) (+ s (aget arr c))))
-                             s))))]]
-            [[id c] vals]))))
 
 (defn- pre-eval-climate
   "Per-channel Laplace-smoothed escalation transition rate over scored series
@@ -131,7 +114,7 @@
            scored-only? model-cfg world]}]
   (let [period-bins H
         nper (quot (count bins) (long period-bins))
-        totals (period-series bins ids period-bins)
+        totals (ru/period-series bins ids period-bins C)
         levels (node-kinds structure)
         scored-ids (if scored-only?
                      (filterv #(scored-kind? (get levels %)) ids)
@@ -423,13 +406,6 @@
                   :base (se pbase)
                   :test (se ptest)
                   :clim (se :p-clim)}])))))
-
-(defn- quantile-of ^double [^doubles arr ^double p]
-  (let [s (java.util.Arrays/copyOf arr (alength arr))
-        _ (java.util.Arrays/sort s)
-        n (alength s)
-        i (max 0 (min (dec n) (long (Math/floor (* p (dec n))))))]
-    (aget s i)))
 
 (defn paired-bootstrap
   "Paired cluster bootstrap over period keys resampling clusters with

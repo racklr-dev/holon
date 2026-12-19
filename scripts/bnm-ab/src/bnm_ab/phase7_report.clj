@@ -4,6 +4,7 @@
   rule and paired period bootstrap, and verifies the slice sha256 in each
   arm's meta, run log, summary and contract."
   (:require [bnm-ab.lattice-adapter :as la]
+            [bnm-ab.report-util :refer [quantile-of]]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -26,13 +27,6 @@
   (if (seq xs)
     (/ (reduce + 0.0 (map double xs)) (double (count xs)))
     0.0))
-
-(defn- quantile-of ^double [^doubles arr ^double p]
-  (let [s (java.util.Arrays/copyOf arr (alength arr))
-        _ (java.util.Arrays/sort s)
-        n (alength s)
-        i (max 0 (min (dec n) (long (Math/floor (* p (dec n))))))]
-    (aget s i)))
 
 (defn- bss [x ref]
   (if (and x ref (pos? (double ref)))
