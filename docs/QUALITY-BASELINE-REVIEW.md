@@ -1,5 +1,54 @@
 # Quality baseline review (schema 2)
 
+## Current baseline: refreshed from clean commit `dc2a5bb` (2026-12-19)
+
+Refreshed from a clean archive of commit `dc2a5bb` (`holon-hmf` lattice,
+scope, unified, region belief/decision, arbiter and spatial.online glue batch)
+using `jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). No dirty or
+uncommitted files were involved and no source code was changed for the
+baseline refresh.
+
+- Clean analysis at `dc2a5bb`: files=275, unreadable=0, functions=4261,
+  loc=93173, maintainability-avg=55.444, queue=881 (324 critical / 557
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`6ee993e`): fixed=0, improved=2, worse=14,
+  new=12, unchanged=853, not-analyzed=0. The `2` improved are existing
+  functions relieved by the arbiter/region fast paths. The `14` worse entries
+  are existing lattice/region/arbiter functions whose reach/fan-in graph
+  metrics shifted from new call edges. The `12` new entries are the reviewed
+  new helpers from this batch: `calibrate-and-update-node-legacy`,
+  `calibrate-and-update-node-decayed` and `observe-values` (critical complex
+  calibration/decision paths), plus warning-level `observe-predict-sparse!`,
+  `observe-predict-node!`, `observe-predict!`, `observe-action-update!`,
+  `action-decision-evidence`, `action-transition`, `policy-transition`,
+  `forget-node` and `sparse-features`. No new/worse warning/error lints, no
+  new info lints, no new duplicate families, and no duplicate top-level defs.
+- New behavior reviewed: perceptual lattice observation mode (scope runtime
+  no longer zero-fills sibling scopes); unified scope discovery consumes
+  spatial-pooler columns and lattice forecasts default to 64 Monte Carlo
+  draws per sweep (`:forecast-sims-per-sweep`); region belief exponential
+  forgetting and CUSUM shock discounting (intentional state defaults
+  `:belief-forget 0.99`, `:belief-shock-discount 0.25`, with explicit `1.0`
+  additive opt-out preserving the v1 contract), per-region decision-head
+  option-value updates from belief/action evidence, and split-counter survivor
+  clearing; action-conditioned lattice transition/multiplication groundwork
+  (`:action-count` default 0 off) with store round-trip; consistent lazy
+  posterior-mean decay in the sparse arbiter; and copy-on-write
+  `spatial.online/step` buffers with unchanged snapshot/replay semantics.
+- Clean-archive verification at `dc2a5bb`: engine **682 tests / 201,433
+  assertions**, bench **42 / 2,832**, Doom unit **85 / 3,633**, Doom+sidecar
+  **94 / 3,669** — all green; `jolt -M:quality selftest` **15 / 76**; clean
+  quality gate after baseline refresh PASS with zero deltas; C0 PASS 20/20
+  with `summary.edn`, `rows.edn` and `calibration.edn` byte-identical (only
+  `perf.edn` timing varied: singleton median **0.096 ms**, p99 **0.259 ms**;
+  epoch median **0.253 ms**, p99 **0.563 ms**). `holon-xlq` synthetic slices
+  add SP active-column activation, perceptual scope/lattice observation with
+  action-conditioned transition/forecast and snapshot restore, region belief
+  forgetting/shock discounting, decision-head updates and region checkpoint
+  restore. Doom tuning/evaluation remains deferred.
+
 ## Current baseline: refreshed from clean commit `a17f92f` (2026-12-19)
 
 Refreshed from a clean archive of commit `a17f92f` (holon-bwo
