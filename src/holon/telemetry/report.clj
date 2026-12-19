@@ -36,13 +36,12 @@
         h (- height pad-t pad-b)
         xs (mapcat #(map first (:points %)) series)
         ys (mapcat #(map second (:points %)) series)
-        xmin (if (seq xs) (double (apply min xs)) 0.0)
-        xmax (if (seq xs) (double (apply max xs)) 1.0)
-        xmax (if (= xmin xmax) (+ xmin 1.0) xmax)
-        ymin (if (seq ys) (double (apply min ys)) 0.0)
-        ymax (if (seq ys) (double (apply max ys)) 1.0)
-        ymin (if (= ymin ymax) (- ymin 1.0) ymin)
-        ymax (if (= ymin ymax) (+ ymax 1.0) ymax)
+        xmin0 (if (seq xs) (double (apply min xs)) 0.0)
+        xmax0 (if (seq xs) (double (apply max xs)) 1.0)
+        [xmin xmax] (if (= xmin0 xmax0) [xmin0 (+ xmin0 1.0)] [xmin0 xmax0])
+        ymin0 (if (seq ys) (double (apply min ys)) 0.0)
+        ymax0 (if (seq ys) (double (apply max ys)) 1.0)
+        [ymin ymax] (if (= ymin0 ymax0) [(- ymin0 1.0) (+ ymax0 1.0)] [ymin0 ymax0])
         sx (fn [x] (+ pad-l (* w (/ (- (double x) xmin) (- xmax xmin)))))
         sy (fn [y] (+ pad-t (* h (- 1.0 (/ (- (double y) ymin) (- ymax ymin))))))
         colors ["#2563eb" "#dc2626" "#059669" "#7c3aed" "#d97706" "#0891b2"]
@@ -114,6 +113,37 @@
                   (esc (or threshold-label (str "threshold " (fmt threshold 2)))) "</text>")))
          "</svg>")))
 
+(defn q-occupancy-bars
+  "Build Q trace-occupancy bars from top-level :groups (direct
+  :trace-occupancy or nested :traces/:occupancy) and/or a modular learner
+  :modules map. Returns [{:label :value} ...]."
+  [qa]
+  (let [group-bars (for [g (:groups qa)]
+                     (let [v (or (:trace-occupancy g)
+                                 (get-in g [:traces :occupancy])
+                                 (when (pos? (long (or (:trace-cap g)
+                                                       (get-in g [:traces :capacity]) 0)))
+                                   (/ (double (or (:trace-entries g)
+                                                  (get-in g [:traces :nonzero]) 0))
+                                      (double (or (:trace-cap g)
+                                                  (get-in g [:traces :capacity])))))
+                                 0.0)]
+                       {:label (if (keyword? (:id g)) (name (:id g)) (str (:id g)))
+                        :value (double v)}))
+        module-bars (for [[id sm] (:modules qa)]
+                      {:label (if (keyword? id) (name id) (str id))
+                       :value (double (or (:trace-occupancy sm)
+                                          (get-in sm [:traces :occupancy])
+                                          0.0))})]
+    (vec (concat group-bars module-bars))))
+
+(defn- latency-percentiles [lat]
+  (cond
+    (nil? lat) [nil nil]
+    (map? lat) [(:p50 lat) (:p99 lat)]
+    (seq lat) (let [s (tel/summary-stats lat)] [(:p50 s) (:p99 s)])
+    :else [nil nil]))
+
 (defn- snapshot-section [run]
   (let [snaps (:snapshots run)
         sp (:spatial-pooler snaps)
@@ -146,16 +176,11 @@
                                          (when (get-in ag [:policy]) {:label "agent-pol" :value (get-in ag [:policy :trace-occupancy])})]))
                        :threshold 0.8
                        :threshold-label "high occupancy"}))
-        qa-bars (when (and qa (seq (:groups qa)))
+        qbars (when qa (q-occupancy-bars qa))
+        qa-bars (when (seq qbars)
                   (svg-bar-chart
                    {:title (str (:label run) ": Q trace occupancy by module")
-                    :bars (vec (for [g (:groups qa)]
-                                 {:label (str (:id g))
-                                  :value (double (or (:trace-occupancy g)
-                                                     (when (pos? (long (or (:trace-cap g) 0)))
-                                                       (/ (double (or (:trace-entries g) 0))
-                                                          (double (:trace-cap g))))
-                                                     0.0))}))
+                    :bars qbars
                     :threshold 0.8
                     :threshold-label "high occupancy"}))]
     (str (when sp sp-histo) (when tm tm-perm)
@@ -169,30 +194,30 @@
         snaps (:snapshots run)
         ind (:indicators run)
         lat (:latency-ms run)
-        lat-sorted (vec (sort lat))
-        p50 (when (seq lat-sorted) (nth lat-sorted (quot (count lat-sorted) 2)))
-        p99 (when (seq lat-sorted)
-              (nth lat-sorted (min (dec (count lat-sorted))
-                                   (long (Math/floor (* 0.99 (dec (count lat-sorted))))))))
+        [p50 p99] (latency-percentiles lat)
         tm (:temporal-memory snaps)
-        sp (:spatial-pooler snaps)]
+        sp (:spatial-pooler snaps)
+        grid (cond
+               (and tm (get-in tm [:config :columns]))
+               (str (get-in tm [:config :columns]) "x"
+                    (get-in tm [:config :cells-per-column]))
+               (and sp (get-in sp [:config :columns]))
+               (str (get-in sp [:config :columns]) " cols")
+               :else "-")]
     (str "<tr>"
          "<td>" (esc (:label run)) "</td>"
          "<td>" (esc (:scenario run)) "</td>"
          "<td>" (esc (:seed run)) "</td>"
          "<td>" (fmt (:mean-reward s) 3) "</td>"
-         "<td>" (esc (str (or (:reached s) 0) "/" (or (:n s) 0))) "</td>"
+         "<td>" (esc (str (or (:reached s) 0) "/"
+                          (or (:n s) (:episodes s) 0))) "</td>"
          "<td>" (esc (or (:state-bytes run) (when tm (:state-bytes tm)) 0)) "</td>"
          "<td>" (if p50 (fmt p50 3) "-") " / " (if p99 (fmt p99 3) "-") "</td>"
          "<td>" (esc (str (boolean (get-in ind [:spatial-pooler :under-capacity?])))) " / "
          (esc (str (boolean (get-in ind [:spatial-pooler :over-capacity?])))) "</td>"
          "<td>" (esc (str (boolean (get-in ind [:temporal-memory :under-capacity?])))) " / "
          (esc (str (boolean (get-in ind [:temporal-memory :over-capacity?])))) "</td>"
-         "<td>" (esc (or (when sp (str (get-in sp [:config :columns]) "x"
-                                       (get-in sp [:config :columns])))
-                         (when tm (str (get-in tm [:config :columns]) "x"
-                                       (get-in tm [:config :cells-per-column])))
-                         "-")) "</td>"
+         "<td>" (esc grid) "</td>"
          "</tr>")))
 
 (defn html-report

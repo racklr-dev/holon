@@ -79,6 +79,37 @@
   (is (= 32 (tel/array-bytes (double-array 4))))
   (is (= 24 (tel/array-bytes {:x (long-array 3)} 3))))
 
+(deftest summary-stats-quantiles-nearest-rank
+  (testing "n=1"
+    (let [s (tel/summary-stats [5])]
+      (is (approx? 5.0 (:p50 s) 1e-12))
+      (is (approx? 5.0 (:p90 s) 1e-12))
+      (is (approx? 5.0 (:p99 s) 1e-12))))
+  (testing "n=2 keeps p99 at max and orders p50/p99"
+    (let [s (tel/summary-stats [0.438 0.848])]
+      (is (approx? 0.438 (:p50 s) 1e-12))
+      (is (approx? 0.848 (:p90 s) 1e-12))
+      (is (approx? 0.848 (:p99 s) 1e-12))
+      (is (<= (:p50 s) (:p99 s)))))
+  (testing "n=3 [1 2 3]"
+    (let [s (tel/summary-stats [1 2 3])]
+      (is (approx? 2.0 (:p50 s) 1e-12))
+      (is (approx? 3.0 (:p90 s) 1e-12))
+      (is (approx? 3.0 (:p99 s) 1e-12))
+      (is (= 3.0 (:max s)))))
+  (testing "n=5 [1..5]"
+    (let [s (tel/summary-stats [1 2 3 4 5])]
+      (is (approx? 3.0 (:p50 s) 1e-12))
+      (is (approx? 5.0 (:p90 s) 1e-12))
+      (is (approx? 5.0 (:p99 s) 1e-12))))
+  (testing "n=100"
+    (let [s (tel/summary-stats (range 1 101))]
+      (is (approx? 50.0 (:p50 s) 1e-12))
+      (is (approx? 90.0 (:p90 s) 1e-12))
+      (is (approx? 99.0 (:p99 s) 1e-12))
+      (is (>= (:p99 s) (:p50 s)))
+      (is (<= (:p99 s) (:max s))))))
+
 (deftest temporal-snapshot-and-aggregate
   (let [tm (trained-tm)
         enc0 (let [e (holon.columns.checkpoint/encode-tm tm)]
@@ -326,3 +357,52 @@
     (is (clojure.string/includes? html "temporal-memory"))
     (is (not (clojure.string/includes? html "http://")))
     (is (not (clojure.string/includes? html "https://")))))
+
+(deftest report-quantiles-reached-grid-q-bars-and-constant-axis
+  (let [base-run {:label "r" :scenario "s" :seed 1
+                  :summary {:mean-reward 1.0 :reached 1 :episodes 2}
+                  :episodes [{:episode 0 :reward 1.0 :reached? false}
+                             {:episode 1 :reward 1.0 :reached? true}]
+                  :snapshots {:temporal-memory
+                              {:config {:columns 64 :cells-per-column 4}
+                               :connections {:basal {:synapses {:permanence-histogram {:counts [1 2 3]}}}}
+                               :state-bytes 123}}
+                  :latency-ms [0.438 0.848]}
+        html (report/html-report {:title "t" :runs [base-run]})]
+    (testing "latency p50/p99 uses fixed quantiles and sequence input"
+      (is (clojure.string/includes? html "0.438 / 0.848"))
+      (is (not (clojure.string/includes? html "0.848 / 0.438"))))
+    (testing "latency stats map accepted"
+      (let [h (report/html-report
+               {:title "t"
+                :runs [(assoc base-run :latency-ms {:p50 0.4 :p99 0.8})]})]
+        (is (clojure.string/includes? h "0.4 / 0.8"))))
+    (testing "reached falls back to :episodes when :n is absent"
+      (is (clojure.string/includes? html "1/2")))
+    (testing "TM grid is columns x cells-per-column, not columns x columns"
+      (is (clojure.string/includes? html "64x4"))
+      (is (not (clojure.string/includes? html "64x64"))))
+    (testing "constant-y chart scale is symmetric around the constant value"
+      (is (clojure.string/includes? html ">2.0</text>"))
+      (is (clojure.string/includes? html ">0.0</text>"))
+      (is (not (clojure.string/includes? html ">76.0</text>"))))
+    (testing "Q occupancy bars support module maps and nested :traces occupancy"
+      (let [bars (report/q-occupancy-bars
+                  {:schema-version 1 :kind :q-actor
+                   :groups [{:id :a :traces {:occupancy 0.25 :capacity 10 :nonzero 2}}
+                            {:id :b :traces {:occupancy 0.5 :capacity 20 :nonzero 10}}]
+                   :modules {:env {:trace-occupancy 0.4}
+                             :needs {:trace-occupancy 0.2}}})]
+        (is (= 4 (count bars)))
+        (is (= 0.25 (:value (first bars))))
+        (is (= 0.5 (:value (second bars))))
+        (is (some #(and (= "env" (:label %)) (approx? 0.4 (:value %) 1e-12)) bars))
+        (is (some #(and (= "needs" (:label %)) (approx? 0.2 (:value %) 1e-12)) bars)))
+      (let [h (report/html-report
+               {:title "q"
+                :runs [(assoc base-run :snapshots
+                              {:q-actor {:schema-version 1 :kind :q-actor
+                                         :trace-occupancy 0.4
+                                         :modules {:env {:trace-occupancy 0.4}}}})]})]
+        (is (clojure.string/includes? h "Q trace occupancy by module"))
+        (is (clojure.string/includes? h ">env<"))))))

@@ -240,5 +240,6 @@
           :episodes eps
           :snapshots snaps
           :indicators indicators
+          :latency-ms (:latency-ms v)
           :state-bytes (get-in v [:state-bytes :mean])
           :config (:config v)})))

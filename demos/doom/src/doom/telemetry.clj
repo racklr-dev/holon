@@ -256,7 +256,8 @@
   telemetry snapshots."
   [{:keys [label scenario seed summary episodes snapshots indicators
            latency-ms state-bytes config]}]
-  {:label (or label (str scenario "/" seed))
+  {:kind :run-entry
+   :label (or label (str scenario "/" seed))
    :scenario (if (keyword? scenario) (name scenario) (str scenario))
    :seed seed
    :summary summary

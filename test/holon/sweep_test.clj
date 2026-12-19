@@ -40,7 +40,9 @@
     (is (= {:size 1 :bias 0} (get-in rec [:recommended :config])))
     (let [runs (sweep/sweep->report-runs sw sum)]
       (is (= 2 (count runs)))
-      (is (every? #(contains? % :summary) runs)))))
+      (is (every? #(contains? % :summary) runs))
+      (is (every? #(map? (:latency-ms %)) runs))
+      (is (every? #(contains? (:latency-ms %) :p50) runs)))))
 
 (deftest non-inferiority-and-healthy-headroom-selection
   (let [sw {:schema-version 1 :kind :sweep

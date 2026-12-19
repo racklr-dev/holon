@@ -32,8 +32,9 @@
        (let [d (double x)] (and (= d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
 
 (defn summary-stats
-  "Numeric summary with nearest-rank quantile indices floor(p*(n-1)).
-  Non-finite values are skipped; empty input yields zeros with :n 0."
+  "Numeric summary with nearest-rank quantiles: rank = ceil(p*n) clamped to
+  1..n (p=0 maps to the minimum). Non-finite values are skipped; empty input
+  yields zeros with :n 0."
   [xs]
   (let [v (vec (keep #(when (finite? %) (double %)) xs))
         n (count v)
@@ -41,9 +42,9 @@
         q (fn [p]
             (if (zero? n)
               0.0
-              (let [i (max 0 (min (dec n)
-                                  (long (Math/floor (* (double p) (double (dec n)))))))]
-                (double (nth sorted i)))))
+              (let [rank (long (Math/ceil (* (double p) (double n))))
+                    idx (max 0 (min (dec n) (dec (max 1 rank))))]
+                (double (nth sorted idx)))))
         mean (if (pos? n) (/ (reduce + 0.0 v) (double n)) 0.0)
         var (if (pos? n)
               (/ (reduce + 0.0 (map (fn [x] (let [d (- (double x) mean)] (* d d))) v))
