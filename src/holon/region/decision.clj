@@ -34,9 +34,24 @@
   "Frozen C0 inert bookkeeping update: visits++, confidence from stored option
   values and visits, last-event; option values unchanged."
   [head t]
-  (let [visits (inc (long (:visits head 0)))
-        conf (head-confidence (:option-values head) visits)]
-    (assoc head :visits visits :confidence conf :last-event (long t))))
+  (let [ov (:option-values head)
+        v0 (double (nth ov 0 0.0))
+        v1 (double (nth ov 1 0.0))
+        margin (Math/abs (- v0 v1))
+        m (/ margin (+ 1.0 margin))
+        visits (inc (long (:visits head 0)))
+        conf (* m (/ (double visits) (+ 1.0 (double visits))))
+        t (long t)]
+    (if (= 8 (count head))
+      {:schema-version (:schema-version head)
+       :schema (:schema head)
+       :schema-hash (:schema-hash head)
+       :option-values (:option-values head)
+       :visits visits
+       :confidence conf
+       :last-event t
+       :archived? (:archived? head)}
+      (assoc head :visits visits :confidence conf :last-event t))))
 
 (defn compatible? [a b]
   (and (= (schema/digest (:schema a)) (schema/digest (:schema b)))

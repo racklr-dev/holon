@@ -161,3 +161,13 @@
       (is (not (:clean bad-import)))
       (is (some #(= 'holon.bench.s1c-c0 (:require %)) (:import-violations bad-import)))
       (is (some #(= 'doom.core (:require %)) (:import-violations bad-import))))))
+
+(deftest validate-event-at-parity
+  (let [evs [{:observations [{:entity-id :e :features [1] :value 1.0}]
+              :channels {:c 1} :actions {:a 0}}
+             {:observations [{:token :t :features [0 2]}]
+              :hints {:relations [[:a :b]]} :goals [:g] :outcome 3}
+             {:observations [] :channels {} :actions {} :event-index 9}]]
+    (doseq [ev evs]
+      (is (= (input/validate-event (assoc ev :event-index 7))
+             (input/validate-event-at ev 7))))))

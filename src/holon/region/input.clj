@@ -12,14 +12,27 @@
 (defn normalize-observation [o]
   (when-not (map? o) (fail "observation must be a map" {:observation o}))
   (let [id (or (:entity-id o) (:token o))
-        feats (vec (or (:features o) (:slice o) []))
+        f0 (or (:features o) (:slice o) [])
+        feats (if (vector? f0) f0 (vec f0))
         val (double (or (:value o) 1.0))]
     (when (nil? id) (fail "observation requires :entity-id or :token" {:observation o}))
     (when-not (and (sequential? feats) (every? number? feats))
       (fail "observation :features must be numeric indices" {:observation o}))
-    (cond-> {:entity-id id :features feats :value val}
-      (:channel-id o) (assoc :channel-id (:channel-id o))
-      (:outcome o) (assoc :outcome (:outcome o)))))
+    (if (and (double? (:value o))
+             (vector? f0)
+             (= 3 (count o))
+             (contains? o :entity-id)
+             (contains? o :features)
+             (contains? o :value))
+      o
+      (let [cid (:channel-id o)
+            outcome (:outcome o)
+            base {:entity-id id :features feats :value val}]
+        (if cid
+          (if outcome
+            (assoc base :channel-id cid :outcome outcome)
+            (assoc base :channel-id cid))
+          (if outcome (assoc base :outcome outcome) base))))))
 
 (defn validate-hints [hints]
   (when (some? hints)
@@ -35,36 +48,87 @@
           (fail (str k " must be a map or sequence") {:value v})))))
   hints)
 
-(defn validate-event [ev]
-  (when-not (map? ev) (fail "event must be a map" {:event ev}))
-  (when (and (some? (:event-index ev))
-             (not (and (integer? (:event-index ev)) (pos? (:event-index ev)))))
-    (fail "event-index must be a positive integer" {:event-index (:event-index ev)}))
-  (when (and (some? (:observations ev)) (not (sequential? (:observations ev))))
-    (fail ":observations must be sequential" {:observations (:observations ev)}))
-  (when (and (some? (:channels ev)) (not (map? (:channels ev))))
-    (fail ":channels must be a map" {:channels (:channels ev)}))
-  (when (and (some? (:actions ev)) (not (map? (:actions ev))))
-    (fail ":actions must be a map" {:actions (:actions ev)}))
-  (validate-hints (:hints ev))
-  (when-let [ce (seq (:channel-events ev))]
-    (doseq [e ce]
-      (when-not (and (map? e) (:channel-id e) (contains? e :outcome))
-        (fail "channel-event requires :region-id/:channel-id/:outcome"
-              {:channel-event e}))))
-  (let [normalized
-        (cond-> {:observations (mapv normalize-observation (or (:observations ev) []))
-                 :channels (or (:channels ev) {})
-                 :actions (or (:actions ev) {})
-                 :hints (or (:hints ev) {})
-                 :channel-events (vec (or (:channel-events ev) []))}
-          (some? (:event-index ev)) (assoc :event-index (long (:event-index ev)))
-          (some? (:goals ev)) (assoc :goals (:goals ev))
-          (some? (:outcome ev)) (assoc :outcome (:outcome ev)))]
-    ;; Preserve generic extra event attributes (e.g. adapter record lists) while
-    ;; normalizing the frozen generic fields.
-    (merge ev normalized)))
+(defn- normalized-observation-fast? [o]
+  (and (map? o)
+       (= 3 (count o))
+       (some? (:entity-id o))
+       (double? (:value o))
+       (vector? (:features o))
+       (every? number? (:features o))))
 
+(defn validate-event-at
+  "Validate ev with a forced event index (used by commit to avoid rebuilding
+  the input map with an assoc before validation)."
+  [ev forced-index]
+  (when-not (map? ev) (fail "event must be a map" {:event ev}))
+  (let [event-index forced-index
+        observations (:observations ev)
+        channels (:channels ev)
+        actions (:actions ev)
+        hints (:hints ev)
+        channel-events (:channel-events ev)
+        goals (:goals ev)
+        outcome (:outcome ev)]
+    (when (and (some? event-index)
+               (not (and (integer? event-index) (pos? event-index))))
+      (fail "event-index must be a positive integer" {:event-index event-index}))
+    (when (and (some? observations) (not (sequential? observations)))
+      (fail ":observations must be sequential" {:observations observations}))
+    (when (and (some? channels) (not (map? channels)))
+      (fail ":channels must be a map" {:channels channels}))
+    (when (and (some? actions) (not (map? actions)))
+      (fail ":actions must be a map" {:actions actions}))
+    (when (some? hints) (validate-hints hints))
+    (when-let [ce (seq channel-events)]
+      (doseq [e ce]
+        (when-not (and (map? e) (:channel-id e) (contains? e :outcome))
+          (fail "channel-event requires :region-id/:channel-id/:outcome"
+                {:channel-event e}))))
+    (let [obs (or observations [])
+          fast-obs? (and (vector? observations)
+                         (loop [i 0 n (count observations)]
+                           (if (< i n)
+                             (if (normalized-observation-fast? (nth observations i))
+                               (recur (inc i) n)
+                               false)
+                             true)))
+          norm-obs (if fast-obs? observations (mapv normalize-observation obs))
+          ce-vec (cond (vector? channel-events) channel-events
+                       (nil? channel-events) []
+                       :else (vec channel-events))
+          plain? (and (= 3 (count ev))
+                      (contains? ev :observations)
+                      (contains? ev :channels)
+                      (contains? ev :actions)
+                      (some? event-index))
+          base (cond
+                 plain?
+                 {:event-index (long event-index)
+                  :observations norm-obs
+                  :channels (or channels {})
+                  :actions (or actions {})
+                  :hints (or hints {})
+                  :channel-events ce-vec}
+                 (some? event-index)
+                 (assoc ev
+                        :event-index (long event-index)
+                        :observations norm-obs
+                        :channels (or channels {})
+                        :actions (or actions {})
+                        :hints (or hints {})
+                        :channel-events ce-vec)
+                 :else
+                 (assoc ev
+                        :observations norm-obs
+                        :channels (or channels {})
+                        :actions (or actions {})
+                        :hints (or hints {})
+                        :channel-events ce-vec))
+          base (if (some? goals) (assoc base :goals goals) base)]
+      ;; Preserve generic extra event attributes while normalizing frozen
+      ;; generic fields.
+      (if (some? outcome) (assoc base :outcome outcome) base))))
+(defn validate-event [ev] (validate-event-at ev (:event-index ev)))
 (defn validate-channel-schema
   "Validate a declared generic channel schema map."
   [{:keys [channel-id type K prior support-bins] :as ch}]

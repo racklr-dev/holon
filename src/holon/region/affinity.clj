@@ -494,7 +494,7 @@
   "Return ordered candidate pairs with evidence for the event:
   {:pairs [pair...] :hint-evidence {pair weight} :ring #{pair} :active #{cols}}."
   [aff active-cols hints]
-  (let [active (set active-cols)
+  (let [active (if (set? active-cols) active-cols (set active-cols))
         m (meta aff)
         topo (get m ::topology 0)
         cache (get m ::candidate-cache {})
@@ -509,6 +509,87 @@
         add-map)
     (assoc add-map ev (conj! (transient []) {:pair pair :kind kind :version version :due ev}))))
 
+(defn- uniform-touch-active
+  "Fast path for hint-free all-both-active batches whose existing edges are
+  active with identical affinity/last-event, one matching evict-cross schedule
+  at a common due event, and exactly aligned stale due entries. Returns
+  [aff' n] or nil to fall back to the general active loop."
+  [aff0 pairs t]
+  (let [n (count pairs)
+        edges0 (:edges aff0)
+        t (long t)]
+    (when (pos? n)
+      (let [e0 (get edges0 (nth pairs 0))
+            s0 (:scheduled e0)
+            tr0 (when (and e0 (= 1 (count s0))) (nth s0 0))]
+        (when (and e0 (:active? e0) tr0
+                   (= :evict-cross (nth tr0 1))
+                   (= (long (:version e0 0)) (long (nth tr0 2))))
+          (let [ea (double (:a e0 0.0))
+                el (long (:last e0 1))
+                old-ev (long (nth tr0 0))
+                raw-old (double (effective-a e0 t))
+                a-new (max 0.0 (min 1.0 (+ (* (- 1.0 0.05) raw-old)
+                                            (* 0.05 1.0))))]
+            (when (> a-new 0.1)
+              (let [k (first-at-or-below-exit a-new)
+                    ev-due (when k (+ t (long k)))
+                    base-ver (long (:version aff0 0))
+                    due0 (:due aff0)
+                    due-old (get due0 old-ev [])]
+                (when (= n (count due-old))
+                  (loop [i 0
+                         edges edges0
+                         new-entries (transient [])]
+                    (if (>= i n)
+                      (let [edges1 edges
+                            entries (persistent! new-entries)
+                            due1 (dissoc due0 old-ev)
+                            due2 (if (seq entries)
+                                   (let [existing (get due1 ev-due)]
+                                     (assoc due1 ev-due
+                                            (if (seq existing)
+                                              (into existing entries)
+                                              entries)))
+                                   due1)
+                            m1 (meta aff0)
+                            m2 (assoc m1
+                                      ::last-touched-pairs pairs
+                                      ::uniform-edge [a-new t])]
+                        [(with-meta (assoc aff0 :edges edges1 :adj (:adj aff0)
+                                           :due due2 :version (+ base-ver n)
+                                           :promotions (:promotions aff0)
+                                           :evictions (:evictions aff0))
+                           m2)
+                         n])
+                      (let [pair (nth pairs i)
+                            old (get edges0 pair)
+                            sch (when old (:scheduled old))
+                            tr (when (= 1 (count sch)) (nth sch 0))
+                            en (nth due-old i)]
+                        (if (and old (:active? old)
+                                 (= ea (:a old))
+                                 (= el (:last old))
+                                 tr
+                                 (= old-ev (long (nth tr 0)))
+                                 (identical? pair (:pair en))
+                                 (= (:kind en) (nth tr 1))
+                                 (= (long (:version en))
+                                    (long (nth tr 2))))
+                          (let [ver (+ base-ver i 1)
+                                sched [[ev-due :evict-cross ver]]
+                                edge {:a a-new :last t :active? true
+                                      :promote-start nil :evict-start nil
+                                      :version ver :scheduled sched}]
+                            (recur (inc i)
+                                   (assoc edges pair edge)
+                                   (if k
+                                     (conj! new-entries
+                                            {:pair pair :kind :evict-cross
+                                             :version ver :due ev-due})
+                                     new-entries)))
+                          nil)))))))))))))
+
 (defn- fast-touch-active
   "Specialized update for hint-free batches where every candidate pair is
   both-active and already an active edge that stays active. Returns
@@ -521,7 +602,8 @@
                (empty? hint-evidence)
                both-set
                (= n (count both-set)))
-      (let [edges0 (:edges aff0)
+      (or (uniform-touch-active aff0 pairs t)
+          (let [edges0 (:edges aff0)
             due0 (:due aff0)
             base-ver (long (:version aff0 0))
             kcache (volatile! {})
@@ -637,7 +719,7 @@
                              (if (some? first-anew) first-anew a-new)
                              (if (some? first-anew)
                                (and same-anew? (= (double first-anew) (double a-new)))
-                               true)))))))))))))
+                               true))))))))))))))
 
 (defn touch-pairs
   "Update affinity graph for active columns and hints at event t.
@@ -649,18 +731,26 @@
    (let [active (if (set? active-cols) active-cols (set active-cols))
          m (or (meta aff) {})
          topo (long (get m ::topology 0))
-         cache (get m ::candidate-cache {})
-         ck [active hints topo]
-         cached (get cache ck)
-         cp (or pre-cp cached (candidate-pairs-core aff active hints))
-         aff0 (if (and (nil? cached) (< (count cache) 16))
-                (with-meta aff (assoc m ::topology topo
-                                      ::candidate-cache (assoc cache ck cp)))
-                (with-meta aff m))
-         fast (fast-touch-active aff0 cp active t)]
-     (if fast
-       fast
-       (let [{:keys [pairs hint-evidence]} cp
+         pre-fast (when (and pre-cp (= topo (::cache-topo (meta pre-cp))))
+                    (fast-touch-active aff pre-cp active t))]
+     (if pre-fast
+       pre-fast
+       (let [cache (get m ::candidate-cache {})
+             ck [active hints topo]
+             cached (get cache ck)
+             cp (or pre-cp cached (candidate-pairs-core aff active hints))
+             store? (and (nil? cached) (< (count cache) 16))
+             cp-store (if store?
+                        (with-meta cp (assoc (meta cp) ::cache-topo topo))
+                        cp)
+             aff0 (if store?
+                    (with-meta aff (assoc m ::topology topo
+                                          ::candidate-cache (assoc cache ck cp-store)))
+                    (if (identical? (meta aff) m) aff (with-meta aff m)))
+             fast (fast-touch-active aff0 cp active t)]
+         (if fast
+           fast
+           (let [{:keys [pairs hint-evidence]} cp
          hint-empty? (empty? hint-evidence)
          both-set (or (::both-active-pairs (meta cp))
                       (set (filter (fn [[a b]]
@@ -858,7 +948,7 @@
      [(with-meta (assoc aff0 :edges edges1 :adj adj2 :due due2
                         :version ver :promotions prom :evictions evict)
         m2)
-      touched])))))
+      touched])))))))
 
 (defn- edge-for-pair
   "Look up an edge map for [a b] without allocating pr-str canonical keys.

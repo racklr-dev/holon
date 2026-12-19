@@ -549,10 +549,13 @@
           (>= cn0 5.0) [cp0 0.0 :shock]
           (> cp0 1.0) [cp0 cn0 :rising]
           (> cn0 1.0) [cp0 cn0 :falling]
-          :else [cp0 cn0 :stable])]
-    (assoc st
-           :n (inc (long (:n st 0))) :mean-ell mean2 :var-ell var2
-           :last-z z :cusum-pos cp :cusum-neg cn :regime regime)))
+          :else [cp0 cn0 :stable])
+        n (inc (long (:n st 0)))]
+    (if (= 7 (count st))
+      {:n n :mean-ell mean2 :var-ell var2
+       :cusum-pos cp :cusum-neg cn :last-z z :regime regime}
+      (assoc st :n n :mean-ell mean2 :var-ell var2
+             :last-z z :cusum-pos cp :cusum-neg cn :regime regime))))
 
 (defn benchmark-cat-step
   "Dirichlet predictive q before outcome; cat calibration update per C0 pre-reg."
@@ -572,7 +575,10 @@
           (>= cn0 5.0) [cp0 0.0 :shock]
           (> cp0 1.0) [cp0 cn0 :rising]
           (> cn0 1.0) [cp0 cn0 :falling]
-          :else [cp0 cn0 :stable])]
-    (assoc st
-           :n (inc (long (:n st 0))) :last-z z
-           :cusum-pos cp :cusum-neg cn :regime regime)))
+          :else [cp0 cn0 :stable])
+        n (inc (long (:n st 0)))]
+    (if (= 7 (count st))
+      {:n n :mean-ell (:mean-ell st) :var-ell (:var-ell st)
+       :cusum-pos cp :cusum-neg cn :last-z z :regime regime}
+      (assoc st :n n :last-z z
+             :cusum-pos cp :cusum-neg cn :regime regime))))

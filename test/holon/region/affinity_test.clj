@@ -535,3 +535,19 @@
            (set (map set comps-all))))
     (is (= [#{(cs 0) (cs 1) (cs 2) (cs 3)}] (mapv set comps-sub)))
     (is (= [] (aff/active-edge-components g [])))))
+
+(deftest uniform-touch-fallback-preserves-unmatched-due-entries
+  (let [cs (mapv fx/col (range 4))
+        specs (vec (for [i (range 4) j (range (inc i) 4)]
+                     [(cs i) (cs j) {:a 0.6 :active? true :last 1}]))
+        g0 (aff/init-graph specs)
+        due-key (first (keys (:due g0)))
+        extra {:pair (aff/canonical-pair (cs 0) (cs 2))
+               :kind :synthetic-extra :version -7 :due due-key}
+        g (update-in g0 [:due due-key] conj extra)
+        [g' touched] (aff/touch-pairs g cs {} 2)
+        entries (vec (for [[ev es] (:due g') e es :when (= ev due-key)] e))]
+    (is (= 6 touched))
+    (is (some #(= extra %) entries)
+        "non-matching due entries at the same key survive the fallback filter")
+    (is (every? #(= 2 (:last (aff/edge g' (first %) (second %)))) specs))))
