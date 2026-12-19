@@ -1,14 +1,12 @@
 (ns holon.agent.habitual
-  "Fast habitual actor-critic and arbiter proposal over sparse joint SDRs.
-
-  Generic opt-in module: a sparse linear Q actor plus linear value critic over
-  a single discrete action set, with deterministic greedy proposal. State is
-  plain EDN-safe maps/vectors (no hidden mutable arrays/atoms). `joint-sdr`
-  composes block SDRs using the shared holon.sensorimotor feature-space
-  descriptor so HTM/region/drive blocks share one indexed SDR. `propose`
-  returns action values/probabilities for the EFE/decision arbitration layer;
-  `learn` applies a normalized TD actor-critic update; `arbiter-proposal`
-  adapts the Bayesian priority arbiter over the same sparse features."
+  "Fast habitual actor-critic / trace-enabled Q(λ) proposal over sparse joint
+  SDRs. Generic opt-in module: sparse normalized Q weights with sparse
+  eligibility traces (Q(lambda)), deterministic greedy proposal plus optional
+  epsilon exploration via an EDN-safe LCG state, and Bayesian arbiter
+  proposal. `joint-sdr` composes block SDRs using the shared
+  holon.sensorimotor feature-space descriptor so HTM/region/drive blocks share
+  one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
+  by trace-cap/prune; all state is plain EDN-safe maps/vectors."
   (:require [holon.agent.arbiter :as arbiter]
             [holon.numeric :as numeric]
             [holon.sdr :as sdr]))
@@ -17,7 +15,8 @@
 
 (def schema-version 1)
 (def defaults
-  {:alpha 0.1 :gamma 0.9 :eta 0.05 :tau 1.0})
+  {:alpha 0.1 :gamma 0.9 :eta 0.05 :tau 1.0 :lambda 0.9
+   :epsilon 0.0 :trace-cap 4096 :trace-prune 1.0e-8 :seed 20261219})
 
 (defn- finite-number? [x]
   (and (number? x)
@@ -25,11 +24,13 @@
          (and (== d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
 
 (defn make-habitual
-  "Create a habitual actor-critic. Options: :actions (positive int),
-  :n-inputs (positive int), :alpha (critic lr, default 0.1), :gamma (0.9),
-  :eta (actor lr, 0.05), :tau (softmax temperature for proposal probs, 1.0)."
-  [{:keys [actions n-inputs alpha gamma eta tau]
-    :or {alpha 0.1 gamma 0.9 eta 0.05 tau 1.0}}]
+  "Create a habitual learner. Options: :actions, :n-inputs, :alpha (default
+  0.1), :gamma (0.9), :eta (0.05), :tau (1.0), :lambda (0.9 eligibility
+  trace decay), :epsilon (0.0 exploration probability), :trace-cap (4096),
+  :trace-prune (1e-8), :seed."
+  [{:keys [actions n-inputs alpha gamma eta tau lambda epsilon trace-cap trace-prune seed]
+    :or {alpha 0.1 gamma 0.9 eta 0.05 tau 1.0 lambda 0.9 epsilon 0.0
+         trace-cap 4096 trace-prune 1.0e-8 seed 20261219}}]
   (when-not (and (integer? actions) (pos? (long actions)))
     (throw (ex-info "habitual :actions must be a positive integer"
                     {:error :invalid-habitual :actions actions})))
@@ -40,9 +41,14 @@
     (when-not (and (finite-number? v) (pos? (double v)))
       (throw (ex-info (str "habitual :" (name k) " must be positive finite")
                       {:error :invalid-habitual :field k :value v}))))
-  (when-not (<= (double gamma) 1.0)
-    (throw (ex-info "habitual :gamma must be in (0,1]"
-                    {:error :invalid-habitual :gamma gamma})))
+  (when-not (and (finite-number? lambda) (<= 0.0 (double lambda) 1.0))
+    (throw (ex-info "habitual :lambda must be in [0,1]"
+                    {:error :invalid-habitual :lambda lambda})))
+  (when-not (and (<= (double gamma) 1.0)
+                 (finite-number? epsilon) (<= 0.0 (double epsilon) 1.0)
+                 (integer? trace-cap) (pos? (long trace-cap)))
+    (throw (ex-info "habitual exploration/trace parameters invalid"
+                    {:error :invalid-habitual})))
   {:schema-version schema-version
    :actions (long actions)
    :n-inputs (long n-inputs)
@@ -50,15 +56,18 @@
    :gamma (double gamma)
    :eta (double eta)
    :tau (double tau)
+   :lambda (double lambda)
+   :epsilon (double epsilon)
+   :trace-cap (long trace-cap)
+   :trace-prune (double trace-prune)
+   :rng-state (long seed)
    :weights {}
-   :critic {}
+   :traces {}
    :step 0})
 
 (defn joint-sdr
   "Compose block SDRs into one sorted SDR using the shared feature-space
-  descriptor (`holon.sensorimotor/feature-space-descriptor`). `blocks` maps
-  block id -> active bit sequence/long-array in that block's local width.
-  Bits are offset into the descriptor's disjoint global indices."
+  descriptor."
   [descriptor blocks]
   (when-not (and (map? descriptor) (map? blocks))
     (throw (ex-info "joint-sdr needs descriptor and blocks maps"
@@ -97,24 +106,43 @@
         A (long (:actions habitual))]
     (mapv #(action-value habitual phi %) (range A))))
 
+(defn- next-rng ^long [s]
+  (mod (+ (* (long s) 6364136223846793005) 1442695040888963407)
+       9223372036854775783))
+
 (defn propose
-  "Fast deterministic greedy habitual proposal for sparse features `phi`.
-  Returns {:action :scores {a q} :probs {a p} :values [..] :phi [..]}.
-  Read-only."
-  [habitual phi]
-  (let [phi (check-phi habitual phi)
-        A (long (:actions habitual))
-        vals (action-values habitual phi)
-        chosen (long (numeric/argmax (double-array vals)))
-        tau (double (:tau habitual))
-        z (double-array A)]
-    (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
-    (let [probs (vec (numeric/softmax-region A z))]
-      {:action chosen
-       :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
-       :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
-       :values (vec (map double vals))
-       :phi (vec phi)})))
+  "Fast habitual proposal for sparse features `phi`. Returns {:action
+  :scores :probs :values :phi} and with opts :explore? true applies optional
+  epsilon exploration using deterministic EDN-safe LCG state (returning
+  :rng-state); read-only on the input habitual map."
+  ([habitual phi] (propose habitual phi {}))
+  ([habitual phi {:keys [explore?] :or {explore? false}}]
+   (let [phi (check-phi habitual phi)
+         A (long (:actions habitual))
+         vals (action-values habitual phi)
+         greedy (long (numeric/argmax (double-array vals)))
+         tau (double (:tau habitual))
+         z (double-array A)]
+     (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
+     (let [probs (vec (numeric/softmax-region A z))
+           eps (double (:epsilon habitual 0.0))
+           rng0 (long (:rng-state habitual 1))
+           [chosen rng1] (if (and explore? (pos? eps))
+                           (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
+                                 rng1 (next-rng rng0)]
+                             (if (< u eps)
+                               (let [u2 (mod (next-rng rng1) A)]
+                                 [(long u2) (next-rng rng1)])
+                               [greedy rng1]))
+                           [greedy rng0])]
+       {:action chosen
+        :greedy-action greedy
+        :rng-state rng1
+        :explored? (not= chosen greedy)
+        :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
+        :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
+        :values (vec (map double vals))
+        :phi (vec phi)}))))
 
 (defn- add-weight [m k delta]
   (let [old (double (get m k 0.0))
@@ -123,10 +151,32 @@
       (dissoc m k)
       (assoc m k nv))))
 
+(defn- decay-traces [habitual factor]
+  (let [prune (double (:trace-prune habitual 1.0e-8))
+        cap (long (:trace-cap habitual 4096))
+        decay-row (fn [row]
+                    (into {} (for [[f v] row
+                                   :let [nv (* factor (double v))]
+                                   :when (> (Math/abs nv) prune)]
+                               [f nv])))
+        rows (into {} (for [[a row] (:traces habitual)
+                            :let [r (decay-row row)]
+                            :when (seq r)]
+                        [a r]))
+        total (reduce + 0 (map count (vals rows)))
+        rows (if (> total cap)
+               (let [flat (vec (for [[a row] rows [f v] row] [a f v]))
+                     kept (take cap (sort-by (fn [[a f v]] [(- (Math/abs (double v))) a f]) flat))
+                     out (reduce (fn [m [a f v]] (assoc-in m [a f] v)) {} kept)]
+                 out)
+               rows)]
+    (assoc habitual :traces rows)))
+
 (defn learn
-  "Apply one normalized TD actor-critic update for `action` with `reward`
-  from `phi` to `next-phi` (terminal `done?` eliminates bootstrap). Returns
-  updated habitual map. Pure/EDN-safe: weight maps are updated sparsely."
+  "Apply one normalized Q(lambda) trace-enabled TD update for `action` with
+  `reward` from `phi` to `next-phi` (terminal done? eliminates bootstrap).
+  Sparse eligibility traces carry delayed credit across multiple frames within
+  trace-cap/prune bounds; state remains EDN-safe."
   [habitual phi action reward next-phi done?]
   (let [phi (check-phi habitual phi)
         next-phi (check-phi habitual next-phi)
@@ -139,33 +189,44 @@
             (throw (ex-info "habitual reward must be finite"
                             {:error :invalid-habitual :reward reward})))
         gamma (double (:gamma habitual))
-        alpha (double (:alpha habitual))
         eta (double (:eta habitual))
+        lambda (double (:lambda habitual 0.9))
         norm (max 1.0 (double (count phi)))
-        v-s (reduce + 0.0 (map (fn [f] (double (get (:critic habitual) f 0.0))) phi))
-        v-s2 (if done?
-               0.0
-               (reduce + 0.0 (map (fn [f] (double (get (:critic habitual) f 0.0))) next-phi)))
-        v-delta (- (+ (double reward) (* gamma v-s2)) v-s)
         next-vals (action-values habitual next-phi)
         next-max (if done? 0.0 (double (apply max next-vals)))
         q-sa (action-value habitual phi a)
-        q-delta (- (+ (double reward) (* gamma next-max)) q-sa)
-        critic' (reduce (fn [m f] (add-weight m (long f) (* (/ alpha norm) v-delta))) (:critic habitual) phi)
-        row (get (:weights habitual) a {})
-        row' (reduce (fn [m f] (add-weight m (long f) (* (/ eta norm) q-delta))) row phi)
-        weights' (if (empty? row') (dissoc (:weights habitual) a) (assoc (:weights habitual) a row'))]
-    (-> habitual
-        (assoc :critic critic' :weights weights'
+        td (- (+ (double reward) (* gamma next-max)) q-sa)
+        h1 (decay-traces habitual (* gamma lambda))
+        row0 (get (:traces h1) a {})
+        row1 (reduce (fn [m f] (add-weight m (long f) 1.0)) row0 phi)
+        h1 (assoc h1 :traces (assoc (:traces h1) a row1))
+        weights' (reduce
+                  (fn [wmap [act row]]
+                    (let [cur (get wmap (long act) {})
+                          upd (reduce (fn [m [f tr]]
+                                        (add-weight m (long f)
+                                                    (* (/ eta norm) td (double tr))))
+                                      cur row)
+                          wmap' (if (empty? upd) (dissoc wmap (long act))
+                                    (assoc wmap (long act) upd))]
+                      wmap'))
+                  (:weights h1) (:traces h1))
+        weight-rows (into {} (for [[act row] weights']
+                                [act (into {} (for [[f v] row
+                                                    :when (> (Math/abs (double v)) 1.0e-15)]
+                                                [f v]))]))
+        weight-rows (into {} (filter (comp seq val) weight-rows))]
+    (-> h1
+        (assoc :weights weight-rows
                :step (inc (long (:step habitual)))
-               :last-v-delta v-delta
-               :last-q-delta q-delta))))
+               :last-td (double td)
+               :last-q-delta (double td)
+               :last-v-delta (double td))
+        (dissoc :critic))))
 
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features
-  `features-by-id` (action ids must be numeric action indices). Returns
-  [arbiter' {:action a :scores {a score} :means {a mean} :vars {a var}
-  :sds {a sd} :chosen chosen}]."
+  `features-by-id` (action ids must be numeric action indices)."
   [arb features-by-id]
   (let [[arb' info] (arbiter/select arb features-by-id)
         chosen (:chosen info)]

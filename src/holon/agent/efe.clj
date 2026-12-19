@@ -455,19 +455,17 @@
   [model opts]
   (let [res (rollout model opts)]
     (if-let [as (:action-space opts)]
-      (let [gs (:groups as)
-            A (long (:actions model))]
-        (when-not (and (map? as) (= 1 (count gs)))
-          (throw (ex-info "EFE :action-space must have exactly one action group"
+      (let [A (long (:actions model))]
+        (when-not (map? as)
+          (throw (ex-info "EFE :action-space must be a descriptor map"
                           {:error :invalid-efe-input})))
-        (when-not (= A (long (:actions (first gs))))
-          (throw (ex-info "EFE action-space action count does not match model"
+        (when-not (= A (long (sm/joint-action-count as)))
+          (throw (ex-info "EFE action-space joint action count does not match model"
                           {:error :invalid-efe-input
                            :model-actions A
-                           :space-actions (:actions (first gs))})))
+                           :space-actions (sm/joint-action-count as)})))
         (let [chosen (long (:chosen res))
-              acts (sm/action-vector as (assoc (into {} (for [gg gs] [(:id gg) 0]))
-                                               (:id (first gs)) chosen))]
+              acts (sm/decode-joint-action as chosen)]
           (assoc res
                  :action-vector acts
                  :action-sdr (sm/encode-action-sdr as acts))))

@@ -162,6 +162,27 @@
       :block-order (mapv :id gs)
       :blocks by-id})))
 
+(defn joint-action-count
+  "Number of joint action combinations across all action-space groups."
+  ^long [aspace]
+  (reduce * 1 (map #(long (:actions %)) (:groups aspace))))
+
+(defn decode-joint-action
+  "Decode a joint action index in [0, joint-action-count) to per-group action
+  indices (row-major, last group fastest)."
+  [aspace ^long idx]
+  (let [gs (vec (reverse (:groups aspace)))
+        n (joint-action-count aspace)]
+    (when-not (and (integer? idx) (<= 0 (long idx) (dec n)))
+      (fail! "joint action index out of range" {:index idx :joint-actions n}))
+    (loop [r (long idx) gs gs out []]
+      (if (empty? gs)
+        (vec (reverse out))
+        (let [sz (long (:actions (first gs)))
+              a (mod r sz)
+              q (quot r sz)]
+          (recur q (rest gs) (conj out a)))))))
+
 (defn action-vector [aspace actions]
   (let [gs (:groups aspace)
         acts (cond

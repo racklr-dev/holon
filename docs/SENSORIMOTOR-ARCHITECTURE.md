@@ -199,6 +199,13 @@ glue fixes:
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter when planning uncertainty is low.
 
+`holon-g4a` upgrades `holon.agent.habitual` to normalized sparse Q(lambda)
+with eligibility traces (trace-cap/prune bounded), optional deterministic
+epsilon exploration via EDN-safe LCG state, and removes the unused critic;
+shared action-space now supports multi-group joint actions via mixed-radix
+`joint-action-count`/`decode-joint-action`, honored by EFE and decision
+combination action-vector/SDR output.
+
 `holon-e8c` fixes Bayesian planning details: action-model updates decay only
 visited (action,state) Dirichlet rows; state shocks discount targeted rows via
 per-region last-transition tracking instead of corrupting the whole model;

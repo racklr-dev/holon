@@ -4,7 +4,10 @@
             [holon.agent.arbiter :as arb]
             [holon.agent.habitual :as habitual]
             [holon.sdr :as sdr]
-            [holon.sensorimotor :as sm]))
+            [holon.sensorimotor :as sm]
+            [holon.agent.efe :as efe]
+            [holon.agent.decision :as decision]
+            [holon.region.belief :as belief]))
 
 (deftest habitual-actor-critic-proposes-learns-and-checkpoints
   (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 16
@@ -74,3 +77,54 @@
                  (habitual/arbiter-proposal
                   (arb/add-candidate (arb/make-arbiter {:feature-width 4}) :a)
                   {:a [0]})))))
+
+(deftest habitual-trace-delayed-credit-and-bounds
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 4
+                                    :alpha 0.5 :eta 0.5 :gamma 0.9
+                                    :lambda 0.9 :trace-cap 4})
+        h1 (habitual/learn h0 [0] 0 0.0 [1] false)
+        h2 (habitual/learn h1 [1] 1 0.0 [2] false)
+        h3 (habitual/learn h2 [2] 1 1.0 [] true)]
+    (is (> (double (get-in h3 [:weights 0 0] 0.0)) 0.0)
+        "terminal reward propagates through eligibility traces to frame-0 action")
+    (is (> (double (get-in h3 [:weights 1 1] 0.0)) 0.0))
+    (is (<= (reduce + 0 (map count (vals (:traces h3)))) 4)
+        "trace storage stays bounded by trace-cap")
+    (is (every? (fn [[_ row]] (every? #(> (Math/abs (double %)) 1.0e-8) (vals row)))
+                (:traces h3))
+        "traces are pruned below trace-prune")
+    (is (= h3 (clojure.edn/read-string (pr-str h3)))
+        "trace learner state is EDN-safe"))
+  (testing "optional epsilon exploration uses deterministic EDN-safe rng state"
+    (let [h (habitual/make-habitual {:actions 3 :n-inputs 4 :epsilon 1.0
+                                     :seed 9})
+          [h' p1] (let [p (habitual/propose h [0] {:explore? true})]
+                    [(assoc h :rng-state (:rng-state p)) p])
+          p2 (habitual/propose h' [0] {:explore? true})]
+      (is (:explored? p1))
+      (is (not= (:rng-state p1) (:rng-state p2))))))
+
+(deftest multi-group-action-space-decision
+  (let [as (sm/action-space [{:id :move :actions 2} {:id :act :actions 3}])
+        m (belief/make-action-model
+           {:actions 6 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+        m (reduce (fn [m _]
+                    (-> m
+                        (belief/action-model-update 4 0 0 1)
+                        (belief/action-model-update 4 0 0 1)))
+                  m (range 3))
+        sel (efe/select-action
+             m {:state 0 :preferences [0.0 2.0] :horizon 2 :action-space as})
+        acts (:action-vector sel)
+        combined (decision/combine-proposals
+                  sel {:planning-uncertainty 0.9
+                       :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}
+                       :action-space as})]
+    (is (= 6 (sm/joint-action-count as)))
+    (is (= 2 (count acts)))
+    (is (= (sm/decode-joint-action as (:chosen sel)) acts))
+    (is (= acts (sm/decode-action-sdr as (:action-sdr sel))))
+    (is (= 4 (:chosen sel)))
+    (is (= acts (:action-vector combined)))
+    (is (= acts (sm/decode-action-sdr as (:action-sdr combined))))
+    (is (thrown? Exception (sm/decode-joint-action as 6)))))

@@ -204,18 +204,14 @@
               :candidates actions}]
     (if (nil? action-space)
       base
-      (let [gs (:groups action-space)]
-        (when-not (and (map? action-space) (= 1 (count gs)))
-          (throw (ex-info "decision :action-space must have one action group"
-                          {:error :invalid-decision-proposal})))
-        (when-not (= (count actions) (long (:actions (first gs))))
-          (throw (ex-info "decision action-space action count mismatch"
+      (let [expected (long (sm/joint-action-count action-space))]
+        (when-not (and (map? action-space)
+                       (= (count actions) expected))
+          (throw (ex-info "decision action-space joint action count mismatch"
                           {:error :invalid-decision-proposal
                            :actions (count actions)
-                           :space-actions (:actions (first gs))})))
-        (let [act-map (assoc (into {} (for [g gs] [(:id g) 0]))
-                             (:id (first gs)) chosen-action)
-              acts (sm/action-vector action-space act-map)]
+                           :space-actions expected})))
+        (let [acts (sm/decode-joint-action action-space chosen-action)]
           (assoc base
                  :action-vector acts
                  :action-sdr (sm/encode-action-sdr action-space acts)))))))
