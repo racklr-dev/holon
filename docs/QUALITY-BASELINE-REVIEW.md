@@ -37,13 +37,13 @@ baseline refresh.
   (`:action-count` default 0 off) with store round-trip; consistent lazy
   posterior-mean decay in the sparse arbiter; and copy-on-write
   `spatial.online/step` buffers with unchanged snapshot/replay semantics.
-- Clean-archive verification at `dc2a5bb`: engine **682 tests / 201,433
+- Clean-archive verification at `68cc36d` (source changes in `dc2a5bb`): engine **682 tests / 201,433
   assertions**, bench **42 / 2,832**, Doom unit **85 / 3,633**, Doom+sidecar
   **94 / 3,669** — all green; `jolt -M:quality selftest` **15 / 76**; clean
   quality gate after baseline refresh PASS with zero deltas; C0 PASS 20/20
   with `summary.edn`, `rows.edn` and `calibration.edn` byte-identical (only
-  `perf.edn` timing varied: singleton median **0.096 ms**, p99 **0.259 ms**;
-  epoch median **0.253 ms**, p99 **0.563 ms**). `holon-xlq` synthetic slices
+  `perf.edn` timing varied: singleton median **0.095 ms**, p99 **0.211 ms**;
+  epoch median **0.249 ms**, p99 **0.490 ms**). `holon-xlq` synthetic slices
   add SP active-column activation, perceptual scope/lattice observation with
   action-conditioned transition/forecast and snapshot restore, region belief
   forgetting/shock discounting, decision-head updates and region checkpoint
