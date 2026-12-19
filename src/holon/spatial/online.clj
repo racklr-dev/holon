@@ -273,18 +273,21 @@
         aff
         (let [min-w (reduce min (map (fn [[_ w]] (double w)) row))
               cands (vec (filter (fn [[_ w]] (= (double w) (double min-w))) row))
-              partner (first (last (sort-by (fn [[p _]] (pr-str p)) cands)))]
-          (recur (-> aff
-                     (assoc x (dissoc row partner))
-                     (assoc partner (dissoc (get aff partner {}) x)))))))))
+              partner (first (last (sort-by (fn [[p _]] (pr-str p)) cands)))
+              prow (dissoc (get aff partner {}) x)]
+          (recur (cond-> (assoc aff x (dissoc row partner))
+                   (seq prow) (assoc partner prow)
+                   (empty? prow) (dissoc partner))))))))
 
 (defn add-affinity
   "Increment symmetric sparse edge a-b in aff and enforce the fixed degree
   cap 8 per feature: when a node exceeds 8, evict its incident edge with the
   smallest weight, tie lexicographically largest partner id, from both
-  endpoints."
+  endpoints. Endpoints are canonicalized before update/eviction so the
+  result does not depend on caller argument order."
   [aff a b w]
-  (let [w (double w)]
+  (let [[a b] (canonical-pair a b)
+        w (double w)]
     (if (or (= a b) (<= w 0.0))
       aff
       (let [aff1 (-> aff
@@ -342,7 +345,8 @@
               true
               (recur nxt (into visited nxt) (inc d)))))))))
 
-(def ^:private assign-scratch-cache (atom {}))
+(def ^:private assign-geometry-cache (atom {}))
+(def ^:private assign-thread-scratch (ThreadLocal.))
 
 (defn- hash-cell-index ^long [^long k ^long mask]
   (let [h1 (* (bit-xor k (unsigned-bit-shift-right k 31))
@@ -467,44 +471,53 @@
         (aset pents i (dcell/get-pentagon ser))))
     {:pent-origins orig :pentagons pents}))
 
-(defn- get-assign-scratch [tbl]
+(defn- get-assign-geometry [tbl]
   (let [L (long (:L tbl))]
-    (or (get @assign-scratch-cache L)
-        (let [M (long (:M tbl))
-              h (build-cell-hash tbl)
-              pents (build-cell-pentagons tbl)
-              caps (build-cell-caps tbl pents)
-              sc (merge
-                  {:cells (:cells tbl)
-                   :cidx (:cell-index tbl)
-                   :neighbors (:neighbors tbl)
-                   :M M
-                   :occ-stamps (int-array M)
-                   :vis-stamps (int-array M)
-                   :queue (long-array M)
-                   :stamp (long-array 1)}
-                  h pents caps)]
-          (swap! assign-scratch-cache assoc L sc)
-          sc))))
+    (or (get @assign-geometry-cache L)
+        (locking assign-geometry-cache
+          (or (get @assign-geometry-cache L)
+              (let [M (long (:M tbl))
+                    h (build-cell-hash tbl)
+                    pents (build-cell-pentagons tbl)
+                    caps (build-cell-caps tbl pents)
+                    geom (merge
+                          {:cells (:cells tbl)
+                           :cidx (:cell-index tbl)
+                           :neighbors (:neighbors tbl)
+                           :M M}
+                          h pents caps)]
+                (swap! assign-geometry-cache assoc L geom)
+                geom))))))
+
+(defn- get-assign-scratch [tbl]
+  (let [L (long (:L tbl))
+        cached (.get assign-thread-scratch)
+        sc (when cached (get cached L))]
+    (or sc
+        (let [geom (get-assign-geometry tbl)
+              M (long (:M geom))
+              sc' (assoc geom
+                         :vis-stamps (int-array M)
+                         :queue (long-array M)
+                         :stamp (long-array 1))
+              cache' (assoc (or cached {}) L sc')]
+          (.set assign-thread-scratch cache')
+          sc'))))
 
 (defn- assign-nearest-free-idx
   "Nearest free cell index to raw-idx by hop distance, tie lowest unsigned
-  cell id. occupied-idx is a set of occupied resolution-table indices.
-  Primitive shared stamp arrays per resolution L (constant O(M), no M^2)."
-  [scratch raw-idx occupied-idx]
+  cell id. `occ` is a primitive occupancy array (1 occupied, 0 free); BFS
+  visited stamps and queue are per-thread scratch (constant O(M), no M^2)."
+  [scratch raw-idx ^ints occ]
   (let [raw-idx (long raw-idx)]
-    (if-not (contains? occupied-idx raw-idx)
+    (if (zero? (long (aget occ raw-idx)))
       raw-idx
-      (let [cidx (:cidx scratch)
-            cells ^longs (:cells scratch)
-            occ ^ints (:occ-stamps scratch)
+      (let [cells ^longs (:cells scratch)
             vis ^ints (:vis-stamps scratch)
             q ^longs (:queue scratch)
             st-arr ^longs (:stamp scratch)
             st (inc (long (aget st-arr 0)))
             _ (aset st-arr 0 st)
-            _ (doseq [idx occupied-idx]
-                (aset occ (long idx) (int st)))
             _ (aset vis raw-idx (int st))
             _ (aset q 0 raw-idx)
             nbrs (:neighbors scratch)]
@@ -513,7 +526,7 @@
                 (loop [k head best -1]
                   (if (< k layer-end)
                     (let [idx (long (aget q k))]
-                      (if (not= (long (aget occ idx)) (long st))
+                      (if (zero? (long (aget occ idx)))
                         (let [best' (if (or (neg? (long best))
                                             (neg? (u/unsigned-compare
                                                    (aget cells idx)
@@ -544,13 +557,13 @@
 
 (defn- assign-nearest-free
   "Cell-id wrapper for initialization/batch layout paths."
-  [scratch raw-cell occupied]
-  (if-not (contains? occupied (long raw-cell))
-    (long raw-cell)
-    (let [raw-idx (cell->idx-fast scratch (long raw-cell))
-          occ-idx (set (keep (fn [c] (cell->idx-fast scratch (long c))) occupied))
-          idx (assign-nearest-free-idx scratch raw-idx occ-idx)]
-      (long (aget ^longs (:cells scratch) idx)))))
+  [scratch raw-cell ^ints occ]
+  (let [raw-cell (long raw-cell)
+        raw-idx (long (cell->idx-fast scratch raw-cell))]
+    (if (or (neg? raw-idx) (zero? (long (aget occ raw-idx))))
+      raw-cell
+      (let [idx (assign-nearest-free-idx scratch raw-idx occ)]
+        (long (aget ^longs (:cells scratch) idx))))))
 
 ;; --- state array helpers -----------------------------------------------------
 
@@ -582,7 +595,8 @@
          :need-cur (copy-ints (:need-cur s))
          :need-occ (copy-longs (:need-occ s))
          :anchor-flags (copy-longs (:anchor-flags s))
-         :birth-events (copy-longs (:birth-events s))))
+         :birth-events (copy-longs (:birth-events s))
+         :occ (copy-ints (:occ s))))
 
 (defn- get-pos [state slot]
   (let [p ^doubles (:positions state)
@@ -731,12 +745,14 @@
         hints (canonical-hints (:hints opts))
         derived (derive-hints hints)
         nmax-int (int nmax)
+        seed* (long (or (:seed opts) seed))
         base {:version layout-version
               :layout-version layout-version
-              :seed (long (or (:seed opts) seed))
+              :seed seed*
               :n-max nmax
               :L L
               :M (long (:M (table L)))
+              :occ (int-array (long (:M (table L))))
               :eta-rep (double (or (:eta-rep opts) repulsion-eta))
               :hysteresis-margin (long (or (:hysteresis-margin opts) 1))
               :lambda-sleep lambda-sleep*
@@ -768,8 +784,8 @@
               :coord-anchors (:coord-anchors derived)
               :recent-steps []
               :affinity {}
-              :birth-rng-state (long birth-seed)
-              :rep-rng-state (long rep-seed)
+              :birth-rng-state seed*
+              :rep-rng-state (inc seed*)
               :stream-event-count 0
               :pair-event-count 0
               :address-epoch 0
@@ -792,11 +808,16 @@
           (let [ids (vec (sort-by pr-str (keys init-features)))
                 tbl (table L)
                 scratch (get-assign-scratch tbl)
-                provided-set (set (keep (fn [id] (:addr (get init-features id))) ids))
+                ^ints occ (:occ base)
+                _ (doseq [id ids
+                          :let [spec (get init-features id)]
+                          :when (contains? spec :addr)]
+                    (let [a (long (:addr spec))
+                          ai (int (or (get (:cell-index tbl) a) 0))]
+                      (aset occ ai 1)))
                 slots
                 (loop [ids ids
-                       s base
-                       occupied provided-set]
+                       s base]
                   (if (seq ids)
                     (let [id (first ids)
                           spec (get init-features id)
@@ -815,25 +836,28 @@
                               ai (int (or (get (:cell-index tbl) a) 0))
                               s1 (add-slot! s id u k version anchor? birth-event)
                               slot (long (get (:id->slot s1) id))]
+                          (aset occ ai 1)
                           (aset ^longs (:addrs s1) slot a)
                           (aset ^ints (:addr-idxs s1) slot ai)
-                          (recur (rest ids) s1 occupied))
+                          (recur (rest ids) s1))
                         (let [raw (raw-cell L u)
-                              a (assign-nearest-free scratch raw occupied)
+                              a (assign-nearest-free scratch raw occ)
                               ai (int (or (get (:cell-index tbl) a) 0))
                               s1 (add-slot! s id u k version anchor? birth-event)
                               slot (long (get (:id->slot s1) id))]
+                          (aset occ ai 1)
                           (aset ^longs (:addrs s1) slot a)
                           (aset ^ints (:addr-idxs s1) slot ai)
-                          (recur (rest ids) s1 (conj occupied a)))))
+                          (recur (rest ids) s1))))
                     s))]
             {:state slots :init-rng-pos nil})
           init-random?
           (let [ids (vec (sort-by pr-str (distinct (:initial-ids opts))))
-                r (rng/make-rng (long (or (:seed opts) seed)))
+                r (rng/make-rng seed*)
                 anchors (:coord-anchors derived)
                 tbl (table L)
                 scratch (get-assign-scratch tbl)
+                ^ints occ (:occ base)
                 feats
                 (loop [ids ids out {}]
                   (if (seq ids)
@@ -846,20 +870,20 @@
                 ;; assign unique addresses sequentially sorted ids
                 slots
                 (loop [ids ids
-                       s base
-                       occupied #{}]
+                       s base]
                   (if (seq ids)
                     (let [id (first ids)
                           u (get-in feats [id :u])
                           anchor? (contains? (:coordinates hints) id)
                           raw (raw-cell L u)
-                          a (assign-nearest-free scratch raw occupied)
+                          a (assign-nearest-free scratch raw occ)
                           ai (int (or (get (:cell-index tbl) a) 0))
                           s1 (add-slot! s id u 1 0 anchor? 0)
                           slot (long (get (:id->slot s1) id))]
+                      (aset occ ai 1)
                       (aset ^longs (:addrs s1) slot a)
                       (aset ^ints (:addr-idxs s1) slot ai)
-                      (recur (rest ids) s1 (conj occupied a)))
+                      (recur (rest ids) s1))
                     s))]
             {:state slots :init-rng-pos nil})
           :else {:state base :init-rng-pos nil})]
@@ -955,6 +979,7 @@
         need-raw ^ints (:need-raw state)
         need-cur ^ints (:need-cur state)
         need-occ ^longs (:need-occ state)
+        ^ints occ (:occ state)
         occ-ver (long (:occ-version state))
         versions ^ints (:versions state)
         ^doubles pos (:positions state)
@@ -1010,7 +1035,7 @@
                                  (= raw-idx (long (aget need-raw slot)))
                                  (= cur-idx (long (aget need-cur slot)))
                                  (= occ-ver (long (aget need-occ slot))))
-                          (aset raw-valid slot (int 1))
+                          (aset raw-valid slot (int 0))
                           (do (aset raw-valid slot (int 0))
                               (vswap! out conj [slot cur cur-idx raw-idx])))
                         (aset raw-valid slot (int 1))))))
@@ -1021,47 +1046,41 @@
       (assoc state
              :persistence-total (+ (long (:persistence-total state)) n))
       (let [cells ^longs (:cells scratch)
-            occupied0
-            (loop [i 0 occ #{}]
-              (if (< i old-count)
-                (recur (inc i)
-                       (conj occ (long (aget addr-idxs i))))
-                occ))
-            occupied1
-            (loop [slots new-slots occupied occupied0]
-              (if (seq slots)
-                (let [slot (long (first slots))
-                      raw-idx (raw-idx-slot* pos L scratch slot)
-                      _ (aset raw-cache slot (int raw-idx))
-                      idx (assign-nearest-free-idx scratch raw-idx occupied)
-                      cell (long (aget cells (long idx)))]
-                  (aset addrs slot cell)
-                  (aset addr-idxs slot (int idx))
-                  (recur (rest slots) (conj occupied (long idx))))
-                occupied))
+            _ (loop [slots new-slots]
+                (if (seq slots)
+                  (let [slot (long (first slots))
+                        raw-idx (raw-idx-slot* pos L scratch slot)
+                        _ (aset raw-cache slot (int raw-idx))
+                        idx (assign-nearest-free-idx scratch raw-idx occ)
+                        cell (long (aget cells (long idx)))]
+                    (aset occ (int idx) 1)
+                    (aset addrs slot cell)
+                    (aset addr-idxs slot (int idx))
+                    (recur (rest slots)))
+                  nil))
             needs-sorted (if (> n-needs 1)
                            (vec (sort-by (fn [[slot _ _ _]]
                                            (pr-str (nth slot-ids (long slot))))
                                          needs))
                            needs)
-            [_occupied changes]
+            changes
             (loop [ns needs-sorted
-                   occupied occupied1
                    changes []]
               (if (seq ns)
                 (let [[slot cur cur-idx raw-idx] (first ns)
                       slot (long slot)
-                      occ1 (disj occupied (long cur-idx))
-                      idx (assign-nearest-free-idx scratch raw-idx occ1)
-                      occ2 (conj occ1 (long idx))]
+                      _ (aset occ (int cur-idx) 0)
+                      idx (assign-nearest-free-idx scratch raw-idx occ)]
                   (if (= (long idx) (long cur-idx))
-                    (do (aset need-raw slot (int (long (nth (first ns) 3))))
+                    (do (aset occ (int idx) 1)
+                        (aset need-raw slot (int raw-idx))
                         (aset need-cur slot (int cur-idx))
                         (aset need-occ slot (long occ-ver))
-                        (aset raw-valid slot (int 1))
-                        (recur (rest ns) occ2 changes))
+                        (aset raw-valid slot (int 0))
+                        (recur (rest ns) changes))
                     (let [new-cell (long (aget cells (long idx)))
                           v (inc (long (aget versions slot)))]
+                      (aset occ (int idx) 1)
                       (aset addrs slot new-cell)
                       (aset addr-idxs slot (int idx))
                       (aset need-raw slot (int -1))
@@ -1069,12 +1088,12 @@
                       (aset need-occ slot (long -1))
                       (aset raw-valid slot (int 0))
                       (aset versions slot (int v))
-                      (recur (rest ns) occ2
+                      (recur (rest ns)
                              (conj changes
                                    {:id (nth slot-ids slot)
                                     :old cur :new new-cell
                                     :version v})))))
-                [occupied changes]))
+                changes))
             n-changed (count changes)
             epoch0 (long (:address-epoch state))
             epoch (if (pos? n-changed) (inc epoch0) epoch0)
@@ -1536,11 +1555,11 @@
                                    (contains? (get exclude-nb prev-tok #{}) cur)))
                         (recur (inc dt) s n)
                         (let [w (if (= dt 1) 2.0 1.0)
-                              slot-prev (long (get (:id->slot s) prev-tok))
-                              s1 (apply-attraction-work! s cur prev-tok w)
-                              s2 (assoc s1 :affinity
-                                        (add-affinity (:affinity s1)
-                                                      cur prev-tok w))]
+                          [pa pb] (canonical-pair cur prev-tok)
+                          slot-prev (long (get (:id->slot s) prev-tok))
+                          s1 (apply-attraction-work! s pa pb w)
+                          s2 (assoc s1 :affinity
+                                    (add-affinity (:affinity s1) pa pb w))]
                           (aset dirty-flags cur-slot 1)
                           (aset dirty-flags slot-prev 1)
                           (recur (inc dt) s2 (inc n)))))
@@ -1633,7 +1652,19 @@
                                        (for [[j v] (get rows0 i)]
                                          [(long j) (min 1.0 (/ (double v) mx))]))))})
         hsrc0 (if (pos? n)
-                (spatial/hint-affinities ids (:hints state))
+                (let [h (spatial/hint-affinities ids (:hints state))
+                      ex (:exclude-pairs state)]
+                  (if (seq ex)
+                    (let [pairs (into #{}
+                                      (keep (fn [[a b]]
+                                              (let [ia (get idx a) ib (get idx b)]
+                                                (when (and (some? ia) (some? ib))
+                                                  [(min (long ia) (long ib))
+                                                   (max (long ia) (long ib))]))))
+                                      ex)]
+                      (into {} (for [[src A] h]
+                                 [src (spatial/exclude-affinity-pairs A pairs)])))
+                    h))
                 {})
         hsrc (if (:include-coordinates? opts)
                hsrc0
@@ -1662,15 +1693,18 @@
              L (long (:L state))
              tbl (table L)
              scratch (get-assign-scratch tbl)
+             occ (int-array (long (:M tbl)))
              positions (into {} (map-indexed (fn [i id] [id (nth vecs i)]) ids))
              addresses
-             (loop [ids ids occupied #{} out {}]
+             (loop [ids ids out {}]
                (if (seq ids)
                  (let [id (first ids)
                        u (get positions id)
                        raw (raw-cell L u)
-                       a (assign-nearest-free scratch raw occupied)]
-                   (recur (rest ids) (conj occupied a) (assoc out id a)))
+                       a (assign-nearest-free scratch raw occ)
+                       ai (int (or (get (:cell-index tbl) a) 0))]
+                   (aset occ ai 1)
+                   (recur (rest ids) (assoc out id a)))
                  out))]
          {:ids ids :positions positions :addresses addresses :L L})))))
 
@@ -1720,7 +1754,12 @@
                               :addr (long (aget ^longs (:addrs state) slot))
                               :version (long (aget ^ints (:versions state) slot))
                               :anchor? (= 1 (aget ^longs (:anchor-flags state) slot))
-                              :birth-event (long (aget ^longs (:birth-events state) slot))}]))]
+                              :birth-event (long (aget ^longs (:birth-events state) slot))
+                              :raw-cache-idx (long (aget ^ints (:raw-cache-idx state) slot))
+                              :raw-valid (long (aget ^ints (:raw-valid state) slot))
+                              :need-raw (long (aget ^ints (:need-raw state) slot))
+                              :need-cur (long (aget ^ints (:need-cur state) slot))
+                              :need-occ (long (aget ^longs (:need-occ state) slot))}]))]
     {:version layout-version
      :layout-version layout-version
      :seed (long (:seed state))
@@ -1736,6 +1775,7 @@
      :slot-ids (vec (:slot-ids state))
      :stream-event-count (long (:stream-event-count state))
      :pair-event-count (long (:pair-event-count state))
+     :occ-version (long (:occ-version state))
      :address-epoch (long (:address-epoch state))
      :address-change-count (long (:address-change-count state))
      :consolidations (long (:consolidations state))
@@ -1787,6 +1827,7 @@
          versions (int-array nmax-int)
          anchor-flags (long-array nmax-int)
          birth-events (long-array nmax-int)
+         occ (int-array (long (:M cp)))
          restore-tbl (table L)
          restore-cidx (:cell-index restore-tbl)
          _ (dotimes [i nmax-int]
@@ -1794,23 +1835,29 @@
              (aset need-raw i -1)
              (aset need-cur i -1)
              (aset need-occ i -1))
-         id->slot (into {})
          _ (dotimes [i (count slot-ids)]
              (let [id (nth slot-ids i)
                    f (get feats id)]
                (when-not f
                  (throw (ex-info "checkpoint missing feature" {:id id})))
                (let [u (mapv double (:u f))
-                     o (* 3 i)]
+                     o (* 3 i)
+                     ai (int (or (get restore-cidx (long (:addr f))) 0))]
                  (aset positions o (double (nth u 0)))
                  (aset positions (+ o 1) (double (nth u 1)))
-                 (aset positions (+ o 2) (double (nth u 2))))
-               (aset ks i (long (:k f)))
-               (aset addrs i (long (:addr f)))
-               (aset addr-idxs i (int (or (get restore-cidx (long (:addr f))) 0)))
-               (aset versions i (int (:version f 0)))
-               (aset anchor-flags i (long (if (:anchor? f false) 1 0)))
-               (aset birth-events i (long (:birth-event f 0)))))
+                 (aset positions (+ o 2) (double (nth u 2)))
+                 (aset ks i (long (:k f)))
+                 (aset addrs i (long (:addr f)))
+                 (aset addr-idxs i ai)
+                 (aset occ ai 1)
+                 (aset raw-cache-idx i (int (:raw-cache-idx f -1)))
+                 (aset raw-valid i (int (:raw-valid f 0)))
+                 (aset need-raw i (int (:need-raw f -1)))
+                 (aset need-cur i (int (:need-cur f -1)))
+                 (aset need-occ i (long (:need-occ f -1)))
+                 (aset versions i (int (:version f 0)))
+                 (aset anchor-flags i (long (if (:anchor? f false) 1 0)))
+                 (aset birth-events i (long (:birth-event f 0))))))
          hints (canonical-hints (:hints cp))
          derived (derive-hints hints)
          state {:version layout-version
@@ -1832,6 +1879,7 @@
                 :slot-ids slot-ids
                 :id->slot (into {} (map-indexed (fn [i id] [id i]) slot-ids))
                 :n (long (count slot-ids))
+                :occ occ
                 :positions positions
                 :ks ks
                 :addrs addrs

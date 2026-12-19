@@ -2,7 +2,8 @@
   "Split-run equivalence tests: run the first half of a stream, checkpoint /
   snapshot, restore fresh, run the second half, and assert the result is
   bit-exact with an uninterrupted run over the whole stream."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [holon.bench.s1c-c0-fixtures :as fx]
             [holon.columns.checkpoint :as cols-ck]
             [holon.columns.spatial-pooler :as sp]
@@ -19,6 +20,7 @@
             [holon.rng :as rng]
             [holon.scope.discover :as scope]
             [holon.scope.runtime :as rt]
+            [holon.spatial.online :as online]
             [holon.store :as store]))
 
 (def ^:private double-array-class (Class/forName "[D"))
@@ -627,3 +629,34 @@
           (is (bit-exact? st-mid restored-again)))
         (testing "stream-advance does not mutate the input state arrays"
           (is (bit-exact? st-mid (gla/restore-stream-state snap))))))))
+
+;; --- 6. spatial/online map ------------------------------------------------
+
+(deftest spatial-online-split-run-bit-exact
+  (let [hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                           {:a :b :b :c :weight 0.5 :kind :x}]
+               :coordinates {:d [1.0 0.0 0.0]}}
+        tokens [[:a] [:b] [:c] [:a :b] [:c] [:b] [:a :c] [:d]
+                [:b] [:a] [:c :b] [:e] [:e] [:a :e] [:d] [:c]]
+        first-half (take 8 tokens)
+        second-half (drop 8 tokens)
+        m0 (online/make-map {:n-max 16 :hints hints})
+        mid (reduce online/step m0 first-half)
+        snap (online/snapshot mid)
+        restored (online/restore (edn/read-string (pr-str snap)))
+        live (reduce online/step mid second-half)
+        rest (reduce online/step restored second-half)
+        live-sleep (online/consolidate live)
+        rest-sleep (online/consolidate rest)]
+    (is (contains? snap :occ-version))
+    (is (every? #(contains? (get-in snap [:features %]) :raw-valid)
+                (keys (:features snap))))
+    (is (bit-exact? snap (online/snapshot restored))
+        "online snapshot/restore round trips bit-exact")
+    (is (bit-exact? (online/snapshot live) (online/snapshot rest))
+        "spatial/online split-run stream continuation is bit-exact")
+    (is (bit-exact? (online/snapshot live-sleep) (online/snapshot rest-sleep))
+        "post-sleep continuation is bit-exact")
+    (is (bit-exact? (online/snapshot (online/consolidate live-sleep))
+                    (online/snapshot (online/consolidate rest-sleep)))
+        "sleep repeat is deterministic")))

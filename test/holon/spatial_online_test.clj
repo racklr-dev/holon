@@ -708,3 +708,182 @@
             "forced anchor change overrides 2-hop retention")
         (is (= 2 (:hysteresis-margin
                   (online/snapshot (online/restore (edn/read-string (pr-str cp2)))))))))))
+
+(deftest displaced-feature-unsticks-and-snapshot-restores-complete-occ-state
+  (let [[c0 c1 c2] (pick-cells)
+        u1 (cell-center-unit c1)
+        u2 (cell-center-unit c2)
+        m0 (online/make-map
+            {:n-max 4 :hysteresis-margin 0
+             :initial-features {:a {:u u1 :addr c1}
+                                :b {:u u1 :addr c0}}})
+        m1 (online/commit-addresses m0 [:b] {:reason :step})
+        cp (online/snapshot m1)
+        r1 (online/restore (edn/read-string (pr-str cp)))]
+    (is (= c0 (get-in cp [:features :b :addr]))
+        "displaced feature stays in its old cell while raw target is occupied")
+    (is (= 0 (get-in cp [:features :b :raw-valid]))
+        "trapped feature is not marked raw-valid and must recheck occ-version")
+    (is (not= -1 (get-in cp [:features :b :need-raw])))
+    (is (>= (get-in cp [:features :b :need-cur]) 0))
+    (is (= (:occ-version cp) (get-in cp [:features :b :need-occ])))
+    (is (contains? cp :occ-version))
+    (is (= cp (online/snapshot r1))
+        "restore preserves occ-version, raw-valid, and pending need-* fields")
+    (let [move-a (fn [m]
+                   (let [work (#'online/clone-state m)
+                         slot-a (long (get-in work [:id->slot :a]))
+                         _ (#'online/set-pos! work slot-a u2)
+                         m2 (online/commit-addresses work [:a]
+                                                    {:reason :hint :force #{:a}})
+                         m3 (online/commit-addresses m2 [:b] {:reason :step})]
+                     m3))
+          live (online/snapshot (move-a m1))
+          rest (online/snapshot (move-a r1))]
+      (is (= c2 (get-in live [:features :a :addr])))
+      (is (= c1 (get-in live [:features :b :addr]))
+          "feature moves to its raw cell after the blocker vacates and bumps occ-version")
+      (is (= live rest) "live and restored trapped states continue identically"))))
+
+(deftest add-affinity-canonical-order-and-singleton-general-parity
+  (let [aff {:a {:n0 0.4 :n1 5.0 :n2 5.0 :n3 5.0 :n4 5.0 :n5 5.0 :n6 5.0 :n7 5.0}
+             :b {:n1 5.0 :n2 5.0 :n3 5.0 :n4 5.0 :n5 5.0 :n6 5.0 :n7 5.0 :n8 5.0}
+             :n0 {:a 0.4}
+             :n1 {:a 5.0 :b 5.0} :n2 {:a 5.0 :b 5.0}
+             :n3 {:a 5.0 :b 5.0} :n4 {:a 5.0 :b 5.0}
+             :n5 {:a 5.0 :b 5.0} :n6 {:a 5.0 :b 5.0}
+             :n7 {:a 5.0 :b 5.0} :n8 {:b 5.0}}
+        feats {:a {:u [1.0 0.0 0.0]} :b {:u [0.0 1.0 0.0]}}
+        base (online/snapshot
+              (online/make-map {:n-max 8 :eta-rep 0.0 :initial-features feats}))
+        s0 (online/restore (assoc base :affinity aff :stream-event-count 1
+                                  :recent-steps [[:a]]))
+        g0 (online/restore (assoc base :affinity aff :stream-event-count 1
+                                  :recent-steps [[:a :a]]))
+        cs (online/snapshot (online/step s0 [:b]))
+        cg (online/snapshot (online/step g0 [:b]))]
+    (is (= (online/add-affinity aff :a :b 2.0)
+           (online/add-affinity aff :b :a 2.0))
+        "add-affinity is canonical and order-independent at the degree cap")
+    (is (= (:affinity cs) (:affinity cg))
+        "singleton fast path and general pair-events path yield the same affinity graph")
+    (is (= (:features cs) (:features cg)))
+    (is (= 1 (:pair-event-count cs) (:pair-event-count cg)))))
+
+(deftest batch-affinity-and-consolidation-exclude-held-out-pairs
+  (let [hints-with {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                                {:a :a :b :c :weight 0.5 :kind :x}]}
+        hints-without {:relations [{:a :a :b :c :weight 0.5 :kind :x}]}
+        feats {:a {:u [1.0 0.0 0.0]}
+               :b {:u [0.0 1.0 0.0]}
+               :c {:u [0.0 0.0 1.0]}}
+        m-with (online/make-map
+                {:n-max 8 :hints hints-with :exclude-pairs [[:a :b]]
+                 :eta-rep 0.0 :initial-features feats})
+        m-without (online/make-map
+                   {:n-max 8 :hints hints-without
+                    :eta-rep 0.0 :initial-features feats})
+        aff-with (online/batch-affinity m-with {})
+        aff-without (online/batch-affinity m-without {})
+        lay-with (online/batch-layout m-with {:include-coordinates? false})
+        lay-without (online/batch-layout m-without {:include-coordinates? false})]
+    (is (= (:relations (:sources aff-with))
+           (:relations (:sources aff-without))))
+    (is (= (:A aff-with) (:A aff-without)))
+    (is (= (:positions lay-with) (:positions lay-without)))
+    (is (= (:addresses lay-with) (:addresses lay-without)))
+    (is (= (:features (online/snapshot (online/consolidate m-with)))
+           (:features (online/snapshot (online/consolidate m-without))))
+        "held-out hint edges do not affect sleep targets")))
+
+(deftest make-map-derives-birth-and-repulsion-rng-from-seed
+  (let [cp7 (online/snapshot (online/make-map {:n-max 8 :seed 7}))
+        cp8 (online/snapshot (online/make-map {:n-max 8 :seed 8}))]
+    (is (= 7 (:seed cp7) (:birth-rng-state cp7)))
+    (is (= 8 (:rep-rng-state cp7)))
+    (is (= 8 (:birth-rng-state cp8)))
+    (is (= 9 (:rep-rng-state cp8)))
+    (let [birth (fn [s]
+                  (online/snapshot
+                   (online/step (online/make-map {:n-max 8 :seed s}) [:a])))
+          b7 (birth 7) b8 (birth 8)]
+      (is (= b7 (birth 7)) "same seed deterministic")
+      (is (not= (:features b7) (:features b8))
+          "different seeds produce distinct birth jitter streams"))
+    (let [mk (fn [s]
+               (online/make-map
+                {:n-max 4 :seed s :eta-rep 0.005
+                 :initial-features {:a {:u [1.0 0.0 0.0]}
+                                    :b {:u [0.6 0.8 0.0]}
+                                    :c {:u [0.8 0.6 0.0]}}}))
+          r7 (online/snapshot (online/apply-repulsion (mk 7)))
+          r8 (online/snapshot (online/apply-repulsion (mk 8)))]
+      (is (= 8 (:rep-rng-state (online/snapshot (mk 7)))))
+      (is (not= (:features r7) (:features r8))
+          "repulsion RNG stream is derived from seed+1"))))
+
+(deftest parallel-maps-thread-safe-and-bfs-scratch-isolated
+  (let [mk (fn [seed]
+             (online/make-map
+              {:n-max 32 :seed seed
+               :initial-features
+               (into {}
+                     (for [i (range 16)]
+                       [(keyword (str "f" i))
+                        {:u (norm [(Math/cos (double (+ i seed)))
+                                   (Math/sin (double (+ i seed)))
+                                   (* 0.1 (double i))])}]))}))
+        run (fn [seed]
+              (let [tokens (vec (for [t (range 80)]
+                                  [(keyword (str "f" (mod (+ t seed) 16)))]))]
+                (online/snapshot
+                 (reduce online/step (mk seed) tokens))))
+        seeds (vec (range 8))
+        expected (mapv run seeds)
+        got (mapv deref (mapv (fn [s] (future (run s))) seeds))]
+    (doseq [i (range (count seeds))]
+      (is (= (nth expected i) (nth got i))
+          (str "parallel map " i " matches sequential"))
+      (let [addrs (vals (get-in (nth got i) [:features]))]
+        (is (= (count addrs) (count (set (map :addr addrs))))
+            (str "parallel map " i " has unique addresses"))))
+    (let [tbl (spatial/resolution-table 3)
+          probe (fn []
+                  (let [p (promise)
+                        r (reify Runnable
+                            (run [_]
+                              (deliver p (#'online/get-assign-scratch tbl))))
+                        t (Thread. r)]
+                    (.start t) (.join t) @p))
+          scs (mapv (fn [_] (probe)) (range 3))]
+      (is (identical? (:cells (first scs)) (:cells (second scs)))
+          "immutable geometry tables are shared")
+      (is (not (identical? (:vis-stamps (first scs))
+                           (:vis-stamps (second scs))))
+          "BFS visited scratch is per thread")
+      (is (not (identical? (:queue (first scs)) (:queue (second scs))))
+          "BFS queue scratch is per thread"))))
+
+(deftest primitive-occupancy-tracks-addresses-and-restores
+  (let [m0 (online/make-map
+            {:n-max 8 :eta-rep 0.0
+             :hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}]}})
+        m (reduce online/step m0
+                  [[:a] [:b] [:a :b] [:c] [:c :a] [:d] [:a :d] [:b] [:e :a]])
+        check (fn [s]
+                (let [^ints occ (:occ s)
+                      ^ints idxs (:addr-idxs s)
+                      n (long (:n s))]
+                  (and (= n (count (filter #(= 1 (aget occ (int %)))
+                                           (range (alength occ)))))
+                       (every? (fn [i]
+                                 (= 1 (aget occ (int (aget idxs i)))))
+                               (range n)))))
+        r (online/restore (online/snapshot m))
+        ml (online/step m [:f])
+        mr (online/step r [:f])]
+    (is (check m))
+    (is (check r))
+    (is (= (online/snapshot m) (online/snapshot r)))
+    (is (check ml))
+    (is (= (online/snapshot ml) (online/snapshot mr)))))
