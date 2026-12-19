@@ -904,3 +904,46 @@
                     row-next (adv mid next-tok)
                     legacy-next (adv legacy next-tok)]
                 (is (bit-exact? row-next legacy-next))))))))))
+
+(deftest stream-advance-workspace-is-thread-safe
+  (doseq [spec [{:vocab 7 :d-in 3 :d-k 2 :d-v 2 :seed 5 :conv-kernel 3}
+                {:vocab 7 :d-in 3 :d-k 2 :d-v 2 :seed 5 :conv-kernel 3
+                 :d-ff 4 :swa-window 4 :d-swa 2}]]
+    (let [m (gla/init-model spec)
+          st0 (gla/init-stream-state m)
+          V (long (:vocab spec))
+          tokens (vec (for [i (range 16)] (mod (+ (* 3 i) 1) V)))
+          branches (vec (for [shift (range 8)]
+                          (mapv #(mod (+ (long %) shift) V) tokens)))
+          expected (mapv (fn [ts]
+                           (reduce (fn [st tok]
+                                     (gla/stream-advance m st (long tok)))
+                                   (gla/restore-stream-state
+                                    (gla/snapshot-stream-state st0))
+                                   ts))
+                         branches)
+          got (mapv deref
+                    (for [ts branches]
+                      (future
+                        (reduce (fn [st tok]
+                                  (gla/stream-advance m st (long tok)))
+                                st0 ts))))]
+      (dotimes [i (count branches)]
+        (is (bit-exact? (nth got i) (nth expected i))
+            (str "concurrent workspace branch " i))))))
+
+(deftest stream-advance-non-swa-dummies-are-empty
+  (let [m (gla/init-model {:vocab 5 :d-in 3 :d-k 2 :d-v 2
+                           :seed 4 :conv-kernel 2})
+        st0 (gla/init-stream-state m)
+        st1 (gla/stream-advance m st0 1)
+        holder (::gla/workspace (meta st1))
+        ws (when holder @holder)
+        dummies (:swa-dummies ws)]
+    (is (some? ws))
+    (doseq [k [:Wqa :Wka :Wva]]
+      (is (= 0 (alength ^doubles (get dummies k)))
+          (str "non-SWA dummy " k " uses the shared empty array")))
+    (let [st2 (gla/stream-advance
+               m (gla/restore-stream-state (gla/snapshot-stream-state st0)) 1)]
+      (is (bit-exact? (:probs st1) (:probs st2))))))

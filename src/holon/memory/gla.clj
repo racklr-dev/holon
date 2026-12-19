@@ -602,7 +602,7 @@
   minimal per-sequence result (raw flat buffer B, token/target arrays, loss
   and [correct n] stats); no per-timestep cache slices are materialized."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^longs toks ^doubles P ^longs poffs ^long ptotal]
+   ^longs toks ^doubles P poffs ^long ptotal]
   (let [T (alength toks)
         [boffs btotal] (buf-layout V di dk dv T W dswa)
         B (zeros btotal)
@@ -625,7 +625,7 @@
 (defn- forward-flat-packed
   "Validate/coerce tokens and run the flat forward with packed params P."
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa]} tokens
-   ^doubles P ^longs poffs ^long ptotal]
+   ^doubles P poffs ^long ptotal]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
@@ -780,6 +780,38 @@
                 (aset scratch (+ sSil l) (* zl sg))
                 (aset scratch (+ sRgate l)
                       (native-sigmoid (+ ar (aget br l)))))))))
+      nil)))
+
+(defn- stream-mix-plain-region
+  "Streaming recurrence and gated write when SWA is disabled (W=0). Keeps the
+  SWA parameter arrays out of the hot call entirely."
+  [^long di ^long dk ^long dv ^doubles scratch ^doubles Sold ^doubles Snew]
+  (native ^{:hold-gc true :specialize [di dk dv] :max-variants 16}
+           [^long di ^long dk ^long dv ^doubles scratch ^doubles Sold ^doubles Snew]
+    (let [sQ di
+          sK (+ sQ dk)
+          sG (+ sK dk)
+          sV (+ sG dk)
+          sSil (+ sV (* 2 dv))
+          sRgate (+ sSil dv)
+          sOGated (+ sRgate dv)]
+      (dotimes [j dk]
+        (let [gj (aget scratch (+ sG j))
+              kj (aget scratch (+ sK j))
+              off (* j dv)]
+          (dotimes [l dv]
+            (aset Snew (+ off l)
+                  (+ (* (* gj (aget scratch (+ sRgate l)))
+                        (aget Sold (+ off l)))
+                     (* kj (aget scratch (+ sV l))))))))
+      (dotimes [l dv]
+        (let [val (loop [j 0 acc 0.0]
+                    (if (< j dk)
+                      (recur (inc j)
+                             (+ acc (* (aget scratch (+ sQ j))
+                                       (aget Snew (+ (* j dv) l)))))
+                      acc))]
+          (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
       nil)))
 
 (defn- stream-mix-region
@@ -983,9 +1015,9 @@
              :prev-slot (volatile! 0)
              :swa-dummies {:ring-k (zeros (max 1 dswa))
                            :ring-v (zeros (max 1 dv))
-                           :Wqa (zeros (* dswa di))
-                           :Wka (zeros (* dswa di))
-                           :Wva (zeros (* dv di))
+                           :Wqa empty-param-array
+                           :Wka empty-param-array
+                           :Wva empty-param-array
                            :b_lag (zeros 1)}}
       swa? (assoc :ring-k (zeros (* W dswa))
                   :ring-v (zeros (* W dv))))))
@@ -1064,11 +1096,7 @@
   [snapshot]
   (arrays/clone-value snapshot))
 
-(defn stream-advance
-  "Process one token `tok` on streaming inference state `state`, returning
-  the next state whose :probs are the next-token distribution after `tok`.
-  Equivalent to `next-probs` over the accumulated prefix but without
-  recomputing the prefix."
+(defn- stream-advance*
   [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params d-ff
            swa-window d-swa]}
    state ^long tok]
@@ -1156,8 +1184,10 @@
         ^doubles v-row (when swa? (double-array dv))]
     (stream-proj-region di dk dv K tok nrec rec E conv-k conv-b
                         Wq Wk Wv Wg bg Wz bz Wr br scratch)
-    (stream-mix-region di dk dv W dswa dff n scratch S Snew ring-k ring-v
-                       Wqa Wka Wva b_lag)
+    (if swa?
+      (stream-mix-region di dk dv W dswa dff n scratch S Snew ring-k ring-v
+                         Wqa Wka Wva b_lag)
+      (stream-mix-plain-region di dk dv scratch S Snew))
     (when swa?
       (System/arraycopy ring-k (* slot dswa) k-row 0 dswa)
       (System/arraycopy ring-v (* slot dv) v-row 0 dv))
@@ -1177,6 +1207,19 @@
                     :swa-k ks' :swa-v vs' :swa-n (inc n)}
                    {:S Snew :recent recent' :probs probs})]
       (with-meta state' meta-out))))
+
+(defn stream-advance
+  "Process one token `tok` on streaming inference state `state`, returning
+  the next state whose :probs are the next-token distribution after `tok`.
+  Equivalent to `next-probs` over the accumulated prefix but without
+  recomputing the prefix. States derived from the same init-stream-state
+  share workspace metadata; advances sharing that workspace are
+  synchronized so concurrent calls cannot corrupt scratch/ring state."
+  [model state ^long tok]
+  (let [holder (::workspace (meta state))]
+    (if holder
+      (locking holder (stream-advance* model state tok))
+      (stream-advance* model state tok))))
 
 (defn- backward-region
   "Backprop through the flat forward buffer B. Accumulates gradients into

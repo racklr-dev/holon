@@ -307,7 +307,7 @@
               ^doubles v (:v step) ^doubles g (:g step) ^doubles S (:S step)
               ^doubles o-pre (:o-pre step) ^doubles o-gated (:o-gated step)
               ^doubles o-norm (:o step) ^doubles probs (:probs step)
-              ^doubles rms (:rms step) ^doubles zg (:zg step)
+              ^double rms (double (:rms step)) ^doubles zg (:zg step)
               ^doubles sil (:sil step) ^doubles rgate (:rgate step)
               ^doubles Sprev (if (pos? t) ^doubles (:S (nth cache (dec t))) zero-state)
               dlogits (double-array V)
