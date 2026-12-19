@@ -18,16 +18,44 @@
 (defn canonical-pair [a b]
   (if (<= (compare (pr-str a) (pr-str b)) 0) [a b] [b a]))
 
+(def ^:private decay-pow-table
+  (let [a (double-array 4097)]
+    (dotimes [i 4097]
+      (aset ^doubles a i (Math/pow (double decay-base) (double i))))
+    a))
+
+(defn- decay-pow
+  "Bit-identical 0.999^dt via a precomputed Math/pow table for common non-
+  negative integer dt, falling back to Math/pow beyond the table."
+  [^long dt]
+  (if (and (>= dt 0) (< dt 4097))
+    (aget ^doubles decay-pow-table (int dt))
+    (Math/pow decay-base (double dt))))
+
+(defn effective-pow ^double [dt] (decay-pow (long dt)))
+
 (defn effective-a
   "Effective affinity at event t from a stored edge map."
   [edge t]
   (let [dt (- (long t) (long (:last edge 1)))]
     (if (>= dt 0)
-      (* (double (:a edge 0.0)) (Math/pow decay-base (double dt)))
-      (double (:a edge 0.0)))))
+      (if (zero? dt)
+        (double (get edge :a 0.0))
+        (* (double (get edge :a 0.0)) (decay-pow dt)))
+      (double (get edge :a 0.0)))))
 
 (defn make-graph []
-  {:edges {} :adj {} :due {} :version 0 :promotions [] :evictions []})
+  (with-meta {:edges {} :adj {} :due {} :version 0 :promotions [] :evictions []}
+    {::topology 0 ::candidate-cache {}}))
+
+(defn bump-topology
+  "Invalidate cached pair-topology-dependent views after an external edge map
+  topology change."
+  [aff]
+  (let [m (or (meta aff) {})]
+    (with-meta aff (assoc m
+                          ::topology (inc (long (get m ::topology 0)))
+                          ::candidate-cache {}))))
 
 (defn- pair-compare [p q]
   (let [c (compare (pr-str (first p)) (pr-str (first q)))]
@@ -62,7 +90,8 @@
             (update :edges dissoc pair)
             (update-in [:adj a] disj b)
             (update-in [:adj b] disj a)
-            (update :adj (fn [m] (into {} (for [[k v] m :when (seq v)] [k v]))))))
+            (update :adj (fn [m] (into {} (for [[k v] m :when (seq v)] [k v]))))
+            bump-topology))
       aff)))
 
 (defn- add-adj [adj pair]
@@ -78,51 +107,116 @@
         nil
         (recur (inc k) (* raw decay-base))))))
 
+(def ^:private log-decay (Math/log (double decay-base)))
+
+(defn- exact-first-k-threshold
+  "Reference O(k) repeated-multiply search for boundary fallback."
+  [a threshold strict?]
+  (loop [k 0 raw (double a)]
+    (if (if strict? (< raw (double threshold)) (<= raw (double threshold)))
+      k
+      (if (> k 200000)
+        nil
+        (recur (inc k) (* raw decay-base))))))
+
+(defn- first-k-threshold
+  "Analytically locate first k with a*0.999^k (< or <=) threshold. Falls back
+  to the exact repeated-multiply loop near the decision boundary so results are
+  identical to iterating."
+  [a threshold strict?]
+  (let [a (double a)
+        threshold (double threshold)]
+    (if (if strict? (< a threshold) (<= a threshold))
+      0
+      (if (or (not (pos? a)) (not (pos? threshold)))
+        (exact-first-k-threshold a threshold strict?)
+        (let [ratio (/ (Math/log (/ threshold a)) log-decay)
+              k0 (if strict?
+                   (long (+ (Math/floor ratio) 1.0))
+                   (long (Math/ceil ratio)))
+              k0 (max 0 k0)]
+          (if (> k0 200001)
+            nil
+            (let [raw-at (fn [k] (* a (decay-pow (long k))))
+                  near? (fn [v] (<= (Math/abs (- (double v) threshold))
+                                    (* threshold 1.0e-10)))
+                  v0 (raw-at k0)]
+              (if (or (near? v0)
+                      (and (> k0 0) (near? (raw-at (dec k0))))
+                      (near? (raw-at (inc k0))))
+                (exact-first-k-threshold a threshold strict?)
+                (let [ok? (fn [v] (if strict? (< v threshold) (<= v threshold)))
+                      k1 (loop [k k0]
+                           (if (and (> k 0) (ok? (raw-at (dec k))))
+                             (recur (dec k))
+                             k))
+                      k2 (loop [k k1]
+                           (if (ok? (raw-at k))
+                             k
+                             (if (> k 200000) nil (recur (inc k)))))]
+                  k2)))))))))
+
 (defn- first-below-enter [a]
-  (first-k #(< (double %) a-enter) a))
+  (first-k-threshold a a-enter true))
 
 (defn- first-at-or-below-exit [a]
-  (first-k #(<= (double %) a-exit) a))
+  (first-k-threshold a a-exit false))
+
+(defn- cached-exit-k [kcache a]
+  (if kcache
+    (let [e (find @kcache a)]
+      (if e
+        (val e)
+        (let [res (first-at-or-below-exit a)]
+          (vswap! kcache assoc a res)
+          res)))
+    (first-at-or-below-exit a)))
+
+(defn- schedule-plan
+  "Pure scheduling plan for an edge at event t. Returns [edge' additions] where
+  additions is a vector of [due-event kind version] entries to schedule."
+  ([edge t] (schedule-plan edge t nil))
+  ([edge t kcache]
+   (let [version (long (:version edge))
+         a (double (effective-a edge t))
+         active? (:active? edge)]
+     (if active?
+       (let [start (:evict-start edge)]
+         (if (<= a a-exit)
+           (let [s (or start (long t))
+                 completion (+ s (dec membership-patience))]
+             (if (< t completion)
+               (let [sched [[completion :evict-complete version]]]
+                 [(assoc edge :evict-start s :promote-start nil :scheduled sched)
+                  sched])
+               [(assoc edge :evict-start s :promote-start nil :scheduled []) []]))
+           (let [k (cached-exit-k kcache a)]
+             (if k
+               (let [d (+ (long t) (long k))
+                     sched [[d :evict-cross version]]]
+                 [(assoc edge :evict-start nil :promote-start nil :scheduled sched)
+                  sched])
+               [(assoc edge :evict-start nil :promote-start nil :scheduled []) []]))))
+       (if (>= a a-enter)
+         (let [s (or (:promote-start edge) (long t))
+               completion (+ s (dec membership-patience))
+               fail-k (first-below-enter a)
+               fail-due (when fail-k (+ (long t) (long fail-k)))
+               sched (cond-> []
+                       (< t completion) (conj [completion :promote-complete version])
+                       fail-due (conj [fail-due :promote-fail version]))]
+           [(assoc edge :promote-start s :evict-start nil :scheduled sched) sched])
+         [(assoc edge :promote-start nil :evict-start nil :scheduled []) []])))))
 
 (defn- schedule-edge
   "Return [aff edge] with due entries for future events > t (or >=? t current)."
   [aff edge pair t]
-  (let [version (long (:version edge))
-        a (double (effective-a edge t))
-        active? (:active? edge)]
-    (if active?
-      (let [start (:evict-start edge)]
-        (if (<= a a-exit)
-          (let [s (or start (long t))
-                completion (+ s (dec membership-patience))]
-            (if (< t completion)
-              (let [aff (add-scheduled aff edge pair completion :evict-complete version)]
-                [(assoc aff :edges (assoc-in (:edges aff) [pair :scheduled]
-                                            [[completion :evict-complete version]]))
-                 (assoc edge :evict-start s :promote-start nil)])
-              [aff (assoc edge :evict-start s :promote-start nil)]))
-          (let [k (first-at-or-below-exit a)]
-            (if k
-              (let [d (+ (long t) (long k))
-                    aff (add-scheduled aff edge pair d :evict-cross version)]
-                [(assoc aff :edges (assoc-in (:edges aff) [pair :scheduled]
-                                            [[d :evict-cross version]]))
-                 (assoc edge :evict-start nil :promote-start nil)])
-              [aff (assoc edge :evict-start nil :promote-start nil)]))))
-      (if (>= a a-enter)
-        (let [s (or (:promote-start edge) (long t))
-              completion (+ s (dec membership-patience))
-              fail-k (first-below-enter a)
-              fail-due (when fail-k (+ (long t) (long fail-k)))
-              sched (cond-> []
-                      (< t completion) (conj [completion :promote-complete version])
-                      fail-due (conj [fail-due :promote-fail version]))
-              aff (reduce (fn [a [ev kind ver]]
-                            (add-scheduled a edge pair ev kind ver))
-                          aff sched)]
-          [(assoc aff :edges (assoc-in (:edges aff) [pair :scheduled] sched))
-           (assoc edge :promote-start s :evict-start nil :scheduled sched)])
-        [aff (assoc edge :promote-start nil :evict-start nil :scheduled [])]))))
+  (let [[edge' additions] (schedule-plan edge t)
+        aff (reduce (fn [a [ev kind ver]]
+                      (add-scheduled a edge pair ev kind ver))
+                    aff additions)]
+    [(assoc aff :edges (assoc-in (:edges aff) [pair :scheduled] (:scheduled edge')))
+     edge']))
 
 (defn- init-edge
   [aff pair {:keys [a active? last promote-counter evict-counter]
@@ -303,18 +397,17 @@
               (add-pairs! [[a b]] (double w))))))
       (persistent! entries))))
 
-(defn candidate-pairs
+(defn- candidate-pairs-core
   "Return ordered candidate pairs with evidence for the event:
   {:pairs [pair...] :hint-evidence {pair weight} :ring #{pair} :active #{cols}}."
-  [aff active-cols hints]
-  (let [active (set active-cols)
-        hp (hint-pairs hints active)
+  [aff active hints]
+  (let [hp (hint-pairs hints active)
         hint-max (reduce (fn [m [p w]] (update m p (fnil max 0.0) w)) {} hp)
-        seen (atom #{})
+        seen (volatile! #{})
         out (transient [])
         add-pair! (fn [p]
                     (when (and (< (count out) touch-cap) (not (contains? @seen p)))
-                      (swap! seen conj p)
+                      (vswap! seen conj p)
                       (conj! out p)))]
     ;; priority 1: explicit hints, canonical pair order
     (doseq [p (sort pair-compare (keys hint-max))] (add-pair! p))
@@ -344,72 +437,182 @@
      :hint-evidence hint-max
      :active active}))
 
+(defn candidate-pairs
+  "Return ordered candidate pairs with evidence for the event:
+  {:pairs [pair...] :hint-evidence {pair weight} :ring #{pair} :active #{cols}}."
+  [aff active-cols hints]
+  (let [active (set active-cols)
+        m (meta aff)
+        topo (get m ::topology 0)
+        cache (get m ::candidate-cache {})
+        ck [active hints topo]]
+    (if-let [hit (get cache ck)]
+      hit
+      (candidate-pairs-core aff active hints))))
+
+(defn- add-due-addition [add-map ev pair kind version]
+  (if-let [tv (get add-map ev)]
+    (do (conj! tv {:pair pair :kind kind :version version :due ev})
+        add-map)
+    (assoc add-map ev (conj! (transient []) {:pair pair :kind kind :version version :due ev}))))
+
 (defn touch-pairs
   "Update affinity graph for active columns and hints at event t.
   Returns [aff' touched-count]."
   [aff active-cols hints t]
-  (let [{:keys [pairs hint-evidence active]} (candidate-pairs aff active-cols hints)
-        touched-count (atom 0)
-        aff' (reduce
-     (fn [aff pair]
-       (let [[a b] pair
-             existing (get-in aff [:edges pair])
-             active-both? (and (contains? active a) (contains? active b))
-             ring? (and (not existing) active-both?)
-             hint0 (get hint-evidence pair 0.0)
-             coact? (if existing active-both? ring?)
-             e (double (max hint0 (if coact? 1.0 0.0)))
-             a-eff (if existing (effective-a existing t) 0.0)
-             a-new (max 0.0 (min 1.0 (+ (* (- 1.0 alpha-co) a-eff)
-                                         (* alpha-co e))))
-             aff (unschedule aff pair)]
-         (swap! touched-count inc)
-         (if (< a-new prune-threshold)
-           (remove-edge aff pair)
-           (let [version (inc (long (:version aff 0)))
-                 old-active? (boolean (:active? existing))
-                 old-pc-start (:promote-start existing)
-                 old-ec-start (:evict-start existing)
-                 raw-old (if existing (effective-a existing t) 0.0)
-                 edge {:a a-new :last (long t) :active? old-active?
-                       :promote-start old-pc-start :evict-start old-ec-start
-                       :version version :scheduled []}
-                 ;; evaluate hysteresis at post-update raw for event t
-                 [edge aff]
-                 (cond
-                   old-active?
-                   (if (<= a-new a-exit)
-                     (let [s (or old-ec-start (long t))
-                           cnt (inc (- (long t) s))]
-                       (if (>= cnt membership-patience)
-                         [(assoc edge :active? false :evict-start nil :promote-start nil
-                                 :evicted-at t) 
-                          (-> aff (record-event! :evictions {:pair pair :event t :kind :evict}))]
-                         [(assoc edge :evict-start s :promote-start nil) aff]))
-                     [(assoc edge :evict-start nil :promote-start nil) aff])
-                   :else
-                   (if (>= a-new a-enter)
-                     (let [s (if (and old-pc-start (>= raw-old a-enter)) old-pc-start (long t))
-                           cnt (inc (- (long t) s))]
-                       (if (>= cnt membership-patience)
-                         [(assoc edge :active? true :promote-start nil :evict-start nil
-                                 :promoted-at t)
-                          (-> aff (record-event! :promotions {:pair pair :event t :kind :promote}))]
-                         [(assoc edge :promote-start s :evict-start nil) aff]))
-                     [(assoc edge :promote-start nil :evict-start nil) aff]))
-                 aff (-> aff
-                         (assoc :version version)
-                         (assoc-in [:edges pair] edge)
-                         (update :adj add-adj pair))
-                 [aff edge] (schedule-edge aff edge pair t)]
-             (assoc-in aff [:edges pair] edge)))))
-     aff
-     pairs)]
-    [aff' @touched-count]))
+  (let [active (set active-cols)
+        m (or (meta aff) {})
+        topo (long (get m ::topology 0))
+        cache (get m ::candidate-cache {})
+        ck [active hints topo]
+        cached (get cache ck)
+        cp (or cached (candidate-pairs-core aff active hints))
+        aff0 (if (and (nil? cached) (< (count cache) 16))
+               (with-meta aff (assoc m ::topology topo
+                                     ::candidate-cache (assoc cache ck cp)))
+               (with-meta aff m))
+        {:keys [pairs hint-evidence]} cp
+        edges0 (:edges aff0)
+        adj0 (:adj aff0)
+        due0 (:due aff0)
+        base-ver (long (:version aff0 0))
+        kcache (volatile! {})
+        [edges1 adj1 ver prom evict old-sched-map rm-evs add-map touched topology-changed?]
+        (loop [ps pairs
+               edges edges0
+               adj adj0
+               ver base-ver
+               prom (:promotions aff0)
+               evict (:evictions aff0)
+               old-sched (transient {})
+               rm-evs (transient #{})
+               add-map {}
+               touched 0
+               topo-changed? false]
+          (if-let [pair (first ps)]
+            (let [[a b] pair
+                  existing (get edges pair)
+                  active-both? (and (contains? active a) (contains? active b))
+                  ring? (and (not existing) active-both?)
+                  hint0 (get hint-evidence pair 0.0)
+                  coact? (if existing active-both? ring?)
+                  e (double (max hint0 (if coact? 1.0 0.0)))
+                  raw-old (if existing (effective-a existing t) 0.0)
+                  a-new (max 0.0 (min 1.0 (+ (* (- 1.0 alpha-co) raw-old)
+                                              (* alpha-co e))))
+                  sched-old (:scheduled existing)
+                  old-sched (if (seq sched-old)
+                              (assoc! old-sched pair sched-old)
+                              old-sched)
+                  rm-evs (if (seq sched-old)
+                           (reduce (fn [s [ev _ _]] (conj! s (long ev))) rm-evs sched-old)
+                           rm-evs)]
+              (if (< a-new prune-threshold)
+                (if existing
+                  (recur (rest ps)
+                         (dissoc edges pair)
+                         (-> adj (update a disj b) (update b disj a))
+                         ver prom evict old-sched rm-evs add-map
+                         (inc touched) true)
+                  (recur (rest ps) edges adj ver prom evict old-sched rm-evs add-map
+                         (inc touched) topo-changed?))
+                (let [version (inc ver)
+                      old-active? (boolean (:active? existing))
+                      old-pc-start (:promote-start existing)
+                      old-ec-start (:evict-start existing)
+                      add-adj? (not existing)]
+                  (if (and old-active? (> a-new a-exit))
+                    ;; common active edge stays active; direct schedule plan
+                    (let [k (cached-exit-k kcache a-new)
+                          ev (when k (+ (long t) (long k)))
+                          sched (if k [[ev :evict-cross version]] [])
+                          edge {:a a-new :last (long t) :active? true
+                                :promote-start nil :evict-start nil
+                                :version version :scheduled sched}
+                          add-map (if k
+                                    (add-due-addition add-map ev pair :evict-cross version)
+                                    add-map)
+                          edges (assoc edges pair edge)
+                          adj (if add-adj? (add-adj adj pair) adj)]
+                      (recur (rest ps) edges adj version prom evict
+                             old-sched rm-evs add-map (inc touched)
+                             (or topo-changed? add-adj?)))
+                    (let [edge0 {:a a-new :last (long t) :active? old-active?
+                                 :promote-start old-pc-start :evict-start old-ec-start
+                                 :version version :scheduled []}
+                          [edge1 prom evict]
+                          (cond
+                            old-active?
+                            (if (<= a-new a-exit)
+                              (let [s (or old-ec-start (long t))
+                                    cnt (inc (- (long t) (long s)))]
+                                (if (>= cnt membership-patience)
+                                  [(assoc edge0 :active? false :evict-start nil :promote-start nil
+                                          :evicted-at t)
+                                   prom
+                                   (conj evict {:pair pair :event t :kind :evict})]
+                                  [(assoc edge0 :evict-start s :promote-start nil) prom evict]))
+                              [(assoc edge0 :evict-start nil :promote-start nil) prom evict])
+                            :else
+                            (if (>= a-new a-enter)
+                              (let [s (if (and old-pc-start (>= raw-old a-enter)) old-pc-start (long t))
+                                    cnt (inc (- (long t) (long s)))]
+                                (if (>= cnt membership-patience)
+                                  [(assoc edge0 :active? true :promote-start nil :evict-start nil
+                                          :promoted-at t)
+                                   (conj prom {:pair pair :event t :kind :promote})
+                                   evict]
+                                  [(assoc edge0 :promote-start s :evict-start nil) prom evict]))
+                              [(assoc edge0 :promote-start nil :evict-start nil) prom evict]))
+                          [edge2 additions] (schedule-plan edge1 t kcache)
+                          add-map (reduce (fn [am [ev kind ver0]]
+                                            (add-due-addition am ev pair kind ver0))
+                                          add-map additions)
+                          edges (assoc edges pair edge2)
+                          adj (if add-adj? (add-adj adj pair) adj)]
+                      (recur (rest ps) edges adj version prom evict
+                             old-sched rm-evs add-map (inc touched)
+                             (or topo-changed? add-adj?)))))))
+            [edges adj ver prom evict (persistent! old-sched) (persistent! rm-evs)
+             (into {} (for [[ev tv] add-map] [ev (persistent! tv)]))
+             touched topo-changed?]))
+        due1 (if (empty? rm-evs)
+               due0
+               (reduce (fn [d ev]
+                         (let [entries (get d ev [])
+                               kept (vec (remove (fn [en]
+                                                   (when-let [sched (get old-sched-map (:pair en))]
+                                                     (some (fn [[ev0 kind ver0]]
+                                                             (and (= ev0 ev)
+                                                                  (= kind (:kind en))
+                                                                  (= ver0 (:version en))))
+                                                           sched)))
+                                                 entries))]
+                           (if (seq kept) (assoc d ev kept) (dissoc d ev))))
+                       due0 rm-evs))
+        due2 (if (empty? add-map)
+               due1
+               (reduce (fn [d [ev entries]]
+                         (update d ev (fnil into []) entries))
+                       due1 add-map))
+        adj2 (if topology-changed?
+               (into {} (for [[k v] adj1 :when (seq v)] [k v]))
+               adj1)
+        m1 (meta aff0)
+        m2 (assoc (if topology-changed?
+                    (assoc m1 ::topology (inc topo) ::candidate-cache {})
+                    m1)
+                  ::last-touched-pairs pairs)]
+    [(with-meta (assoc aff0 :edges edges1 :adj adj2 :due due2
+                       :version ver :promotions prom :evictions evict)
+       m2)
+     touched]))
 
 (defn active-edge-components
   "Connected components of active columns using active edges."
   [aff cols]
+  (if (empty? cols)
+    []
   (let [edges (:edges aff)
         adj (reduce (fn [m [[a b] e]]
                       (if (:active? e)
@@ -432,7 +635,7 @@
                                    acc))]
                       (recur (rest pending) (conj out comp) (into seen comp))))
                   out))]
-    (ids/sort-id-vectors (mapv #(ids/sorted-ids %) comps))))
+    (ids/sort-id-vectors (mapv #(ids/sorted-ids %) comps)))))
 
 (defn mean-active-affinity [aff component t]
   (let [cs (set component)

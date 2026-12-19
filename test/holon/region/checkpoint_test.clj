@@ -423,3 +423,12 @@
                         (= 0 (:from-version %))
                         (= 1 (:to-version %)))
                   (:ledger r0)))))))
+
+(deftest checkpoint-nonnumeric-version-mismatch
+  (let [s0 (st/make-state {:seed 33 :initial-columns (fx/cols 1)})
+        cp (cp/checkpoint s0)]
+    (doseq [bad ["2" :two nil 2.5 [] {}]]
+      (let [err (error-of #(cp/restore (cp/encode (assoc cp :checkpoint-version bad))))]
+        (is (= :checkpoint-version-mismatch err)
+            (str "nonnumeric/invalid version " (pr-str bad) " -> " (pr-str err)))))))
+

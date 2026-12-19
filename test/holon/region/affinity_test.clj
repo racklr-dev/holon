@@ -411,3 +411,25 @@
         (is (= 3 (count (:columns s1))))
         (is (= 1 (:observation-epoch s1) (:stream-event-index s1)))
         (is (= 0 (:output-epoch s1)))))))
+
+(deftest candidate-cache-invalidates-on-edge-add-and-remove
+  (let [c0 (fx/col 0) c1 (fx/col 1)
+        pair (aff/canonical-pair c0 c1)]
+    (testing "edge birth invalidates cached candidate pairs for same active set"
+      (let [[g1 _] (aff/touch-pairs (aff/make-graph) [c0] {} 1)
+            _ (is (empty? (:pairs (aff/candidate-pairs g1 [c0] {}))))
+            [g2 _] (aff/touch-pairs g1 [c0 c1] {} 2)
+            _ (is (some? (aff/edge g2 c0 c1)))
+            [g3 touched] (aff/touch-pairs g2 [c0] {} 3)
+            e (aff/edge g3 c0 c1)]
+        (is (pos? touched))
+        (is (= 3 (:last e)) "cached active set must touch newly born edge")
+        (is (approx= (* 0.95 (* 0.05 (Math/pow 0.999 1))) (:a e)))))
+    (testing "remove-edge-public invalidates cached candidate pairs"
+      (let [g0 (aff/init-graph [[c0 c1 {:a 0.5 :active? false :last 1}]])
+            _ (is (seq (:pairs (aff/candidate-pairs g0 [c0] {}))))
+            g1 (aff/remove-edge-public g0 pair)]
+        (is (nil? (aff/edge g1 c0 c1)))
+        (is (empty? (:adj g1)))
+        (is (empty? (:pairs (aff/candidate-pairs g1 [c0] {}))))))))
+

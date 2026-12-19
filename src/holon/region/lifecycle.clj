@@ -65,10 +65,9 @@
                 raw
                 (recur next visited)))))))))
 
-(defn placement-candidate
-  "Compute raw placement cell for a region from member columns.
-  columns map id->column map with :position and :visit-weight;
-  affinities optional map pair->effective affinity (or fn [a b]->a)."
+(defn placement-candidate-info
+  "Compute raw placement cell for a region from member columns and report
+  whether the centroid was dispersed (medoid path)."
   [members columns affinities]
   (let [members (vec members)
         cols (mapv #(get columns %) members)
@@ -89,16 +88,16 @@
                    0.0)
         dispersed? (or (< norm dispersed-norm) (< mean-cos dispersed-cos))]
     (if-not dispersed?
-      (raw-cell c)
+      {:candidate (raw-cell c) :dispersed? false}
       ;; medoid: largest sum of affinity to other members; tie lowest unsigned
       ;; cell ID then column ID
       (let [aff-of (fn [a b]
                      (if (fn? affinities)
                        (double (affinities a b))
                        (if-let [e (get affinities [a b])]
-                         (double (if (map? e) (:a e 0.0) e))
+                         (double (if (map? e) (get e :a 0.0) e))
                          (if-let [e (get affinities [b a])]
-                           (double (if (map? e) (:a e 0.0) e))
+                           (double (if (map? e) (get e :a 0.0) e))
                            0.0))))
             scored (for [m members
                          :let [c (get columns m)
@@ -114,7 +113,14 @@
                                  (if (zero? cu) (compare (pr-str (:id a)) (pr-str (:id b))) cu))
                                c)))
                          scored)]
-        (:cell best)))))
+        {:candidate (:cell best) :dispersed? true}))))
+
+(defn placement-candidate
+  "Compute raw placement cell for a region from member columns.
+  columns map id->column map with :position and :visit-weight;
+  affinities optional map pair->effective affinity (or fn [a b]->a)."
+  [members columns affinities]
+  (:candidate (placement-candidate-info members columns affinities)))
 
 (defn update-placement-state
   "Return updated placement map and update record for one region after computing

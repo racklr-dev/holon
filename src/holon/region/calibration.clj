@@ -497,8 +497,8 @@
    :cusum-pos 0.0 :cusum-neg 0.0 :last-z 0.0 :regime :stable})
 
 (defn- benchmark-cusum [st z]
-  (let [cp (max 0.0 (+ (double (:cusum-pos st 0.0)) (- (double z) 0.5)))
-        cn (max 0.0 (+ (double (:cusum-neg st 0.0)) (- (- (double z)) 0.5)))
+  (let [cp (max 0.0 (+ (double (get st :cusum-pos 0.0)) (- (double z) 0.5)))
+        cn (max 0.0 (+ (double (get st :cusum-neg 0.0)) (- (- (double z)) 0.5)))
         [cp cn regime]
         (cond
           (>= cp 5.0) [0.0 cn :shock]
@@ -515,7 +515,8 @@
         sd (Math/sqrt (max (double var-ell) 1e-12))
         z (/ (- ell (double mean-ell)) (max sd 1e-6))
         mean2 (+ (* 0.99 (double mean-ell)) (* 0.01 ell))
-        var2 (+ (* 0.99 (double var-ell)) (* 0.01 (Math/pow (- ell (double mean-ell)) 2)))
+        d (- ell (double mean-ell))
+        var2 (+ (* 0.99 (double var-ell)) (* 0.01 (* d d)))
         [cp cn regime] (benchmark-cusum st z)]
     (-> st
         (assoc :n (inc (long (:n st 0))) :mean-ell mean2 :var-ell var2)

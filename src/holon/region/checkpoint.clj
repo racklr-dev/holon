@@ -76,6 +76,17 @@
 (defn- mismatch! [error msg data]
   (throw (ex-info msg (merge {:error error} data))))
 
+(defn- version->long
+  "Coerce an integer-valued checkpoint version number to long without throwing
+  on non-numeric or non-integral values (returns nil)."
+  [v]
+  (when (number? v)
+    (try
+      (let [n (long v)]
+        (when (or (integer? v) (== (double v) (double n)))
+          n))
+      (catch Throwable _ nil))))
+
 (defn restore
   "Restore state from checkpoint text/map. opts:
   :expected-checkpoint-version, :expected-schema-hashes, :expected-epochs,
@@ -85,24 +96,32 @@
   ([cp] (restore cp {}))
   ([cp {:keys [expected-checkpoint-version expected-schema-hashes expected-epochs
                expected-rng-registry explicit-remap] :as opts}]
-   (let [cp (decode cp)]
-     (when-not (and (map? cp) (some? (:checkpoint-version cp)))
+   (let [cp (decode cp)
+         raw-version (when (map? cp) (:checkpoint-version cp))
+         cv (when (map? cp) (version->long raw-version))]
+     (when-not (some? cv)
        (mismatch! :checkpoint-version-mismatch "invalid checkpoint schema/version"
-                  {:got (:checkpoint-version cp)}))
-     (let [cv (long (:checkpoint-version cp))
-           target-version (long (or expected-checkpoint-version checkpoint-version))
+                  {:got raw-version}))
+     (let [exp-v (when (some? expected-checkpoint-version)
+                   (version->long expected-checkpoint-version))
+           target-version (long (or exp-v checkpoint-version))
            is-current? (= cv (long checkpoint-version))
-           expected-mismatch? (and expected-checkpoint-version
-                                   (not= (long expected-checkpoint-version) cv))
+           expected-mismatch? (and (some? expected-checkpoint-version)
+                                   (not= exp-v cv))
+           remap-from (when (map? explicit-remap)
+                        (version->long (:from-version explicit-remap)))
+           remap-to (when (map? explicit-remap)
+                      (version->long (:to-version explicit-remap)))
            valid-remap? (and (map? explicit-remap)
-                             (= cv (long (or (:from-version explicit-remap) -1)))
-                             (= target-version (long (or (:to-version explicit-remap) -1)))
+                             (some? remap-from) (some? remap-to)
+                             (= cv remap-from)
+                             (= target-version remap-to)
                              (sequential? (:entries explicit-remap)))
            migration? (or (not is-current?) expected-mismatch?)]
        (when (and migration? (not valid-remap?))
          (mismatch! :checkpoint-version-mismatch "checkpoint version mismatch"
                     {:expected (or expected-checkpoint-version checkpoint-version)
-                     :got cv}))
+                     :got raw-version}))
        (when (and expected-schema-hashes
                   (not= expected-schema-hashes (serialize-value (:schema-hashes cp))))
          (mismatch! :checkpoint-schema-mismatch "checkpoint schema hashes mismatch"

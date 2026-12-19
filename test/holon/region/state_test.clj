@@ -318,3 +318,99 @@
         (is (= [0 1] (get-in s1 [:regions (fx/reg 0) :channels :ch-global :counts])))
         (is (= 1 (:observation-epoch s1) (:output-epoch s1)))
         (is (= 1 (:region-map-epoch s1)))))))
+
+(deftest split-partition-regression
+  (let [{:keys [s99]} (fx/life-split-basic)
+        s100 (st/commit s99 {})]
+    (is (= #{:region:0 :region:1} (set (keys (:regions s100))))
+        "split-partition must produce a sibling region at t=100")
+    (is (= (set (map fx/col (range 0 4)))
+           (set (get-in s100 [:regions (fx/reg 0) :members]))))
+    (is (= (set (map fx/col (range 4 8)))
+           (set (get-in s100 [:regions (fx/reg 1) :members]))))))
+
+(deftest update-channel-validation-before-calibration-binary
+  (let [bin (assoc (fx/channel-binary 2) :channel-id :p)
+        c0 (ids/col-id 0)
+        s0 (st/make-state {:seed 21
+                           :initial-columns [{:id c0 :atom :a0}]
+                           :initial-regions
+                           [{:id (fx/reg 0) :members [c0]
+                             :channels {:p bin}}]})
+        before (enc s0)]
+    (testing "binary 1.0/0.0 outcomes update belief and calibration"
+      (let [s1 (st/commit s0 {:channels {:p 1.0}})
+            s2 (st/commit s1 {:channels {:p 0.0}})
+            n2 (get-in s2 [:regions (fx/reg 0) :channels :p])]
+        (is (= 1 (:successes n2)))
+        (is (= 1 (:failures n2)))
+        (is (some? (get-in s2 [:channel-calibration [(fx/reg 0) :p]])))))
+    (testing "invalid outcomes reject before calibration/belief mutation"
+      (doseq [bad [-1 2 1.5 :bad]]
+        (is (= :invalid-outcome
+               (error-of #(st/commit s0 {:channels {:p bad}})))
+            (str "scalar outcome " (pr-str bad)))
+        (is (= before (enc s0))))
+      (is (= :invalid-outcome
+             (error-of #(st/commit s0 {:channel-events
+                                       [{:region-id (fx/reg 0) :channel-id :p
+                                         :outcome 2}]})))
+          "channel-event invalid outcome")
+      (is (= before (enc s0))))))
+
+(deftest expand-codespace-rebuilds-region-slot-pointers
+  (let [bin (assoc (fx/channel-binary 2) :channel-id :ch)
+        s0 (st/make-state {:seed 32
+                           :initial-columns (fx/cols 2)
+                           :initial-regions
+                           [{:id (fx/reg 0) :members [(fx/col 0)]
+                             :channels {:ch bin}}
+                            {:id (fx/reg 1) :members [(fx/col 1)]
+                             :channels {:ch bin}}]})
+        old0 (get-in s0 [:regions (fx/reg 0)])
+        old1 (get-in s0 [:regions (fx/reg 1)])
+        old-slots (concat [(:meta-slot old0)]
+                          (get-in old0 [:channel-slots :ch])
+                          [(:meta-slot old1)]
+                          (get-in old1 [:channel-slots :ch]))
+        s1 (st/expand-codespace
+            s0 {:version 2 :capacity 64 :from-version 1
+                :requests [{:kind :meta :region-id (fx/reg 0)}
+                           {:kind :channel :region-id (fx/reg 0)
+                            :channel-id :ch :block-index 0}]}
+            50)
+        cs (:codespace s1)
+        r0 (get-in s1 [:regions (fx/reg 0)])
+        r1 (get-in s1 [:regions (fx/reg 1)])]
+    (is (= 2 (:version cs)))
+    (is (every? #(get-in cs [:slots % :tombstoned?]) old-slots))
+    (is (= 1 (count (get-in r0 [:channel-slots :ch]))))
+    (is (some? (:meta-slot r0)))
+    (is (every? #(and (some? %) (false? (get-in cs [:slots % :tombstoned?])))
+                (concat [(:meta-slot r0)] (get-in r0 [:channel-slots :ch]))))
+    (is (every? #(= 2 (get-in cs [:slots % :version]))
+                (concat [(:meta-slot r0)] (get-in r0 [:channel-slots :ch]))))
+    (is (nil? (:meta-slot r1)) "unrequested region meta pointer cleared")
+    (is (= {} (:channel-slots r1)) "unrequested region channel pointers cleared")
+    (is (= (schema/lattice-schema-hash (:channels r0))
+           (get-in r0 [:schema-hashes :lattice])))
+    (is (= (schema/decision-schema-hash) (get-in r0 [:schema-hashes :decision])))
+    (is (= (cp/encode (cp/checkpoint s1))
+           (cp/encode (cp/checkpoint (cp/restore (cp/encode (cp/checkpoint s1)))))))))
+
+(deftest merge-regions-carries-channel-provenance
+  (let [s0 (:s0 (fx/life-merge-basic))
+        s0 (-> s0
+               (assoc-in [:regions (fx/reg 0) :channel-provenance]
+                         {:ch-shared #{(fx/col 0) (fx/col 1)}
+                          :ch-only-0 #{(fx/col 2)}})
+               (assoc-in [:regions (fx/reg 1) :channel-provenance]
+                         {:ch-shared #{(fx/col 5) (fx/col 6)}
+                          :ch-only-1 #{(fx/col 7)}}))
+        s (last (reductions st/commit s0 (repeat 101 {})))
+        prov (get-in s [:regions (fx/reg 0) :channel-provenance])]
+    (is (= #{ (fx/col 0) (fx/col 1) (fx/col 5) (fx/col 6)}
+           (get prov :ch-shared)))
+    (is (= #{(fx/col 2)} (get prov :ch-only-0)))
+    (is (= #{(fx/col 7)} (get prov :ch-only-1)))))
+
