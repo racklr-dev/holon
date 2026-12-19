@@ -30,8 +30,8 @@ the live state.
 |---|---|---|---|
 | `columns/connections`, `columns/temporal_memory` | Primitive arrays owned by the connection/TM handle; `:gen-cell` guards reject learning through stale handles. Learning operations thread the returned handle. | Inference/read helpers do not mutate arrays (stale read guards avoid OOB reads). | `columns/checkpoint` encode/decode via `store/encode-arrays-mixed` + typed decode; decoded maps get fresh arrays/new generation and restore `:zombie-permutation` (nil or long array). |
 | `columns/spatial_pooler` | Connections handle owns `:proximal-sg`; learning via `step!` returns a new handle and rejects stale learning handles. | `active-columns` and checkpoint reads do not mutate the pooler. | `encode-sp` / `decode-sp` use `store/encode-arrays-mixed` with versioned meta/scalars; fresh arrays on decode. |
-| `agent/policy`, `agent/value`, `agent/q` | Single-owner mutable policy/value/Q state; actor/update functions return updated handles. Q traces are bounded sparse maps with deterministic trace cap; policy/value eligibility traces currently use persistent trace maps (primitive sparse-table migration is pending under `holon-c1t.6`). | `act!`/`probabilities`/trace queries do not mutate supplied input arrays; returned diagnostic vectors are fresh. | `agent/state` serializes the full agent state as EDN typed array maps (format-version 1). |
-| `agent/arbiter` | Functional value semantics: select/observe return new arbiter state; observe currently allocates fresh variance arrays when forgetting is active (lazy closed-form forgetting is pending under `holon-c1t.6`). | `select`/statistics reads are pure; observe never aliases caller feature arrays into state. | Persisted through `agent/state` EDN encoding. |
+| `agent/policy`, `agent/value`, `agent/q` | Single-owner mutable policy/value/Q state; actor/update functions return updated handles. Sparse eligibility traces use flat primitive tables (`:ids`, `:slot`/`:lookup`, dense `:vals`/`:ts`, `:n`) with deterministic update order, trace caps/prune and Watkins/IW semantics; `trace-keys`/`trace-entry`/`trace-count`/`trace-contains?` are pure read-only introspection. | `act!`/`probabilities`/trace queries do not mutate supplied input arrays; returned diagnostic vectors are fresh; stale handled state ownership documented in namespace docstrings. | `agent/state` serializes the full agent state as EDN typed array maps (format-version 1). |
+| `agent/arbiter` | Functional value semantics: select/observe return new arbiter state; per-candidate sparse feature maps hold `[mu var ts]`, with a global clock and closed-form dt precision forgetting (active offset/archived frozen time) applied only to touched features. | `select`/statistics reads are pure; observe never aliases caller feature arrays into state; previous arbiter tables are not mutated. | Persisted through `agent/state` EDN encoding. |
 | `experts/blend` | `make-pool` owns `:log-weights` (double array); `observe!` mutates it in place after validating outcome range and before returning the pre-update mixture. | `weights` and `pool-probs` are read-only and return fresh double arrays; they never mutate log-weights. | Pools are part of model/agent state and serialized via the enclosing typed encoder. |
 | `region/state`, `region/checkpoint`, `region/schema` | Region state values are immutable persistent maps; RNG states hold primitive arrays and are serialized explicitly. Derived caches live in metadata and are never checkpointed. | `commit` is atomic: errors leave input state unchanged; reads do not mutate codespace/provenance/calibration arrays. | `checkpoint`/`encode`/`restore` serialize complete state, RNG registry, epochs, schema hashes through canonical EDN; `serialize-value` handles EDN-safe long-array RNG state. Schema/decision digests use `holon.canonical`. |
 | `scope/discover`, `scope/runtime` | Scope owns level arrays (`:flat`, `:centroids`, `:sims`, `:out`); `observe!` threads updated levels. `snapshot-scope`/`restore-scope` deep-copy via `holon.arrays/clone-value`. | `preview-scope`/`preview!` do not mutate scope/model; inference reads are pure. | `snapshot-runtime` stores a scope deep copy plus lattice model header/rows; `restore-runtime` rebuilds independent scope arrays and model. |
@@ -48,6 +48,9 @@ the live state.
 - Canonical EDN/SHA consolidated in `holon.canonical`; quality runner config
   hash uses it now. Region schema alias is pending follow-up after active region
   work, preserving existing digest values and config SHA provenance.
+- Agent policy/value/q sparse trace tables and arbiter closed-form forgetting
+  landed in `5bca6a6` with policy/value/q/arbiter differential parity, long-run
+  and ownership/read-purity tests; agent read paths are non-mutating.
 - Two serialization formats are intentionally retained:
   1. `holon.store` binary typed arrays for columns checkpoints and lattice
      model stores (compact, versioned per subsystem).
@@ -55,8 +58,8 @@ the live state.
      agent/region state (human-readable, exact-EDN round-trip checked by tests).
 - `experts/blend` read paths are non-mutating and have regression tests;
   columns/TM/spatial-pooler mutable handles retain `:gen-cell` stale-handle
-  guards. Pending: agent trace/arbiter primitive migration and read-purity
-  tests under `holon-c1t.6`.
+  guards; agent trace/arbiter primitive migration and read-purity contracts
+  landed in `5bca6a6`.
 
 ## Evidence / regression tests
 

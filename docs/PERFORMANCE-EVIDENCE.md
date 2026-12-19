@@ -50,5 +50,22 @@ unified/agent loop tests (44 tests / 333 assertions).
 Plain and typed slow decoders share one `decode-blob-slow`; store/sqlite tests
 verify tagged/untagged type and error parity (17 tests / 132 assertions).
 
-(Additional subsystem rows for lattice/GLA/TM/agent/region are appended as
+
+## Agent traces and arbiter (c1t.6)
+
+Policy/value/Q primitive sparse trace tables and arbiter sparse per-feature
+closed-form forgetting (`5bca6a6`); differential parity vs map/dense references
+and long-run/immutability tests (122 tests / 60,014 assertions).
+
+| Probe (same workload before -> after) | Before | After |
+|---|---:|---:|
+| policy act+update | 317.4 us/op | 89.2 us/op |
+| policy epsilon act+update | 150.2 us/op | 50.3 us/op |
+| value TD(lambda) | 111.6 us/op | 18.0 us/op |
+| Q(lambda) act+update | 83.0 us/op | 11.9 us/op |
+| arbiter W=512 select+observe | 42.3 us/op | 21.4 us/op |
+| arbiter observe-only | ~2.3 us/op | ~2.3 us/op flat across W=30..4096 (O(|fs|)) |
+
+
+(Additional subsystem rows for lattice/GLA/TM/region are appended as
 their batches land.)
