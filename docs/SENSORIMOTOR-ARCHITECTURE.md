@@ -199,6 +199,27 @@ glue fixes:
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter when planning uncertainty is low.
 
+`holon.sensorimotor.runtime` is the generic closed-loop runtime wrapper over
+the schema-v1 state so Doom wiring only supplies sensory mapping, env
+actions/rewards/needs and configuration. `make-runtime` takes `:adapters` (or
+`:pipeline`), `:env` callbacks (`:initial`, `:observe`, `:step`), shared
+action/feature descriptors, initial stage states and optional `:collaborators`
+overrides over `standard-collaborators`. `step` and `advance` run every stage
+in contract order with one state owner per stage and validate the resulting
+state; `snapshot`/`restore` copy the whole loop deterministically (adapters,
+env, SP/TM/scope/region/belief/decision/habitual/arbiter/attention/credit/RNG);
+`reset` rebuilds a fresh episode from the preserved configuration; `telemetry`
+is derived from the current state snapshot with optional collaborator
+extension. Standard collaborators reuse the generic engine components
+(`sp/step!`, action-conditioned `tm/compute-action`, `scope.runtime/observe!`,
+region state commit/action model, `agent.decision/decide`,
+`habitual/learn`, `credit/compose`, `attention/cycle`) with config hooks for
+joint feature blocks, region/scope observation mapping and decision/learn
+options. `holon.sensorimotor.runtime-test` exercises the wrapper with a
+synthetic non-Doom environment: step/advance determinism, stage state changes,
+collaborator and telemetry overrides, whole-loop snapshot/restore equality,
+reset isolation and invalid configuration errors.
+
 The executable synthetic non-Doom vertical slice now runs
 perceive -> sensory pipeline/fuse -> shared feature-space descriptor/columns
 -> action-conditioned TM with shared action-space efference-copy SDRs -> TM
@@ -221,8 +242,8 @@ attention updates -> telemetry derived from the same state snapshot. It
 exercises EFE preference reversal, snapshot/restore continuation equality
 (`holon.sensorimotor/snapshot-state`/`restore-state`, with object-array
 deep-copy isolation in `holon.arrays/clone-value`) and deterministic episode
-reset replay. Remaining `holon-xlq` work is the generic loop runtime wrapper
-for whole-loop checkpoint/reset beyond the synthetic slice, and `holon-rfn`
-Doom wiring/evaluation stays deferred until architecture review. Contract
+reset replay. `holon-xlq` now has the generic runtime wrapper and synthetic tests in
+`holon.sensorimotor.runtime-test`; `holon-rfn` Doom wiring/evaluation follows
+using the runtime with only Doom sensory/env/config collaborators. Contract
 fields or stage APIs that conflict with implementations must be updated in
 this document and the relevant beads before building disconnected pieces.

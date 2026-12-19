@@ -51,6 +51,8 @@
             [holon.agent.robustness-test]
             [holon.agent.robustness-round2-test]
             [holon.agent.loop-test]
+            [holon.agent.efe-test]
+            [holon.agent.habitual-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -69,7 +71,7 @@
             [holon.replay-equivalence-test]
             [holon.sensory-test]
             [holon.sensorimotor-test]
-))
+            [holon.sensorimotor.runtime-test]))
 
 (def test-namespaces
   '[holon.store-test
@@ -123,6 +125,8 @@
     holon.agent.robustness-test
     holon.agent.robustness-round2-test
     holon.agent.loop-test
+    holon.agent.efe-test
+    holon.agent.habitual-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test
@@ -140,7 +144,8 @@
     holon.spatial-online-test
     holon.replay-equivalence-test
     holon.sensory-test
-    holon.sensorimotor-test])
+    holon.sensorimotor-test
+    holon.sensorimotor.runtime-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]
