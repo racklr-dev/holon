@@ -4,11 +4,12 @@
   (:require [holon.region.state :as st]
             [holon.region.ids :as ids]
             [holon.region.lifecycle :as life]
-            [holon.region.codespace :as cs]
+            [holon.region.affinity :as aff]
             [holon.region.decision :as decision]
             [holon.region.belief :as belief]
             [holon.region.calibration :as cal]
             [holon.region.checkpoint :as checkpoint]
+            [holon.region.schema :as schema]
             [holon.agent.arbiter :as arb]))
 
 (set! *unchecked-math* true)
@@ -16,10 +17,29 @@
 (defn col [i] (ids/col-id i))
 (defn reg [i] (ids/region-id i))
 
-(defn- cat-schema [K] {:type :categorical :K K :prior (vec (repeat K 1.0))
-                       :support-bins (mapv (fn [i] {:outcome i}) (range K))})
-(defn- cnt-schema [] {:type :count :K 1 :prior {:alpha 1.0 :beta 1.0}
-                      :support-bins [{:lo 0 :hi :inf}]})
+(defn- cat-schema [K]
+  {:type :categorical :K K :prior (vec (repeat K 1.0))
+   :support-bins (mapv (fn [i] {:outcome i}) (range K))})
+(defn- cnt-schema []
+  {:type :count :K 1 :prior {:alpha 1.0 :beta 1.0}
+   :support-bins [{:lo 0 :hi :inf}]})
+
+(defn- cat-node [cid K counts]
+  (let [n (belief/make-channel-node (assoc (cat-schema K) :channel-id cid))]
+    (assoc n :counts (vec counts))))
+
+(defn- count-node [cid sum exposure]
+  (let [n (belief/make-channel-node (assoc (cnt-schema) :channel-id cid))]
+    (assoc n :sum-counts sum :exposure exposure)))
+
+(defn- cat-id [r] (keyword (str "ch-cat-" r)))
+(defn- count-id [r] (keyword (str "ch-count-" r)))
+
+(defn- ref-cat-node [r]
+  (cat-node (cat-id r) 4 [(+ 1 r) 2 3 4]))
+
+(defn- ref-count-node [r]
+  (count-node (count-id r) (+ 1 (* 2 r)) (+ 1 r)))
 
 (defn candidate-psi
   "Frozen 4 sparse feature indices in [0, W) for candidate m at event t."
@@ -47,45 +67,84 @@
     (reduce (fn [a m] (arb/add-candidate a (keyword (str "m" m))))
             a (range M))))
 
+(defn- ring-position [i n]
+  (life/normalize3 [(Math/cos (* 2.0 Math/PI (/ (double i) (double n))))
+                    (Math/sin (* 2.0 Math/PI (/ (double i) (double n))))
+                    0.1]))
+
+(defn- canon-pair [a b]
+  (if (<= (compare (pr-str a) (pr-str b)) 0) [a b] [b a]))
+
+(defn- edge-entry [a b w active?]
+  (let [[x y] (canon-pair a b)]
+    [x y {:a (double w) :active? active? :last 1}]))
+
+(defn- complete-edges [members w active?]
+  (vec (for [i (range (count members))
+             j (range (inc i) (count members))]
+         (edge-entry (nth members i) (nth members j) w active?))))
+
+(defn- cross-edges [as bs w active?]
+  (vec (for [a as b bs]
+         (edge-entry a b w active?))))
+
+(defn- reference-columns []
+  (vec (for [i (range 64)]
+         {:id (col i) :atom (keyword (str "f" i)) :slice [i]
+          :position (ring-position i 64)})))
+
+(defn- reference-edges []
+  (vec (concat
+        (mapcat (fn [r]
+                  (complete-edges (mapv col (range (* 8 r) (+ 8 (* 8 r)))) 0.6 true))
+                (range 8))
+        (mapcat (fn [r]
+                  (for [k (range 4)
+                        :let [a (col (+ (* 8 r) k))
+                              b (col (+ (* 8 (mod (inc r) 8)) (+ 4 k)))]]
+                    (edge-entry a b 0.2 false)))
+                (range 8)))))
+
+(defn- reference-region [r members]
+  {:id (reg r) :members members
+   :channels {(cat-id r) (ref-cat-node r)
+              (count-id r) (ref-count-node r)}})
+
+(defn- reference-slots []
+  (into {}
+        (for [r (range 8)]
+          [(reg r) {:meta r
+                    :channels {(cat-id r) [(+ 8 (* 2 r))]
+                               (count-id r) [(+ 9 (* 2 r))]}}])))
+
+(defn reference-candidates []
+  (into {}
+        (for [m (range 8)]
+          (let [v0 (Math/sin (* 2.0 Math/PI (/ m 8.0)))]
+            [(keyword (str "m" m))
+             (decision/make-head
+              {:option-values [v0 (- v0)]
+               :visits (+ 5 (* 2 m))})]))))
+
 (defn reference-fixture
   "(seed601) 64 columns, 8 regions, 256 stored edges, 16 channels, 8 inert heads."
   ([] (reference-fixture 601))
   ([seed]
    (let [seed (long seed)
-         c64 (vec (for [i (range 64)]
-                    {:id (col i) :atom (keyword (str "f" i)) :slice [i]
-                     :position (life/normalize3 [(Math/cos (* 2.0 Math/PI (/ i 64.0)))
-                                                 (Math/sin (* 2.0 Math/PI (/ i 64.0))) 0.1])}))
-         edges (vec (concat
-                     (for [r (range 8)
-                           :let [ms (mapv col (range (* 8 r) (+ 8 (* 8 r))))]
-                           i (range 8) j (range (inc i) 8)]
-                       [(nth ms i) (nth ms j) {:a 0.6 :active? true :last 1}])
-                     (for [r (range 8) k (range 4)
-                           :let [a (col (+ (* 8 r) k))
-                                 b (col (+ (* 8 (mod (inc r) 8)) (+ 4 k)))]]
-                       (if (neg? (compare (pr-str a) (pr-str b)))
-                         [a b {:a 0.2 :active? false :last 1}]
-                         [b a {:a 0.2 :active? false :last 1}]))))
          regions (vec (for [r (range 8)]
-                        (let [cat (belief/make-channel-node (assoc (cat-schema 4) :channel-id (keyword (str "ch-cat-" r))))
-                              cnt (belief/make-channel-node (assoc (cnt-schema) :channel-id (keyword (str "ch-count-" r))))
-                              cat (-> cat (assoc :counts (vec (mapv + [1 2 3 4] [r 0 0 0]))))
-                              cnt (-> cnt (assoc :sum-counts (+ 1 (* 2 r)) :exposure (+ 1 r)))]
-                          {:id (reg r) :members (mapv col (range (* 8 r) (+ 8 (* 8 r))))
-                           :channels {(keyword (str "ch-cat-" r)) cat
-                                      (keyword (str "ch-count-" r)) cnt}})))
-         s0 (st/make-state {:seed seed :initial-columns c64 :initial-edges edges
-                            :initial-regions regions})
-         cands (into {} (for [m (range 8)]
-                          [(keyword (str "m" m))
-                           (decision/make-head
-                            {:option-values [(Math/sin (* 2.0 Math/PI (/ m 8.0)))
-                                             (- (Math/sin (* 2.0 Math/PI (/ m 8.0))))]
-                             :visits (+ 5 (* 2 m))})]))
-         s0 (assoc s0 :candidates cands)]
+                        (reference-region r (mapv col (range (* 8 r) (+ 8 (* 8 r)))))))
+         s0 (st/make-state {:seed seed
+                            :initial-columns (reference-columns)
+                            :initial-edges (reference-edges)
+                            :initial-regions regions
+                            :initial-slots (reference-slots)})
+         s0 (assoc s0 :candidates (reference-candidates))]
      {:state s0 :arbiter (make-arbiter seed 8) :columns 64 :regions 8
       :edges 256 :channels 16 :candidates 8 :seed seed})))
+
+(defn- reference-outcomes [t r]
+  {(cat-id r) (mod (+ t r) 4)
+   (count-id r) (mod (+ t (* 2 r)) 10)})
 
 (defn reference-event [t]
   (let [r (mod (dec t) 8)]
@@ -93,11 +152,7 @@
                            (let [i (+ (* 8 r) k)]
                              {:entity-id (col i) :features [i] :value 1.0}))
                          (range 8))
-     :channels (merge
-                (into {} (for [rr (range 8)]
-                           [(keyword (str "ch-cat-" rr)) (mod (+ t rr) 4)]))
-                (into {} (for [rr (range 8)]
-                           [(keyword (str "ch-count-" rr)) (mod (+ t (* 2 rr)) 10)])))
+     :channels (into {} (mapcat (fn [rr] (reference-outcomes t rr)) (range 8)))
      :actions {:action (mod t 4) :efference (mod (inc t) 4)}}))
 
 (defn timed-step
@@ -112,8 +167,18 @@
         a2 (arb/observe a1 chosen (get fs chosen) y)]
     [s1 a2]))
 
+;; --- timing helpers ---------------------------------------------------------
+
 (defn quantile [sorted p]
   (nth sorted (cal/percentile-index p (count sorted))))
+
+(defn- stats-from-times [times n]
+  (let [sv (vec (sort (for [i (range n)] (aget ^doubles times i))))
+        mean (/ (reduce + 0.0 sv) (double n))]
+    {:n n
+     :median-ms (double (quantile sv 0.5))
+     :mean-ms mean
+     :p99-ms (double (quantile sv 0.99))}))
 
 (defn measure-ms [n f]
   (let [times (double-array n)]
@@ -122,10 +187,24 @@
             _ (f i)
             dt (/ (- (System/nanoTime) t0) 1.0e6)]
         (aset times i dt)))
-    (let [sv (vec (sort (for [i (range n)] (aget times i))))
-          mean (/ (reduce + 0.0 sv) (double n))]
-      {:n n :median-ms (double (quantile sv 0.5)) :mean-ms mean
-       :p99-ms (double (quantile sv 0.99))})))
+    (stats-from-times times n)))
+
+(defn- measure-seq-ms
+  "Time n sequential steps; f receives [acc i] and returns the next acc, so
+  evolving state/arbiter updates are carried across warmup and timed steps."
+  [n init f]
+  (let [times (double-array n)]
+    (loop [i 0 acc init]
+      (if (< i n)
+        (let [t0 (System/nanoTime)
+              acc' (f acc i)
+              dt (/ (- (System/nanoTime) t0) 1.0e6)]
+          (aset times i dt)
+          (recur (inc i) acc'))
+        {:acc acc :stats (stats-from-times times n)}))))
+
+(defn- utf8-length [s]
+  (alength (.getBytes (str s) "UTF-8")))
 
 (defn singleton-benchmark
   ([] (singleton-benchmark 1000 2000))
@@ -133,140 +212,380 @@
    (let [{s0 :state a0 :arbiter} (reference-fixture 601)
          [s1 a1] (loop [i 0 s s0 a a0]
                    (if (< i warmup)
-                     (let [[s' a'] (timed-step s a (+ 3001 i))] (recur (inc i) s' a'))
+                     (let [t (inc i)
+                           [s' a'] (timed-step s a t)]
+                       (recur (inc i) s' a'))
                      [s a]))
-         ;; timed on evolving fixture: pre-generate events? timed-step commits state; use closure
-         res (measure-ms timed (fn [i] (timed-step s1 a1 (+ 3001 warmup i))))
-         pass? (and (<= (:median-ms res) 0.1) (<= (:p99-ms res) 0.5))]
-     (assoc res :target-median-ms 0.1 :target-p99-ms 0.5 :pass? pass?))))
+         res (measure-seq-ms timed [s1 a1]
+                             (fn [[s a] i]
+                               (timed-step s a (+ 1 warmup i))))
+         st (:stats res)
+         pass? (and (<= (:median-ms st) 0.1) (<= (:p99-ms st) 0.5))]
+     (assoc st :target-median-ms 0.1 :target-p99-ms 0.5 :pass? pass?))))
 
-;; templates simplified exact transition forms
-(defn template-state [kind]
-  (let [{s0 :state} (reference-fixture 601)]
-    (case kind
-      :death
-      (let [rid (reg 8)
-            cs (:codespace s0)
-            req [{:kind :meta :region-id rid}]
-            [cs' alloc] (cs/allocate-requests cs req)
-            slot (:slot (first alloc))
-            r {:id rid :members [] :birth-event 0 :inactivity-count 0
-               :channels {} :channel-slots {} :meta-slot slot
-               :decision-head (decision/make-head) :channel-provenance {}
-               :placement {:placement-valid? false} :schema-hashes {}
-               :archived? false :parent-region-id nil}]
-        (-> s0 (assoc-in [:regions rid] r) (assoc :codespace cs')))
-      :birth
-      (let [s0 (update s0 :columns
-                       (fn [cols] (into cols (for [i (range 56 64)]
-                                               [(col i) (assoc (get cols (col i))
-                                                               :region-id nil)]))))
-            s0 (update s0 :regions (fn [regs] (into {} (for [[k r] regs :when (not= k (reg 7))]
-                                                         [k r]))))
-            s0 (assoc s0 :birth-counters {(vec (map col (range 56 60))) 49})]
-        s0)
-      :merge
-      (let [regs (:regions s0)
-            r7 (get regs (reg 7))
-            regs (dissoc regs (reg 7))
-            r0 (get regs (reg 0))]
-        (assoc s0 :regions (assoc regs (reg 0)
-                                  (assoc r0 :members (vec (concat (:members r0) (:members r7)))
-                                         :channels (merge (:channels r0) (:channels r7))))
-                    :merge-counters {[(reg 0) (reg 7)] 99}))
-      :split
-      (let [regs (:regions s0)
-            r0 (get regs (reg 0))]
-        (assoc s0 :regions (assoc regs (reg 0)
-                                  (assoc r0 :members (vec (take 4 (:members r0)))))
-                    :split-counters {(reg 0) [(vector (mapv col (range 0 4))
-                                                     (mapv col (range 4 8))) 99]})))))
+;; --- §5.3 structural epoch templates T0-T3 ----------------------------------
+
+(defn template-channels
+  "Frozen distinct-channel outcome map for template `kind` at event `t`
+  (16 distinct channel IDs; reference t-formulas plus K2 extra channels)."
+  [kind t]
+  (case kind
+    :death (into {} (mapcat (fn [r] (reference-outcomes t r)) (range 8)))
+    :birth (merge (into {} (mapcat (fn [r] (reference-outcomes t r)) (range 7)))
+                  {:ch-extra-a-0 (mod t 2)
+                   :ch-extra-b-0 (mod t 2)})
+    :merge (merge (into {} (mapcat (fn [r] (reference-outcomes t r)) (range 2 9)))
+                  {:ch-extra (mod t 2)
+                   :ch-shared (mod t 2)})
+    :split (merge (into {} (mapcat (fn [r] (reference-outcomes t r)) (range 1 7)))
+                  {:ch-a (mod t 2) :ch-b (mod t 2)
+                   :ch-c (mod t 2) :ch-d (mod t 2)})))
+
+(defn template-event [kind t]
+  {:observations []
+   :channels (template-channels kind t)
+   :actions {:action (mod t 4) :efference (mod (inc t) 4)}})
+
+(defn- t0-pre []
+  (let [baseline (vec (for [r (range 8)]
+                        (reference-region r (mapv col (range (* 8 r) (+ 8 (* 8 r)))))))
+        extra {:id (reg 8) :members [] :channels {} :placement nil}
+        slots (assoc (reference-slots) (reg 8) {:meta 24})]
+    (st/make-state {:seed 601
+                    :initial-columns (reference-columns)
+                    :initial-edges (reference-edges)
+                    :initial-regions (conj baseline extra)
+                    :initial-slots slots})))
+
+(defn- t1-pre []
+  (let [cols64 (reference-columns)
+        refs (vec (for [r (range 7)]
+                    (if (= r 0)
+                      {:id (reg 0) :members (mapv col (range 0 8))
+                       :channels {:ch-cat-0 (ref-cat-node 0)
+                                  :ch-count-0 (ref-count-node 0)
+                                  :ch-extra-a-0 (cat-node :ch-extra-a-0 2 [1 1])
+                                  :ch-extra-b-0 (cat-node :ch-extra-b-0 2 [1 1])}}
+                      (reference-region r (mapv col (range (* 8 r) (+ 8 (* 8 r))))))))
+        edges (vec (concat
+                    (mapcat (fn [r]
+                              (complete-edges (mapv col (range (* 8 r) (+ 8 (* 8 r)))) 0.6 true))
+                            (range 7))
+                    (complete-edges (mapv col (range 56 60)) 0.8 true)))
+        slots (into {}
+                    (concat
+                     [[(reg 0) {:meta 0
+                                :channels {:ch-cat-0 [7] :ch-count-0 [8]
+                                           :ch-extra-a-0 [9] :ch-extra-b-0 [10]}}]]
+                     (for [r (range 1 7)]
+                       [(reg r) {:meta r
+                                 :channels {(cat-id r) [(+ 9 (* 2 r))]
+                                            (count-id r) [(+ 10 (* 2 r))]}}])))]
+    (st/make-state {:seed 601
+                    :initial-columns cols64
+                    :initial-edges edges
+                    :initial-regions refs
+                    :initial-slots slots
+                    :initial-birth-counters [{:columns (mapv col (range 56 60))
+                                              :counter 49}]})))
+
+(defn- t2-pre []
+  (let [refs (vec (concat
+                   [{:id (reg 0) :members (mapv col (range 0 4))
+                     :channels {:ch-extra (cat-node :ch-extra 2 [1 1])
+                                :ch-shared (cat-node :ch-shared 2 [2 1])}}
+                    {:id (reg 1) :members (mapv col (range 4 8))
+                     :channels {:ch-shared (cat-node :ch-shared 2 [1 3])}}]
+                   (for [r (range 2 9)]
+                     (reference-region r (mapv col (range (+ 8 (* 8 (- r 2)))
+                                                          (+ 16 (* 8 (- r 2)))))))))
+        r0-cols (mapv col (range 0 4))
+        r1-cols (mapv col (range 4 8))
+        edges (vec (concat
+                    (complete-edges r0-cols 0.6 true)
+                    (complete-edges r1-cols 0.6 true)
+                    (mapcat (fn [r]
+                              (complete-edges
+                               (mapv col (range (+ 8 (* 8 (- r 2)))
+                                                (+ 16 (* 8 (- r 2)))))
+                               0.6 true))
+                            (range 2 9))
+                    (cross-edges r0-cols r1-cols 0.8 true)))
+        slots (into {}
+                    (concat
+                     [[(reg 0) {:meta 0 :channels {:ch-extra [9] :ch-shared [10]}}]
+                      [(reg 1) {:meta 1 :channels {:ch-shared [11]}}]]
+                     (for [r (range 2 9)]
+                       [(reg r) {:meta r
+                                 :channels {(cat-id r) [(+ 8 (* 2 r))]
+                                            (count-id r) [(+ 9 (* 2 r))]}}])))]
+    (st/make-state {:seed 601
+                    :initial-columns (reference-columns)
+                    :initial-edges edges
+                    :initial-regions refs
+                    :initial-slots slots
+                    :initial-merge-counters {[(reg 0) (reg 1)] 99}})))
+
+(defn- t3-pre []
+  (let [prov-a (set (mapv col (range 0 8)))
+        prov-b (set (mapv col (range 8 16)))
+        prov-all (set (mapv col (range 0 16)))
+        r0 {:id (reg 0) :members (mapv col (range 0 16))
+            :channels {:ch-a (cat-node :ch-a 2 [3 1])
+                       :ch-b (cat-node :ch-b 2 [1 3])
+                       :ch-c (cat-node :ch-c 2 [2 2])
+                       :ch-d (cat-node :ch-d 2 [4 1])}
+            :channel-provenance {:ch-a prov-a :ch-b prov-b
+                                 :ch-c prov-all :ch-d prov-a}}
+        refs (vec (concat [r0]
+                          (for [r (range 1 7)]
+                            (reference-region r (mapv col (range (+ 8 (* 8 r))
+                                                                 (+ 16 (* 8 r))))))))
+        comp0 (mapv col (range 0 8))
+        comp1 (mapv col (range 8 16))
+        edges (vec (concat
+                    (complete-edges comp0 0.8 true)
+                    (complete-edges comp1 0.8 true)
+                    (cross-edges comp0 comp1 0.10 false)
+                    (mapcat (fn [r]
+                              (complete-edges
+                               (mapv col (range (+ 8 (* 8 r)) (+ 16 (* 8 r))))
+                               0.6 true))
+                            (range 1 7))))
+        slots (into {}
+                    (concat
+                     [[(reg 0) {:meta 0
+                                :channels {:ch-a [7] :ch-b [8]
+                                           :ch-c [9] :ch-d [10]}}]]
+                     (for [r (range 1 7)]
+                       [(reg r) {:meta r
+                                 :channels {(cat-id r) [(+ 9 (* 2 r))]
+                                            (count-id r) [(+ 10 (* 2 r))]}}])))]
+    (st/make-state {:seed 601
+                    :initial-columns (reference-columns)
+                    :initial-edges edges
+                    :initial-regions refs
+                    :initial-slots slots
+                    :initial-split-counters {(reg 0) 99}})))
+
+(defn template-state
+  "Immutable pre-state for T0 :death, T1 :birth, T2 :merge, T3 :split."
+  [kind]
+  (let [s (case kind
+            :death (t0-pre)
+            :birth (t1-pre)
+            :merge (t2-pre)
+            :split (t3-pre)
+            (throw (ex-info "unknown template kind" {:kind kind})))]
+    (assoc s :candidates (reference-candidates))))
 
 (defn epoch-template-commit [kind]
-  (let [s0 (template-state kind)]
-    (st/commit s0 (reference-event 1))))
+  (st/commit (template-state kind) (template-event kind 1)))
+
+(defn- epoch-step
+  "One complete template commit at event1 including staging, commit and
+  arbiter select/observe on the frozen t=1 psi/reward formulas."
+  [s0 a0 kind]
+  (let [s1 (st/commit s0 (template-event kind 1))
+        fs (candidate-features 1 8)
+        [a1 info] (arb/select a0 fs)
+        chosen (:chosen info)
+        idx (choose-idx chosen)
+        y (candidate-reward 1 idx)
+        a2 (arb/observe a1 chosen (get fs chosen) y)]
+    [s1 a2]))
 
 (defn epoch-benchmark
   ([] (epoch-benchmark 200 1000))
   ([warmup timed]
    (let [kinds [:death :birth :merge :split]
          templates (mapv template-state kinds)
-         _ (dotimes [i warmup]
-             (epoch-template-commit (nth kinds (mod i 4))))
-         res (measure-ms timed (fn [i] (epoch-template-commit (nth kinds (mod i 4)))))
-         pass? (and (<= (:median-ms res) 0.5) (<= (:p99-ms res) 2.0))]
-     (assoc res :target-median-ms 0.5 :target-p99-ms 2.0 :pass? pass?))))
+         arbs (mapv (fn [_] (make-arbiter 601 8)) kinds)
+         run (fn [i]
+               (let [k (mod i 4)]
+                 (first (epoch-step (nth templates k) (nth arbs k) (nth kinds k)))))]
+     (dotimes [i warmup] (run i))
+     (let [res (measure-ms timed run)
+           pass? (and (<= (:median-ms res) 0.5) (<= (:p99-ms res) 2.0))]
+       (assoc res :target-median-ms 0.5 :target-p99-ms 2.0 :pass? pass?)))))
+
+;; --- §5.2 scaling fixtures / cases ------------------------------------------
 
 (defn scaling-fixture [R C M seed]
-  (let [ncols (* 8 R)
+  (let [R (long R) C (long C) M (long M) seed (long seed)
+        ncols (* 8 R)
         cols (vec (for [i (range ncols)]
                     {:id (col i) :atom (keyword (str "s" i)) :slice [i]
-                     :position (life/normalize3 [(Math/cos (* 2.0 Math/PI (/ i (double ncols))))
-                                                 (Math/sin (* 2.0 Math/PI (/ i (double ncols)))) 0.1])}))
+                     :position (ring-position i ncols)}))
         edges (vec (concat
-                    (for [r (range R) :let [ms (mapv col (range (* 8 r) (+ 8 (* 8 r))))]
-                          i (range 8) j (range (inc i) 8)]
-                      [(nth ms i) (nth ms j) {:a 0.6 :active? true :last 1}])
-                    (for [r (range R) k (range 4)
-                          :let [a (col (+ (* 8 r) k))
-                                b (col (+ (* 8 (mod (inc r) R)) (+ 4 k)))]]
-                      (if (neg? (compare (pr-str a) (pr-str b)))
-                        [a b {:a 0.2 :active? false :last 1}]
-                        [b a {:a 0.2 :active? false :last 1}]))))
+                    (mapcat (fn [r]
+                              (complete-edges (mapv col (range (* 8 r) (+ 8 (* 8 r))))
+                                              0.6 true))
+                            (range R))
+                    (mapcat (fn [r]
+                              (for [k (range 4)
+                                    :let [a (col (+ (* 8 r) k))
+                                          b (col (+ (* 8 (mod (inc r) R)) (+ 4 k)))]]
+                                (edge-entry a b 0.2 false)))
+                            (range R))))
+        chan-by-region
+        (reduce (fn [m c]
+                  (let [r (mod c R)
+                        cid (keyword (str "ch-" c))
+                        node (if (even? c)
+                               (cat-node cid 4 [(+ 1 (mod c 4)) 2 3 4])
+                               (count-node cid (+ 1 (* 2 (mod c 8)))
+                                           (+ 1 (mod c 8))))]
+                    (assoc-in m [r cid] node)))
+                {} (range C))
         regions (vec (for [r (range R)]
-                       (let [chans (into {}
-                                         (for [c (range C) :when (= r (mod c R))]
-                                           [(keyword (str "ch-" c))
-                                            (if (even? c)
-                                              (belief/make-channel-node (cat-schema 4))
-                                              (belief/make-channel-node (cnt-schema)))]))]
-                         {:id (reg r) :members (mapv col (range (* 8 r) (+ 8 (* 8 r))))
-                          :channels chans})))
-        s0 (st/make-state {:seed seed :initial-columns cols :initial-edges edges
-                           :initial-regions regions})
+                       {:id (reg r)
+                        :members (mapv col (range (* 8 r) (+ 8 (* 8 r))))
+                        :channels (get chan-by-region r {})}))
+        chan-order (sort-by (fn [[r cid]] [(pr-str (reg r)) (pr-str cid)])
+                            (for [c (range C)]
+                              [(mod c R) (keyword (str "ch-" c))]))
+        slots (reduce (fn [m [i [r cid]]]
+                        (assoc-in m [(reg r) :channels cid] [(+ R i)]))
+                      (into {} (for [r (range R)]
+                                 [(reg r) {:meta r :channels {}}]))
+                      (map-indexed vector chan-order))
+        s0 (st/make-state {:seed seed
+                           :initial-columns cols
+                           :initial-edges edges
+                           :initial-regions regions
+                           :initial-slots slots})
         cands (into {} (for [m (range M)]
-                         [(keyword (str "m" m))
-                          (decision/make-head
-                           {:option-values [(Math/sin (* 2.0 Math/PI (/ (mod m 8) 8.0)))
-                                            (- (Math/sin (* 2.0 Math/PI (/ (mod m 8) 8.0))))]
-                            :visits (+ 5 (* 2 (mod m 8)))})]))]
-    {:state (assoc s0 :candidates cands) :R R :C C :M M :seed seed
-     :edges (count edges) :slots (+ R C)}))
+                         (let [v0 (Math/sin (* 2.0 Math/PI (/ (mod m 8) 8.0)))]
+                           [(keyword (str "m" m))
+                            (decision/make-head
+                             {:option-values [v0 (- v0)]
+                              :visits (+ 5 (* 2 (mod m 8)))})])))
+        s0 (assoc s0 :candidates cands)]
+    {:state s0 :arbiter (make-arbiter seed M)
+     :R (long R) :C (long C) :M (long M) :seed seed
+     :edges (count edges) :slots (+ R C) :columns ncols}))
+
+(defn scaling-event [R C t]
+  (let [r (mod (dec t) R)]
+    {:observations (mapv (fn [k]
+                           (let [i (+ (* 8 r) k)]
+                             {:entity-id (col i) :features [i] :value 1.0}))
+                         (range 8))
+     :channels (into {} (for [c (range C)]
+                          [(keyword (str "ch-" c))
+                           (if (even? c)
+                             (mod (+ t c) 4)
+                             (mod (+ t (* 3 c)) 10))]))}))
+
+(defn scaling-step [R C M state arbiter t]
+  (let [s1 (st/commit state (scaling-event R C t))
+        fs (candidate-features t M)
+        [a1 info] (arb/select arbiter fs)
+        chosen (:chosen info)
+        idx (choose-idx chosen)
+        y (candidate-reward t idx)
+        a2 (arb/observe a1 chosen (get fs chosen) y)]
+    [s1 a2]))
+
+(defn- no-m2-tables?
+  "Structural guard that state/arbiter storage has no quadratic pair tables:
+  fixed two-option decision heads, diagonal per-candidate feature vectors of
+  width W, linear edge/slot/region/channel tables and no accumulated
+  candidate/region pair counter tables."
+  [state arb R C M]
+  (let [W (max 40 (* 4 M))]
+    (and (every? (fn [[_ h]] (= 2 (count (:option-values h))))
+                 (:candidates state))
+         (= M (count (:active arb)))
+         (every? (fn [[_ st]] (and (= W (alength ^doubles (:mu st)))
+                                   (= W (alength ^doubles (:var st)))))
+                 (:active arb))
+         (empty? (:archived arb))
+         (empty? (:birth-counters state))
+         (empty? (:merge-counters state))
+         (empty? (:split-counters state))
+         (<= (count (:edges (:affinity state))) (* 32 (long R)))
+         (<= (count (:regions state)) (long R))
+         (= C (reduce + (map #(count (:channels %)) (vals (:regions state))))))))
 
 (defn scaling-case [R C M seed]
-  (let [{:keys [state arbiter] :as fx} (scaling-fixture R C M seed)
-        arbiter (make-arbiter seed M)
-        ev (fn [t]
-             (let [r (mod (dec t) R)]
-               {:observations (mapv (fn [k] {:entity-id (col (+ (* 8 r) k))
-                                             :features [(+ (* 8 r) k)]}) (range 8))
-                :channels (into {} (for [c (range C)]
-                                     [(keyword (str "ch-" c))
-                                      (if (even? c) (mod (+ t c) 4) (mod (+ t (* 3 c)) 10))]))}))
-        step (fn [s a t]
-               (let [s' (st/commit s (ev t))
-                     fs (candidate-features t M)
-                     [a' info] (arb/select a fs)
-                     chosen (:chosen info)
-                     idx (choose-idx chosen)
-                     y (candidate-reward t idx)
-                     a'' (arb/observe a' chosen (get fs chosen) y)]
-                 [s' a'']))
-        _ (loop [i 0 s state a arbiter]
-            (when (< i 100) (let [[s' a'] (step s a (+ 3001 i))] (recur (inc i) s' a'))))
-        res (measure-ms 200 (fn [i] (step state arbiter (+ 3101 i))))]
-    (assoc res :case (str "r" R "-c" C "-m" M) :seed seed :regions R :channels C :candidates M
-           :edge-count (:edges fx) :slot-count (:slots fx) :pass? true)))
+  (let [{:keys [state arbiter]} (scaling-fixture R C M seed)
+        [s1 a1] (loop [i 0 s state a arbiter]
+                  (if (< i 100)
+                    (let [t (inc i)
+                          [s' a'] (scaling-step R C M s a t)]
+                      (recur (inc i) s' a'))
+                    [s a]))
+        res (measure-seq-ms 200 [s1 a1]
+                            (fn [[s a] i]
+                              (scaling-step R C M s a (+ 101 i))))
+        final-state (first (:acc res))
+        final-arb (second (:acc res))
+        st (:stats res)
+        state-bytes (long (utf8-length (schema/canonical-edn final-state)))
+        ncols (* 8 (long R))
+        expected-edges (* 32 (long R))
+        expected-slots (+ (long R) (long C))
+        active-slots (count (remove (fn [[_ rec]] (:tombstoned? rec))
+                                    (:slots (:codespace final-state))))
+        max-degree (reduce max 0 (map count (vals (:adj (:affinity final-state)))))
+        arb-ok (and (= (long M) (count (:active final-arb)))
+                    (every? (fn [[_ s]]
+                              (let [W (max 40 (* 4 M))]
+                                (and (= W (alength ^doubles (:mu s)))
+                                     (= W (alength ^doubles (:var s))))))
+                            (:active final-arb)))
+        cap-ok (<= max-degree (long aff/degree-cap))
+        no-m2? (no-m2-tables? final-state final-arb R C M)
+        ;; linear memory bound: bytes per frozen unit (columns, edges, regions,
+        ;; channels, slots, candidates) bounded; no hidden quadratic tables.
+        linear-budget (* 2048 (+ ncols expected-edges R C expected-slots M))
+        linear-ok (<= state-bytes linear-budget)
+        edge-count (count (:edges (:affinity final-state)))
+        shape-ok (and (= ncols (count (:columns final-state)))
+                      (= R (count (:regions final-state)))
+                      (<= edge-count expected-edges)
+                      (= expected-slots (count (:slots (:codespace final-state))))
+                      (= expected-slots active-slots)
+                      (= C (reduce + (map #(count (:channels %))
+                                          (vals (:regions final-state)))))
+                      (= M (count (:candidates final-state)))
+                      arb-ok)
+        pass? (and shape-ok cap-ok no-m2? linear-ok (pos? state-bytes)
+                   (pos? (:p99-ms st)))]
+    {:case (str "r" (long R) "-c" (long C) "-m" (long M))
+     :seed (long seed) :regions (long R) :channels (long C)
+     :candidates (long M)
+     :median-ms (:median-ms st) :mean-ms (:mean-ms st) :p99-ms (:p99-ms st)
+     :state-bytes state-bytes
+     :edge-count expected-edges
+     :slot-count expected-slots
+     :pass? (boolean pass?)}))
 
-(defn checkpoint-benchmark []
-  (let [{s0 :state} (reference-fixture 601)
-        cp (checkpoint/checkpoint s0)
-        bytes (count (checkpoint/encode cp))
-        res (measure-ms 100 (fn [_]
-                             (let [text (checkpoint/encode cp)]
-                               (checkpoint/restore (checkpoint/decode text)))))]
-    (assoc res :bytes bytes :target-median-ms 50 :target-max-bytes 5000000
-           :pass? (and (<= (:median-ms res) 50.0) (<= bytes 5000000)))))
+;; --- checkpoint benchmark ---------------------------------------------------
+
+(defn checkpoint-benchmark
+  ([] (checkpoint-benchmark 10 100))
+  ([warmup timed]
+   (let [{s0 :state} (reference-fixture 601)
+         save (fn []
+                (let [text (checkpoint/encode (checkpoint/checkpoint s0))]
+                  (checkpoint/restore (checkpoint/decode text))))
+         bytes (long (utf8-length (checkpoint/encode (checkpoint/checkpoint s0))))
+         restored (save)
+         exact? (= (checkpoint/encode (checkpoint/checkpoint s0))
+                   (checkpoint/encode (checkpoint/checkpoint restored)))]
+     (dotimes [_ warmup] (save))
+     (let [res (measure-ms timed (fn [_] (save)))
+           pass? (and exact? (<= (:median-ms res) 50.0)
+                      (<= bytes 5000000))]
+       {:bytes bytes
+        :median-ms (:median-ms res)
+        :p99-ms (:p99-ms res)
+        :target-median-ms 50
+        :target-max-bytes 5000000
+        :pass? (boolean pass?)}))))
 
 (defn run-perf []
   {:singleton (singleton-benchmark)
