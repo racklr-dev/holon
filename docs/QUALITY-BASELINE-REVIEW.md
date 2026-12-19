@@ -1,6 +1,43 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `10acb21` (2026-12-19)
+## Current baseline: refreshed from clean commit `1489579` (2026-12-19)
+
+Refreshed from a clean archive of commit `1489579` (`holon-xlq` generic
+sensorimotor loop runtime wrapper batch) using `jolt -M:quality baseline` with
+pinned jolt-metrics v0.9.0 and the deterministic static profile (`:git false
+:abstractions false`). No dirty/uncommitted files were involved and no source
+code was changed for the baseline refresh.
+
+- Clean analysis at `1489579`: files=282, unreadable=0, functions=4369,
+  loc=95967, maintainability-avg=55.326, queue=903 (330 critical / 573
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`10acb21` / `5200388`): fixed=0,
+  improved=0, worse=150, new=9, unchanged=744, not-analyzed=0. The 9 new
+  entries are the new generic runtime file/functions (`step`, `make-runtime`,
+  `standard-collaborators` critical; `derive-telemetry`, `default-region-event`,
+  `encode-observation`, `standard-learn`, `standard-decision`,
+  `holon.sensorimotor.runtime` file warning). The 150 worse entries are
+  reach/graph metric shifts across existing engine components now called from
+  the generic runtime; no changed runtime behavior there beyond the wrapper.
+  No new/worse warning/error lints, no new info lints, no new duplicate
+  families, no duplicate top-level defs.
+- New behavior reviewed: `holon.sensorimotor.runtime` provides
+  `make-runtime` (adapters/pipeline + env callbacks + shared descriptors +
+  initial stage states + standard collaborator overrides), `step`/`advance`,
+  whole-loop `snapshot`/`restore`/`reset`, and state-derived `telemetry`
+  over schema-v1 state. Standard collaborators reuse SP/TM/scope/region/
+  decision/habitual/arbiter/attention/credit; synthetic runtime tests cover
+  deterministic step/advance, stage updates, overrides, snapshot/restore,
+  reset isolation and error cases. Kept domain-free; no existing defaults
+  change.
+- Clean-archive verification at this baseline commit: engine **699 tests /
+  201,679 assertions**, bench **42 / 2,832**, Doom unit **85 / 3,633**,
+  Doom+sidecar **94 / 3,669**, quality selftest **15 / 76**, clean quality
+  PASS zero deltas, C0 PASS 20/20 with deterministic artifacts byte-identical
+  (only `perf.edn` timing varies).
+
+## Previous baseline: refreshed from clean commit `10acb21` (2026-12-19)
 
 Refreshed from a clean archive of commit `10acb21` (`holon-tu2`
 action-conditioned belief + recursive EFE/habitual arbitration and full
