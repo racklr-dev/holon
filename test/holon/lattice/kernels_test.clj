@@ -251,6 +251,31 @@
       (is (= (bits calpos0) (bits calpos1)) (str "calpos " calib?))
       (is (= (bits calscale0) (bits calscale1)) (str "scale " calib?)))))
 
+(deftest calib-disp-zero-prediction-fallback-unit-invariant
+  (let [C 1 K 12
+        edges (double-array [0.02 0.05 0.1 0.15 0.2 0.3
+                             0.4 0.5 0.65 0.8 0.92 1.0])
+        rel-disp (fn [f u]
+                   (let [y (double-array [1.0])
+                         lam (double-array [0.0])
+                         disp (double-array [u])
+                         frac (double-array [1.0])
+                         caln (double-array K)
+                         calpos (double-array K)
+                         calscale (double-array [1.0])
+                         obsc (double-array [0.0])
+                         ip (long-array [C K 1])
+                         dp (double-array [0.999 0.05 100.0 0.2 0.005 u])]
+                     (f y lam disp frac caln calpos calscale edges obsc ip dp)
+                     (/ (aget disp 0) u)))]
+    (doseq [[label f] [["pure" k/calib-disp-node-pure!]
+                       ["native" k/calib-disp-node!]]]
+      (let [r1 (rel-disp f 1.0)
+            r3 (rel-disp f 3.0)]
+        (is (< (Math/abs (- r1 10.9)) 1e-9) (str label " unit 1 expected 10.9"))
+        (is (< (Math/abs (- r3 r1)) 1e-12)
+            (str label " fallback mismatch unit 3 vs unit 1: " r3 " vs " r1))))))
+
 (deftest rng-samplers-match-augur-bit-exact
   (let [g1 (m/rng 123456)
         g2 (m/rng 123456)]
