@@ -43,5 +43,8 @@ source code was changed to make the gate pass.
   debt rather than hidden: the gate reports deltas on every run, and the
   refactoring queue remains the guide for future reductions.
 - Verification after committing this baseline: clean-archive `jolt quality`
-  exits 0, `jolt -M:quality selftest` passes, and `jolt metrics-report`
-  regenerates the full reports with the same counts.
+  exits 0, `jolt -M:quality selftest` passes (15 tests/76 assertions), and
+  full `jolt metrics-report` (git+abstractions) on a clean clone at `39b90c5`
+  exits 0 with the same core counts plus abstractions=50: files=255, lints=76,
+  queue=800 (301 critical/499 warning), duplicates=129, duplicate-defs=0,
+  maintainability-avg=55.448, functions=3721, loc=82107.
