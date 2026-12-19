@@ -27,15 +27,24 @@
    {:path "src/example.clj" :line line :column 1
     :rule rule :level level :message message}))
 
+(defn- dup-pair
+  ([an bn] (dup-pair "src/a.clj" an 10 "src/b.clj" bn 20 0.1))
+  ([pa an la pb bn lb dist]
+   {:distance dist
+    :a {:path pa :name an :line la :end-line (+ la 5)}
+    :b {:path pb :name bn :line lb :end-line (+ lb 5)}}))
+
 (defn- result
-  [{:keys [queue lints errors files]
-    :or {queue [] lints [] errors []}}]
+  [{:keys [queue lints errors files duplicates duplicate-defs]
+    :or {queue [] lints [] errors [] duplicates [] duplicate-defs []}}]
   (let [files (or files (vec (distinct (map #(hash-map :path (:path %))
                                             (concat queue lints errors)))))]
     {:queue queue
      :lints lints
      :errors errors
      :files files
+     :duplicates duplicates
+     :duplicate-defs duplicate-defs
      :summary {:files (count (distinct (map :path (concat queue lints errors))))
                :unreadable (count errors)
                :lints (count lints)}}))
@@ -61,7 +70,14 @@
                      :lints [(lint :redundant-let :warning)]})
         b (baseline res)]
     (testing "identical queue and lints pass"
-      (is (true? (:ok? (q/evaluate-gate b res (ctx "cfg-sha"))))))
+      (is (true? (:ok? (q/evaluate-gate b res (ctx "cfg-sha")))))
+      (is (true? (get-in (q/evaluate-gate b res (ctx "cfg-sha"))
+                         [:checks :duplicates])))
+      (is (true? (get-in (q/evaluate-gate b res (ctx "cfg-sha"))
+                         [:checks :duplicate-defs]))))
+    (testing "baseline schema metadata"
+      (is (= 2 (:schema-version b)))
+      (is (= [] (:duplicates b))))
     (testing "canonical baseline round-trip"
       (is (= b (edn/read-string (q/baseline-edn b))))
       (is (= (q/baseline-edn b)
@@ -156,7 +172,13 @@
     (testing "schema version mismatch"
       (let [v (q/evaluate-gate (assoc b :schema-version 999) res (ctx "old-cfg"))]
         (is (false? (:ok? v)))
-        (is (false? (get-in v [:checks :metadata])))))))
+        (is (false? (get-in v [:checks :metadata])))))
+    (testing "old schema 1 baseline fails metadata clearly"
+      (let [v (q/evaluate-gate (assoc b :schema-version 1) res (ctx "old-cfg"))]
+        (is (false? (:ok? v)))
+        (is (false? (get-in v [:checks :metadata])))
+        (is (some #(str/includes? % "expected 2")
+                  (:metadata-issues v)))))))
 
 (deftest baseline-determinism
   (let [r1 (result {:queue [(entry "b" 8.0) (entry "a" 12.0)]
@@ -199,6 +221,75 @@
         (is (false? (:ok? v)))
         (is (= 1 (count (get-in v [:queue-diff :worse]))))
         (is (= 1 (count (get-in v [:queue-diff :improved]))))))))
+
+(deftest new-duplicate-family-fails
+  (let [old-res (result {:duplicates [(dup-pair "alpha" "beta")]})
+        b (baseline old-res)]
+    (testing "same family with shifted lines and different distance passes"
+      (let [now (result {:duplicates [(dup-pair "src/a.clj" "alpha" 99
+                                                "src/b.clj" "beta" 140 0.29)]})
+            v (q/evaluate-gate b now (ctx "cfg-sha"))]
+        (is (true? (:ok? v)))
+        (is (true? (get-in v [:checks :duplicates])))
+        (is (= 1 (get-in v [:duplicate-diff :unchanged])))))
+    (testing "swapped endpoint order is the same family"
+      (let [now (result {:duplicates [(dup-pair "src/b.clj" "beta" 20
+                                                "src/a.clj" "alpha" 10 0.05)]})
+            v (q/evaluate-gate b now (ctx "cfg-sha"))]
+        (is (true? (:ok? v)))
+        (is (true? (get-in v [:checks :duplicates])))))
+    (testing "new duplicate family fails"
+      (let [now (result {:duplicates [(dup-pair "alpha" "beta")
+                                      (dup-pair "gamma" "delta")]})
+            v (q/evaluate-gate b now (ctx "cfg-sha"))]
+        (is (false? (:ok? v)))
+        (is (false? (get-in v [:checks :duplicates])))
+        (is (= 1 (count (get-in v [:duplicate-diff :new]))))
+        (is (= [[{:path "src/a.clj" :name "gamma"}
+                 {:path "src/b.clj" :name "delta"}]]
+               (get-in v [:duplicate-diff :new])))))))
+
+(deftest fixed-duplicate-family-allowed
+  (let [old-res (result {:duplicates [(dup-pair "alpha" "beta")
+                                      (dup-pair "gamma" "delta")]})
+        b (baseline old-res)
+        now (result {:duplicates [(dup-pair "alpha" "beta")]})
+        v (q/evaluate-gate b now (ctx "cfg-sha"))]
+    (is (true? (:ok? v)))
+    (is (true? (get-in v [:checks :duplicates])))
+    (is (= 1 (count (get-in v [:duplicate-diff :fixed]))))
+    (is (= 1 (get-in v [:duplicate-diff :unchanged])))))
+
+(deftest duplicate-top-level-defs-fail
+  (let [b (baseline (result {}))]
+    (testing "no duplicate defs pass"
+      (let [v (q/evaluate-gate b (result {:duplicate-defs []}) (ctx "cfg-sha"))]
+        (is (true? (:ok? v)))
+        (is (true? (get-in v [:checks :duplicate-defs])))))
+    (testing "duplicate defs fail clearly"
+      (let [now (result {:duplicate-defs [["src/a.clj" ["foo"]]]})
+            v (q/evaluate-gate b now (ctx "cfg-sha"))]
+        (is (false? (:ok? v)))
+        (is (false? (get-in v [:checks :duplicate-defs])))
+        (is (= [["src/a.clj" ["foo"]]] (:duplicate-defs v)))))))
+
+(deftest baseline-duplicate-families-canonical
+  (let [res (result {:duplicates [(dup-pair "gamma" "delta")
+                                  (dup-pair "src/b.clj" "beta" 20
+                                            "src/a.clj" "alpha" 10 0.2)
+                                  (dup-pair "alpha" "beta")
+                                  (dup-pair "src/a.clj" "gamma" 50
+                                            "src/b.clj" "delta" 60 0.01)]})
+        b (baseline res)]
+    (is (= 2 (:schema-version b)))
+    (is (= [[{:path "src/a.clj" :name "alpha"}
+             {:path "src/b.clj" :name "beta"}]
+            [{:path "src/a.clj" :name "gamma"}
+             {:path "src/b.clj" :name "delta"}]]
+           (:duplicates b)))
+    (is (= b (edn/read-string (q/baseline-edn b))))
+    (is (= (q/baseline-edn b)
+           (q/baseline-edn (edn/read-string (q/baseline-edn b)))))))
 
 (deftest task-args-forwarding
   (let [s (slurp "deps.edn")]

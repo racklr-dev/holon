@@ -10,7 +10,10 @@
   The gate and baseline use the deterministic static analysis profile
   (:git false :abstractions false) so queue scores do not drift with commit
   churn; metrics-report includes git history/churn and abstractions by default
-  and accepts --fast (or --no-git / --no-abstractions)."
+  and accepts --fast (or --no-git / --no-abstractions). Baseline schema 2 also
+  ratchets canonical duplicate function families (new family fails, fixed
+  allowed; line/distance independent), and the gate runs the repository
+  duplicate-top-level-def scanner (holon.source-hygiene)."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -20,7 +23,8 @@
             [metrics.git :as git]
             [metrics.html :as html]
             [metrics.json :as json]
-            [metrics.report :as report]))
+            [metrics.report :as report]
+            [holon.source-hygiene :as hygiene]))
 
 (set! *unchecked-math* true)
 
@@ -155,6 +159,59 @@
 (defn config-hash [cfg]
   (sha256 (canonical-edn cfg)))
 
+;; --- duplicate function families -------------------------------------------
+
+(defn- place-key [{:keys [path name]}]
+  [(str path) (str name)])
+
+(defn duplicate-family
+  "Canonical line- and distance-independent duplicate family for a result
+  :duplicates pair (or an already canonical family). Each endpoint is reduced
+  to {:path .. :name ..}; endpoints are sorted so :a/:b order does not matter."
+  [dup]
+  (let [[a b] (if (and (map? dup) (contains? dup :a))
+                [(:a dup) (:b dup)]
+                dup)]
+    (->> [a b]
+         (map #(select-keys % [:path :name]))
+         (sort-by place-key)
+         vec)))
+
+(defn- family-key [family]
+  (mapv place-key family))
+
+(defn canonical-duplicate-families
+  "Sorted distinct canonical duplicate families from a result :duplicates
+  vector or an already canonical baseline list."
+  [duplicates]
+  (->> duplicates
+       (map duplicate-family)
+       (reduce (fn [m f] (assoc m (family-key f) f)) {})
+       (vals)
+       (sort-by family-key)
+       vec))
+
+(defn duplicate-family-diff
+  "Compare baseline duplicate families with current ones. Families match by
+  sorted endpoint [{:path :name} {:path :name}]; line numbers and NCD
+  distance are ignored. Fixed families are allowed; new families fail."
+  [baseline-duplicates current-duplicates]
+  (let [old (into {} (map (juxt family-key identity))
+                  (canonical-duplicate-families baseline-duplicates))
+        now (into {} (map (juxt family-key identity))
+                  (canonical-duplicate-families current-duplicates))
+        old-keys (set (keys old))
+        now-keys (set (keys now))
+        new-fams (->> (remove old-keys now-keys)
+                      (sort-by pr-str)
+                      (mapv now))
+        fixed-fams (->> (remove now-keys old-keys)
+                        (sort-by pr-str)
+                        (mapv old))]
+    {:new new-fams
+     :fixed fixed-fams
+     :unchanged (count (filter now-keys old-keys))}))
+
 ;; --- baseline and gate logic -----------------------------------------------
 
 (defn normalize-entry [e]
@@ -182,14 +239,15 @@
                           :or {analyze-dir analyze-dir
                                tool (tool-info)
                                analysis-profile static-profile}}]
-   {:schema-version 1
+   {:schema-version 2
     :tool tool
     :config-sha256 config-sha256
     :analyze-dir analyze-dir
     :analysis-profile analysis-profile
     :summary (:summary result)
     :queue (mapv normalize-entry (:queue result))
-    :lints (lint-vector (:lints result))}))
+    :lints (lint-vector (:lints result))
+    :duplicates (canonical-duplicate-families (:duplicates result))}))
 
 (defn baseline-edn [baseline]
   (canonical-edn baseline))
@@ -234,9 +292,11 @@
         profile (:analysis-profile context)]
     (cond-> []
       (not (map? baseline)) (conj "baseline is missing or not an EDN map")
-      (and (map? baseline) (not= 1 (:schema-version baseline)))
-      (conj (str "baseline schema-version mismatch: expected 1, got "
-                 (pr-str (:schema-version baseline))))
+      (and (map? baseline) (not= 2 (:schema-version baseline)))
+      (conj (str "baseline schema-version mismatch: expected 2, got "
+                 (pr-str (:schema-version baseline))
+                 (when (= 1 (:schema-version baseline))
+                   " (schema 1 lacks duplicate families; refresh with jolt metrics-baseline after review)")))
       (and (map? baseline) (not= tool-name (get-in baseline [:tool :name])))
       (conj (str "baseline tool name mismatch: " (pr-str (get-in baseline [:tool :name]))))
       (and (map? baseline) (not= (:tag expected-tool) (get-in baseline [:tool :tag])))
@@ -259,7 +319,10 @@
 (defn evaluate-gate
   "Pure gate evaluation over a baseline and a current analyze-dir result.
   context: {:config-sha256 .. :analyze-dir .. :tool .. :analysis-profile ..}.
-  Returns {:ok? .. :checks {:metadata :errors :queue :lints} .. }."
+  Result may carry :duplicate-defs (repo duplicate top-level definitions from
+  holon.source-hygiene/repo-duplicates) and :duplicates (jolt-metrics pairs).
+  Returns {:ok? .. :checks {:metadata :errors :queue :lints :duplicates
+  :duplicate-defs} .. }."
   [baseline result context]
   (let [metadata (metadata-issues baseline context)
         errors (vec (:errors result))
@@ -271,21 +334,32 @@
         ldiff (if (map? baseline)
                 (lint-diff (:lints baseline) (:lints result))
                 {:new-or-worse [] :new-info [] :fixed [] :changed []})
+        ddiff (if (map? baseline)
+                (duplicate-family-diff (:duplicates baseline) (:duplicates result))
+                {:new [] :fixed [] :unchanged 0})
+        duplicate-defs (vec (:duplicate-defs result))
         queue-ok? (and (empty? (:new qdiff)) (empty? (:worse qdiff)))
         lints-ok? (empty? (:new-or-worse ldiff))
+        duplicates-ok? (empty? (:new ddiff))
+        duplicate-defs-ok? (empty? duplicate-defs)
         errors-ok? (and (empty? errors) (zero? unreadable))
         metadata-ok? (empty? metadata)
-        ok? (and metadata-ok? errors-ok? queue-ok? lints-ok?)]
+        ok? (and metadata-ok? errors-ok? queue-ok? lints-ok?
+                 duplicates-ok? duplicate-defs-ok?)]
     {:ok? (boolean ok?)
      :checks {:metadata (boolean metadata-ok?)
               :errors (boolean errors-ok?)
               :queue (boolean queue-ok?)
-              :lints (boolean lints-ok?)}
+              :lints (boolean lints-ok?)
+              :duplicates (boolean duplicates-ok?)
+              :duplicate-defs (boolean duplicate-defs-ok?)}
      :metadata-issues metadata
      :errors errors
      :unreadable unreadable
      :queue-diff qdiff
-     :lint-diff ldiff}))
+     :lint-diff ldiff
+     :duplicate-diff ddiff
+     :duplicate-defs duplicate-defs}))
 
 ;; --- analysis, reports, commands -------------------------------------------
 
@@ -347,6 +421,10 @@
        (when (> (long (or (:delta l) 0)) 1)
          (str " (+" (:delta l) ")"))))
 
+(defn- fmt-family [family]
+  (str/join " <-> "
+            (map (fn [{:keys [path name]}] (str path ":" name)) family)))
+
 (defn- write-reports!
   [result config-sha profile extra]
   (let [dir report-dir
@@ -365,7 +443,10 @@
                           :critical (count (filter #(= :critical (:severity %)) (:queue result)))
                           :warning (count (filter #(= :warning (:severity %)) (:queue result)))
                           :lints (count (:lints result))
-                          :errors (count (:errors result))}
+                          :errors (count (:errors result))
+                          :duplicates (count (:duplicates result))
+                          :duplicate-families (count (canonical-duplicate-families (:duplicates result)))
+                          :duplicate-defs (count (or (:duplicate-defs result) []))}
                  :reports {:markdown (str dir "/report.md")
                            :json (str dir "/report.json")
                            :html (str dir "/report.html")
@@ -398,7 +479,9 @@
         entries (concat (map #(assoc % :status :new) new)
                         (map #(assoc (:entry %) :status :worse :before-score (:before-score %)) worse))
         top (take 12 entries)
-        lints (take 12 (:new-or-worse (:lint-diff verdict)))]
+        lints (take 12 (:new-or-worse (:lint-diff verdict)))
+        dup-fams (take 20 (:new (:duplicate-diff verdict)))
+        dup-defs (:duplicate-defs verdict)]
     (when (seq (:metadata-issues verdict))
       (println "baseline/metadata issues:")
       (doseq [m (:metadata-issues verdict)] (println "  -" m)))
@@ -413,11 +496,19 @@
                  (when-let [b (:before-score e)] (str "(was " (pct b) ")")))))
     (when (seq lints)
       (println "new/worse warning/error lints:")
-      (doseq [l lints] (println " " (fmt-lint l))))))
+      (doseq [l lints] (println " " (fmt-lint l))))
+    (when (seq dup-fams)
+      (println "new duplicate function families:")
+      (doseq [f dup-fams] (println " " (fmt-family f))))
+    (when (seq dup-defs)
+      (println "duplicate top-level definitions:")
+      (doseq [[path names] dup-defs]
+        (println " " path (str/join ", " names))))))
 
 (defn- print-delta [verdict]
   (let [q (:queue-diff verdict)
-        l (:lint-diff verdict)]
+        l (:lint-diff verdict)
+        d (:duplicate-diff verdict)]
     (println (str "queue delta: fixed=" (count (:fixed q))
                   " improved=" (count (:improved q))
                   " worse=" (count (:worse q))
@@ -426,7 +517,11 @@
                   " not-analyzed=" (count (:not-analyzed q))))
     (println (str "lint delta: new-or-worse(warning/error)=" (count (:new-or-worse l))
                   " new-info=" (count (:new-info l))
-                  " fixed=" (count (:fixed l))))))
+                  " fixed=" (count (:fixed l))))
+    (println (str "duplicate family delta: new=" (count (:new d))
+                  " fixed=" (count (:fixed d))
+                  " unchanged=" (:unchanged d)
+                  " duplicate-top-level-defs=" (count (:duplicate-defs verdict))))))
 
 (defn- cmd-quality [args]
   (let [cfg (load-project-config)]
@@ -434,18 +529,26 @@
       (do (println "config error:" (:error cfg))
           {:exit 2})
       (let [ctx (static-context cfg)
-            result (analyze cfg static-profile)
+            result (assoc (analyze cfg static-profile)
+                          :duplicate-defs (hygiene/repo-duplicates))
             raw-baseline (read-baseline)
             baseline (when-not (= ::unreadable raw-baseline) raw-baseline)
             verdict (if (= ::unreadable raw-baseline)
-                      {:ok? false :checks {:metadata false :errors true :queue true :lints true}
+                      {:ok? false
+                       :checks {:metadata false :errors true :queue true :lints true
+                                :duplicates false
+                                :duplicate-defs (empty? (:duplicate-defs result))}
                        :metadata-issues [(str baseline-path " is unreadable")] :errors []
                        :unreadable 0
                        :queue-diff {:fixed [] :improved [] :worse [] :new [] :unchanged 0 :not-analyzed []}
-                       :lint-diff {:new-or-worse [] :new-info [] :fixed [] :changed []}}
+                       :lint-diff {:new-or-worse [] :new-info [] :fixed [] :changed []}
+                       :duplicate-diff {:new [] :fixed [] :unchanged 0}
+                       :duplicate-defs (:duplicate-defs result)}
                       (evaluate-gate baseline result ctx))]
         (write-reports! result (:config-sha256 ctx) static-profile
-                        {:command "quality" :gate (:checks verdict) :ok? (:ok? verdict)})
+                        {:command "quality" :gate (:checks verdict) :ok? (:ok? verdict)
+                         :duplicate-defs (:duplicate-defs verdict)
+                         :duplicate-diff (:duplicate-diff verdict)})
         (println (summary-line result))
         (print-delta verdict)
         (when-let [b baseline]
@@ -454,7 +557,7 @@
                    " worse=" (count (get-in verdict [:queue-diff :worse]))
                    " new=" (count (get-in verdict [:queue-diff :new]))))
         (if (:ok? verdict)
-          (do (println "QUALITY PASS: no new/worse queue entries or warning/error lints, no analyzer errors, baseline metadata matches.")
+          (do (println "QUALITY PASS: no new/worse queue entries or warning/error lints, no new duplicate families or duplicate top-level defs, no analyzer errors, baseline metadata matches.")
               (println "reports: target/metrics/{report.md,report.json,report.html,report.edn,quality-summary.edn}")
               (println "full report: jolt metrics-report | re-baseline: jolt metrics-baseline")
               {:exit 0})
@@ -507,7 +610,8 @@
             (println "wrote" baseline-path
                      "config-sha256" (:config-sha256 new-baseline)
                      "queue" (count (:queue new-baseline))
-                     "lints" (count (:lints new-baseline)))
+                     "lints" (count (:lints new-baseline))
+                     "duplicate-families" (count (:duplicates new-baseline)))
             (if verdict
               (do (println "relative to previous baseline:")
                   (print-delta verdict)
