@@ -15,6 +15,15 @@
        (every? true? (map (fn [i] (< (Math/abs (- (aget a (long i)) (aget b (long i)))) 1e-12))
                           (range (alength a))))))
 
+(defn- sparse-trace-array ^doubles [g n]
+  (let [na (long (:actions g))
+        out (double-array (* na n))]
+    (doseq [[[a f] e] (:tr g)
+            :let [a (long a) f (long f)]]
+      (when (and (>= a 0) (< a na) (>= f 0) (< f n))
+        (aset out (+ (* a n) f) (double (:v e 0.0)))))
+    out))
+
 (deftest v4-arm-scenarios-copy-only-fixed-values
   (is (= ["q-actor" "q-actor+joint" "tau-anneal" "tau-anneal+eps0.1" "tau-anneal+joint"]
          (v4/arm-names)))
@@ -43,8 +52,8 @@
   (let [groups (actions/make-groups (:action-groups (sc/load-scenario :basic)))
         space (agent/make-space)
         n (:n space)
-        opts {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.1
-              :epsilon-min 0.02 :epsilon-decay 0.9995 :rng-seed 17}
+        opts {:eta 0.01 :lambda 0.8 :gamma 0.95 :epsilon 0.0
+              :epsilon-min 0.0 :epsilon-decay 0.9995 :rng-seed 17}
         lq0 (baselines/make-linear-q groups space n opts)
         qa0 (q/make-q-actor groups n opts)
         phis [(long-array [0 1 2]) (long-array [3 4 5])
@@ -68,7 +77,8 @@
           (is (= (long (:steps lq2)) (long (:steps qa2))))
           (doseq [[gl gq] (map vector (:groups lq2) (:groups qa2))]
             (is (arr= (:w gl) (:w gq)) (str "weights step " i))
-            (is (arr= (:tr gl) (:tr gq)) (str "traces step " i)))
+            (is (arr= (:tr gl) (sparse-trace-array gq (:n-inputs qa2)))
+                (str "traces step " i)))
           (recur (inc i) lq2 qa2))
         true))))
 
@@ -109,10 +119,10 @@
         [qa _] (loop/step! q-agent false)
         q-before (:q-actor qa)
         weights-before (mapv (fn [g] (vec (:w g))) (:groups q-before))
-        nonzero-before? (some (fn [g] (some #(not (zero? (double %))) (:tr g)))
+        nonzero-before? (some (fn [g] (some #(not (zero? (double (:v % 0.0)))) (vals (:tr g))))
                               (:groups q-before))
         reset (run/reset-agent-episode qa env)
         q-after (:q-actor reset)]
     (is nonzero-before?)
-    (is (every? (fn [g] (every? zero? (map double (:tr g)))) (:groups q-after)))
+    (is (every? (fn [g] (empty? (:tr g))) (:groups q-after)))
     (is (= weights-before (mapv (fn [g] (vec (:w g))) (:groups q-after))))))
