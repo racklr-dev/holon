@@ -576,7 +576,11 @@
                                        expected-slots M)
                        (linear-memory? initial-bytes ncols expected-edges R C
                                        expected-slots M))
-        pass? (and cap-ok no-m2? linear-ok (pos? state-bytes)
+        final-state-ok (and (= (count (:columns final-state)) ncols)
+                            (= (count (:regions final-state)) R)
+                            (= (:region-map-epoch final-state 0) 0)
+                            (= (:output-epoch final-state 0) 0))
+        pass? (and final-state-ok cap-ok no-m2? linear-ok (pos? state-bytes)
                    (pos? (:p99-ms st)))]
     {:case (str "r" R "-c" C "-m" M)
      :seed (long seed) :regions R :channels C
