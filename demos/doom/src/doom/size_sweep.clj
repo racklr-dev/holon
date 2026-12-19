@@ -25,6 +25,25 @@
 
 (def default-scenarios [:basic :defend_the_center])
 
+(defn parse-configs
+  "Parse a comma-separated list of CxK TM configs (columns x cells per
+  column), e.g. \"64x4,64x16,128x8\", into deterministic config maps with
+  :size = columns * cells-per-column. Requires columns >= 64 (context SDR
+  minimum)."
+  [s]
+  (let [tokens (str/split (str s) #",")]
+    (vec (for [tok tokens
+               :let [parts (str/split tok #"x")
+                     cols (when (= 2 (count parts)) (parse-long (first parts)))
+                     cpc (when (= 2 (count parts)) (parse-long (second parts)))]]
+           (do
+             (when-not (and (= 2 (count parts)) cols cpc (>= (long cols) 64)
+                            (pos? (long cpc)))
+               (throw (ex-info "invalid TM config spec" {:spec tok})))
+             {:size (* (long cols) (long cpc))
+              :columns (long cols)
+              :cells-per-column (long cpc)})))))
+
 (defn- mean [xs]
   (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
 
@@ -228,9 +247,12 @@
                 [1 2 3])
         episodes (parse-long (str (or (:episodes opts) "12")))
         margin (if-let [m (:margin opts)] (double (parse-long (str m))) 0.0)
+        configs (if-let [cs (:configs opts)]
+                  (parse-configs cs)
+                  default-configs)
         out-dir (or (:out-dir opts) "results/size-sweep")]
     (doseq [sid scenarios]
-      (let [res (run-doom-sweep {:scenario sid :seeds seeds
+      (let [res (run-doom-sweep {:scenario sid :configs configs :seeds seeds
                                  :episodes episodes :margin margin})
             dir (str (io/file out-dir (name sid)))
             paths (write-sweep-outputs! res dir)]

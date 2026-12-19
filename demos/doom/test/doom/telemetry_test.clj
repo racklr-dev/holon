@@ -400,3 +400,13 @@
       (is (every? #(< (Math/abs (- 0.05 (double %))) 1e-12)
                   (get-in d [:series :trace-occupancy])))
       (is (= 6 (get-in d [:capacity :observations]))))))
+
+(deftest size-sweep-parse-configs
+  (is (= [{:size 256 :columns 64 :cells-per-column 4}
+          {:size 1024 :columns 64 :cells-per-column 16}
+          {:size 1024 :columns 128 :cells-per-column 8}]
+         (size-sweep/parse-configs "64x4,64x16,128x8")))
+  (is (thrown? Exception (size-sweep/parse-configs "32x4"))
+      "context SDR requires at least 64 columns")
+  (is (thrown? Exception (size-sweep/parse-configs "64")))
+  (is (thrown? Exception (size-sweep/parse-configs "64x0"))))
