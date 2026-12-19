@@ -9,7 +9,8 @@ Status: **Revision 3 — C0 scaling fixture schedule amendment accepted
 assertion; `R<=25` cases are unchanged. Dimensions/edge/channel/candidate
 formulas, seeds, targets, artifact schemas (except the revision field,
 `c0-prereg-revision 3`) and all other frozen decisions are unchanged. This
-freeze commit is recorded in `docs/S1C-C0-SCALING-AMENDMENT-PROPOSAL.md`.
+freeze commit is `8559b9b` (recorded in
+`docs/S1C-C0-SCALING-AMENDMENT-PROPOSAL.md`).
 
 Revision 2 — docs-only C0 pre-registration amendment for review
 (2026-12-18) resolved build-review items C1-C5 against the frozen S1c

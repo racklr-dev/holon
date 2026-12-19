@@ -4,8 +4,9 @@ Status: **ACCEPTED by user decision (2026-12-19) — Option 1 frozen in
 `docs/S1C-C0-PREREG.md` Revision 3.** No hidden changes: dimensions, edges,
 channels, candidate features/rewards, seeds, timing targets, artifact schemas
 except `:c0-prereg-revision 3`, and the no-structural-transition assertion are
-unchanged. The freeze commit hash is recorded in this document's freeze
-follow-up commit.
+unchanged. Freeze commit: `8559b9b` (Revision 3 docs + generator + summary
+revision + regression test; artifacts regenerated in the following clean
+runner/artifact commit).
 
 ## Original contradiction (preserved for audit)
 
