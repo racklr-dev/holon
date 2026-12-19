@@ -178,7 +178,11 @@
             (dotimes [i alen] (.putDouble bb (aget ^doubles a i))))))
     (.array bb)))
 
-(defn- decode-arrays-slow [^bytes data]
+(defn- decode-blob-slow
+  "Shared slow-path decoder. plain? true returns double arrays for every entry
+  (tagged long payloads converted); otherwise tagged arrays and keys in
+  long-keys return long arrays."
+  [^bytes data long-keys ^boolean plain?]
   (let [bb (java.nio.ByteBuffer/wrap data)]
     (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
     (when-not (= (.getInt bb) (unchecked-int blob-magic))
@@ -202,22 +206,35 @@
                           (let [k (keyword (String. nb "UTF-8"))
                                 signed (.getInt bb)
                                 empty-long? (= (long signed) (long empty-long-tag))
-                                long? (or empty-long? (neg? signed))
+                                tagged? (or empty-long? (neg? signed))
                                 alen (if empty-long? 0
-                                         (if long? (- (long signed)) (long signed)))]
+                                         (if tagged? (- (long signed)) (long signed)))]
                             (when (or (< alen 0)
                                       (> alen (quot (long (.remaining bb)) 8)))
                               (throw (ex-info "array length exceeds holon node blob payload"
                                               {:index i :key k :length alen :remaining (.remaining bb)})))
-                            (let [a (double-array alen)]
-                              (if long?
-                                (dotimes [j alen] (aset a j (double (.getLong bb))))
-                                (dotimes [j alen] (aset a j (.getDouble bb))))
-                              (recur (inc i) (assoc out k a)))))))
+                            (cond
+                              plain?
+                              (let [a (double-array alen)]
+                                (if tagged?
+                                  (dotimes [j alen] (aset a j (double (.getLong bb))))
+                                  (dotimes [j alen] (aset a j (.getDouble bb))))
+                                (recur (inc i) (assoc out k a)))
+                              (or tagged? (contains? long-keys k))
+                              (let [a (long-array alen)]
+                                (if tagged?
+                                  (dotimes [j alen] (aset a j (.getLong bb)))
+                                  (dotimes [j alen] (aset a j (long (.getDouble bb)))))
+                                (recur (inc i) (assoc out k a)))
+                              :else
+                              (recur (inc i) (assoc out k (get-doubles! bb alen))))))))
                     out))]
         (when (pos? (.remaining bb))
           (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
         out))))
+
+(defn- decode-arrays-slow [^bytes data]
+  (decode-blob-slow data #{} true))
 
 (defn decode-arrays
   "Decode bytes made by `encode-arrays` or `encode-arrays-mixed` into a map of
@@ -232,48 +249,7 @@
   (decode-arrays-slow data))
 
 (defn- decode-arrays-typed-slow [^bytes data long-keys]
-  (let [bb (java.nio.ByteBuffer/wrap data)]
-    (.order bb java.nio.ByteOrder/LITTLE_ENDIAN)
-    (when-not (= (.getInt bb) (unchecked-int blob-magic))
-      (throw (ex-info "not a holon node blob" {})))
-    (let [n (.getInt bb)]
-      (when (or (neg? n) (> (long n) (quot (long (.remaining bb)) 8)))
-        (throw (ex-info "invalid array count in holon node blob" {:count n :remaining (.remaining bb)})))
-      (let [out (loop [i 0 out {}]
-                  (if (< i n)
-                    (do
-                      (when (< (.remaining bb) 4)
-                        (throw (ex-info "truncated array header in holon node blob" {:index i})))
-                      (let [nlen (.getInt bb)]
-                        (when (or (neg? nlen) (> (long nlen) (long (.remaining bb))))
-                          (throw (ex-info "invalid array name length in holon node blob"
-                                          {:index i :name-length nlen :remaining (.remaining bb)})))
-                        (let [nb (byte-array nlen)]
-                          (.get bb nb)
-                          (when (< (.remaining bb) 4)
-                            (throw (ex-info "truncated array length in holon node blob" {:index i})))
-                          (let [k (keyword (String. nb "UTF-8"))
-                                signed (.getInt bb)
-                                empty-long? (= (long signed) (long empty-long-tag))
-                                tagged (or empty-long? (neg? signed))
-                                alen (if empty-long? 0
-                                         (if tagged (- (long signed)) (long signed)))]
-                            (when (or (< alen 0)
-                                      (> alen (quot (long (.remaining bb)) 8)))
-                              (throw (ex-info "array length exceeds holon node blob payload"
-                                              {:index i :key k :length alen :remaining (.remaining bb)})))
-                            (if (or tagged (contains? long-keys k))
-                              (let [a (long-array alen)]
-                                (if tagged
-                                  (dotimes [j alen] (aset a j (.getLong bb)))
-                                  (dotimes [j alen] (aset a j (long (.getDouble bb)))))
-                                (recur (inc i) (assoc out k a)))
-                              (let [a (get-doubles! bb alen)]
-                                (recur (inc i) (assoc out k a))))))))
-                    out))]
-        (when (pos? (.remaining bb))
-          (throw (ex-info "trailing bytes in holon node blob" {:remaining (.remaining bb)})))
-        out))))
+  (decode-blob-slow data long-keys false))
 
 (defn decode-arrays-typed
   "Decode bytes made by `encode-arrays-mixed`: type-tagged int64 arrays are
