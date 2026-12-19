@@ -29,14 +29,32 @@ jobs:
         run: |
           curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version "$JOLT_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install latest jolt-metrics release binary
+        run: |
+          set -euo pipefail
+          latest=$(curl -sL https://api.github.com/repos/jlt-commons/jolt-metrics/releases/latest \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
+          asset="jolt-metrics-${latest}-x86_64-linux.tar.gz"
+          tmp=$(mktemp -d)
+          curl -sL "https://github.com/jlt-commons/jolt-metrics/releases/download/${latest}/${asset}" \
+            | tar xz -C "$tmp"
+          bin=$(find "$tmp" -type f -name jolt-metrics | head -1)
+          test -n "$bin"
+          install -m 0755 "$bin" "$HOME/.local/bin/jolt-metrics"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "jolt-metrics ${latest} installed"
       - name: Quality selftest
         run: jolt -M:quality selftest
       - name: Quality gate
         id: quality
         run: jolt quality
-      - name: Full metrics report
+      - name: Full metrics report (latest jolt-metrics binary)
         if: always()
-        run: jolt metrics-report
+        run: |
+          jolt-metrics . target/metrics/report.md
+          jolt-metrics . target/metrics/report.json
+          jolt-metrics . target/metrics/report.html
+          jolt-metrics . target/metrics/report.edn
       - name: Metrics summary
         if: always() && hashFiles('target/metrics/report.md') != ''
         run: |
