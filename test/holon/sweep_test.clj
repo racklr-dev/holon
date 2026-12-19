@@ -98,7 +98,9 @@
                       :live-cells 100 :used-cells 20 :unused-cells 80
                       :dead-cells 0
                       :connections {:basal {:segments {:synapse-cap-bounded? false}}}}
-          unhealthy-tm (assoc-in healthy-tm [:activity :burst-rate] 0.9)
+          unhealthy-tm (-> healthy-tm
+                           (assoc :used-cells 95 :unused-cells 5)
+                           (assoc-in [:activity :burst-rate] 0.9))
           sw {:schema-version 1 :kind :sweep
               :configs [{:size 1} {:size 2} {:size 4}]
               :seeds [1 2 3]

@@ -49,7 +49,10 @@
                                    :live-cells 100 :used-cells 20 :unused-cells 80
                                    :dead-cells 0
                                    :connections {:basal {:segments {:synapse-cap-bounded? false}}}}}
-        unhealthy (assoc-in healthy [:temporal-memory :activity :burst-rate] 0.9)]
+        unhealthy (-> healthy
+                       (assoc-in [:temporal-memory :used-cells] 95)
+                       (assoc-in [:temporal-memory :unused-cells] 5)
+                       (assoc-in [:temporal-memory :activity :burst-rate] 0.9))]
     (is (true? (size-sweep/entry-healthy? {:full-snapshots [healthy]})))
     (is (false? (size-sweep/entry-healthy? {:full-snapshots [unhealthy]})))))
 

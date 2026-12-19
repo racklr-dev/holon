@@ -1019,7 +1019,11 @@
                      pressure-sat (or (pos? (long (or sat-seg 0)))
                                       (pos? (long (or sat-cell 0)))
                                       (and bounded? (pos? (double (or sat-rate 0.0)))))
-                     under? (or (>= (double (:burst-rate a 0.0)) 0.5)
+                     ;; Burst is capacity pressure only when headroom is low;
+                     ;; high burst with mostly unused cells is a prediction/
+                     ;; learning issue, not an undersized TM.
+                     under? (or (and (>= (double (:burst-rate a 0.0)) 0.5)
+                                     (< unused-frac 0.5))
                                 (>= dead-frac 0.25)
                                 pressure-sat)
                      over? (>= unused-frac 0.5)]

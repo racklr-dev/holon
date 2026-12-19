@@ -369,7 +369,10 @@
                                                   :saturation-rate 0.0
                                                   :synapse-cap-bounded? false}
                                        :capacities {:live-synapses 10}}}}
-        pressure-tm (update-in base-tm [:activity :burst-rate] (constantly 0.8))
+        pressure-tm (-> base-tm
+                        (assoc :used-cells 95 :unused-cells 5)
+                        (update-in [:activity :burst-rate] (constantly 0.8)))
+        high-burst-headroom (update-in base-tm [:activity :burst-rate] (constantly 0.9))
         dead-tm (assoc base-tm :dead-cells 40 :live-cells 60
                        :used-cells 50 :unused-cells 10)
         saturated-tm (assoc-in base-tm [:connections :basal :segments
@@ -380,6 +383,7 @@
         ind (fn [tm] (tel/capacity-indicators {:temporal-memory tm}))
         hcfg (tel/health-assessment {:temporal-memory base-tm})
         hp (tel/health-assessment {:temporal-memory pressure-tm})
+        hh (tel/health-assessment {:temporal-memory high-burst-headroom})
         hd (tel/health-assessment {:temporal-memory dead-tm})
         hs (tel/health-assessment {:temporal-memory saturated-tm})
         hb (tel/health-assessment {:temporal-memory bounded-sat-tm})]
@@ -394,6 +398,9 @@
       (is (true? (get-in (ind bounded-sat-tm) [:temporal-memory :under-capacity?]))))
     (testing "health predicate accepts headroom and rejects pressure/dead/saturation"
       (is (true? (:healthy? hcfg)))
+      (is (false? (get-in (ind high-burst-headroom) [:temporal-memory :under-capacity?]))
+          "high burst with plenty of unused cells is not capacity pressure")
+      (is (true? (:healthy? hh)))
       (is (false? (:healthy? hp)))
       (is (contains? (set (:reasons hp)) :temporal-memory-under-capacity))
       (is (false? (:healthy? hd)))

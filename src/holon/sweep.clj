@@ -177,8 +177,18 @@
                                        k])
                                     healthy-entries)))
         best-entry (get per-config best-key)
-        selection-comparisons (if best-key
-                                (comparisons-for per-config configs best-key seeds
+        baseline-healthy? (boolean (get healthy-map base-key))
+        superior-to-baseline? (boolean
+                               (some (fn [[k _]]
+                                       (and (get healthy-map k)
+                                            (:superior? (get comparisons k))))
+                                     per-config))
+        use-best? (or (not baseline-healthy?)
+                      superior-to-baseline?)
+        selection-key (if use-best? best-key base-key)
+        selection-reference (if use-best? :best :baseline)
+        selection-comparisons (if selection-key
+                                (comparisons-for per-config configs selection-key seeds
                                                  margin seed reps)
                                 {})
         candidates (vec (for [[k v] per-config
@@ -196,6 +206,7 @@
      :margin (double margin)
      :baseline-config baseline
      :best-config (:config best-entry)
+     :selection-reference selection-reference
      :configs per-config
      :comparisons comparisons
      :selection-comparisons selection-comparisons
@@ -222,13 +233,14 @@
      :baseline-config (:baseline-config summary)
      :primary-metric (:primary-metric summary)
      :margin (:margin summary)
+     :selection-reference (:selection-reference summary)
      :recommended (when pick {:config (:config pick)
                               :mean (:mean pick)
                               :sd (:sd pick)
                               :comparison (:comparison pick)})
      :reason (if pick
-               "smallest healthy config statistically tied with best config"
-               "no healthy config was statistically tied with best config")
+               "smallest healthy config statistically tied with selection reference"
+               "no healthy config was statistically tied with selection reference")
      :candidates (count (:candidates summary))}))
 
 (defn sweep->report-runs
