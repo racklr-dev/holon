@@ -1790,6 +1790,62 @@
                     (range 20))]
       (is (zero? (aget ^doubles (:res-total (lat/node m "a")) 0))))))
 
+(deftest posterior-nb-multistep-and-bottom-up-fractional-bounds-use-sample-quantiles
+  (testing "horizon > 1 fractional forecasts use multi-step sample quantiles"
+    (let [m (reduce (fn [mm t]
+                      (let [v (if (zero? (mod t 7))
+                                0.0
+                                (+ 0.25 (* 0.5 (double (mod t 5)))))]
+                        (lat/observe! mm t {"a" (double-array [v])})))
+                    (lat/create {:nodes [{:id "a" :level 0}]}
+                                {:channels 1 :forecast-mode :posterior-nb})
+                    (range 80))
+          node (lat/node m "a")
+          sims 128
+          f (get (lat/forecast m {:sims sims :seed 17 :horizon 2
+                                  :samples? true}) "a")
+          ^doubles sorted (aclone ^doubles (first (:samples f)))]
+      (java.util.Arrays/sort sorted)
+      (is (= 1.0 (aget ^doubles (:frac node) 0)))
+      (is (>= (aget ^doubles (:res-total node) 0) 10.0))
+      (is (= (aget sorted (quot sims 10)) (aget ^doubles (:lo f) 0))
+          "horizon 2 lo uses sample quantile, not one-bin residual hist")
+      (is (= (aget sorted (quot (* 9 sims) 10)) (aget ^doubles (:hi f) 0))
+          "horizon 2 hi uses sample quantile, not one-bin residual hist")))
+  (testing "bottom-up fractional parents use child-sum sample quantiles"
+    (let [struct {:nodes [{:id "c1" :kind :leaf :level 0}
+                          {:id "c2" :kind :leaf :level 0}
+                          {:id "p" :kind :country :level 1
+                           :children ["c1" "c2"]}]}
+          m (reduce (fn [mm t]
+                      (let [v1 (+ 0.2 (* 0.1 (double (mod t 3))))
+                            v2 (+ 0.3 (* 0.15 (double (mod (inc t) 4))))]
+                        (lat/observe! mm t {"c1" (double-array [v1])
+                                            "c2" (double-array [v2])
+                                            "p" (double-array [(+ v1 v2)])})))
+                    (lat/create struct {:channels 1 :bottom-up #{:country}
+                                        :forecast-mode :posterior-nb})
+                    (range 60))
+          pnode (lat/node m "p")
+          sims 128
+          f (lat/forecast m {:sims sims :seed 21 :samples? true})
+          ^doubles ps (first (get-in f ["p" :samples]))
+          ^doubles c1s (first (get-in f ["c1" :samples]))
+          ^doubles c2s (first (get-in f ["c2" :samples]))
+          ^doubles sorted (aclone ps)]
+      (java.util.Arrays/sort sorted)
+      (is (= 1.0 (aget ^doubles (:frac pnode) 0)))
+      (is (>= (aget ^doubles (:res-total pnode) 0) 10.0))
+      (dotimes [s sims]
+        (is (< (Math/abs (- (aget ps s) (+ (aget c1s s) (aget c2s s))))
+               1e-9)))
+      (is (= (aget sorted (quot sims 10))
+             (aget ^doubles (:lo (get f "p")) 0))
+          "bottom-up parent lo uses child-sum sample quantile")
+      (is (= (aget sorted (quot (* 9 sims) 10))
+             (aget ^doubles (:hi (get f "p")) 0))
+          "bottom-up parent hi uses child-sum sample quantile"))))
+
 (deftest posterior-nb-sparse-request-matches-needed-closure-and-is-deterministic
   (let [n 40
         struct {:nodes (mapv (fn [i] {:id (str "n" i) :level 0}) (range n))}

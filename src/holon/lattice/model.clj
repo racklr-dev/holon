@@ -3016,6 +3016,7 @@
           cov-qlo (double (:cov-qlo cfg))
           cov-qhi (double (:cov-qhi cfg))
           cov-cmin (double (:cov-min cfg))
+          bu-kinds (set (:bottom-up cfg))
           index (:index stable)]
       (into {}
             (for [node forecast-nodes]
@@ -3023,6 +3024,9 @@
                     slot (long (aget idx->slot idx))
                     tb (* slot tot-slot)
                     pb (* slot path-slot)
+                    ^longs ch (:child-idx node)
+                    bu-parent? (and (contains? bu-kinds (:kind node))
+                                    (some? ch) (pos? (alength ch)))
                     ^doubles frac (:frac node)
                     ^doubles res-total (:res-total node)
                     ^doubles res-hist (:res-hist node)
@@ -3053,9 +3057,11 @@
                         (aset p-any c (/ (double any) (double sims)))
                         (let [rt (aget res-total c)
                               use-hist? (and cov?
+                                             (= horizon 1)
                                              (> (aget frac c) 0.5)
                                              (>= rt cov-cmin)
-                                             (>= rt 1e-9))
+                                             (>= rt 1e-9)
+                                             (not bu-parent?))
                               qlo (when use-hist?
                                     (hist-quantile res-hist (* c cov-nb)
                                                    (aget res-scale c) rt
