@@ -1179,3 +1179,60 @@ adoption gate and adoption is evaluated only on the 60-ep arms).
   cap hits, so further trace-table scaling is not indicated; health remains
   the only scenario where modular arbiter selection is competitive with
   linear-Q.
+
+## Doom tuning round 1: diagnostics-guided TM sizing sweep (pre-fix baseline, 2026-12-19)
+
+**Status: pre-fix baseline.** Run at code `41ac1f4` (parent accepted
+diagnostics HEAD `3812bdc`) before the Wave 1+ agent/HTM correctness fixes;
+kept as a reference baseline, not for adoption/default changes. New separate
+artifacts: `demos/doom/results/tuning-r1/` (`README.md` protocol/results,
+`provenance.edn`, per-scenario `summary.edn`, `sweep.edn`, `runs.edn`,
+`telemetry.edn`, `telemetry.jsonl`, `report.html`). Accepted
+`effectiveness-v5/`, `effectiveness-v5-post-remediation/` and `size-sweep/`
+artifacts are untouched.
+
+Protocol: default Doom agent, `basic` and `defend_the_center` (hashes
+`fnv1a32-5b25066f`, `fnv1a32-42f1f773`), paired seeds 1-5, 40 episodes per
+seed/config/scenario (200/config/scenario; 3200 episodes total), configs
+`64x4` (baseline 256 cells), `64x8`, `64x16`, `64x32`, `128x4`, `128x8`,
+`256x4`, `256x8` (up to 2048 cells); all non-TM blocks/config/scenario
+unchanged. Paired bootstrap comparisons vs baseline use 10,000 resamples seed
+20261217, margin 0; all configs reported.
+
+| Scenario | Config | Mean reward | Reached/200 | Diff vs baseline [95% CI] | NI/SUP | State bytes | Trial ms p50/p99 | Diag progress/capacity |
+|---|---|---:|---:|---|---|---:|---|---|
+| basic | 64x4 | 20.82 | 158 | 0 [0,0] | yes/no | 125,184 | 913/1157 | plateaued/headroom |
+| basic | 64x8 | 12.07 | 154 | -8.75 [-32.57,12.15] | no/no | 146,116 | 1144/1321 | plateaued/headroom |
+| basic | 64x16 | 5.11 | 146 | -15.71 [-40.44,3.46] | no/no | 187,715 | 1551/2051 | plateaued/headroom |
+| basic | 64x32 | 2.15 | 150 | -18.67 [-33.16,-3.53] | no/no | 270,571 | 2819/3087 | plateaued/headroom |
+| basic | 128x4 | 17.68 | 154 | -3.14 [-11.91,5.62] | no/no | 145,449 | 963/1128 | plateaued/headroom |
+| basic | 128x8 | 17.59 | 153 | -3.24 [-16.69,11.39] | no/no | 187,072 | 1121/1360 | plateaued/headroom |
+| basic | 256x4 | -6.83 | 152 | -27.65 [-64.52,8.17] | no/no | 186,755 | 1097/1530 | plateaued/headroom |
+| basic | 256x8 | 17.23 | 149 | -3.59 [-8.09,1.06] | no/no | 269,894 | 1390/1575 | plateaued/headroom |
+| defend | 64x4 | 3.31 | 162 | 0 [0,0] | yes/no | 137,836 | 5399/5544 | peaked-declining/headroom |
+| defend | 64x8 | 3.07 | 161 | -0.24 [-1.47,0.89] | no/no | 147,187 | 5407/5802 | plateaued/headroom |
+| defend | 64x16 | 3.57 | 176 | +0.25 [-0.60,1.26] | no/no | 206,740 | 5616/6104 | plateaued/headroom |
+| defend | 64x32 | 2.87 | 130 | -0.44 [-2.20,0.84] | no/no | 277,774 | 6964/7449 | plateaued/headroom |
+| defend | 128x4 | 3.32 | 153 | 0.00 [-0.80,0.80] | no/no | 146,395 | 4401/4640 | plateaued/headroom |
+| defend | 128x8 | 3.18 | 160 | -0.14 [-0.91,0.81] | no/no | 199,265 | 4882/5102 | plateaued/headroom |
+| defend | 256x4 | 2.92 | 155 | -0.40 [-1.20,0.53] | no/no | 197,668 | 4551/4836 | plateaued/headroom |
+| defend | 256x8 | 4.17 | 182 | +0.85 [0.00,1.68] | yes/no | 271,521 | 5442/5753 | peaked-declining/headroom |
+
+Findings: no larger TM config is significantly superior to 64x4 (basic none,
+64x32 significantly worse; defend 256x8 mean/reached higher but CI lower bound
+touches 0 and its diagnostics flag a recent peaked-declining trend; selection
+stays on smallest tied baseline 64x4 for both). All configs report capacity
+`:headroom` (pressure/saturation rates 0; unused cells 79-86% at baseline and
+96-98% at 1024-2048 cells), TM prediction accuracy falls with larger context
+blocks (basic 0.414 -> 0.117 at 64x32; defend 0.911 -> 0.579), basic is
+plateaued everywhere, defend is plateaued for 6/8 configs and peaked-declining
+for 64x4/256x8; no config is improving. State bytes roughly double and trial
+latency rises with size for no reliable reward gain. This confirms the
+existing 3x12 sweep conclusion (no sizing signal, plateau/headroom) at a
+longer horizon and points to representation/learning-parameter/algorithm
+changes rather than TM cell count; defaults unchanged. Limits: default agent,
+two scenarios, one sizing family, 5 seeds x 40 episodes, stochastic spawns;
+this baseline predates the Wave 1+ agent/HTM fixes, so future tuning should
+use a fresh pre-registered round after those fixes. Full protocol/results and
+per-seed details are in `demos/doom/results/tuning-r1/README.md` and
+`provenance.edn`.
