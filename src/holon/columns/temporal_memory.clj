@@ -26,7 +26,8 @@
   the generation cell. Using a stale handle throws ex-info instead of walking
   corrupted connection arrays; a learning call hands the returned TM a fresh
   cell."
-  (:require [holon.columns.connections :as conn]
+  (:require [holon.arrays :as arrays]
+            [holon.columns.connections :as conn]
             [holon.rng :as rng]
             [jolt.native :refer [native]]))
 
@@ -206,15 +207,6 @@
 (defn- asize ^long [^longs a] (alength a))
 (defn- agetl ^long [^longs a ^long i] (aget a i))
 
-(defn- lower-bound ^long [^longs a ^long n ^long x]
-  (loop [lo 0 hi n]
-    (if (< lo hi)
-      (let [mid (bit-shift-right (+ lo hi) 1)]
-        (if (< (aget a mid) x)
-          (recur (inc mid) hi)
-          (recur lo mid)))
-      lo)))
-
 (defn- live-cells-in-columns
   "All cells in `columns`, excluding dead cells, sorted."
   ^longs [tm columns]
@@ -227,7 +219,7 @@
         k (loop [ci 0 k 0]
             (if (< ci ncols)
               (let [base (* (aget cols ci) cpc)
-                    k (loop [i 0 d (if (zero? nd) 0 (lower-bound dead nd base)) k k]
+                    k (loop [i 0 d (if (zero? nd) 0 (arrays/lower-bound dead nd base)) k k]
                         (if (< i cpc)
                           (let [cell (+ base i)
                                 next-d (loop [d d]
@@ -286,15 +278,6 @@
   (conn/filter-segments-by-cell conn seg-ids cells))
 
 ;; --- depolarize -----------------------------------------------------------------------------
-
-(defn- sorted-member? [^longs a ^long n ^long x]
-  (loop [lo 0 hi (dec n)]
-    (if (> lo hi)
-      false
-      (let [mid (bit-shift-right (+ lo hi) 1)
-            v (aget a mid)]
-        (cond (= v x) true (< v x) (recur (inc mid) hi)
-              :else (recur lo (dec mid)))))))
 
 (defn- merge-sorted-unique ^longs [^longs a ^longs b]
   (let [na (alength a) nb (alength b) out (long-array (+ na nb))
@@ -541,7 +524,7 @@
               k (loop [i 0 k 0]
                   (if (< i nfb)
                     (let [c (aget cfb i)]
-                      (if (sorted-member? dead nd c)
+                      (if (arrays/sorted-member? dead nd c)
                         (recur (inc i) k)
                         (do (aset out k c) (recur (inc i) (inc k)))))
                     k))]
@@ -577,7 +560,7 @@
                   is-full? (and (< fi nf) (= (aget fully fi) cell))
                   col-full? (and (< fci nfc) (= (aget fcols fci) col))
                   keep? (if is-full? true (not col-full?))
-                  dead? (and (pos? nd) (sorted-member? dead nd cell))]
+                  dead? (and (pos? nd) (arrays/sorted-member? dead nd cell))]
               (if (and keep? (not dead?))
                 (do (aset out k cell) (recur (inc i) fi fci (inc k)))
                 (recur (inc i) fi fci k)))
@@ -618,7 +601,7 @@
                       (let [v (aget bas-con i)]
                         (if (and (>= v rbt) (< v at))
                           (if-let [cell (conn/cell-of (:basal tm) i)]
-                            (if (sorted-member? reduced-cells nr cell)
+                            (if (arrays/sorted-member? reduced-cells nr cell)
                               (do (aset cond-ids k i) (recur (inc i) (inc k)))
                               (recur (inc i) k))
                             (recur (inc i) k))
@@ -988,7 +971,7 @@
                            k (loop [i 0 k 0]
                                (if (< i n)
                                  (let [cell (aget a i)]
-                                   (if (sorted-member? dead-arr nd cell)
+                                   (if (arrays/sorted-member? dead-arr nd cell)
                                      (recur (inc i) k)
                                      (do (aset out k cell)
                                          (recur (inc i) (inc k)))))

@@ -28,7 +28,8 @@
   Activity scratch (active-input mask and stamp) is also kept in the
   connection value. Stale connection values are unsupported; kernel index
   guards exist only to avoid undefined reads on corrupt/stale input."
-  (:require [holon.rng :as rng]
+  (:require [holon.arrays :as arrays]
+            [holon.rng :as rng]
             [jolt.native :refer [native defnative]]))
 
 (set! *unchecked-math* true)
@@ -453,17 +454,6 @@
       (java.util.Arrays/sort tmp)
       tmp)))
 
-(defn- sorted-member? [^longs a ^long n ^long x]
-  (loop [lo 0 hi (dec n)]
-    (if (> lo hi)
-      false
-      (let [mid (bit-shift-right (+ lo hi) 1)
-            v (aget a mid)]
-        (cond
-          (= v x) true
-          (< v x) (recur (inc mid) hi)
-          :else (recur lo (dec mid)))))))
-
 (defn- map-cells-region
   "Collect live cells owning segments in `ids`, sorted and unique. Segment ids
   outside [0, seg-count) or owned by a dead cell are skipped silently."
@@ -571,7 +561,7 @@
               (if (< i n)
                 (let [id (aget ids i)
                       c (aget sc id)]
-                  (if (and (>= c 0) (sorted-member? cs nc c))
+                  (if (and (>= c 0) (arrays/sorted-member? cs nc c))
                     (do (aset raw k id) (recur (inc i) (inc k)))
                     (recur (inc i) k)))
                 k))]
@@ -691,15 +681,6 @@
                   k))]
       (sort-longs (java.util.Arrays/copyOf out (int cnt))))))
 
-(defn- lower-bound ^long [^longs a ^long n ^long x]
-  (loop [lo 0 hi n]
-    (if (< lo hi)
-      (let [mid (bit-shift-right (+ lo hi) 1)]
-        (if (< (aget a mid) x)
-          (recur (inc mid) hi)
-          (recur lo mid)))
-      lo)))
-
 (defn cells-with-fewest-segments
   "For each column in `columns`, pick one live cell with the fewest segments,
   breaking ties uniformly at random with rng."
@@ -747,7 +728,7 @@
                 (let [col (aget cols ci)
                       start (* (long col) (long cells-per-column))
                       end (+ start (long cells-per-column))
-                      d0 (if (zero? nd) 0 (lower-bound dead nd start))]
+                      d0 (if (zero? nd) 0 (arrays/lower-bound dead nd start))]
                   (if (zero? nd)
                     (let [minc (loop [c start m 9223372036854775807]
                                  (if (< c end)

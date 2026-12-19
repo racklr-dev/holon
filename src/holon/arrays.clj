@@ -33,3 +33,26 @@
     (list? x) (apply list (map clone-value x))
     (set? x) (set (map clone-value x))
     :else x))
+
+(defn lower-bound
+  "First index in sorted prefix [0,n) of `a` whose value is >= x."
+  ^long [^longs a ^long n ^long x]
+  (loop [lo 0 hi n]
+    (if (< lo hi)
+      (let [mid (bit-shift-right (+ lo hi) 1)]
+        (if (< (aget a mid) x)
+          (recur (inc mid) hi)
+          (recur lo mid)))
+      lo)))
+
+(defn sorted-member?
+  "True when x is in sorted prefix [0,n) of `a`."
+  [^longs a ^long n ^long x]
+  (loop [lo 0 hi (dec n)]
+    (if (> lo hi)
+      false
+      (let [mid (bit-shift-right (+ lo hi) 1)
+            v (aget a mid)]
+        (cond (= v x) true
+              (< v x) (recur (inc mid) hi)
+              :else (recur lo (dec mid)))))))
