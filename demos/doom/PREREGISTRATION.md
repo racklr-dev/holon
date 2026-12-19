@@ -608,3 +608,143 @@ Same pre-registered adoption rule as v3, no gate relaxation:
   record before/after in DOOM-RESULTS.md.
 
 Artifacts: `demos/doom/results/effectiveness-v4/`.
+
+## Doom effectiveness round v5: Bayesian arbiter over modular needs/env Q modules (pre-registered 2026-12-18)
+
+Status: frozen pre-registration before any v5 code or run. Adapter-side only
+(Doom demo); uses generic opt-in `holon.agent.arbiter`; no engine default
+changes, no S1c dependency, no scenario/official file/config changes, official
+12-episode reference unchanged. If any generic helper is added it must be
+opt-in/default-off, tests-first, no domain tokens. Controls/default/linear-Q/
+scripted/random are reused from accepted v2/v3/v4 artifacts; strongest
+equal-budget baselines remain fixed from v2-A: basic scripted 57.0267, health
+linear-Q 516.2667, defend linear-Q 5.8733.
+
+### V5-A mechanism (adapter runner `doom.effectiveness-v5` + shared modular helpers)
+
+- **Candidates/modules:** `:env`, then one module per scenario `:needs` id in
+  scenario file order (`basic`: `:threat :aim`; `health_gathering`: `:health`;
+  `defend_the_center`: `:health :ammo :aim`), then `:explore` last only in
+  arm C. Candidate ids are these keywords; added to the arbiter in that order.
+- **Features/Q heads:** `phi` for every module is
+  `doom.agent/feature-vector` on `doom.agent/make-space` for the current
+  observation (all items/scalars/events; no attention/TM/where), width
+  `(:n space)` (627). Each module has its own per-group linear Q(lambda) heads
+  with the same `doom.actions/make-groups` groups, zero weights/traces, same
+  width. Q params per scenario `(:baseline scenario)` map: `eta=0.01`,
+  `lambda=0.8`, `gamma=0.95`, `epsilon=0.1`, `epsilon-min=0.02`,
+  `epsilon-decay=0.9995`.
+- **Updates:** every env step all active modules update their Q heads on the
+  EXECUTED action vector with their own reward channel via the full Q(lambda)
+  update identical to `doom.baselines/linear-q-update` (same `next-phi` =
+  empty if done? else feature-vector of next observation; `done?` = env
+  done?). Clear traces of all modules at episode boundaries (`done?` or
+  max-steps cap); keep weights/epsilon/steps across episodes.
+- **Exploration/epsilon:** one shared exploration RNG seed `17` and exact
+  `linear-q-act` schedule: at each decision increment steps and set
+  `epsilon <- max(epsilon-min, epsilon*epsilon-decay)` using pre-update
+  epsilon for this decision; per group draw one uniform: if `< eps` random
+  action via `next-int!`, else the chosen module's greedy argmax for that
+  group (ties lowest action index). A single `:env`-only module must reproduce
+  `doom.baselines` linear-Q exactly (parity test: weights/traces/eps/steps/
+  actions/rewards; random+greedy branches; done and cap trace resets).
+- **Reward channels:** `:env` = env step learning reward `res :reward`
+  (scenario reward-for: shaped-only for basic/defend, raw+shaping for health);
+  need module `g` = `goals/drive(need-spec, need-values obs g) -
+  goals/drive(need-spec, need-values obs2 g)`, obs = current observation,
+  obs2 = post-step observation before episode reset (missing need value ->
+  0.0); `:explore` = novelty: per-episode seen-item-id set initialized from
+  reset-obs item ids; each step count item ids in obs2 not in seen; reward =
+  `0.2 * count`; then add obs2 item ids to seen; reset seen at episode reset.
+- **Arbiter context features psi (W=40, binary sorted distinct; same psi passed
+  for every active candidate as `{id psi}`)** from current pre-step obs:
+  0 bias always; 1 `health<30`; 2 `health<70`; 3 `ammo-frac<0.2`;
+  4 `ammo-frac<0.5`; 5 `threat>0`; 6 `enemy-prox>=0.5`; 7 `aim-error>0.12`;
+  8 health item visible (any `:items` value `:category :health`); 9 ammo item
+  visible (`:category :ammo`); 10 enemy item visible (`:category :enemy`);
+  11 phase `:combat`; 12 phase `:explore`; 13 phase `:retreat`; 14 event
+  `:damage-taken`; 15 `:health-pickup`; 16 `:ammo-pickup`; 17 `:shot`;
+  18 `:enemy-sighted`; 19 `:enemy-lost`; 20 `:hit`; 21 `:kill`; 22 `:death`;
+  23 `health>=90`; 24 `ammo-frac>=0.8`;
+  25 f1&f8; 26 f2&f8; 27 f2&f5; 28 f1&f5; 29 f5&f3; 30 f5&f7; 31 f6&f5;
+  32 f6&f7; 33 f14&f2; 34 f12&f2; 35 f3&f9; 36 f10&f7; 37 f17&f5;
+  38 f2&f3; 39 f23&f5. Missing scalars use defaults health 100, ammo-frac 1.0,
+  threat 0, enemy-prox 0, aim-error 0.
+- **Arbiter:** `make-arbiter {:feature-width 40 :prior-var 0.01 :sigma2 0.02
+  :forget 0.999 :explore :thompson (or :greedy) :tau 1.0 :seed (+ seed 1000)}`;
+  add candidates in module order. Per step: compute phi and psi from current
+  obs; arbiter select -> chosen module; action selection uses chosen module's
+  per-group greedy Q action, overridden by the shared epsilon random draw as
+  above; env step; compute rewards; update all module Q heads; arbiter observe
+  chosen module with psi and `y = env learning reward res :reward` (the `:env`
+  module reward), even if epsilon random overrode actions; arbiter state
+  persists across episodes; no traces.
+- **Episode runner:** scenario copies only; sidecar env per scenario;
+  `obs = env/reset-env`; per step: `shaped = res :reward`; recorded episode
+  reward = `raw-reward` if present else shaped; `done?` = env done?;
+  episode_end? = done? or step-in-ep >= max-steps; record existing fields
+  (scenario, arm, policy/module info, seed, episode, config-hash, reward,
+  steps, frames, done?, reached?, block 12/20, action-counts, feature-width)
+  plus `module-counts` (chosen-module counts) for candidate arms; when episode
+  ends and more episodes: reset env, clear all module traces, reset explore
+  seen set to reset-obs item ids; module weights, epsilon/steps, arbiter state
+  persist.
+- **Control `modular-fixed`:** same modules/env+needs, same Q heads/updates/
+  exploration, no arbiter; per group choose argmax of sum over active modules
+  of `Q_m^g(a)` (Q-decomposition additive), ties lowest index.
+
+### V5-B arms / evaluation / adoption / artifacts
+
+- Candidate arms (adoption candidates):
+  - A `arbiter-needs-env` (env+needs, `:thompson`)
+  - B `arbiter-needs-env-greedy` (env+needs, `:greedy`)
+  - C `arbiter-needs-env-explore` (env+needs+explore, `:thompson`)
+- Control (reported, NOT an adoption candidate): D `modular-fixed`
+  (env+needs). If D alone would satisfy adoption while no candidate arm does,
+  report as a finding and root-cause rather than adopting D without review.
+- All A-D run 5 seeds x 60 episodes x all three gated scenarios (300/arm/
+  scenario); accepted v2/v3/v4 controls reused (default agent, linear-Q,
+  scripted, random; strongest baselines fixed from accepted v2-A 60-ep pooled
+  means basic scripted 57.0267, health linear-Q 516.2667, defend linear-Q
+  5.8733; paired per-seed deltas use v2 per-seed baseline means).
+- Adoption rule exactly v3/v4 (no gate relaxation): paired-seed bootstrap
+  10,000 resamples seed 20261217; non-inferiority on all three scenarios with
+  deltas basic 15, health 15, defend 0.3; superiority CI lo > 0 on >=1
+  scenario; absolute floors basic mean >= 0 and reached >= 240/300, defend
+  mean >= 4.0, health mean >= 500 and reached >= 180/300; adopt iff (NI all +
+  floors all) or (SUP any + NI all); if multiple passing candidates, highest
+  health mean, tie defend mean, tie lexicographic arm name; report all
+  arms/controls/failures/per-seed/blocks; if none pass root-cause again.
+- If an arm is adopted: PREREGISTRATION amendment + full official 12-episode
+  and long-horizon rerun under it before/after in `docs/DOOM-RESULTS.md`. If
+  none adopted: 200-episode `defend_the_center` curve for the best candidate
+  arm among A-C (highest 60-episode defend pooled mean, tie health mean, tie
+  lexicographic arm), seeds 1-5, 200 episodes, 20-episode blocks, compared to
+  accepted v3 curves (agent 4.48/770, linear-Q 7.27/909, tau-anneal 5.31/945).
+- **Artifacts:** `demos/doom/results/effectiveness-v5/` summary.edn +
+  per-arm/scenario/seed shards (60-ep) + curve shards; runner command
+  documented; `docs/DOOM-RESULTS.md` v5 section with all tables, CIs, gates,
+  module-choice diagnostics, latency median/p99 per decision reported.
+  Deterministic same-seed rerun numeric equality expected (timing/latency
+  fields excluded). Latency pre-registration: for each arm A-D on
+  `defend_the_center` seed 1 frame-skip 4, collect 400 non-reset decisions
+  across episodes, timing (a) end-to-end per decision (V5 pre + env step + V5
+  post/update) and (b) V5 agent-side compute (pre feature/psi/arbiter/action
+  selection + post rewards/Q updates/arbiter observe, excluding env step);
+  report mean/median/p99 ms per arm. Latency timing is excluded from
+  same-seed numeric-artifact equality checks.
+
+### V5-C tests first (before implementation)
+
+Failing tests must be committed before implementation covering: single
+`:env`-module parity with `doom.baselines` linear-Q exact on deterministic
+sequence (weights/traces/eps/steps/actions/rewards; random+greedy branches;
+done and cap trace resets); psi feature table all 40 indices/boundaries/
+conjunctions/bias/sorted-distinct/W40; reward channels (per-need drive
+reductions, env reward, explore novelty count/reset); module runner wiring
+(module order, all modules update on executed action with own rewards, arbiter
+chosen proposal, arbiter observe y=env reward and psi, epsilon schedule,
+episode reset clearing traces/seen only, fixed sum control, determinism);
+adoption/gate logic synthetic pass/fail/tie-break (reuse v3 rule exact);
+official scenario config hashes unchanged; default/off bit-identical; engine
+generic/no domain tokens; suites green.
