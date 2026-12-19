@@ -199,6 +199,25 @@ glue fixes:
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter when planning uncertainty is low.
 
+`holon-o0r` adds `holon.agent.agenda`: deterministic ranked priority agenda
+with decay, aging, TTL/floor expiry reasons, bounded capacity, hysteresis/
+cooldown preemption, resolution evidence and EDN-safe snapshot/replay; tests
+cover health->ammo promotion, critical preemption, aging/expiry and strong
+curiosity competing after resolution. `holon-lt7` adds explicit homeostatic
+`goals/drive-features`/`drive-block-descriptors` (normalized value, deficit,
+drive, urgency, bounded smooth zero-inside floor proximity; total drive and
+log-preference) and deterministic default-off `holon.agent.curiosity`
+(count/UCB novelty, learning-progress EMA resisting noisy-TV, uncertainty
+hook, critical-drive survival gate); tests cover decay, noise, gating and
+shared-agenda cooperation. `holon-8t8` adds `holon.agent.grounding`: dynamic
+external scope/region ID registry with bounded state-index allocation,
+archive/merge row combination, unseen prior/nearest fallback, per-need
+discretized outcome schema + event categories, gesture/log-preference-derived
+preferences and grounded action-model transition learning; tests cover
+birth/archive/merge, dynamic needs flipping EFE choices, unseen/checkpoint
+EDN safety. Integration in the runtime loop/Doom adapter remains to wire these
+proposals into the active config before evaluation.
+
 `holon-g4a` upgrades `holon.agent.habitual` to normalized sparse Q(lambda)
 with eligibility traces (trace-cap/prune bounded), optional deterministic
 epsilon exploration via EDN-safe LCG state, and removes the unused critic;

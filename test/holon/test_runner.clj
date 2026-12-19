@@ -53,6 +53,9 @@
             [holon.agent.loop-test]
             [holon.agent.efe-test]
             [holon.agent.habitual-test]
+            [holon.agent.agenda-test]
+            [holon.agent.curiosity-test]
+            [holon.agent.grounding-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -127,6 +130,9 @@
     holon.agent.loop-test
     holon.agent.efe-test
     holon.agent.habitual-test
+    holon.agent.agenda-test
+    holon.agent.curiosity-test
+    holon.agent.grounding-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test
