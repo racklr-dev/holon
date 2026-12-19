@@ -438,7 +438,7 @@
                 :post-returns post
                 :pre-critical pre-crit
                 :post-critical post-crit
-                :training-block-means (mapv :block-means rs)}
+                :training-block-means (mapv #(get-in % [:training :block-means]) rs)}
      :training-block-means (vec blocks)}))
 
 (defn build-summary [run]
