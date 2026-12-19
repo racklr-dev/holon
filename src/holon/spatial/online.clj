@@ -1616,6 +1616,20 @@
            (or (zero? (mod c i))
                (and final? (not (zero? (mod c i))))))))))
 
+(defn- excluded-hint-affinities [ids hints idx exclude-pairs]
+  (let [h (spatial/hint-affinities ids hints)]
+    (if (seq exclude-pairs)
+      (let [pairs (into #{}
+                        (keep (fn [[a b]]
+                                (let [ia (get idx a) ib (get idx b)]
+                                  (when (and (some? ia) (some? ib))
+                                    [(min (long ia) (long ib))
+                                     (max (long ia) (long ib))]))))
+                        exclude-pairs)]
+        (into {} (for [[src A] h]
+                   [src (spatial/exclude-affinity-pairs A pairs)])))
+      h)))
+
 (defn batch-affinity
   "Build the normalized batch affinity over tracked ids from the capped
   accumulator (temporal source) plus current hint affinities. Coordinates are
@@ -1652,19 +1666,8 @@
                                        (for [[j v] (get rows0 i)]
                                          [(long j) (min 1.0 (/ (double v) mx))]))))})
         hsrc0 (if (pos? n)
-                (let [h (spatial/hint-affinities ids (:hints state))
-                      ex (:exclude-pairs state)]
-                  (if (seq ex)
-                    (let [pairs (into #{}
-                                      (keep (fn [[a b]]
-                                              (let [ia (get idx a) ib (get idx b)]
-                                                (when (and (some? ia) (some? ib))
-                                                  [(min (long ia) (long ib))
-                                                   (max (long ia) (long ib))]))))
-                                      ex)]
-                      (into {} (for [[src A] h]
-                                 [src (spatial/exclude-affinity-pairs A pairs)])))
-                    h))
+                (excluded-hint-affinities ids (:hints state) idx
+                                          (:exclude-pairs state))
                 {})
         hsrc (if (:include-coordinates? opts)
                hsrc0
