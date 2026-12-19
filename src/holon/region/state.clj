@@ -475,8 +475,6 @@
                                 (into {} (for [[rid r] regions
                                                [cid node] (:channels r)]
                                            [cid (:schema node)])))
-         id->spec (into {} (map (juxt :rid identity) []))
-         region-ids-from-opts (set (map :id regions-raw))
          birth-counters
          (into {} (for [{:keys [columns counter]} (or initial-birth-counters [])]
                     [(ids/sorted-ids (vec columns)) (long (or counter 0))]))

@@ -891,3 +891,26 @@
     (is (= (online/snapshot m) (online/snapshot r)))
     (is (check ml))
     (is (= (online/snapshot ml) (online/snapshot mr)))))
+
+(deftest assign-nearest-free-idx-terminates-when-occupancy-full
+  (let [tbl (#'online/table 3)
+        M (long (:M tbl))
+        sc (#'online/get-assign-scratch tbl)
+        occ (int-array M)]
+    (dotimes [i M] (aset occ i (int 1)))
+    (is (= 0 (long (#'online/assign-nearest-free-idx sc 0 occ)))
+        "full occupancy returns raw index instead of spinning forever")))
+
+(deftest restore-uses-table-M-and-rejects-mismatched-M
+  (let [m (online/make-map {:n-max 8
+                            :hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}]}})
+        m (reduce online/step m [[:a] [:b] [:a :b]])
+        cp (online/snapshot m)
+        table-M (long (:M (#'online/table (long (:L cp)))))]
+    (is (= table-M (long (:M cp))) "snapshot M matches resolution table M")
+    (let [r (online/restore cp)]
+      (is (= table-M (long (:M r))))
+      (is (= (alength ^ints (:occ r)) table-M)))
+    (is (thrown? Exception
+                 (online/restore (assoc cp :M (inc table-M))))
+        "mismatched checkpoint :M is rejected deterministically")))

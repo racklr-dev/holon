@@ -507,7 +507,9 @@
 (defn- assign-nearest-free-idx
   "Nearest free cell index to raw-idx by hop distance, tie lowest unsigned
   cell id. `occ` is a primitive occupancy array (1 occupied, 0 free); BFS
-  visited stamps and queue are per-thread scratch (constant O(M), no M^2)."
+  visited stamps and queue are per-thread scratch (constant O(M), no M^2).
+  If the reachable component has no free slot (full/corrupt occupancy), BFS
+  terminates and returns raw-idx."
   [scratch raw-idx ^ints occ]
   (let [raw-idx (long raw-idx)]
     (if (zero? (long (aget occ raw-idx)))
@@ -553,7 +555,9 @@
                                      t))]
                           (recur (inc k) t2))
                         t))]
-                (recur layer-end tail2 tail2)))))))))
+                (if (= (long tail2) (long layer-end))
+                  raw-idx
+                  (recur layer-end tail2 tail2))))))))))
 
 (defn- assign-nearest-free
   "Cell-id wrapper for initialization/batch layout paths."
@@ -1818,6 +1822,11 @@
          slot-ids (vec (:slot-ids cp))
          nmax-int (int nmax)
          feats (:features cp)
+         restore-tbl (table L)
+         M (long (:M restore-tbl))
+         _ (when (and (contains? cp :M) (not= (long (:M cp)) M))
+             (throw (ex-info "online map checkpoint M mismatch"
+                             {:M (:M cp) :expected M})))
          positions (double-array (* 3 nmax-int))
          ks (long-array nmax-int)
          addrs (long-array nmax-int)
@@ -1830,8 +1839,7 @@
          versions (int-array nmax-int)
          anchor-flags (long-array nmax-int)
          birth-events (long-array nmax-int)
-         occ (int-array (long (:M cp)))
-         restore-tbl (table L)
+         occ (int-array M)
          restore-cidx (:cell-index restore-tbl)
          _ (dotimes [i nmax-int]
              (aset raw-cache-idx i -1)
@@ -1868,7 +1876,7 @@
                 :seed (long (:seed cp))
                 :n-max nmax
                 :L L
-                :M (long (:M cp))
+                :M M
                 :eta-rep (double (:eta-rep cp))
                 :hysteresis-margin (long (:hysteresis-margin cp))
                 :lambda-sleep (double (if (contains? cp :lambda-sleep)

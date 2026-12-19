@@ -648,7 +648,7 @@
   [^doubles B boffs ^longs toks T ^long V ^long di ^long dk ^long dv
    ^long W ^long dswa]
   (if (pos? T)
-    (let [^doubles ^:private B B]
+    (let [^doubles B B]
       (loop [t 0 acc (transient [])]
         (if (< t T)
           (let [eoff (* t di) dkoff (* t dk) dvoff (* t dv)
@@ -1013,12 +1013,12 @@
              :prev-ks (volatile! nil)
              :prev-vs (volatile! nil)
              :prev-slot (volatile! 0)
-             :swa-dummies {:ring-k (zeros (max 1 dswa))
-                           :ring-v (zeros (max 1 dv))
+             :swa-dummies {:ring-k empty-param-array
+                           :ring-v empty-param-array
                            :Wqa empty-param-array
                            :Wka empty-param-array
                            :Wva empty-param-array
-                           :b_lag (zeros 1)}}
+                           :b_lag empty-param-array}}
       swa? (assoc :ring-k (zeros (* W dswa))
                   :ring-v (zeros (* W dv))))))
 

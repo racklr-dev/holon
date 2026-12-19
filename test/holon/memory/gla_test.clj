@@ -947,3 +947,16 @@
     (let [st2 (gla/stream-advance
                m (gla/restore-stream-state (gla/snapshot-stream-state st0)) 1)]
       (is (bit-exact? (:probs st1) (:probs st2))))))
+
+(deftest workspace-without-swa-uses-shared-empty-dummies
+  (let [ws (#'gla/new-workspace 4 3 2 2 0 0 3)
+        d (:swa-dummies ws)]
+    (is (zero? (alength ^doubles (:ring-k d))))
+    (is (zero? (alength ^doubles (:ring-v d))))
+    (is (zero? (alength ^doubles (:b_lag d))))
+    (is (identical? (:ring-k d) (:ring-v d)))
+    (is (identical? (:ring-k d) (:b_lag d))))
+  (let [ws (#'gla/new-workspace 4 3 2 2 0 2 3)]
+    (is (= (* 2 2) (alength ^doubles (:ring-k ws))))
+    (is (= (* 2 2) (alength ^doubles (:ring-v ws))))
+    (is (some? (:swa-dummies ws)))))
