@@ -119,23 +119,25 @@
           (do
             (is (= 32 (:n-max ds)))
             (is (= 32 (count (set pre))))
-            (is (= 4 (count (:removed-edges (:change ds)))))
-            (is (= 4 (count (:added-edges (:change ds)))))
-            (is (= (count g0) (count g1)))
+            (is (= 8 (count (:removed-edges (:change ds)))))
+            (is (= 8 (count (:added-edges (:change ds)))))
+            (is (= 64 (count g0)))
+            (is (= 64 (count g1)))
             (is (not= g0 g1)))
           (if (= fam :torus4x4-new-items)
             (do
-              (is (= 20 (:n-max ds)))
+              (is (= 24 (:n-max ds)))
               (is (= 16 (count (set pre))))
-              (is (= 4 (count (:new-ids (:change ds)))))
-              (is (= 8 (count (:added-edges (:change ds)))))
+              (is (= 8 (count (:new-ids (:change ds)))))
+              (is (= 16 (count (:added-edges (:change ds)))))
               (is (every? (set post) (:new-ids (:change ds)))
                   "new items included in post-change stream"))
             (if (= fam :clusters15-rewire)
               (do
                 (is (= 15 (:n-max ds)))
-                (is (= 2 (count (:removed-edges (:change ds)))))
-                (is (= 2 (count (:added-edges (:change ds))))))
+                (is (= 5 (count (:removed-edges (:change ds)))))
+                (is (= 2 (count (:added-edges (:change ds)))))
+                (is (= 30 (count g1))))
               (do
                 (is (= 24 (:n-max ds)))
                 (is (= 24 (count (:coordinates (:hints-pre ds)))))
@@ -145,22 +147,73 @@
                 (is (= 1000 (count (:walk-post ds))))))))))))
 
 (deftest e6-change-specific-details-and-held-pair-exclusion
-  (testing "torus new items have 2 edges each and hints include them"
+  (testing "torus new items t16..t23 have exact deterministic edges to t_m and t_(m+4)"
     (let [ds (e6/e6-dataset 1 :torus4x4-new-items)
           new-ids (:new-ids (:change ds))
           added (:added-edges (:change ds))
+          added-set (edge-set added)
           hpost (relation-edge-set (:hints-post ds))]
-      (doseq [id new-ids]
-        (is (= 2 (count (filter (fn [[a b]] (or (= a id) (= b id)))
+      (is (= [:t16 :t17 :t18 :t19 :t20 :t21 :t22 :t23]
+             (mapv #(keyword (str "t" %)) (range 16 24))))
+      (is (= (set (map #(keyword (str "t" %)) (range 16 24))) (set new-ids)))
+      (is (= 16 (count added)))
+      (doseq [m (range 8)
+              :let [nid (keyword (str "t" (+ 16 (long m))))
+                    a (keyword (str "t" (mod (long m) 16)))
+                    b (keyword (str "t" (mod (+ (long m) 4) 16)))]]
+        (is (contains? added-set (canonical-pair nid a)) (str nid " " a))
+        (is (contains? added-set (canonical-pair nid b)) (str nid " " b))
+        (is (= 2 (count (filter (fn [[x y]] (or (= x nid) (= y nid)))
                                 added)))))
       (is (every? (fn [[a b]] (contains? hpost (canonical-pair a b)))
-                  added))))
-  (testing "coords24 move offsets are [+1,0,0]"
+                  added))
+      (is (= 24 (count (set (:walk-post ds)))))
+      (is (every? (set (:walk-post ds)) new-ids))))
+  (testing "ring32 rewires first-neighbour indices [0,4,...] to +5 mod 32"
+    (let [ds (e6/e6-dataset 1 :ring32-rewire)
+          ch (:change ds)
+          idv (vec (map #(keyword (str "n" %)) (range 32)))
+          indices [0 4 8 12 16 20 24 28]
+          exp-removed (edge-set (for [i indices]
+                                  [(nth idv i) (nth idv (mod (inc i) 32))]))
+          exp-added (edge-set (for [i indices]
+                                [(nth idv i) (nth idv (mod (+ i 5) 32))]))]
+      (is (= exp-removed (edge-set (:removed-edges ch))))
+      (is (= exp-added (edge-set (:added-edges ch))))
+      (is (empty? (set/intersection exp-removed
+                                    (edge-set (:train-edges-post ds)))))
+      (is (every? (fn [e] (contains? (relation-edge-set (:hints-post ds)) e))
+                  exp-added))))
+  (testing "clusters15 rewires sorted base-edge indices [0,3,6,9,12], skips existing"
+    (let [ds (e6/e6-dataset 1 :clusters15-rewire)
+          ch (:change ds)
+          ids (mapv #(keyword (str "t" %)) (range 15))
+          base (vec (sort-by pr-str
+                             (distinct (map (fn [[a b]]
+                                              (canonical-pair a b))
+                                            (concat
+                                             (for [cl [[0 1 2 3 4] [5 6 7 8 9] [10 11 12 13 14]]
+                                                   i (range 5)]
+                                               [(nth ids (nth cl i))
+                                                (nth ids (nth cl (mod (inc i) 5)))])
+                                             [[(nth ids 0) (nth ids 5)]
+                                              [(nth ids 5) (nth ids 10)]
+                                              [(nth ids 0) (nth ids 10)]])))))
+          selected (mapv #(nth base %) [0 3 6 9 12])]
+      (is (= 18 (count base)))
+      (is (= (vec (sort-by pr-str selected))
+             (vec (sort-by pr-str (:removed-edges ch)))))
+      (is (= (edge-set [[:t12 :t2] [:t3 :t8]])
+             (edge-set (:added-edges ch))))
+      (is (= 30 (count (:graph1 ds))))))
+  (testing "coords24 moves 8 specified anchors by [+1,0,0]"
     (let [ds (e6/e6-dataset 1 :coords24-move)
           cpre (:coordinates (:hints-pre ds))
           cpost (:coordinates (:hints-post ds))
-          moved (:moved-coords (:change ds))]
-      (is (= 2 (count moved)))
+          moved (:moved-coords (:change ds))
+          expected-ids (set (map #(keyword (str "c" %)) [0 3 6 9 12 15 18 21]))]
+      (is (= 8 (count moved)))
+      (is (= expected-ids (set (keys moved))))
       (doseq [[id newc] moved]
         (is (every? true? (map #(approx? %1 %2 1e-9)
                                (map - newc (get cpre id))
@@ -263,26 +316,30 @@
   (vec
    (for [fam e6/e6-families
          seed e6/seeds
-         arm ["online" "batch-end" "frozen-layout" "random-init"
-              "no-repulsion" "no-hysteresis"]
-         :let [graph? (contains? (set e6/graph-families) fam)
-               auc (case arm
-                     "online" (if graph? online-auc 0.85)
-                     "batch-end" (if graph? batch-auc 0.85)
-                     0.70)
-               mrr (case arm
-                     "online" (if graph? online-mrr 0.70)
-                     "batch-end" (if graph? batch-mrr 0.70)
-                     0.50)
-               churn (case arm
-                       "online" (if graph? online-churn 30.0)
-                       "no-hysteresis" (if graph? no-hyst-churn 90.0)
-                       0.0)
-               pers (if (= arm "online")
+         arm e6/arms
+         :let [candidate? (contains? (set e6/candidate-arms) arm)
+               graph? (contains? (set e6/graph-families) fam)
+               auc (cond
+                     candidate? (if graph? online-auc 0.85)
+                     (= arm "batch-end") (if graph? batch-auc 0.85)
+                     :else 0.70)
+               mrr (cond
+                     candidate? (if graph? online-mrr 0.70)
+                     (= arm "batch-end") (if graph? batch-mrr 0.70)
+                     :else 0.50)
+               churn (cond
+                       candidate? (if graph? online-churn 30.0)
+                       (= arm "no-hysteresis") (if graph? no-hyst-churn 90.0)
+                       :else 0.0)
+               pers (if candidate?
                       (if graph? online-pers 0.995)
                       0.998)
-               cos (case arm "online" online-cos "no-repulsion" no-rep-cos 0.3)
-               occ (case arm "online" online-occ "no-repulsion" no-rep-occ 10)
+               cos (cond candidate? online-cos
+                         (= arm "no-repulsion") no-rep-cos
+                         :else 0.3)
+               occ (cond candidate? online-occ
+                         (= arm "no-repulsion") no-rep-occ
+                         :else 10)
                rec (if graph? online-recovery 800)
                cens (if (= arm "frozen-layout")
                       (if graph? frozen-censored? false)
@@ -295,57 +352,96 @@
       :identity-persistence 1.0})))
 
 (deftest e6-adoption-criteria-pass-fail-and-pooling
-  (testing "all criteria pass on synthetic compliant rows"
+  (testing "all criteria pass on synthetic compliant rows for every candidate"
     (let [c (e6/adoption-criteria (base-rows {}))]
-      (is (true? (get-in c [:a :passed?])))
-      (is (true? (get-in c [:b :passed?])))
-      (is (true? (get-in c [:c :passed?])))
-      (is (true? (get-in c [:d :passed?])))
-      (is (true? (get-in c [:e :passed?])))
+      (doseq [arm e6/candidate-arms]
+        (is (true? (get-in c [:candidates arm :a :passed?])) (str arm))
+        (is (true? (get-in c [:candidates arm :b :passed?])) (str arm))
+        (is (true? (get-in c [:candidates arm :c :passed?])) (str arm))
+        (is (true? (get-in c [:candidates arm :d :passed?])) (str arm))
+        (is (true? (get-in c [:candidates arm :e :passed?])) (str arm))
+        (is (true? (get-in c [:candidates arm :adopt?])) (str arm)))
+      (is (= (vec e6/candidate-arms) (:candidate-arms c)))
+      (is (= (vec e6/candidate-arms) (:adopted-arms c)))
       (is (true? (:all-gates c)))
       (is (true? (:adopt? c)))))
-  (testing "criterion a fails when online end is >0.02 below batch"
+  (testing "criterion a fails when candidate end is >0.02 below batch"
     (let [c (e6/adoption-criteria (base-rows {:online-auc 0.70 :batch-auc 0.80}))]
-      (is (false? (get-in c [:a :passed?])))
-      (is (false? (:all-gates c)))))
+      (doseq [arm e6/candidate-arms]
+        (is (false? (get-in c [:candidates arm :a :passed?])) (str arm)))
+      (is (false? (:all-gates c)))
+      (is (false? (:adopt? c)))))
   (testing "criterion b fails on late recovery or frozen not censored"
     (let [c1 (e6/adoption-criteria (base-rows {:online-recovery 600}))
           c2 (e6/adoption-criteria (base-rows {:frozen-censored? false}))]
-      (is (false? (get-in c1 [:b :passed?])))
-      (is (false? (get-in c2 [:b :passed?])))))
+      (is (false? (get-in c1 [:candidates "online" :b :passed?])))
+      (is (false? (get-in c2 [:candidates "online" :b :passed?])))))
   (testing "criterion c churn bound and hysteresis separation"
     (let [c1 (e6/adoption-criteria (base-rows {:online-churn 120.0}))
           c2 (e6/adoption-criteria (base-rows {:no-hyst-churn 25.0}))]
-      (is (false? (get-in c1 [:c :passed?])))
-      (is (true? (get-in c2 [:c :hysteresis-benefit-unsupported?]))
+      (is (false? (get-in c1 [:candidates "online" :c :passed?])))
+      (is (true? (get-in c2 [:candidates "online" :c :hysteresis-benefit-unsupported?]))
           "separation failure marks unsupported")
-      (is (false? (get-in c2 [:c :passed?])))))
-  (testing "criterion d collapse control separation"
-    (let [c (e6/adoption-criteria (base-rows {:no-rep-cos 0.30}))]
-      (is (false? (get-in c [:d :passed?])))))
-  (testing "coords24 is excluded from pooled criteria a/b"
-    (let [rows (base-rows {:online-auc 0.80 :batch-auc 0.80})
-          ;; coords row terrible should not affect a/b
+      (is (false? (get-in c2 [:candidates "online" :c :passed?])))))
+  (testing "criterion d collapse control separation is cosine-only"
+    (let [cf (e6/adoption-criteria (base-rows {:no-rep-cos 0.30}))
+          cp (e6/adoption-criteria (base-rows {:online-occ 20 :no-rep-occ 30}))]
+      (is (false? (get-in cf [:candidates "online" :d :passed?])))
+      (is (true? (get-in cp [:candidates "online" :d :passed?]))
+          "occupancy is diagnostic, not an adoption gate")
+      (is (false? (get-in cp [:d :occupancy-diagnostic :gate?])))
+      (is (= 30.0 (get-in cp [:d :no-repulsion-occupied])))
+      (is (approx? 0.40 (get-in cp [:d :cosine-separation])))))
+  (testing "candidate arms adopt independently"
+    (let [rows (base-rows {})
           rows2 (mapv (fn [r]
-                        (if (and (= :coords24-move (:family r))
-                                 (= "online" (:arm r)))
-                          (assoc r :auc 0.01 :zero-shot-mrr 0.01 :recovery-events 900)
+                        (if (and (= "S1b-2a" (:arm r))
+                                 (contains? (set e6/graph-families) (:family r)))
+                          (assoc r :auc 0.40 :zero-shot-mrr 0.10)
                           r))
                       rows)
           c (e6/adoption-criteria rows2)]
-      (is (true? (get-in c [:a :passed?])))
-      (is (true? (get-in c [:b :passed?]))))))
+      (is (false? (get-in c [:candidates "S1b-2a" :a :passed?])))
+      (is (false? (get-in c [:candidates "S1b-2a" :adopt?])))
+      (is (true? (get-in c [:candidates "online" :adopt?])))
+      (is (true? (:adopt? c)))
+      (is (not (some #{"S1b-2a"} (:adopted-arms c))))))
+  (testing "coords24 is excluded from pooled criteria a/b"
+    (let [rows (base-rows {:online-auc 0.80 :batch-auc 0.80})
+          rows2 (mapv (fn [r]
+                        (if (and (= :coords24-move (:family r))
+                                 (contains? (set e6/candidate-arms) (:arm r)))
+                          (assoc r :auc 0.01 :zero-shot-mrr 0.01
+                                 :recovery-events 900)
+                          r))
+                      rows)
+          c (e6/adoption-criteria rows2)]
+      (doseq [arm e6/candidate-arms]
+        (is (true? (get-in c [:candidates arm :a :passed?])))
+        (is (true? (get-in c [:candidates arm :b :passed?])))))))
 
 (deftest e6-arm-construction-controls-and-frozen-behavior
   (let [ds (e6/e6-dataset 1 :ring32-rewire)]
-    (testing "online defaults and control options"
+    (testing "online defaults, S1b-2 bundled arms, and control options"
       (let [on (online/snapshot (e6/make-arm-map ds "online" 1))
+            s2a (online/snapshot (e6/make-arm-map ds "S1b-2a" 1))
+            s2b (online/snapshot (e6/make-arm-map ds "S1b-2b" 1))
             nr (online/snapshot (e6/make-arm-map ds "no-repulsion" 1))
             nh (online/snapshot (e6/make-arm-map ds "no-hysteresis" 1))]
         (is (= online/repulsion-eta (:eta-rep on)))
         (is (= 0.0 (:eta-rep nr)))
         (is (= 1 (:hysteresis-margin on)))
         (is (= 0 (:hysteresis-margin nh)))
+        (is (= online/sleep-interval 500 (:sleep-interval on)))
+        (is (= online/lambda-sleep 0.25 (:lambda-sleep on)))
+        (is (= 0.5 (:lambda-sleep s2a)))
+        (is (= 250 (:sleep-interval s2a)))
+        (is (= online/repulsion-eta (:eta-rep s2a)))
+        (is (= 1 (:hysteresis-margin s2a)))
+        (is (= 0.002 (:eta-rep s2b)))
+        (is (= 2 (:hysteresis-margin s2b)))
+        (is (= 0.25 (:lambda-sleep s2b)))
+        (is (= 500 (:sleep-interval s2b)))
         (is (= (:hints-pre ds) (:hints on))
             "pre-change hints exclude held H")))
     (testing "random-init has all n_max ids, deterministic unit positions, no birth"
@@ -425,3 +521,57 @@
       (is (>= (get-in lat [:stress-k16 :pair-updates]) 120))
       (is (pos? (get-in lat [:sleep :count])))
       (is (pos? (get-in lat [:sleep :total-ms]))))))
+
+
+(deftest s1b2-frozen-deficit-stop-rule-and-sleep-ordering
+  (testing "deficit check requires batch-end - frozen >= 0.08 on every entry"
+    (let [ok (e6/frozen-deficit-check
+              [{:family :ring32-rewire :seed 1 :batch-auc 0.90 :frozen-auc 0.82}
+               {:family :ring32-rewire :seed 2 :batch-auc 0.91 :frozen-auc 0.81}])
+          bad (e6/frozen-deficit-check
+               [{:family :ring32-rewire :seed 1 :batch-auc 0.90 :frozen-auc 0.82}
+                {:family :ring32-rewire :seed 2 :batch-auc 0.91 :frozen-auc 0.84}])]
+      (is (true? (:pass? ok)))
+      (is (= 0.08 (:threshold ok)))
+      (is (false? (:pass? bad)))
+      (is (= 1 (count (:failures bad))))
+      (is (= :ring32-rewire (:family (first (:failures bad)))))
+      (is (= 2 (:seed (first (:failures bad)))))))
+  (testing "assert-frozen-deficit! throws before recovery scoring/reporting"
+    (is (thrown-with-msg?
+         Exception #"stopping before recovery scoring/reporting"
+         (e6/assert-frozen-deficit!
+          [{:family :torus4x4-new-items :seed 1
+            :batch-auc 0.78 :frozen-auc 0.75}])))
+    (is (map? (e6/assert-frozen-deficit!
+               [{:family :torus4x4-new-items :seed 1
+                 :batch-auc 0.78 :frozen-auc 0.70}]))))
+  (testing "S1b-2a sleeps at 250 multiples with event-1000 ordering preserved"
+    (let [ds (e6/e6-dataset 1 :ring32-rewire)
+          r (e6/run-dataset-arm ds "S1b-2a" 1 {:events 1251
+                                               :checkpoints [1000 1250]})
+          rows (:rows r)
+          row1000 (first (filter #(= 1000 (:checkpoint %)) rows))
+          row1250 (first (filter #(= 1250 (:checkpoint %)) rows))
+          final (:final-row r)]
+      (is (= 3 (:consolidations row1000))
+          "sleeps at 250,500,750 before pre-change checkpoint 1000")
+      (is (= :pre (:hints-version row1000)))
+      (is (= 5 (:consolidations row1250))
+          "sleep at 1000 after change plus sleep at 1250 before checkpoint")
+      (is (= :post (:hints-version row1250)))
+      (is (= 5 (:consolidations final)))
+      (is (= 1 (:change-applied-after-1000? r)))))
+  (testing "run-e6 harness stops before recovery scoring/reporting on failed preflight"
+    (is (thrown-with-msg?
+         Exception #"stopping before recovery scoring/reporting"
+         (e6/run-e6 {:families [:ring32-rewire] :seeds [1]
+                     :arms ["online" "batch-end" "frozen-layout"]}))))
+  (testing "S1b-2b uses 2-hop hysteresis and slow repulsion"
+    (let [ds (e6/e6-dataset 1 :ring32-rewire)
+          m (e6/make-arm-map ds "S1b-2b" 1)
+          cp (online/snapshot m)]
+      (is (= 2 (:hysteresis-margin cp)))
+      (is (= 0.002 (:eta-rep cp)))
+      (is (= 0.25 (:lambda-sleep cp)))
+      (is (= 500 (:sleep-interval cp))))))

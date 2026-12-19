@@ -16,8 +16,16 @@
                   :clusters15-rewire :coords24-move])
 (def graph-families [:ring32-rewire :torus4x4-new-items :clusters15-rewire])
 (def seeds [1 2 3 4 5])
-(def arms ["online" "batch-end" "frozen-layout" "random-init"
-           "no-repulsion" "no-hysteresis"])
+(def candidate-arms ["online" "S1b-2a" "S1b-2b"])
+(def arm-configs
+  {"online" {}
+   "S1b-2a" {:lambda-sleep 0.5 :sleep-interval 250}
+   "S1b-2b" {:eta-rep 0.002 :hysteresis-margin 2}})
+(def arms ["online" "S1b-2a" "S1b-2b" "batch-end" "frozen-layout"
+           "random-init" "no-repulsion" "no-hysteresis"])
+(def control-arms ["batch-end" "frozen-layout" "random-init"
+                   "no-repulsion" "no-hysteresis"])
+(def frozen-deficit-threshold 0.08)
 (def checkpoints [100 200 400 600 800 1000 1050 1100 1200 1300 1400
                   1500 1600 1800 2000])
 (def negatives-count 96)
@@ -84,6 +92,26 @@
                         (contains? red-set e) [0.5 :graph-redundant]
                         :else nil)))}))
 
+(defn- id-index [id]
+  (parse-long (subs (name id) 1)))
+
+(defn- allowed-add-edges
+  "Canonical edges from candidate pairs [a b] skipping self-pairs, edges
+  already present in existing-set, and duplicates, sorted by pr-str."
+  [pairs existing-set]
+  (vec (sort-by pair-pr
+                (loop [ps pairs seen #{} out []]
+                  (if (seq ps)
+                    (let [[a b] (first ps)]
+                      (if (= a b)
+                        (recur (rest ps) seen out)
+                        (let [e (canonical-pair a b)]
+                          (if (or (contains? existing-set e)
+                                  (contains? seen e))
+                            (recur (rest ps) seen out)
+                            (recur (rest ps) (conj seen e) (conj out e))))))
+                    out)))))
+
 (defn- ring32-parts []
   (let [n 32
         ids (sort-ids (map #(keyword (str "n" %)) (range n)))
@@ -95,11 +123,16 @@
         g0 (norm-edges (concat first-edges second-edges))
         first-set (set first-edges)
         second-set (set second-edges)
-        removed (norm-edges (for [i [0 8 16 24]]
-                              [(nth idv i) (nth idv (mod (+ i 5) n))]))
-        added (vec removed) ; same canonical set: replace (i,i+1) with (i,i+5)
-        removed-old (norm-edges (for [i [0 8 16 24]]
+        rewire-indices [0 4 8 12 16 20 24 28]
+        removed-old (norm-edges (for [i rewire-indices]
                                   [(nth idv i) (nth idv (mod (inc i) n))]))
+        removed-set (set removed-old)
+        remaining (set (remove removed-set g0))
+        candidates (for [i rewire-indices]
+                     [(nth idv i) (nth idv (mod (+ i 5) n))])
+        added (allowed-add-edges candidates remaining)
+        added-set (set added)
+        removed-first-set (set (remove removed-set first-edges))
         weight-kind
         (fn [e]
           (let [e (canonical-pair (first e) (second e))]
@@ -118,18 +151,27 @@
      (fn [e]
        (let [e (canonical-pair (first e) (second e))]
          (cond
-           (contains? (set added) e) [1.0 :ring-rewired]
-           (contains? (set (remove (set removed-old) first-edges)) e) [1.0 :ring]
+           (contains? added-set e) [1.0 :ring-rewired]
+           (contains? removed-first-set e) [1.0 :ring]
            (contains? second-set e) [0.5 :ring2]
            :else nil)))}))
 
 (defn- clusters-parts []
   (let [{:keys [ids base redundant]} (e2-family-parts :clusters)
         g0 (norm-edges (concat base redundant))
-        removed (norm-edges [[(first ids) (nth ids 5)]
-                             [(nth ids 5) (nth ids 10)]])
-        added (norm-edges [[(first ids) (nth ids 6)]
-                           [(nth ids 5) (nth ids 11)]])
+        rewire-indices [0 3 6 9 12]
+        removed (vec (map #(nth base %) rewire-indices))
+        removed-set (set removed)
+        existing-set (set g0)
+        candidates
+        (for [[a _b] removed]
+          (let [i (id-index a)
+                j (mod (+ i 5) 15)]
+            [(keyword (str "t" i)) (keyword (str "t" j))]))
+        added (allowed-add-edges candidates existing-set)
+        added-set (set added)
+        kept-base (norm-edges (remove removed-set base))
+        kept-base-set (set kept-base)
         base-set (set base)
         red-set (set redundant)
         weight-kind (fn [e]
@@ -145,8 +187,8 @@
      (fn [e]
        (let [e (canonical-pair (first e) (second e))]
          (cond
-           (contains? (set added) e) [1.0 :graph-rewired]
-           (contains? base-set e) [1.0 :graph]
+           (contains? added-set e) [1.0 :graph-rewired]
+           (contains? kept-base-set e) [1.0 :graph]
            (contains? red-set e) [0.5 :graph-redundant]
            :else nil)))}))
 
@@ -161,7 +203,7 @@
                        [(nth idv i)
                         (let [ang (/ (* 2.0 pi (double i)) (double n))]
                           [(Math/cos ang) (Math/sin ang) 0.0])]))
-        moved-ids [(nth idv 0) (nth idv 12)]
+        moved-ids (mapv #(nth idv %) [0 3 6 9 12 15 18 21])
         moved (into {}
                     (for [id moved-ids]
                       [id (mapv (fn [x y] (+ (double x) (double y)))
@@ -178,15 +220,15 @@
 (defn- torus-parts []
   (let [{:keys [ids base redundant weight-kind]} (e2-family-parts :torus)
         g0 (norm-edges (concat base redundant))
-        new-ids (sort-ids (map #(keyword (str "t" %)) (range 16 20)))
+        new-ids (sort-ids (map #(keyword (str "t" %)) (range 16 24)))
         all-ids (sort-ids (concat ids new-ids))
         added-raw
         (mapcat (fn [m]
-                  (let [nid (nth new-ids m)
-                        a (nth ids m)
-                        b (nth ids (+ m 4))]
+                  (let [nid (keyword (str "t" (+ 16 (long m))))
+                        a (keyword (str "t" (mod (long m) 16)))
+                        b (keyword (str "t" (mod (+ (long m) 4) 16)))]
                     [[nid a] [nid b]]))
-                (range 4))
+                (range 8))
         added (norm-edges added-raw)
         g1 (norm-edges (concat g0 added))]
     {:ids all-ids :initial-ids ids :g0 g0 :g1-pre g1 :base base
@@ -725,31 +767,29 @@
     {:ids ids :positions positions :addresses addresses}))
 
 (defn make-arm-map
-  "Create initial map for an arm (online, no-repulsion, no-hysteresis,
-  random-init, frozen-layout). Batch-end is built from the online final state."
+  "Create initial map for an arm (online, S1b-2a, S1b-2b, no-repulsion,
+  no-hysteresis, random-init, frozen-layout). Batch-end is built from the
+  online final state."
   [ds arm seed]
-  (let [arm (name arm)]
+  (let [arm (name arm)
+        base {:n-max (:n-max ds)
+              :hints (:hints-pre ds)
+              :exclude-pairs (:held-set ds)}]
     (case arm
       "online"
-      (online/make-map {:n-max (:n-max ds)
-                        :hints (:hints-pre ds)
-                        :exclude-pairs (:held-set ds)})
+      (online/make-map base)
+      "S1b-2a"
+      (online/make-map (merge base (get arm-configs "S1b-2a")))
+      "S1b-2b"
+      (online/make-map (merge base (get arm-configs "S1b-2b")))
       "no-repulsion"
-      (online/make-map {:n-max (:n-max ds)
-                        :hints (:hints-pre ds)
-                        :exclude-pairs (:held-set ds)
-                        :eta-rep 0.0})
+      (online/make-map (assoc base :eta-rep 0.0))
       "no-hysteresis"
-      (online/make-map {:n-max (:n-max ds)
-                        :hints (:hints-pre ds)
-                        :exclude-pairs (:held-set ds)
-                        :hysteresis-margin 0})
+      (online/make-map (assoc base :hysteresis-margin 0))
       "random-init"
-      (online/make-map {:n-max (:n-max ds)
-                        :hints (:hints-pre ds)
-                        :exclude-pairs (:held-set ds)
-                        :init :random
-                        :initial-ids (:ids ds)})
+      (online/make-map (assoc base
+                              :init :random
+                              :initial-ids (:ids ds)))
       "frozen-layout"
       (let [fl (frozen-baseline-layout ds)
             feats (into {}
@@ -758,11 +798,9 @@
                                :addr (get (:addresses fl) id)
                                :k 1 :version 0 :birth-event 0
                                :anchor? (contains? (:coordinates (:hints-pre ds)) id)}]))]
-        (online/make-map {:n-max (:n-max ds)
-                          :hints (:hints-pre ds)
-                          :exclude-pairs (:held-set ds)
-                          :frozen? true
-                          :initial-features feats}))
+        (online/make-map (assoc base
+                                :frozen? true
+                                :initial-features feats)))
       (throw (ex-info "unsupported arm for make-arm-map" {:arm arm})))))
 
 ;; --- runner ------------------------------------------------------------------
@@ -875,12 +913,17 @@
                    (if (or (= arm "batch-end")) ; not used here
                      [state1 rows-pre change-applied?]
                      (let [state-c (online/change-hints state1 (:hints-post ds))
-                           state-s (if frozen?
-                                     state-c
-                                     (online/consolidate state-c))]
+                           sleep-now? (and (not frozen?)
+                                           (online/sleep-scheduled?
+                                            event false (:sleep-interval state1)))
+                           state-s (if sleep-now?
+                                     (online/consolidate state-c)
+                                     state-c)]
                        [state-s rows-pre 1])))
-                 (let [state-s (if (and (zero? (mod event 500))
-                                        (not frozen?))
+                 (let [sleep-now? (and (not frozen?)
+                                       (online/sleep-scheduled?
+                                        event false (:sleep-interval state1)))
+                       state-s (if sleep-now?
                                  (online/consolidate state1)
                                  state1)
                        rows2 (if (contains? cp-set event)
@@ -961,7 +1004,8 @@
                (recur (inc i) s1 (+ total dt)))
              [2 total]))
          sleep-mean-ms (/ sleep-total-ms (double (max 1 sleep-count)))
-         amortized (+ mean-ms (/ sleep-mean-ms (double online/sleep-interval)))
+         amortized (+ mean-ms (/ sleep-mean-ms
+                                (double (:sleep-interval mend 500))))
          ;; k=16 active-set stress row
          ids16 (vec (take 16 (:ids ds)))
          sm0 (online/make-map {:n-max (:n-max ds)
@@ -1156,96 +1200,324 @@
 
 (defn- attach-recovery
   [rows ds batch-final-auc]
-  (let [post-cps (fn [arm]
-                   (into {}
-                         (for [r rows
-                               :when (and (= arm (:arm r))
-                                          (= (:seed r) (:seed ds))
-                                          (= (:family r) (:family ds))
-                                          (> (long (:checkpoint r)) 1000))]
-                           [(long (:checkpoint r)) (double (:auc r))])))
-        online-curve (post-cps "online")
-        frozen-curve (post-cps "frozen-layout")
-        online-rec (recovery-events online-curve batch-final-auc)
-        frozen-rec (recovery-events frozen-curve batch-final-auc)]
+  (let [rec-arms (into ["frozen-layout"] candidate-arms)
+        curve (fn [arm]
+                (into {}
+                      (for [r rows
+                            :when (and (= arm (:arm r))
+                                       (= (:seed r) (:seed ds))
+                                       (= (:family r) (:family ds))
+                                       (> (long (:checkpoint r)) 1000))]
+                        [(long (:checkpoint r)) (double (:auc r))])))
+        recs (into {} (for [arm rec-arms]
+                        [arm (recovery-events (curve arm) batch-final-auc)]))]
     (mapv (fn [r]
-            (cond
-              (and (= 2000 (:checkpoint r))
-                   (= "online" (:arm r))
-                   (= (:seed r) (:seed ds))
-                   (= (:family r) (:family ds)))
-              (assoc r :recovery-events (:events online-rec)
-                       :recovery-censored? (:censored? online-rec))
-              (and (= 2000 (:checkpoint r))
-                   (= "frozen-layout" (:arm r))
-                   (= (:seed r) (:seed ds))
-                   (= (:family r) (:family ds)))
-              (assoc r :recovery-events (:events frozen-rec)
-                       :recovery-censored? (:censored? frozen-rec))
-              :else r))
+            (if (and (= 2000 (long (:checkpoint r)))
+                     (contains? recs (:arm r))
+                     (= (:seed r) (:seed ds))
+                     (= (:family r) (:family ds)))
+              (let [rec (get recs (:arm r))]
+                (assoc r :recovery-events (:events rec)
+                         :recovery-censored? (:censored? rec)))
+              r))
           rows)))
+
+(defn- arm-end-row
+  [end-rows arm fam seed]
+  (first (filter #(and (= arm (:arm %))
+                       (= fam (:family %))
+                       (= seed (:seed %)))
+                 end-rows)))
+
+(defn adoption-criteria-for-arm
+  "Evaluate pre-registered S1b-2 adoption criteria for one candidate online
+  rule arm (online, S1b-2a, or S1b-2b). Graph families drive (a)-(e) with
+  coords24 reported separately. Criterion (d) is cosine-separation only;
+  occupied coarse cells are diagnostic only."
+  [rows candidate]
+  (let [end-rows (filterv #(= 2000 (long (:checkpoint %))) rows)
+        gf graph-families
+        get-rows (fn [arm fam]
+                   (filterv #(and (= arm (:arm %))
+                                  (= fam (:family %))
+                                  (= 2000 (long (:checkpoint %))))
+                            end-rows))
+        get-mean (fn [arm fam field]
+                   (mean (map field (get-rows arm fam))))
+        paired-diffs-seed (fn [field arm-a arm-b]
+                            (vec
+                             (for [fam gf seed seeds
+                                   :let [ra (arm-end-row end-rows arm-a fam seed)
+                                         rb (arm-end-row end-rows arm-b fam seed)]
+                                   :when (and ra rb)]
+                               (- (double (field ra)) (double (field rb))))))
+        auc-boot (let [diffs (paired-diffs-seed :auc candidate "batch-end")
+                       z (vec (repeat (count diffs) 0.0))]
+                   (ev/paired-ci diffs z))
+        mrr-boot (let [diffs (paired-diffs-seed :zero-shot-mrr candidate "batch-end")
+                       z (vec (repeat (count diffs) 0.0))]
+                   (ev/paired-ci diffs z))
+        a-pass (and (> (double (:lo auc-boot)) -0.02)
+                    (> (double (:lo mrr-boot)) -0.02))
+        candidate-recovery-rows
+        (vec (for [fam gf seed seeds]
+               (arm-end-row end-rows candidate fam seed)))
+        rec-vals (vec (keep :recovery-events candidate-recovery-rows))
+        rec-censored (filter :recovery-censored? candidate-recovery-rows)
+        rec-all (and (= (count candidate-recovery-rows) (count rec-vals))
+                     (every? #(<= (long (:recovery-events %)) 500)
+                             candidate-recovery-rows))
+        rec-med (if (seq rec-vals) (median rec-vals) 1001.0)
+        frozen-censored-rows
+        (vec (for [fam e6-families seed seeds]
+               (arm-end-row end-rows "frozen-layout" fam seed)))
+        fam-censored? (fn [fam]
+                        (let [rs (filter #(= fam (:family %)) frozen-censored-rows)]
+                          (and (seq rs)
+                               (every? (fn [r]
+                                         (or (:recovery-censored? r)
+                                             (> (long (or (:recovery-events r) 1001))
+                                                1000)))
+                                       rs))))
+        censored-fams (vec (filter fam-censored? e6-families))
+        b-pass (and rec-all
+                    (empty? rec-censored)
+                    (<= (double rec-med) 500.0)
+                    (>= (count censored-fams) 3))
+        churn-by-fam (into {} (for [fam gf]
+                                [fam (get-mean candidate fam :churn-per-1000)]))
+        nhy-by-fam (into {} (for [fam gf]
+                              [fam (get-mean "no-hysteresis" fam :churn-per-1000)]))
+        mean-pers (mean (for [fam gf seed seeds
+                              :let [r (arm-end-row end-rows candidate fam seed)]
+                              :when r]
+                          (:address-persistence r)))
+        churn-bounded (every? #(<= (double (get churn-by-fam %)) 100.0) gf)
+        pers-ok (>= (double mean-pers) 0.99)
+        hyst-sep (every? (fn [fam]
+                           (>= (double (get nhy-by-fam fam))
+                               (* 2.0 (double (get churn-by-fam fam)))))
+                         gf)
+        hyst-unsupported (not hyst-sep)
+        c-pass (and churn-bounded pers-ok hyst-sep)
+        online-cos (mean (for [fam gf seed seeds
+                               :let [r (arm-end-row end-rows candidate fam seed)]
+                               :when r]
+                           (:mean-pairwise-cosine r)))
+        norep-cos (mean (for [fam gf seed seeds
+                              :let [r (arm-end-row end-rows "no-repulsion" fam seed)]
+                              :when r]
+                          (:mean-pairwise-cosine r)))
+        online-occ (mean (for [fam gf seed seeds
+                               :let [r (arm-end-row end-rows candidate fam seed)]
+                               :when r]
+                           (:occupied-coarse-cells r)))
+        norep-occ (mean (for [fam gf seed seeds
+                              :let [r (arm-end-row end-rows "no-repulsion" fam seed)]
+                              :when r]
+                          (:occupied-coarse-cells r)))
+        cosine-sep (- (double norep-cos) (double online-cos))
+        d-pass (>= cosine-sep 0.20)
+        arms-present (every? (fn [arm]
+                               (some #(= arm (:arm %)) end-rows))
+                             arms)
+        e-pass (boolean arms-present)
+        gates {:candidate candidate
+               :a {:passed? (boolean a-pass)
+                   :auc-ci auc-boot :mrr-ci mrr-boot
+                   :threshold -0.02}
+               :b {:passed? (boolean b-pass)
+                   :online-all-le500? (boolean rec-all)
+                   :online-censored-count (count rec-censored)
+                   :online-recovery-median (double rec-med)
+                   :frozen-censored-families censored-fams
+                   :frozen-censored-family-count (count censored-fams)}
+               :c {:passed? (boolean c-pass)
+                   :online-churn-by-family churn-by-fam
+                   :no-hysteresis-churn-by-family nhy-by-fam
+                   :mean-address-persistence (double mean-pers)
+                   :churn-bounded? (boolean churn-bounded)
+                   :persistence-ok? (boolean pers-ok)
+                   :hysteresis-separated? (boolean hyst-sep)
+                   :hysteresis-benefit-unsupported? (boolean hyst-unsupported)}
+               :d {:passed? (boolean d-pass)
+                   :cosine-passed? (boolean d-pass)
+                   :cosine-separation (double cosine-sep)
+                   :cosine-threshold-delta 0.20
+                   :online-mean-cosine (double online-cos)
+                   :no-repulsion-mean-cosine (double norep-cos)
+                   :online-occupied (double online-occ)
+                   :no-repulsion-occupied (double norep-occ)
+                   :occupancy-diagnostic
+                   {:online-occupied (double online-occ)
+                    :no-repulsion-occupied (double norep-occ)
+                    :gate? false}}
+               :e {:passed? e-pass :all-arms-reported? (boolean arms-present)}}
+        all-gates (every? true? (map :passed? (vals (select-keys gates [:a :b :c :d :e]))))]
+    (assoc gates :all-gates (boolean all-gates) :adopt? (boolean all-gates))))
+
+(defn adoption-criteria
+  "Evaluate S1b-2 adoption criteria for every candidate arm present in rows.
+  Top-level :a..:e keep the online arm's gates for continuity; per-candidate
+  gates are in :candidates; :adopt? is true when any candidate passes all
+  gates."
+  [rows]
+  (let [end-rows (filterv #(= 2000 (long (:checkpoint %))) rows)
+        present (filterv (fn [arm]
+                           (some #(= arm (:arm %)) end-rows))
+                         candidate-arms)
+        candidates (if (seq present) present ["online"])
+        by (into {} (for [arm candidates]
+                      [arm (adoption-criteria-for-arm rows arm)]))
+        adopted (vec (filter #(get-in by [% :adopt?]) candidates))]
+    (assoc (or (get by "online") (get by (first candidates)))
+           :candidate-arms candidates
+           :candidates by
+           :adopted-arms adopted
+           :adopt? (boolean (seq adopted))
+           :all-gates (boolean (seq adopted)))))
+
+;; --- frozen-deficit preflight stop rule -------------------------------------
+
+(defn frozen-deficit-check
+  "S1b-2 harness stop rule: on every graph-family/seed entry,
+  batch-end end-of-stream post-change AUC - frozen-layout end-of-stream AUC
+  must be >= 0.08."
+  [entries]
+  (let [rows (vec entries)
+        details (mapv (fn [{:keys [family seed batch-auc frozen-auc]}]
+                        (let [deficit (- (double batch-auc) (double frozen-auc))]
+                          {:family family :seed seed
+                           :batch-end-auc (double batch-auc)
+                           :frozen-layout-auc (double frozen-auc)
+                           :deficit deficit
+                           :passed? (>= deficit (double frozen-deficit-threshold))}))
+                      rows)
+        failures (vec (remove :passed? details))
+        deficits (into {}
+                       (for [fam (distinct (map :family details))]
+                         [fam (into {} (for [d details :when (= fam (:family d))]
+                                         [(:seed d) d]))]))]
+    {:threshold frozen-deficit-threshold
+     :entries details
+     :deficits deficits
+     :failures failures
+     :pass? (boolean (and (seq details) (empty? failures)))}))
+
+(defn assert-frozen-deficit!
+  "Throw before recovery scoring/reporting when any graph-family/seed frozen
+  deficit is below 0.08."
+  [entries]
+  (let [res (frozen-deficit-check entries)]
+    (when-not (:pass? res)
+      (throw (ex-info
+              "E6 frozen-layout end-of-stream AUC deficit below 0.08; stopping before recovery scoring/reporting"
+              {:frozen-deficit res})))
+    res))
+
+(defn frozen-deficit-entry
+  "Compute batch-end and frozen-layout end-of-stream post-change AUC for one
+  seed/family dataset (used by the pre-rerun harness test)."
+  [seed family]
+  (let [ds (e6-dataset seed family)
+        online-res (run-dataset-arm ds "online" seed {:events stream-events})
+        batch-layout (online/batch-layout (:final-state online-res)
+                                          {:include-coordinates? true})
+        batch-row (batch-end-row ds seed batch-layout stream-events)
+        frozen-res (run-dataset-arm ds "frozen-layout" seed
+                                    {:events stream-events})
+        frozen-auc (double (:auc (:final-row frozen-res)))]
+    {:family family :seed seed
+     :batch-auc (double (:auc batch-row))
+     :frozen-auc frozen-auc}))
+
+;; --- full run ----------------------------------------------------------------
 
 (defn run-e6
   "Run full E6 over seeds/families/arms with checkpoints and return rows,
-  adoption criteria, latency, and per-family summaries."
+  candidate adoption criteria, preflight frozen-deficit check, latency, and
+  per-family summaries."
   ([] (run-e6 {}))
   ([opts]
    (let [seeds* (vec (or (:seeds opts) seeds))
          fams* (vec (or (:families opts) e6-families))
          events (long (or (:events opts) stream-events))
-         arms* (vec (or (:arms opts) arms))
+         arms* (mapv name (or (:arms opts) arms))
+         preflight-data
+         (vec (for [seed seeds* fam fams*]
+                (let [ds (e6-dataset seed fam)
+                      online-res (run-dataset-arm ds "online" seed
+                                                  {:events events})
+                      online-final-state (:final-state online-res)
+                      batch-layout (online/batch-layout
+                                    online-final-state
+                                    {:include-coordinates? true})
+                      batch-row (batch-end-row ds seed batch-layout events)
+                      frozen-res (run-dataset-arm ds "frozen-layout" seed
+                                                  {:events events})]
+                  {:dataset ds
+                   :online-res online-res
+                   :online-final-state online-final-state
+                   :batch-layout batch-layout
+                   :batch-row batch-row
+                   :frozen-res frozen-res
+                   :frozen-final-row (:final-row frozen-res)})))
+         preflight-entries
+         (vec (for [d preflight-data
+                    :let [ds (:dataset d)]
+                    :when (graph-family? (:family ds))]
+                {:family (:family ds)
+                 :seed (:seed ds)
+                 :batch-auc (double (:auc (:batch-row d)))
+                 :frozen-auc (double (:auc (:frozen-final-row d)))}))
+         preflight (assert-frozen-deficit! preflight-entries)
          datasets
-         (for [seed seeds* fam fams*]
-           (let [ds (e6-dataset seed fam)
-                 online-res (when (some (fn [a] (= "online" (name a))) arms*)
-                              (run-dataset-arm ds "online" seed
-                                               {:events events}))
-                 online-final-state (or (:final-state online-res)
-                                        (when-let [r (run-dataset-arm
-                                                      ds "online" seed
-                                                      {:events events})]
-                                          (:final-state r)))
-                 batch-layout (online/batch-layout
-                               online-final-state {:include-coordinates? true})
-                 batch-row (when (some (fn [a] (= "batch-end" (name a))) arms*)
-                             (batch-end-row ds seed batch-layout events))
-                 batch-final-auc (:auc batch-row)
-                 control-results
-                 (for [arm ["frozen-layout" "random-init"
-                            "no-repulsion" "no-hysteresis"]
-                       :when (some (fn [a] (= (name arm) (name a))) arms*)]
-                   (run-dataset-arm ds arm seed {:events events}))
-                 all-rows
-                 (vec (concat (:rows online-res)
-                              (when batch-row [batch-row])
-                              (mapcat :rows control-results)))
-                 all-rows (if batch-final-auc
-                            (attach-recovery all-rows ds batch-final-auc)
-                            all-rows)
-                 final-rows (vec (concat [(:final-row online-res)]
-                                         (when batch-row [batch-row])
-                                         (map :final-row control-results)))
-                 final-rows (if batch-final-auc
-                              (attach-recovery final-rows ds batch-final-auc)
-                              final-rows)
-                 ;; ensure final rows also present at checkpoint 2000 for criteria:
-                 end-rows (if (= events 2000)
-                            (vec (concat
-                                  (filter #(= 2000 (:checkpoint %)) all-rows)
-                                  []))
-                            final-rows)]
-             {:dataset ds
-              :rows all-rows
-              :final-rows final-rows
-              :end-rows end-rows
-              :batch-layout batch-layout
-              :online-final-state online-final-state}))
+         (vec
+          (for [{:keys [dataset online-res batch-layout batch-row frozen-res]}
+                preflight-data
+                :let [ds dataset
+                      seed (:seed ds)
+                      extra-results
+                      (into {}
+                            (for [arm arms*
+                                  :when (not (contains? #{"online" "batch-end"
+                                                          "frozen-layout"}
+                                                        arm))]
+                              [arm (run-dataset-arm ds arm seed {:events events})]))
+                      arm-rows
+                      (fn [arm]
+                        (cond
+                          (= arm "online") (:rows online-res)
+                          (= arm "frozen-layout") (:rows frozen-res)
+                          (= arm "batch-end") (when batch-row [batch-row])
+                          :else (:rows (get extra-results arm))))
+                      arm-final-rows
+                      (fn [arm]
+                        (cond
+                          (= arm "online") [(:final-row online-res)]
+                          (= arm "frozen-layout") [(:final-row frozen-res)]
+                          (= arm "batch-end") (when batch-row [batch-row])
+                          :else [(:final-row (get extra-results arm))]))
+                      batch-final-auc (:auc batch-row)
+                      all-rows (vec (mapcat arm-rows arms*))
+                      all-rows (if batch-final-auc
+                                 (attach-recovery all-rows ds batch-final-auc)
+                                 all-rows)
+                      final-rows (vec (mapcat arm-final-rows arms*))
+                      final-rows (if batch-final-auc
+                                   (attach-recovery final-rows ds batch-final-auc)
+                                   final-rows)]]
+            {:dataset ds
+             :rows all-rows
+             :final-rows final-rows
+             :batch-layout batch-layout
+             :online-final-state (:online-final-state
+                                  (first (filter #(= ds (:dataset %))
+                                                 preflight-data)))}))
          all-rows (vec (mapcat :rows datasets))
-         ;; For adoption criteria, make sure each arm has a 2000 checkpoint
-         ;; final row when events == 2000 (already in :rows).
          criteria (adoption-criteria all-rows)
          latency (when (seq fams*)
-                   (measure-latency (e6-dataset (first seeds) (first fams*))
+                   (measure-latency (e6-dataset (first seeds*) (first fams*))
                                     {:steps (long (or (:latency-steps opts) 300))}))
          family-summary
          (into {}
@@ -1294,10 +1566,13 @@
       :summary {:family-summary family-summary
                 :adoption criteria
                 :latency latency
+                :preflight preflight
+                :arm-configs arm-configs
                 :seeds seeds*
                 :families fams*
                 :arms arms*
                 :checkpoint-list checkpoints}
       :gates criteria
       :all-gates (:all-gates criteria)
-      :adopt? (:adopt? criteria)})))
+      :adopt? (:adopt? criteria)
+      :adopted-arms (:adopted-arms criteria)})))

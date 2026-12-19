@@ -394,3 +394,34 @@ torus new-item recovery is not uniformly within 500 events, ring churn
 slightly exceeds 100/1000, and the no-repulsion occupancy separation misses
 the <=50% criterion even though cosine separation passes. S1 remains the
 signed-off default; S1c and deferred backlog remain separate approval paths.
+
+## S1b-2 WIP baseline (preflight harness FAIL 15/15; not adopted)
+
+The previously parked S1b-2 implementation/tests are landed as a documented
+WIP baseline, not an adopted mechanism change. The implementation includes:
+
+- `spatial/online.clj`: configurable `:lambda-sleep` (default 0.25) and
+  `:sleep-interval` (default 500) with persistence in snapshot/restore, plus
+  configurable `:hysteresis-margin` used by the address commit path.
+- `bench/src/holon/bench/spatial_e6.clj`: amended E6 change events (8-edge
+  ring rewire, 8 new torus tokens, 5-edge clusters rewire, 8 coords moves),
+  candidate arms `S1b-2a` (`lambda_sleep=0.5`, sleep interval 250) and
+  `S1b-2b` (`eta_rep=0.002`, hysteresis margin 2), per-candidate adoption
+  criteria, and the pre-registered frozen-deficit harness stop rule.
+- `demos/doom/src/doom/spatial_e6.clj`: `preflight` command writing
+  `results/spatial-s1b2/e6-preflight.edn`; `run` writes full E6 artifacts
+  only after the harness stop rule passes.
+
+Preflight outcome: **FAIL 15/15** graph-family/seed entries against the
+required `batch-end - frozen-layout >= 0.08` stop rule. Deficits ranged from
+-0.0250 to +0.0749 (ring32 all negative; torus seeds 3/4 at
++0.0749/+0.0709; clusters all +0.0095..+0.0373). The full E6 rerun was never
+started (`:full-e6-run-started? false`, `:recovery-scored? false`,
+`:recovery-reported? false`); artifact is committed at
+`demos/doom/results/spatial-s1b2/e6-preflight.edn`.
+
+Consequences: S1b-2 is **not adopted** and no defaults change (`make-map`
+defaults remain lambda-sleep 0.25, sleep interval 500, hysteresis margin 1,
+and repulsion eta unchanged; S1b-2 arms are bench-only candidate options).
+S1 remains the signed-off default; S1b-2 design/validation remains the
+separate `P-S1b2` prerequisite in `docs/S1C-CONTRACT.md`.

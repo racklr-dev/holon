@@ -633,3 +633,78 @@
                 cell (long (spatial/lon-lat->cell [lon lat] 3))]
             (is (true? (#'online/cell-in-caps? sc ci ux uy uz)))
             (is (= (aget cells ci) cell))))))))
+
+(deftest s1b2-configurable-sleep-and-two-hop-hysteresis
+  (testing "defaults remain frozen and snapshot reports sleep options"
+    (let [cp (online/snapshot (online/make-map {:n-max 8}))]
+      (is (= 0.25 (:lambda-sleep cp)))
+      (is (= 500 (:sleep-interval cp)))
+      (is (false? (online/sleep-scheduled? 499 false 250)))
+      (is (true? (online/sleep-scheduled? 250 false 250)))
+      (is (true? (online/sleep-scheduled? 500 false 250)))
+      (is (true? (online/sleep-scheduled? 1000 false 250)))
+      (is (false? (online/sleep-scheduled? 100 false 250)))
+      (is (true? (online/sleep-scheduled? 123 true 250)))))
+  (testing "custom lambda-sleep and sleep interval persist and blend at 0.5"
+    (let [hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}
+                             {:a :b :b :c :weight 1.0 :kind :x}]}
+          m0 (online/make-map
+              {:n-max 8 :hints hints :eta-rep 0.0
+               :lambda-sleep 0.5 :sleep-interval 250
+               :initial-features
+               {:a {:u [1.0 0.0 0.0] :k 2}
+                :b {:u [0.0 1.0 0.0] :k 5}
+                :c {:u [0.0 0.0 1.0] :k 7}}})
+          m1 (online/change-hints m0 hints)
+          cp0 (online/snapshot m1)
+          target (:positions (online/batch-layout m1 {:include-coordinates? false}))
+          m2 (online/consolidate m1)
+          cp1 (online/snapshot m2)
+          m-restored (online/restore (edn/read-string (pr-str cp1)))]
+      (is (= 0.5 (:lambda-sleep cp0)))
+      (is (= 250 (:sleep-interval cp0)))
+      (is (= 1 (:consolidations cp1)))
+      (doseq [id [:a :b :c]]
+        (let [old (get-in cp0 [:features id :u])
+              tgt (get target id)
+              exp (norm (mapv (fn [o t] (+ (* 0.5 (double o)) (* 0.5 (double t))))
+                              old tgt))
+              got (get-in cp1 [:features id :u])]
+          (is (every? true? (map #(approx? %1 %2 1e-8) got exp))
+              (str "lambda-sleep=0.5 blend mismatch " id))))
+      (is (= cp1 (online/snapshot m-restored)))
+      (is (= 0.5 (:lambda-sleep (online/snapshot m-restored))))
+      (is (= 250 (:sleep-interval (online/snapshot m-restored))))
+      (is (= (online/snapshot (online/consolidate m2))
+             (online/snapshot (online/consolidate m-restored))))))
+  (testing "hysteresis margin 2 retains closed 2-hop raw target, re-addresses at hop>=3"
+    (let [[c0] (pick-cells)
+          cells (vec (spatial/all-cells 3))
+          c2 (long (first (filter #(= 2 (long (spatial/hop-distance c0 (long %)))) cells)))
+          c3 (long (first (filter #(>= (long (spatial/hop-distance c0 (long %))) 3) cells)))
+          u2 (cell-center-unit c2)
+          u3 (cell-center-unit c3)
+          mk (fn [margin u addr]
+               (online/make-map
+                {:n-max 4 :hysteresis-margin margin
+                 :initial-features {:a {:u u :addr addr}}}))]
+      (is (= c2 (online/raw-cell 3 u2)))
+      (is (= c3 (online/raw-cell 3 u3)))
+      (let [cp2 (online/snapshot (online/commit-addresses (mk 2 u2 c0) [:a] {:reason :step}))
+            cp1 (online/snapshot (online/commit-addresses (mk 1 u2 c0) [:a] {:reason :step}))
+            cp3 (online/snapshot (online/commit-addresses (mk 2 u3 c0) [:a] {:reason :step}))
+            cpf (online/snapshot (online/commit-addresses (mk 2 u2 c0) [:a]
+                                                          {:reason :hint :force #{:a}}))]
+        (is (= 2 (:hysteresis-margin cp2)))
+        (is (= c0 (get-in cp2 [:features :a :addr])))
+        (is (= 0 (get-in cp2 [:features :a :version])))
+        (is (= 0 (:address-epoch cp2)))
+        (is (= c2 (get-in cp1 [:features :a :addr]))
+            "margin 1 re-addresses at 2-hop target")
+        (is (= c3 (get-in cp3 [:features :a :addr])))
+        (is (= 1 (get-in cp3 [:features :a :version])))
+        (is (= 1 (:address-epoch cp3)))
+        (is (= c2 (get-in cpf [:features :a :addr]))
+            "forced anchor change overrides 2-hop retention")
+        (is (= 2 (:hysteresis-margin
+                  (online/snapshot (online/restore (edn/read-string (pr-str cp2)))))))))))

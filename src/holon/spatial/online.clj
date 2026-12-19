@@ -705,7 +705,8 @@
   "Create an online map. opts:
   :n-max (required) declared vocabulary cap including future births;
   :hints optional hint map; :seed default seed; :eta-rep default repulsion-eta;
-  :hysteresis-margin default 1; :frozen? default false;
+  :hysteresis-margin default 1; :lambda-sleep default lambda-sleep;
+  :sleep-interval default sleep-interval; :frozen? default false;
   :exclude-pairs optional harness held-out pair exclusion set;
   :initial-features optional map id->{:u [x y z] :k :addr :version :anchor?
   :birth-event} for deterministic tests/prebuilt layouts;
@@ -717,6 +718,16 @@
             (throw (ex-info "online map :n-max must be positive" {:n-max nmax})))
         res (spatial/choose-resolution nmax)
         L (long (:L res))
+        lambda-sleep* (double (if (contains? opts :lambda-sleep)
+                                (:lambda-sleep opts) lambda-sleep))
+        sleep-interval* (long (if (contains? opts :sleep-interval)
+                                (:sleep-interval opts) sleep-interval))
+        _ (when-not (and (>= lambda-sleep* 0.0) (<= lambda-sleep* 1.0))
+            (throw (ex-info "online map :lambda-sleep must be in [0,1]"
+                            {:lambda-sleep lambda-sleep*})))
+        _ (when-not (pos? sleep-interval*)
+            (throw (ex-info "online map :sleep-interval must be positive"
+                            {:sleep-interval sleep-interval*})))
         hints (canonical-hints (:hints opts))
         derived (derive-hints hints)
         nmax-int (int nmax)
@@ -728,6 +739,8 @@
               :M (long (:M (table L)))
               :eta-rep (double (or (:eta-rep opts) repulsion-eta))
               :hysteresis-margin (long (or (:hysteresis-margin opts) 1))
+              :lambda-sleep lambda-sleep*
+              :sleep-interval sleep-interval*
               :frozen? (boolean (:frozen? opts))
               :exclude-pairs (normalize-exclude-pairs (:exclude-pairs opts))
               :exclude-neighbors (derive-exclude-neighbors (:exclude-pairs opts))
@@ -1570,14 +1583,19 @@
         s7))))
 
 (defn sleep-scheduled?
-  "True when sleep is scheduled at stream event count (every 500 events) or
-  on the final event if not already at a multiple of 500."
-  [event-count final?]
-  (let [c (long event-count)]
-    (boolean
-     (and (pos? c)
-          (or (zero? (mod c (long sleep-interval)))
-              (and final? (not (zero? (mod c (long sleep-interval))))))))))
+  "True when sleep is scheduled at stream event count (every interval events,
+  default 500) or on the final event if not already at a multiple."
+  ([event-count final?]
+   (sleep-scheduled? event-count final? sleep-interval))
+  ([event-count final? interval]
+   (let [c (long event-count)
+         i (long interval)]
+     (when-not (pos? i)
+       (throw (ex-info "sleep interval must be positive" {:interval interval})))
+     (boolean
+      (and (pos? c)
+           (or (zero? (mod c i))
+               (and final? (not (zero? (mod c i))))))))))
 
 (defn batch-affinity
   "Build the normalized batch affinity over tracked ids from the capped
@@ -1668,6 +1686,7 @@
           batch (batch-layout work {:include-coordinates? false})
           targets (:positions batch)
           ids (tracked-ids work)
+          lam (double (:lambda-sleep work lambda-sleep))
           dirty
           (reduce
            (fn [dirty id]
@@ -1678,8 +1697,8 @@
                  (let [old (get-pos work slot)
                        tgt (get targets id old)
                        blended (mapv (fn [o t]
-                                       (+ (* (- 1.0 (double lambda-sleep)) (double o))
-                                          (* (double lambda-sleep) (double t))))
+                                       (+ (* (- 1.0 lam) (double o))
+                                          (* lam (double t))))
                                      old tgt)
                        nu (normalize3 blended old)]
                    (set-pos! work slot nu)
@@ -1710,6 +1729,8 @@
      :M (long (:M state))
      :eta-rep (double (:eta-rep state))
      :hysteresis-margin (long (:hysteresis-margin state))
+     :lambda-sleep (double (:lambda-sleep state lambda-sleep))
+     :sleep-interval (long (:sleep-interval state sleep-interval))
      :frozen? (boolean (:frozen? state))
      :exclude-pairs (vec (sort-by pair-key (:exclude-pairs state)))
      :slot-ids (vec (:slot-ids state))
@@ -1800,6 +1821,10 @@
                 :M (long (:M cp))
                 :eta-rep (double (:eta-rep cp))
                 :hysteresis-margin (long (:hysteresis-margin cp))
+                :lambda-sleep (double (if (contains? cp :lambda-sleep)
+                                        (:lambda-sleep cp) lambda-sleep))
+                :sleep-interval (long (if (contains? cp :sleep-interval)
+                                        (:sleep-interval cp) sleep-interval))
                 :frozen? (boolean (:frozen? cp))
                 :exclude-pairs (normalize-exclude-pairs (:exclude-pairs cp))
                 :exclude-neighbors (derive-exclude-neighbors (:exclude-pairs cp))
