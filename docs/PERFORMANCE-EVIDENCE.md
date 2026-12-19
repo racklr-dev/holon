@@ -146,8 +146,8 @@ calibration/decision/split-settled/merge/finalize fast paths.
 
 | Benchmark (official warmup/timed) | Before | After | Target |
 |---|---:|---:|---:|
-| Singleton commit median / p99 | ~2.332 / 2.990 ms (clean 76799e6) | **0.095 / 0.208 ms** | <=0.1 / <=0.5 PASS |
-| Epoch commit median / p99 | ~2.273 / 5.124 ms | **0.231 / 0.452 ms** | <=0.5 / <=2.0 PASS |
+| Singleton commit median / p99 | ~2.332 / 2.990 ms (clean 76799e6) | **0.097 / 0.219 ms** (clean C0 runner; probes 0.095-0.096 / 0.208-0.213) | <=0.1 / <=0.5 PASS |
+| Epoch commit median / p99 | ~2.273 / 5.124 ms | **0.243 / 0.465 ms** (clean C0 runner; probe 0.231 / 0.452) | <=0.5 / <=2.0 PASS |
 
 Final singleton timed-step phase breakdown (min/median us): commit 39.0/39.3
 (prepare 20.9/21.2, channels 9.13/9.29, decisions 0.91/0.97, finalize
