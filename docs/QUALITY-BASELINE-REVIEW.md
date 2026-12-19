@@ -60,6 +60,13 @@ Provenance and deltas (pre-refresh gate vs previous schema-2 baseline
   reductions. Future changes fail on any new duplicate family or duplicate
   top-level definition, any new/worse warning/error lint, and any new/worse
   queue entry relative to this reviewed baseline.
+- Post-refresh clean-archive verification (baseline commit `d53c306`):
+  `jolt quality` exits 0 with zero queue/lint/duplicate deltas,
+  `jolt -M:quality selftest` passes 15 tests / 76 assertions, and
+  `jolt metrics-report` exits 0 with the same core counts
+  (files=265, unreadable=0, functions=3876, loc=86070, queue=852
+  [311 critical/541 warning], lints=77, duplicate families=129,
+  duplicate-top-level-defs=0).
 
 ## Previous baseline: refreshed from clean commit `0698b40` (2026-12-19)
 
