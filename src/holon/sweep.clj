@@ -166,9 +166,24 @@
                      entry-healthy-fn (boolean (entry-healthy-fn v))
                      healthy-fn (boolean (healthy-fn (:config v)))
                      :else true))
+        healthy-map (into {} (for [[k v] per-config] [k (healthy? v)]))
+        healthy-entries (vec (for [[k v] per-config
+                                   :when (get healthy-map k)]
+                               [k v]))
+        best-key (when (seq healthy-entries)
+                   (ffirst (sort-by (fn [[k v]]
+                                      [(- (double (:mean v)))
+                                       (long (or (:size (:config v)) 0))
+                                       k])
+                                    healthy-entries)))
+        best-entry (get per-config best-key)
+        selection-comparisons (if best-key
+                                (comparisons-for per-config configs best-key seeds
+                                                 margin seed reps)
+                                {})
         candidates (vec (for [[k v] per-config
-                              :let [cmp (get comparisons k)]
-                              :when (and (healthy? v) (:non-inferior? cmp))]
+                              :let [cmp (get selection-comparisons k)]
+                              :when (and (get healthy-map k) (:non-inferior? cmp))]
                           {:key k
                            :config (:config v)
                            :mean (:mean v)
@@ -180,9 +195,11 @@
      :primary-metric primary-metric
      :margin (double margin)
      :baseline-config baseline
+     :best-config (:config best-entry)
      :configs per-config
      :comparisons comparisons
-     :healthy (into {} (for [[k v] per-config] [k (healthy? v)]))
+     :selection-comparisons selection-comparisons
+     :healthy healthy-map
      :candidates candidates}))
 
 (defn select-smallest-tied
@@ -210,8 +227,8 @@
                               :sd (:sd pick)
                               :comparison (:comparison pick)})
      :reason (if pick
-               "smallest healthy config non-inferior to baseline"
-               "no healthy config was statistically tied with baseline")
+               "smallest healthy config statistically tied with best config"
+               "no healthy config was statistically tied with best config")
      :candidates (count (:candidates summary))}))
 
 (defn sweep->report-runs

@@ -38,7 +38,8 @@
     (is (true? (get-in sum [:comparisons (pr-str (sorted-map :bias 0 :size 1))
                            :baseline?])))
     (is (= :capacity-recommendation (:kind rec)))
-    (is (= {:size 1 :bias 0} (get-in rec [:recommended :config])))
+    (is (= {:size 2 :bias 0} (get-in rec [:recommended :config]))
+        "best-performing config is selected when smaller is strictly worse")
     (let [runs (sweep/sweep->report-runs sw sum)]
       (is (= 2 (count runs)))
       (is (every? #(contains? % :summary) runs))

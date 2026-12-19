@@ -1,8 +1,10 @@
 (ns holon.bench.size-sweep
   "Synthetic sequence/association size-sweep tasks driven by holon.sweep and
-  holon.telemetry. Holds seeds, budget and feature/task definitions fixed
-  across sizes; reports performance, utilization, state size and paired
-  comparisons against the size baseline. Informational only."
+  holon.telemetry. The sequence task is a capacity-limited context recall
+  task with fixed context encodings and varied cells-per-column; the
+  association task is a fixed small pattern-separation smoke check. Seeds,
+  budget and task definitions stay fixed across sizes; reports performance,
+  utilization, state size and paired comparisons. Informational only."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [holon.columns.spatial-pooler :as sp]
@@ -14,19 +16,14 @@
 
 (set! *unchecked-math* true)
 
-(defn- symbol-sdr
-  "Deterministic 4-column symbol code for `columns` columns (disjoint blocks
-  for 6 symbols when columns >= 24)."
-  ^longs [columns sym]
-  (let [c (long columns)
-        n (max 4 (quot c 6))
-        start (* (long sym) n)
-        out (long-array 4)]
-    (dotimes [i 4] (aset out i (mod (+ start i) c)))
-    (long-array (vec (sort (distinct (vec out)))))))
-
-(defn- seqs []
-  [[0 1 2 3] [4 5 0 1] [2 4 1 5] [3 0 5 2] [5 3 2 4]])
+(defn- context-sdrs
+  "Fixed deterministic context SDRs for the capacity-limited recall task."
+  [columns n width]
+  (let [r (rng/make-rng 123)]
+    (mapv (fn [_]
+            (long-array (vec (sort (distinct (rng/sample-indices r (long columns)
+                                                        (long width)))))))
+          (range (long n)))))
 
 (defn- predicted-columns [model]
   (let [cpc (long (tm/get-cells-per-column model))]
@@ -34,57 +31,54 @@
            (quot (long c) cpc)))))
 
 (defn sequence-trial
-  "Train/evaluate a TM on the fixed sequence task for one size config/seed.
+  "Capacity-limited context recall task: contexts C_i are fixed random
+  5-column SDRs; every episode trains [C_i, mid, C_i] with a fixed 5-column
+  mid symbol (mid is shared by all contexts). At evaluation, after C_i and
+  mid, prediction precision is the fraction of next-step predicted columns
+  that belong to C_i (hit rate records whether C_i is fully contained).
+  Features/task/contexts are fixed across sizes; varying cells-per-column
+  changes how many context transitions the shared mid columns can separate.
   Returns metrics, telemetry snapshot and state bytes."
   [{:keys [columns cells-per-column] :or {columns 64 cells-per-column 4}}
-   seed & {:keys [epochs] :or {epochs 12}}]
+   seed & {:keys [epochs contexts width]
+           :or {epochs 15 contexts 20 width 5}}]
   (let [cfg {:column-count (long columns)
              :cells-per-column (long cells-per-column)
-             :min-threshold 2 :activation-threshold 2
-             :reduced-basal-threshold 2 :sample-size 8
-             :initial-permanence 0.4 :connected-permanence 0.45
+             :min-threshold 3 :activation-threshold 3
+             :reduced-basal-threshold 3 :sample-size 10
+             :initial-permanence 0.21 :connected-permanence 0.5
              :permanence-increment 0.1 :permanence-decrement 0.02
              :seed (long seed) :apical-input-size 0}
-        codes (into {} (for [s (range 6)] [s (symbol-sdr columns s)]))
-        train
-        (reduce (fn [m _]
-                  (reduce (fn [m sq]
-                            (let [m (tm/reset m)]
-                              (reduce (fn [m sym]
-                                        (tm/compute m (get codes sym) nil nil true))
-                                      m sq)))
-                          m (seqs)))
-                (tm/sequence-memory cfg) (range (long epochs)))
-        [model correct total bursts]
-        (reduce (fn [[m cor tot br] sq]
-                  (let [m0 (tm/reset m)]
-                    (loop [m m0 xs sq cor cor tot tot br br]
-                      (if (seq xs)
-                        (let [sym (first xs)
-                              nxt (second xs)
-                              m (tm/compute m (get codes sym) nil nil false)
-                              pred (predicted-columns m)
-                              hit? (if nxt
-                                     (every? pred (get codes nxt))
-                                     true)
-                              burst (if nxt
-                                      (if hit? 0 1)
-                                      0)
-                              br (if nxt
-                                   (+ br (double (- 1.0
-                                                    (if hit? 1.0 0.0))))
-                                   br)]
-                          (recur m (next xs)
-                                 (if nxt (if hit? (inc cor) cor) cor)
-                                 (if nxt (inc tot) tot)
-                                 br))
-                        [m cor tot br]))))
-                [train 0 0 0.0] (seqs))
-        acc (if (pos? (long total)) (/ (double correct) (double total)) 0.0)
-        burst-rate (if (pos? (long total)) (/ (double bursts) (double total)) 0.0)
-        snap (tel/temporal-memory-snapshot model)]
-    {:metrics {:accuracy acc
-               :burst-rate burst-rate
+        contexts (context-sdrs columns contexts width)
+        mid (long-array (vec (range (min (long width) (long columns)))))
+        seqs (mapv (fn [c] [c mid c]) contexts)
+        train (reduce (fn [m _]
+                        (reduce (fn [m [a b c]]
+                                  (let [m (tm/reset m)
+                                        m (tm/compute m a nil nil true)
+                                        m (tm/compute m b nil nil true)
+                                        m (tm/compute m c nil nil true)]
+                                    m))
+                                m seqs))
+                      (tm/sequence-memory cfg) (range (long epochs)))
+        results (for [c contexts]
+                  (let [m (tm/reset train)
+                        m (tm/compute m c nil nil false)
+                        m (tm/compute m mid nil nil false)
+                        pc (predicted-columns m)
+                        want (set (vec c))
+                        matched (count (filter want pc))
+                        precision (/ (double matched)
+                                     (double (max 1 (count pc))))
+                        hit? (every? pc want)]
+                    {:precision precision :hit? hit?}))
+        n (max 1 (count results))
+        precision (/ (reduce + 0.0 (map :precision results)) (double n))
+        hit-rate (/ (double (count (filter :hit? results))) (double n))
+        snap (tel/temporal-memory-snapshot train)]
+    {:metrics {:precision precision
+               :hit-rate hit-rate
+               :burst-rate (get-in snap [:activity :burst-rate])
                :used-cells (:used-cells snap)
                :unused-cells (:unused-cells snap)
                :dead-cells (:dead-cells snap)
@@ -103,7 +97,7 @@
   (let [n (long columns)
         p (sp/make-sp {:column-dimensions [n] :input-size 128
                        :activation-level 0.2 :random-seed (long seed)
-                       :proximal {:max-synapse-count 32 :stimulus-threshold 2
+                       :proximal {:max-synapse-count 64 :stimulus-threshold 2
                                   :perm-connected 0.2 :perm-init 0.3}
                        :duty-cycle-period 50})
         r (rng/make-rng (+ 1000 (long seed)))
@@ -132,9 +126,10 @@
      :state-bytes (:state-bytes snap)}))
 
 (def default-configs
-  (vec (for [c [32 64 128]
-             k [4 8]]
-         {:size (* c k) :columns c :cells-per-column k})))
+  "Fixed 64-column context encoding; vary only cells-per-column so the task
+  features stay fixed while TM cell capacity changes."
+  (vec (for [k [4 8 16 32]]
+         {:size (* 64 k) :columns 64 :cells-per-column k})))
 
 (def default-sp-configs
   [{:size 32 :columns 32} {:size 64 :columns 64} {:size 128 :columns 128}])
@@ -148,8 +143,8 @@
 
 (defn run-sequence-sweep
   [{:keys [configs seeds epochs metric margin]
-    :or {configs default-configs seeds [1 2 3] epochs 12
-         metric :accuracy margin 0.0}}]
+    :or {configs default-configs seeds [1 2 3] epochs 15
+         metric :precision margin 0.0}}]
   (let [configs (vec configs)
         sw (sweep/run-sweep
             {:configs configs
@@ -158,8 +153,8 @@
                        (sequence-trial cfg s :epochs epochs))})
         sum (sweep/summarize-sweep
              sw {:primary-metric metric
-                 :metrics [:accuracy :burst-rate :used-cells :unused-cells
-                           :live-synapses]
+                 :metrics [:precision :hit-rate :burst-rate :used-cells
+                           :unused-cells :dead-cells :live-synapses]
                  :margin margin :seed 20261217 :reps 2000
                  :baseline-config (first configs)
                  :entry-healthy-fn entry-healthy?})]
@@ -195,7 +190,7 @@
         seed-spec (if (:seeds opts)
                     (mapv parse-long (str/split (:seeds opts) #","))
                     [1 2 3])
-        epochs (if (:epochs opts) (parse-long (:epochs opts)) 12)
+        epochs (if (:epochs opts) (parse-long (:epochs opts)) 15)
         seq-res (run-sequence-sweep {:seeds seed-spec :epochs epochs})
         assoc-res (run-association-sweep {:seeds seed-spec
                                           :epochs (max 2 (quot epochs 2))})
