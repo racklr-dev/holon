@@ -162,7 +162,6 @@
         qa (:q-actor snaps)
         arb (:arbiter snaps)
         pol (:policy snaps)
-        attn (:attention snaps)
         sp-histo (when sp
                    (svg-bar-chart
                     {:title (str (:label run) ": active-duty distribution")

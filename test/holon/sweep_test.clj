@@ -248,3 +248,67 @@
     (is (= :improving (get-in run [:learning-diagnostics :progress :status])))
     (is (= [3.0 7.0]
            (mapv :mean (get-in run [:learning-diagnostics :progress :blocks]))))))
+
+(deftest sweep-missing-seed-or-metric-uses-common-seeds-only
+  (let [tm {:kind :temporal-memory :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+            :live-cells 100 :used-cells 20 :unused-cells 80 :dead-cells 0
+            :connections {:basal {:segments {:synapse-cap-bounded? false}}}}
+        sw {:schema-version 1 :kind :sweep :seeds [1 2]
+            :configs [{:size 1} {:size 2} {:size 3}]
+            :results
+            [{:config {:size 1} :seed 1 :metrics {:reward 0.0}
+              :state-bytes 10 :elapsed-ms 1.0 :snapshots {:temporal-memory tm}}
+             {:config {:size 1} :seed 2 :metrics {:reward 0.0}
+              :state-bytes 10 :elapsed-ms 1.0 :snapshots {:temporal-memory tm}}
+             {:config {:size 2} :seed 1 :metrics {:reward 1.0}
+              :state-bytes 10 :elapsed-ms 1.0 :snapshots {:temporal-memory tm}}
+             {:config {:size 2} :seed 2 :metrics {}
+              :state-bytes 10 :elapsed-ms 1.0 :snapshots {:temporal-memory tm}}
+             {:config {:size 3} :seed 1 :metrics {:reward 2.0}
+              :state-bytes 10 :elapsed-ms 1.0 :snapshots {:temporal-memory tm}}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 50})
+        k2 (pr-str (sorted-map :size 2))
+        k3 (pr-str (sorted-map :size 3))
+        k1 (pr-str (sorted-map :size 1))
+        c2 (get-in sum [:comparisons k2])
+        c3 (get-in sum [:comparisons k3])]
+    (is (nil? (get-in sum [:configs k2 :per-seed 2 :mean])))
+    (is (= 1.0 (:mean (get-in sum [:configs k2 :per-seed 1]))))
+    (is (approx? 1.0 (:diff c2) 1e-12)
+        "only common seed 1 contributes, not a fake zero diff for seed 2")
+    (is (approx? 1.0 (get-in c2 [:ci :lower]) 1e-12))
+    (is (approx? 2.0 (:diff c3) 1e-12))
+    (is (true? (:baseline? (get-in sum [:comparisons k1]))))
+    (is (nil? (get-in sum [:configs k3 :per-seed 2 :mean])))))
+
+(deftest sweep-numeric-values-ignore-nan-and-inf
+  (let [sw {:schema-version 1 :kind :sweep :seeds [1 2 3]
+            :configs [{:size 1}]
+            :results
+            [{:config {:size 1} :seed 1 :metrics {:reward 1.0}
+              :state-bytes 10 :elapsed-ms 1.0}
+             {:config {:size 1} :seed 2 :metrics {:reward Double/NaN}
+              :state-bytes 10 :elapsed-ms 1.0}
+             {:config {:size 1} :seed 3 :metrics {:reward Double/POSITIVE_INFINITY}
+              :state-bytes 10 :elapsed-ms 1.0}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 20})
+        v (get-in sum [:configs (pr-str (sorted-map :size 1))])]
+    (is (approx? 1.0 (:mean v) 1e-12))
+    (is (approx? 0.0 (:sd v) 1e-12))
+    (is (nil? (get-in v [:per-seed 2 :mean])))
+    (is (nil? (get-in v [:per-seed 3 :mean])))
+    (is (= :sweep-summary (:kind sum)))))
+
+(deftest sweep-report-fallback-key-handles-explicit-nil-kind
+  (let [tele {:schema-version 1 :kind nil :marker :x}
+        sw {:schema-version 1 :kind :sweep :seeds [1]
+            :configs [{:size 1}]
+            :results [{:config {:size 1} :seed 1 :metrics {:reward 1.0}
+                       :state-bytes 10 :elapsed-ms 1.0 :telemetry tele}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 20})
+        run (first (sweep/sweep->report-runs sw sum))]
+    (is (contains? (:snapshots run) :temporal-memory))
+    (is (= tele (get-in run [:snapshots :temporal-memory])))))

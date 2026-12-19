@@ -72,12 +72,20 @@
 (defn- config-key [config]
   (pr-str (into (sorted-map) (map (fn [[k v]] [k v]) config))))
 
+(defn- finite-number? [x]
+  (and (number? x)
+       (let [d (double x)] (and (= d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
+
 (defn- numeric-vals [xs]
-  (vec (keep (fn [x] (when (number? x) (double x))) xs)))
+  (vec (keep (fn [x] (when (finite-number? x) (double x))) xs)))
 
 (defn- mean [xs]
   (let [vs (numeric-vals xs)]
     (if (seq vs) (/ (reduce + 0.0 vs) (double (count vs))) 0.0)))
+
+(defn- mean-or-nil [xs]
+  (let [vs (numeric-vals xs)]
+    (when (seq vs) (/ (reduce + 0.0 vs) (double (count vs))))))
 
 (defn- sd [xs]
   (let [vs (numeric-vals xs)
@@ -98,7 +106,7 @@
               (for [s seeds]
                 [s (let [xs (filter #(= s (:seed %)) rs)]
                      {:n (count xs)
-                      :mean (mean (map #(result-metric % primary-metric) xs))
+                      :mean (mean-or-nil (map #(result-metric % primary-metric) xs))
                       :metrics (into {}
                                      (for [m metric-keys]
                                        [m (mean (map #(result-metric % m) xs))]))})]))
@@ -274,7 +282,7 @@
                    tele (:telemetry last-r)
                    snaps (or (:snapshots last-r)
                              (when tele
-                               {(:kind tele :temporal-memory) tele}))
+                               {(or (:kind tele) :temporal-memory) tele}))
                    indicators (when snaps (tel/capacity-indicators snaps))
                    eps (map-indexed (fn [i r]
                                       {:episode i
