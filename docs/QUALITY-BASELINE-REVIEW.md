@@ -1,6 +1,55 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `56799cb` (2026-12-19)
+## Current baseline: refreshed from clean commit `949774c` (2026-12-19)
+
+Refreshed from a clean archive of commit `949774c` (user-approved
+learning-health diagnostics batch plus multi-seed episode-index pooling)
+using `jolt metrics-baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). No dirty or
+uncommitted files were involved and no source code was changed for the
+baseline refresh.
+
+- Clean analysis at `949774c`: files=265, unreadable=0, functions=3943,
+  loc=88081, maintainability-avg=55.258, queue=869 (320 critical / 549
+  warning), lints=77 (new-or-worse warning/error=0), duplicate families=129,
+  duplicate-top-level-defs=0.
+- Queue delta vs previous baseline `846b349` / source `56799cb`: fixed=0,
+  improved=0, worse=5, new=11, unchanged=853, not-analyzed=0.
+- New queue entries (11): the learning-health diagnostics layer
+  (`progress-diagnostics`, `pool-episode-rows`, `learning-series`,
+  `capacity-diagnostics`, `capacity-observation`, `learning-recommendation`,
+  `indicator->observation`, `learning-diagnostics`), report rendering
+  (`learning-health-charts`, `learning-health-section`) and the adapter
+  telemetry file crossing the file-lines warning threshold. Worse entries
+  include `v5-report-runs` (attaching diagnostics with capacity observations
+  from per-shard summaries); other small shifts are reach/fan-out from the
+  new helpers.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+
+Review disposition:
+
+- Learning-health diagnostics are generic/read-only/default-off in
+  `src/holon` (domain-free; layout guard green), schema-version 1 and
+  EDN/JSON-safe. Progress uses noise-scaled block/rolling thresholds and
+  patience; capacity uses sustained recent-window rates reusing
+  capacity-indicators semantics; recommendations are informational and never
+  adjust defaults. Multi-seed rows pool by episode index to align resets;
+  per-trial Doom records keep per-seed diagnostics. Reports render diagnostics
+  status/reasons/charts only when present (existing reports unchanged).
+- Clean-archive verification at `949774c`: engine **607 tests / 200,357
+  assertions**, bench **41 / 2,827**, Doom unit **84 / 3,629**, Doom+sidecar
+  **93 / 3,665** — all green; C0 PASS (Revision 3, all 20 checks true;
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical; `perf.edn`
+  timing varies); v5 aggregate rerun byte-identical to committed
+  summary/jsonl/report; synthetic sweep deterministic ignoring timing; example
+  data reproducible ignoring timing fields.
+- Future changes fail on any new duplicate family or duplicate top-level
+  definition, any new/worse warning/error lint, and any new/worse queue entry
+  relative to this reviewed baseline.
+
+## Previous baseline: refreshed from clean commit `56799cb` (2026-12-19)
 
 Refreshed from a clean archive of commit `56799cb` (audit fix batch: sweep
 heterogeneous metrics/seeds, engine Q occupancy bars, report guards, engine
