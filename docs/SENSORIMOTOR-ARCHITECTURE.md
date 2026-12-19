@@ -161,6 +161,44 @@ glue fixes:
   state and copied only on birth/position/address mutations; semantics and
   snapshot/replay equivalence are unchanged.
 
+`holon-tu2` adds the action-conditioned latent belief and recursive EFE layer
+(default-off/opt-in, generic, EDN-safe):
+- `holon.region.belief` adds `make-action-model`, `action-model-update`
+  (exponential `:forget` before adding transition/outcome counts),
+  `forget-action-model`, `shock-discount-action-model`, `combine-action-models`,
+  `transition-probs`/`P(s'|s,a)`, `outcome-probs`/`P(o|s,a)`,
+  `action-transition-matrix` and `action-outcome-likelihood`. `region.state`
+  `make-state` accepts an optional `:action-model` descriptor (absent when
+  default-off), updates it from committed `:action-transition` events,
+  applies channel CUSUM shock discounting and round-trips it through
+  `region.checkpoint`; invalid events fail deterministically without
+  inventing state.
+- `holon.agent.efe` implements recursive 2-5 step Expected Free Energy
+  rollouts over candidate actions with `step-efe`, `rollout`, `select-action`,
+  `counterfactual-scores`. Immediate terms report the frozen
+  latent-state decomposition (`risk = KL(Q(o)||P_g(o))`,
+  `ambiguity = E_{Q(s)}[H(P(o|s))]`, `info-gain = I(s;o)`,
+  `pragmatic-cost = -E_Q[ln P_g(o)]`, `EFE = risk + ambiguity =
+  pragmatic-cost - info-gain` plus additive action costs and discount
+  `gamma`), traces for every rollout step, entropy-based planning uncertainty
+  and deterministic lowest-action tie break. Insufficient-evidence models
+  (or `:fallback? true`) report `method = :posterior-payoff` and
+  `:fallback? true` with finite posterior expected-utility scores instead of
+  claiming info gain. Explicit `:action-space` returns one shared
+  action-vector/efference-copy SDR.
+- `holon.agent.decision` exposes `select-action`, `counterfactual-scores`,
+  `plan`, `apply-efe`, `combine-proposals` and `decide`. Decision heads store
+  the full rollout under `:efe`, refresh confidence and option values from
+  real scored candidates (archived heads unchanged); `combine-proposals`
+  normalizes EFE, habitual and arbiter proposal scores over all candidate
+  actions and switches between fast habitual/arbiter weights and deliberate
+  EFE weights at the planning-uncertainty threshold, returning one shared
+  action-space action. No candidate list is ever always-empty.
+- `holon.agent.habitual` adds an EDN-safe recursive actor-critic over sparse
+  joint SDRs (`joint-sdr` over the shared feature-space descriptor blocks,
+  `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
+  with EFE and the Bayesian arbiter when planning uncertainty is low.
+
 The executable synthetic non-Doom vertical slice now runs
 perceive -> sensory pipeline/fuse -> shared feature-space descriptor/columns
 -> action-conditioned TM with shared action-space efference-copy SDRs -> TM
@@ -171,10 +209,20 @@ and a second slice test
 active-column activation over fused feature blocks, perceptual scope/lattice
 observation with action-conditioned transition/forecast and snapshot restore,
 region observation with belief forgetting/shock discounting, decision-head
-updates, and region-state checkpoint restore. The remaining stages (recursive
-EFE/habitual arbitration with real scored candidates, full-loop
-credit/attention/telemetry and whole-loop snapshot/restore) continue in
-`holon-xlq` as `holon-tu2` lands and before `holon-rfn` Doom
-wiring/evaluation. Contract fields or stage APIs that conflict with
-implementations must be updated in this document and the relevant beads before
-building disconnected pieces.
+updates, and region-state checkpoint restore. A third full closed-loop slice
+(`holon.sensorimotor-test/xlq-full-closed-loop-efe-habitual-slice-snapshot-restore-reset`)
+runs the complete stage order: sensory pipeline/fuse -> SP -> action-
+conditioned TM with efference copy -> perceptual scope/lattice with action-
+conditioned transitions -> region action-conditioned belief update from
+pending env transitions -> EFE rollout + habitual actor-critic + Bayesian
+arbiter over a joint HTM/region/drive descriptor -> one shared action-space
+action -> env step/reward/drive delta -> normalized habitual RL, credit and
+attention updates -> telemetry derived from the same state snapshot. It
+exercises EFE preference reversal, snapshot/restore continuation equality
+(`holon.sensorimotor/snapshot-state`/`restore-state`, with object-array
+deep-copy isolation in `holon.arrays/clone-value`) and deterministic episode
+reset replay. Remaining `holon-xlq` work is the generic loop runtime wrapper
+for whole-loop checkpoint/reset beyond the synthetic slice, and `holon-rfn`
+Doom wiring/evaluation stays deferred until architecture review. Contract
+fields or stage APIs that conflict with implementations must be updated in
+this document and the relevant beads before building disconnected pieces.

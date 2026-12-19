@@ -1,0 +1,153 @@
+(ns holon.agent.efe-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.region.belief :as b]
+            [holon.agent.efe :as efe]
+            [holon.sensorimotor :as sm]))
+
+(defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-7))
+
+(defn- model-from [outcome-rows transition-rows]
+  (let [A (count outcome-rows)
+        S (count (first outcome-rows))
+        O (count (first (first outcome-rows)))
+        m (b/make-action-model {:actions A :states S :outcomes O
+                                :prior 0.0001 :forget 1.0})
+        tc (vec (for [a (range A) s (range S) s' (range S)]
+                  (* 1000.0 (double (get-in transition-rows [a s s'] 0.0)))))
+        oc (vec (for [a (range A) s (range S) o (range O)]
+                  (* 1000.0 (double (get-in outcome-rows [a s o] 0.0)))))]
+    (-> m
+        (assoc :transition-counts tc)
+        (assoc :outcome-counts oc)
+        (assoc :observations (* 1000 A S)))))
+
+(defn- informative-model []
+  (model-from
+   [[[0.5 0.5] [0.5 0.5]]
+    [[0.9 0.1] [0.1 0.9]]]
+   [[[1.0 0.0] [0.0 1.0]]
+    [[1.0 0.0] [0.0 1.0]]]))
+
+(deftest efe-decomposition-and-informative-preference
+  (let [m (informative-model)
+        opts {:state-belief [0.5 0.5] :preferences [0.0 0.0]
+              :horizon 2 :gamma 0.95 :costs [0.0 0.0]}
+        sel (efe/select-action m opts)
+        s0 (get-in sel [:candidate-scores 0])
+        s1 (get-in sel [:candidate-scores 1])
+        d1 (efe/step-efe m 1 [0.5 0.5] [0.0 0.0] opts)
+        t1 (:terms d1)]
+    (is (= :recursive-efe-rollout (:method sel)))
+    (is (= 2 (:horizon sel)))
+    (is (< (double (:efe s1)) (double (:efe s0)))
+        "informative action has lower EFE (higher score) under equal marginal outcomes")
+    (is (= 1 (:chosen sel)))
+    (is (> (double (:info-gain t1)) 0.0))
+    (is (approx= 0.0 (get-in s0 [:terms :risk])))
+    (is (approx= (- (double (:pragmatic-cost t1)) (double (:info-gain t1)))
+                 (double (:efe t1))))
+    (is (approx= (+ (double (:risk t1)) (double (:ambiguity t1)))
+                 (double (:efe t1))))
+    (is (approx= (+ (double (:kl t1)) (double (:entropy t1)))
+                 (double (:pragmatic-cost t1))))
+    (is (= 2 (count (:step-terms s1))))
+    (is (= 2 (:rollout-depth s1)))
+    (is (= 2 (count (:trace s1))))
+    (is (= 2 (count (:action-probs sel))))
+    (is (<= 0.0 (double (:uncertainty sel)) 1.0))
+    (testing "action-space encoding returns one shared action-space action"
+      (let [as (sm/action-space [{:id :act :actions 2}])
+            sel2 (efe/select-action m (assoc opts :action-space as))]
+        (is (= [1] (:action-vector sel2)))
+        (is (= [1] (sm/decode-action-sdr as (:action-sdr sel2))))
+        (is (= (vec (:action-sdr sel2)) (vec (sm/encode-action-sdr as [1]))))))))
+
+(deftest efe-preferences-costs-and-horizon-rollout
+  (let [m (model-from
+           [[[0.9 0.1] [0.9 0.1]]
+            [[0.1 0.9] [0.1 0.9]]]
+           [[[1.0 0.0] [1.0 0.0]]
+            [[1.0 0.0] [1.0 0.0]]])
+        opts {:state 0 :horizon 2}]
+    (is (= 1 (:chosen (efe/select-action m (assoc opts :preferences [0.0 2.0]))))
+        "positive preference for outcome 1 selects the outcome-1 action")
+    (is (= 0 (:chosen (efe/select-action m (assoc opts :preferences [2.0 0.0]))))
+        "preference reversal changes the selected action")
+    (is (= 0 (:chosen (efe/select-action m (assoc opts :preferences [0.0 2.0]
+                                                 :costs {1 10.0}))))
+        "action cost can override preference")
+    (testing "recursive horizon reaches a preferred outcome on step 2"
+      (let [m2 (model-from
+                [[[0.9 0.1] [0.9 0.1]]
+                 [[0.1 0.9] [0.1 0.9]]]
+                [[[0.3 0.7] [0.3 0.7]]
+                 [[0.3 0.7] [0.3 0.7]]])
+            ;; states/outcomes: state0 any action yields outcome0; state1
+            ;; action1 yields outcome1; action0 stays in state0, action1 moves
+            ;; from state0 to state1.
+            m3 (-> m2
+                   (assoc :outcome-counts
+                          (vec (for [a (range 2) s (range 2) o (range 2)]
+                                 (* 1000.0 (if (and (= s 1) (= a 1) (= o 1))
+                                             1.0
+                                             (if (= o 0) 1.0 0.0))))))
+                   (assoc :transition-counts
+                          (vec (for [a (range 2) s (range 2) s' (range 2)]
+                                 (* 1000.0
+                                    (cond
+                                      (= s 0) (if (= a 1) (if (= s' 1) 1.0 0.0)
+                                                  (if (= s' 0) 1.0 0.0))
+                                      (= s 1) (if (= s' 1) 1.0 0.0)
+                                      :else 0.0))))))
+            prefs [0.0 2.0]
+            sel2 (efe/select-action m3 {:state 0 :preferences prefs
+                                        :horizon 2 :planning-temperature 1.0})
+            c2 (get-in sel2 [:candidate-scores 1])]
+        (is (= 1 (:chosen sel2))
+            "two-step rollout takes the state-changing action to reach preferred outcome")
+        (is (= [1 1] (:continuation c2)))
+        (is (= 2 (count (:trace c2))))))
+    (is (thrown? Exception (efe/select-action m (assoc opts :horizon 1))))
+    (is (thrown? Exception (efe/select-action m (assoc opts :horizon 6))))
+    (is (thrown? Exception (efe/select-action m (assoc opts :preferences [1.0]))))
+    (is (thrown? Exception (efe/select-action m (assoc opts :state 2))))
+    (is (thrown? Exception (efe/select-action
+                            m (assoc opts :action-space
+                                     (sm/action-space [{:id :a :actions 3}])))))))
+
+(deftest efe-tie-determinism-and-validate
+  (let [m (model-from
+           [[[0.5 0.5] [0.5 0.5]]
+            [[0.5 0.5] [0.5 0.5]]]
+           [[[0.5 0.5] [0.5 0.5]]
+            [[0.5 0.5] [0.5 0.5]]])
+        sel (efe/select-action m {:state 0 :preferences [0 0] :horizon 2})]
+    (is (= 0 (:chosen sel)) "equal scores choose the lowest action")
+    (is (approx= 0.0 (double (:margin sel))))
+    (is (= 2 (count (efe/counterfactual-scores m {:state 0 :preferences [0 0]
+                                                  :horizon 2}))))
+    (is (thrown? Exception (efe/select-action m {:state 0})))
+    (is (thrown? Exception (efe/select-action m {:state 0 :preferences [0 0]
+                                                 :gamma 1.5})))))
+
+
+(deftest efe-fallback-labels-insufficient-evidence
+  (let [m (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                :prior 1.0 :forget 1.0})
+        d (efe/step-efe m 0 [0.5 0.5] [0.0 2.0] {})
+        sel (efe/select-action m {:state 0 :preferences [0.0 2.0]
+                                  :horizon 2})]
+    (is (false? (boolean (:fallback? m))))
+    (is (true? (:fallback? d)))
+    (is (= :posterior-payoff (:method d)))
+    (is (= :posterior-payoff (get-in d [:terms :method])))
+    (is (true? (get-in d [:terms :fallback?])))
+    (is (= 0 (long (:observations m))))
+    (is (true? (:fallback? sel)))
+    (is (= [:posterior-payoff] (:step-methods sel)))
+    (is (number? (get-in sel [:scores 0])))
+    (is (not (Double/isNaN (double (get-in sel [:scores 0])))))
+    (testing "explicit fallback override even with observations"
+      (let [m2 (reduce (fn [m _] (b/action-model-update m 0 0 1 1)) m (range 3))
+            d2 (efe/step-efe m2 0 [0.5 0.5] [0.0 2.0] {:fallback? true})]
+        (is (= :posterior-payoff (:method d2)))))))

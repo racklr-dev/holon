@@ -663,3 +663,65 @@
     (is (approx= 0.0 (first (:option-values h1))))
     (is (approx= 0.08 (second (:option-values h1))))
     (is (pos? (:confidence h1)))))
+
+(deftest action-model-state-events-checkpoint-and-shock
+  (let [c0 (ids/col-id 0)
+        base {:seed 61
+              :initial-columns [{:id c0 :atom :a0}]
+              :initial-regions [{:id (fx/reg 0) :members [c0]}]}
+        s0 (st/make-state (assoc base
+                                 :action-model {:actions 2 :states 2 :outcomes 2
+                                                :prior 1.0 :forget 0.5}))
+        s1 (st/commit s0 {:action-transition {:action 0 :state 0 :next-state 1 :outcome 1}})
+        s2 (st/commit s1 {:action-transition {:action 0 :state 0 :next-state 1 :outcome 1}})
+        s3 (st/commit s2 {:action-transition {:action 1 :state 0 :next-state 0 :outcome 0}})
+        m3 (:action-model s3)
+        restored (cp/restore (cp/checkpoint s3))]
+    (is (not (contains? (st/make-state base) :action-model))
+        "action model is default-off and absent unless opted in")
+    (is (= 3 (long (:observations m3))))
+    (is (> (second (belief/transition-probs m3 0 0))
+           (first (belief/transition-probs m3 0 0))))
+    (is (> (first (belief/transition-probs m3 1 0))
+           (second (belief/transition-probs m3 1 0))))
+    (is (= m3 (:action-model restored)))
+    (let [s4 (st/commit restored
+                        {:action-transition {:action 0 :state 0 :next-state 1 :outcome 1}})
+          s4-direct (st/commit s3
+                               {:action-transition {:action 0 :state 0 :next-state 1 :outcome 1}})]
+      (is (= (:action-model s4) (:action-model s4-direct))
+          "restored state continues action-model updates identically"))
+    (testing "invalid action-transition events fail deterministically"
+      (is (= :invalid-input
+             (error-of #(st/commit s0 {:action-transition {:action 0 :state 0}}))))
+      (is (thrown? Exception
+                   (st/commit s0 {:action-transition {:action 5 :state 0
+                                                      :next-state 1 :outcome 1}}))))
+    (testing "channel shocks discount action-model counts"
+      (let [cnt {:channel-id :reward :type :count :K 1
+                 :prior {:alpha 1.0 :beta 1.0}
+                 :support-bins [{:lo 0 :hi :inf}]}
+            sh0 (st/make-state
+                 {:seed 62
+                  :initial-columns [{:id c0 :atom :a0}]
+                  :initial-regions [{:id (fx/reg 0) :members [c0]
+                                     :channels {:reward cnt}}]
+                  :action-model {:actions 2 :states 2 :outcomes 2
+                                 :prior 1.0 :forget 1.0}})
+            sh1 (st/commit sh0 {:channels {:reward 2.0}
+                                :action-transition {:action 0 :state 0
+                                                    :next-state 1 :outcome 1}})
+            sh2 (st/commit sh1 {:channels {:reward 1.0}})
+            sh3 (st/commit sh2 {:channels {:reward 1000.0}})
+            ckal (get (:channel-calibration sh3) [(fx/reg 0) :reward])
+            tc (:transition-counts (:action-model sh3))]
+        (is (= :shock (:regime ckal)))
+        (is (approx= (* 0.25 1.0) (nth tc 1))
+            "action-model transition counts are shock-discounted")
+        (is (= :invalid-action-model
+               (error-of #(st/make-state
+                           (assoc base :action-model {:actions 0})))))
+        (is (thrown? Exception
+                     (st/make-state
+                      (assoc base :action-model {:actions 2 :states 2
+                                                 :outcomes 2 :forget 2.0}))))))))

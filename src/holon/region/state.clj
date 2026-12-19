@@ -294,9 +294,14 @@
   ([{:keys [seed region-code-slots initial-columns initial-regions initial-edges
             initial-channels initial-birth-counters initial-merge-counters
             initial-split-counters initial-slots position-schedule
-            initial-scope-mappings belief-forget belief-shock-discount]
+            initial-scope-mappings belief-forget belief-shock-discount
+            action-model]
       :or {seed 1 region-code-slots 4096}}]
    (let [seed (long seed)
+         am (when (some? action-model)
+              (if (= :action-model (:type action-model))
+                (belief/validate-action-model action-model)
+                (belief/make-action-model action-model)))
          bf (double (if (some? belief-forget) belief-forget belief/default-forget))
          bsd (double (if (some? belief-shock-discount)
                        belief-shock-discount belief/default-shock-discount))
@@ -537,7 +542,8 @@
           :initialized? true}
          state (cond-> state
                  (some? belief-forget) (assoc :belief-forget bf)
-                 (some? belief-shock-discount) (assoc :belief-shock-discount bsd))]
+                 (some? belief-shock-discount) (assoc :belief-shock-discount bsd)
+                 (some? am) (assoc :action-model am))]
      (with-meta state {::structure-cache (build-structure-cache state)
                        ::inactivity (rebuild-inactivity-meta state)
                        ::geometry-version 0
@@ -2180,6 +2186,7 @@
         shock-discount (double (or (:belief-shock-discount state)
                                    belief/default-shock-discount))
         evidence (volatile! {})
+        shock? (volatile! false)
         ledger (volatile! (:ledger ctx []))
         region-map-change (volatile! (:region-map-change? ctx false))
         output-change (volatile! (:output-change? ctx false))
@@ -2235,6 +2242,8 @@
                                                          (:version cs') (:capacity cs') (:slot-width cs'))}
                                                :state-transfer {:mode :fresh}}))
                                     (update-channel! st rid cid outcome)))))]
+                        (when (= :shock (get-in st' [:channel-calibration [rid cid] :regime]))
+                          (vreset! shock? true))
                         (record-decision-evidence! evidence rid z)
                         st'))))
                 st10 (:channel-events ev))
@@ -2258,6 +2267,7 @@
                                              (cal/make-benchmark-channel-cal))
                                     [node' ckal'] (calibrate-and-update-node
                                                    node ckal (val ce) forget shock-discount)]
+                                (when (= :shock (:regime ckal')) (vreset! shock? true))
                                 (record-decision-evidence! evidence rid (:last-z ckal'))
                                 [(assoc cm cid node')
                                  (assoc cks ck-key ckal')
@@ -2272,11 +2282,12 @@
               st11
               (assoc st11 :regions regs-out
                      :channel-calibration ckals-out))))]
-    [st12 (assoc ctx
-                 :ledger @ledger
-                 :region-map-change? @region-map-change
-                 :output-change? @output-change
-                 :decision-evidence @evidence)]))
+    [st12 (cond-> (assoc ctx
+                         :ledger @ledger
+                         :region-map-change? @region-map-change
+                         :output-change? @output-change
+                         :decision-evidence @evidence)
+            @shock? (assoc :action-model-shock? true))]))
 
 (defn phase-channels
   "Channel-event lazy attach/update and scalar channel outcome updates."
@@ -2295,6 +2306,7 @@
             active-regions (:active-region-ids ctx #{})
             active-empty? (empty? active-regions)
             evidence (volatile! {})
+            shock? (volatile! false)
             [regs-out ckals-out]
             (loop [rs (seq regions0) regs regions0 ckals ckals0]
               (if-let [[rid r] (first rs)]
@@ -2318,6 +2330,8 @@
                                       [node' ckal'] (calibrate-and-update-node
                                                      node ckal (val ce)
                                                      forget shock-discount)
+                                      _ (when (= :shock (:regime ckal'))
+                                          (vreset! shock? true))
                                       zsum (if ev?
                                              (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
                                              zsum)
@@ -2340,7 +2354,8 @@
           [state ctx]
           [(assoc state :regions regs-out
                   :channel-calibration ckals-out)
-           (assoc ctx :decision-evidence @evidence)])))))
+           (cond-> (assoc ctx :decision-evidence @evidence)
+             @shock? (assoc :action-model-shock? true))])))))
 
 (defn- action-decision-evidence [ctx state]
   (let [ev (:ev ctx)
@@ -2426,7 +2441,31 @@
                       st))
                   st12 regions)
           st12)
-        st13 st12]
+        s12b (if-let [am (:action-model st12)]
+               (let [am (if (:action-model-shock? ctx)
+                          (belief/shock-discount-action-model
+                           am (double (or (:belief-shock-discount st12)
+                                          belief/default-shock-discount)))
+                          am)
+                     tr (:action-transition (:ev ctx))]
+                 (if (some? tr)
+                   (let [_ (when-not (map? tr)
+                             (throw (ex-info ":action-transition must be a map"
+                                             {:error :invalid-input
+                                              :action-transition tr})))
+                         a (or (:action tr) (:option tr))
+                         s (:state tr)
+                         sp (:next-state tr)
+                         o (:outcome tr)]
+                     (when (some nil? [a s sp o])
+                       (throw (ex-info ":action-transition requires :action/:option, :state, :next-state and :outcome"
+                                       {:error :invalid-input
+                                        :action-transition tr})))
+                     (assoc st12 :action-model
+                            (belief/action-model-update am a s sp o)))
+                   (assoc st12 :action-model am)))
+               st12)
+        st13 s12b]
     (if (empty? (:position-schedule st13))
       [st13 ctx]
       (let [updates (filter #(= t (long (:at % 0))) (:position-schedule st13))

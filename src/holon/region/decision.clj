@@ -1,6 +1,7 @@
 (ns holon.region.decision
-  "C0 generic inert decision-head state container only. No learning, EFE, EVC,
-  or proposal logic (deferred to C1)."
+  "Generic region decision head: C0 inert/online option-value bookkeeping
+  container only. EFE planning, decision-head EFE updates and proposal
+  combination live in holon.agent.decision."
   (:require [holon.region.schema :as schema]))
 
 (defn- head-confidence

@@ -3,7 +3,13 @@
             [holon.region.decision :as d]
             [holon.region.schema :as schema]
             [holon.region.state :as st]
-            [holon.region.checkpoint :as cp]))
+            [holon.region.checkpoint :as cp]
+            [holon.region.belief :as b]
+            [holon.agent.decision :as dec]
+            [holon.agent.efe :as efe]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.arbiter :as arb]
+            [holon.sensorimotor :as sm]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-12))
 
@@ -145,3 +151,134 @@
     (is (= [1.0 0.0] (:option-values h)) "input head is immutable")
     (is (thrown? Exception (d/observe-values h [0.5] 1 0.5)))
     (is (thrown? Exception (d/observe-values h [0.5 0.5] 1 1.5)))))
+
+
+(defn- efe-model []
+  (let [m (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                :prior 0.0001 :forget 1.0})]
+    (-> m
+        (assoc :transition-counts
+               (vec (for [a (range 2) s (range 2) s' (range 2)]
+                      (* 1000.0 (if (= s' s) 1.0 0.0)))))
+        (assoc :outcome-counts
+               (vec (for [a (range 2) s (range 2) o (range 2)]
+                      (* 1000.0 (if (= o a) 1.0 0.0))))))))
+
+(deftest efe-decision-head-update-and-counterfactual-api
+  (let [m (efe-model)
+        opts {:state 0 :preferences [0.0 2.0] :horizon 2}
+        sel (dec/select-action m opts)
+        sel2 (efe/select-action m opts)
+        head0 (d/make-head {:option-values [0.0 0.0]})
+        head1 (dec/apply-efe head0 sel 5)
+        arch (d/archive-head head1)
+        arch2 (dec/apply-efe arch sel 7)
+        plan (dec/plan head0 m opts)]
+    (is (= 1 (:action sel)))
+    (is (= (:action sel) (:action sel2)))
+    (is (= (dec/counterfactual-scores m opts)
+           (efe/counterfactual-scores m opts)))
+    (is (= head0 (:head plan)))
+    (is (= sel (:selection plan)))
+    (is (= 1 (:visits head1)))
+    (is (= 5 (:last-event head1)))
+    (is (= sel (:efe head1)))
+    (is (= (mapv #(get-in sel [:scores %]) [0 1])
+           (:option-values head1)))
+    (is (pos? (:confidence head1)))
+    (is (= schema/decision-schema (:schema head1)))
+    (is (= arch arch2) "archived heads are not updated by EFE")))
+
+(deftest combine-proposals-efe-habitual-arbiter
+  (let [m (efe-model)
+        sel (dec/select-action m {:state 0 :preferences [0.0 2.0] :horizon 2})
+        hab {:action 0 :scores {0 0.9 1 0.1}}
+        arb {:action 0 :scores {0 0.8 1 0.2}}
+        as (sm/action-space [{:id :act :actions 2}])
+        low (dec/combine-proposals sel
+                                 {:habitual hab :arbiter arb
+                                  :planning-uncertainty 0.1
+                                  :planning-uncertainty-threshold 0.5
+                                  :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
+                                  :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}
+                                  :action-space as})
+        high (dec/combine-proposals sel
+                                  {:habitual hab :arbiter arb
+                                   :planning-uncertainty 0.9
+                                   :planning-uncertainty-threshold 0.5
+                                   :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
+                                   :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}
+                                   :action-space as})
+        defaults-low (dec/combine-proposals sel {:habitual hab :arbiter arb
+                                               :planning-uncertainty 0.1})
+        defaults-high (dec/combine-proposals sel {:habitual hab :arbiter arb
+                                                :planning-uncertainty 0.9})]
+    (is (= 0 (:action low)))
+    (is (= 1 (:action high)))
+    (is (= :habitual-fast (:planning-mode low)))
+    (is (= :deliberative (:planning-mode high)))
+    (is (= 0 (:action defaults-low)))
+    (is (= 1 (:action defaults-high)))
+    (is (= #{0 1} (set (keys (:scores low)))))
+    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3} (:weights low)))
+    (is (= [0] (:action-vector low)))
+    (is (= [0] (sm/decode-action-sdr as (:action-sdr low))))
+    (is (= [1] (sm/decode-action-sdr as (:action-sdr high))))
+    (testing "no proposals or bad proposal errors"
+      (is (thrown? Exception (dec/combine-proposals nil {})))
+      (is (thrown? Exception (dec/combine-proposals nil {:habitual {:scores {:a 1.0}}})))
+      (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
+                                                       :weights-high {:efe -1.0}})))
+      (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
+                                                       :planning-uncertainty 2.0}))))
+    (testing "ties choose the lowest action deterministically"
+      (let [tie (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 1.0}}})]
+        (is (= 0 (:action tie)))
+        (is (= 0 (:chosen tie)))))))
+
+
+(deftest decide-combines-efe-habitual-arbiter-and-updates-head
+  (let [m (efe-model)
+        as (sm/action-space [{:id :act :actions 2}])
+        head0 (d/make-head {:option-values [0.0 0.0]})
+        hab (reduce (fn [h _] (habitual/learn h [1 3] 0 1.0 [] true))
+                    (habitual/make-habitual {:actions 2 :n-inputs 8
+                                             :alpha 0.5 :eta 0.5})
+                    (range 3))
+        arb0 (reduce arb/add-candidate
+                     (arb/make-arbiter {:feature-width 8 :prior-var 0.04
+                                        :sigma2 0.02 :forget 1.0
+                                        :explore :greedy :tau 1.0})
+                     [0 1])
+        arb1 (arb/observe arb0 1 [2 3] 1.0)
+        res (dec/decide {:head head0 :action-model m :t 9
+                       :efe-opts {:state 0 :preferences [0.0 2.0]
+                                  :horizon 2 :action-space as}
+                       :habitual hab :phi [1 3]
+                       :arbiter arb1 :arbiter-features {0 [0 1] 1 [2 3]}
+                       :combine {:planning-uncertainty-threshold 0.5
+                                 :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
+                                 :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}}})
+        res-low (dec/decide {:action-model m
+                           :efe-opts {:state 0 :preferences [0.0 2.0]
+                                      :horizon 2 :action-space as}
+                           :habitual hab :phi [1 3]
+                           :combine {:planning-uncertainty 0.1
+                                     :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}}})]
+    (is (= 1 (:action res)))
+    (is (= 1 (:action (:selection res))))
+    (is (= 0 (:action (:habitual res))))
+    (is (= 1 (:action (:arbiter-proposal res))))
+    (is (= 1 (:action (:selection res))))
+    (is (= 9 (:last-event (:head res))))
+    (is (= 1 (:visits (:head res))))
+    (is (= (:efe res) (:efe (:head res))))
+    (is (map? (:proposal-scores (:selection res))))
+    (is (contains? (:active (:arbiter res)) 1))
+    (is (= 0 (:action res-low)))
+    (is (= :habitual-fast (:planning-mode (:selection res-low))))
+    (is (= [1] (:action-vector res)))
+    (is (= [0] (:action-vector res-low)))
+    (is (thrown? Exception (dec/decide {:efe-opts {}})))
+    (is (thrown? Exception (dec/decide {:action-model m :efe-opts {:state 0}
+                                      :arbiter arb1})))))

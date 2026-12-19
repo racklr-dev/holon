@@ -6,12 +6,15 @@
 (def double-array-class (Class/forName "[D"))
 (def long-array-class (Class/forName "[J"))
 (def int-array-class (Class/forName "[I"))
+(def object-array-class (Class/forName "[Ljava.lang.Object;"))
 
 (defn primitive-array?
   [x]
   (or (instance? double-array-class x)
       (instance? long-array-class x)
       (instance? int-array-class x)))
+
+(defn object-array? [x] (instance? object-array-class x))
 
 (defn clone-array
   "Clone one primitive array preserving its component type."
@@ -22,17 +25,30 @@
     (instance? int-array-class x) (aclone ^ints x)
     :else x))
 
-(defn clone-value
-  "Recursively copy maps/vectors/sets and primitive arrays; other immutable
-  values are carried as-is. Used for snapshot/restore isolation."
-  [x]
+(defn- clone-value* [x seen]
   (cond
     (primitive-array? x) (clone-array x)
-    (map? x) (into {} (for [[k v] x] [k (clone-value v)]))
-    (vector? x) (mapv clone-value x)
-    (list? x) (apply list (map clone-value x))
-    (set? x) (set (map clone-value x))
+    (object-array? x)
+    (let [^objects a x]
+      (if-let [c (get seen a)]
+        c
+        (let [^objects c (aclone a)]
+          (.put seen a c)
+          (dotimes [i (alength a)]
+            (aset c i (clone-value* (aget a i) seen)))
+          c)))
+    (map? x) (into {} (for [[k v] x] [k (clone-value* v seen)]))
+    (vector? x) (mapv #(clone-value* % seen) x)
+    (list? x) (apply list (map #(clone-value* % seen) x))
+    (set? x) (set (map #(clone-value* % seen) x))
     :else x))
+
+(defn clone-value
+  "Recursively copy maps/vectors/sets and primitive/object arrays; other
+  immutable values are carried as-is. Object arrays are cloned depth-first
+  with identity-map cycle protection. Used for snapshot/restore isolation."
+  [x]
+  (clone-value* x (java.util.IdentityHashMap.)))
 
 (defn lower-bound
   "First index in sorted prefix [0,n) of `a` whose value is >= x."

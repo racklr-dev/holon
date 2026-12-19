@@ -319,3 +319,58 @@
       (is (approx= 0.5 (:successes n1)))
       (is (approx= 1.0 (:failures n1)))
       (is (approx= (/ 1.5 3.5) (:mean (b/predictive n1)))))))
+
+(deftest action-conditioned-transition-and-outcome-likelihoods
+  (let [m0 (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                 :prior 1.0 :forget 0.5})
+        m1 (-> m0
+               (b/action-model-update 0 0 1 1)
+               (b/action-model-update 0 0 1 1)
+               (b/action-model-update 1 0 0 0))
+        p0 (b/transition-probs m1 0 0)
+        p1 (b/transition-probs m1 1 0)
+        o0 (b/outcome-probs m1 0 0)
+        o1 (b/outcome-probs m1 1 0)
+        rows (b/action-outcome-likelihood m1 0)
+        mat (b/action-transition-matrix m1 1)]
+    (is (= 3 (:observations m1)))
+    (is (approx= 1.0 (reduce + p0)))
+    (is (approx= 1.0 (reduce + p1)))
+    (is (> (nth p0 1) (nth p0 0)) "action 0 transitions toward state 1")
+    (is (> (nth p1 0) (nth p1 1)) "action 1 stays in state 0")
+    (is (> (nth o0 1) (nth o0 0)) "action 0 predicts outcome 1")
+    (is (> (nth o1 0) (nth o1 1)) "action 1 predicts outcome 0")
+    (is (= 2 (count rows)))
+    (is (approx= 1.0 (reduce + (first rows))))
+    (is (= 2 (count mat)))
+    (let [tc (:transition-counts m1)
+          idx (fn [a s s'] (+ (* (+ (* a 2) s) 2) s'))
+          oc (:outcome-counts m1)
+          oidx (fn [a s o] (+ (* (+ (* a 2) s) 2) o))]
+      (is (approx= 0.75 (nth tc (idx 0 0 1)))
+          "forgetting decays old transition counts on each update")
+      (is (approx= 0.0 (nth tc (idx 0 0 0))))
+      (is (approx= 0.75 (nth oc (oidx 0 0 1))))
+      (is (approx= 0.0 (nth oc (oidx 0 0 0))))
+      (is (approx= 1.0 (nth tc (idx 1 0 0)))))
+    (testing "shock discount and combine"
+      (let [d (b/shock-discount-action-model m1 0.25)]
+        (is (approx= (* 0.25 0.75)
+                     (nth (:transition-counts d) (+ (* (+ (* 0 2) 0) 2) 1))))
+        (is (= m1 (b/forget-action-model m1 1.0))))
+      (let [[c st] (b/combine-action-models m1 m1)]
+        (is (= :combined st))
+        (is (= 6 (:observations c)))
+        (is (approx= (+ (nth (:transition-counts m1) 0)
+                        (nth (:transition-counts m1) 0))
+                     (nth (:transition-counts c) 0))))
+      (let [bad (b/make-action-model {:actions 2 :states 3 :outcomes 2})]
+        (is (= [nil :incompatible] (b/combine-action-models m1 bad)))))
+    (testing "validation"
+      (is (thrown? Exception (b/make-action-model {:actions 0 :states 2 :outcomes 2})))
+      (is (thrown? Exception (b/make-action-model {:actions 1 :states 2 :outcomes 2
+                                                   :forget 1.5})))
+      (is (thrown? Exception (b/action-model-update m1 2 0 0 0)))
+      (is (thrown? Exception (b/action-model-update m1 0 2 0 0)))
+      (is (thrown? Exception (b/action-model-update m1 0 0 0 2)))
+      (is (thrown? Exception (b/transition-probs m1 0 2))))))

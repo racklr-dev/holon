@@ -7,6 +7,13 @@
             [holon.lattice.model :as lat]
             [holon.region.checkpoint :as rcp]
             [holon.region.state :as rst]
+            [holon.region.decision :as region-decision]
+            [holon.agent.decision :as decision]
+            [holon.agent.attention :as attention]
+            [holon.agent.arbiter :as arbiter]
+            [holon.agent.credit :as credit]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.state :as agent-state]
             [holon.sdr :as sdr]
             [holon.sensorimotor :as sm]
             [holon.sensory :as sensory]
@@ -323,3 +330,366 @@
         (is (rcp/exact-restore? rs4 (rcp/roundtrip rs4)))
         (is (= (get-in rs4 [:regions :region:0 :decision-head])
                (get-in (rcp/roundtrip rs4) [:regions :region:0 :decision-head])))))))
+
+
+;; --- closed-loop full sensorimotor slice -----------------------------------
+
+(defn- slice-cols-for [space frame]
+  (let [[_ _ _ cols] (slice-step-psi (slice-pipeline) space (slice-frame frame))]
+    cols))
+
+(defn- slice-env-step [{:keys [state] :as env} action]
+  (let [a (long action)
+        s (long state)
+        next-state (if (zero? a) (if (zero? s) 1 0) (if (zero? s) 0 1))
+        reward (if (zero? a) 1.0 -0.2)
+        outcome (if (zero? a) 1 0)]
+    [(assoc env :state next-state :terminal? false)
+     reward outcome]))
+
+(defn- slice-loop-initial
+  "Assemble the closed-loop synthetic slice initial state over shared
+  descriptors and stage-owned components."
+  []
+  (let [[pipe0 raw0] (sensory/pipeline-observe (slice-pipeline)
+                                                {:cam (slice-frame :a)})
+        obs0 (sm/encode-observation raw0 {:needs {:energy 0.5}
+                                          :drives {:drive 0.8}
+                                          :attention {:focus []}})
+        sensory-obs (:sensory obs0)
+        space (features/make-space (sensory/observation->feature-blocks sensory-obs))
+        nf (long (:n space))
+        cols-a (slice-cols-for space :a)
+        cols-b (slice-cols-for space :b)
+        as (sm/action-space [{:id :act :actions 2}])
+        desc (sm/feature-space-descriptor
+              [{:id :htm :width nf :modality :htm}
+               {:id :region :width 4 :modality :region}
+               {:id :drive :width 1 :kind :scalar :modality :drive}])
+        sp0 (sp/make-sp {:column-dimensions [16] :input-size nf
+                         :activation-level 0.25
+                         :ff-potential-radius 1.0 :ff-init-frac 0.5
+                         :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+        tm-params {:column-count nf :cells-per-column 1
+                   :min-threshold 4 :activation-threshold 4
+                   :reduced-basal-threshold 4 :sample-size 4
+                   :initial-permanence 0.5 :connected-permanence 0.6
+                   :permanence-increment 0.1 :permanence-decrement 0.02
+                   :basal-predicted-segment-decrement 0.05
+                   :apical-input-size 0 :action-input-size (:n as) :seed 42}
+        tm0 (tm/sequence-memory tm-params)
+        c-a :col:0 c-b :col:1
+        cnt {:channel-id :reward :type :count :K 1
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:lo 0 :hi :inf}]}
+        bin {:channel-id :seen :type :binary :K 2
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:outcome 0} {:outcome 1}]}
+        rs0 (rst/make-state
+             {:seed 101
+              :initial-columns [{:id c-a :atom :frame-a :slice (vec cols-a)}
+                                {:id c-b :atom :frame-b :slice (vec cols-b)}]
+              :initial-regions
+              [{:id :region:0 :members [c-a c-b]
+                :channels {:reward cnt :seen bin}}]
+              :action-model {:actions 2 :states 2 :outcomes 2
+                             :prior 1.0 :forget 0.99}})
+        pretrain [{:action-transition {:action 0 :state 0 :next-state 1 :outcome 1}}
+                  {:action-transition {:action 0 :state 1 :next-state 0 :outcome 1}}
+                  {:action-transition {:action 1 :state 0 :next-state 0 :outcome 0}}
+                  {:action-transition {:action 1 :state 1 :next-state 1 :outcome 0}}]
+        rs-pre (reduce rst/commit rs0 pretrain)
+        scope-opts {:n 16 :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+        lat-cfg {:channels 1 :decays [0.5 0.93] :forget 0.98
+                 :level-discount 0.95 :prior-weight 1.0
+                 :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+                         :parent-same 0.05 :parent-cross 0.002
+                         :neighbor-same 0.08 :neighbor-cross 0.001}
+                 :scale-split [0.6 0.4] :max-branching 0.95
+                 :action-count 2 :action-forget 0.9 :action-prior-weight 1.0}
+        rt0 (srt/make-runtime scope-opts lat-cfg)
+        rt1 (reduce (fn [rt i]
+                      (let [a (mod i 2)
+                            sdr (if (zero? a) (sdr/sdr cols-a) (sdr/sdr cols-b))
+                            y (double-array [(if (zero? a) 3.0 1.0)])]
+                        (first (srt/observe! rt sdr y {:action a}))))
+                    rt0 (range 12))
+        arb0 (reduce arbiter/add-candidate
+                     (arbiter/make-arbiter {:feature-width (:n desc)
+                                            :prior-var 0.04 :sigma2 0.02
+                                            :forget 0.99 :explore :greedy
+                                            :tau 1.0 :seed 7})
+                     [0 1])
+        hab0 (habitual/make-habitual {:actions 2 :n-inputs (:n desc)
+                                      :alpha 0.2 :eta 0.2 :gamma 0.9})
+        pick-obs (fn [raw]
+                   (sm/encode-observation raw {:action-space as
+                                               :needs {:energy 0.5}
+                                               :drives {:drive 0.8}
+                                               :attention {:focus []}}))
+        loop0 {:schema-version sm/state-schema-version
+               :step 0
+               :observation (pick-obs raw0)
+               :htm tm0
+               :regions rs-pre
+               :beliefs {:action-model (:action-model rs-pre)}
+               :decision {:head (region-decision/make-head {:option-values [0.0 0.0]})
+                          :selection nil :efe nil :action nil}
+               :habitual hab0
+               :attention (attention/make-attention [:htm :region :action
+                                                      :drive :reward] {})
+               :credit (credit/make-credit {})
+               :telemetry {:stage-counts {} :last-action nil}
+               :pipeline pipe0
+               :sp sp0
+               :scope rt1
+               :arbiter arb0
+               :action-space as
+               :descriptor desc
+               :feature-space space
+               :prev-action nil
+               :env {:state 0 :terminal? false}
+               :drive 0.8
+               :last-reward 0.0
+               :pending-transition nil}]
+    (assoc-in loop0 [:observation :sensory :step] 1)))
+
+(defn- slice-loop-step [loop]
+  (let [as (:action-space loop)
+        space (:feature-space loop)
+        desc (:descriptor loop)
+        step (long (:step loop))
+        env (:env loop)
+        env-state (long (:state env))
+        frame-kind (if (zero? env-state) :a :b)
+        drive0 (double (:drive loop 0.8))
+        prev-action (:prev-action loop)
+        [pipe' raw] (sensory/pipeline-observe (:pipeline loop)
+                                              {:cam (slice-frame frame-kind)})
+        sm-obs (sm/encode-observation raw
+                                      {:action-space as
+                                       :previous-action (when (some? prev-action) [prev-action])
+                                       :needs {:energy (max 0.0 (min 1.0 drive0))}
+                                       :drives {:drive drive0}
+                                       :attention {:focus (vec (:prev-focus (:attention loop) []))}})
+        _ (sm/validate-observation sm-obs)
+        features (sensory/observation->features (:sensory sm-obs) space)
+        [sp' _] (sp/step! (:sp loop) features true)
+        tm-in (tm/compute-action (:htm loop)
+                                 {:active-columns features
+                                  :apical-input (long-array 0)
+                                  :action-sdr (when prev-action
+                                                (sm/encode-action-sdr as [prev-action]))
+                                  :learn? true})
+        y (double-array [(if (zero? env-state) 1.0 3.0)])
+        [scope' _] (srt/observe! (:scope loop) (long-array features) y
+                                 (when prev-action {:action prev-action}))
+        pending (:pending-transition loop)
+        rs' (rst/commit (:regions loop)
+                        (cond-> {:observations [{:entity-id (if (zero? env-state) :col:0 :col:1)
+                                                 :features (vec features) :value 1.0}]
+                                 :channels {:reward (max 0.0 (double (:last-reward loop 0.0)))
+                                            :seen (if (>= (double (:last-reward loop 0.0)) 0.0) 1 0)}}
+                          pending (assoc :action-transition
+                                         (select-keys pending [:action :state :next-state :outcome])
+                                         :actions {:option (:action pending)
+                                                   :reward (:reward pending)})))
+        model (:action-model rs')
+        htm-bits (vec (remove #(neg? (long %))
+                              (take 8 (tm/get-active-cells tm-in))))
+        region-bits (vec (for [[i rid] (map-indexed vector (sort-by pr-str (keys (:regions rs'))))
+                               :let [h (get-in rs' [:regions rid :decision-head])]
+                               :when (pos? (long (:visits h 0)))
+                               :when (< i 4)]
+                           i))
+        drive-bits (if (> drive0 0.5) [0] [])
+        phi (habitual/joint-sdr desc {:htm htm-bits
+                                      :region region-bits
+                                      :drive drive-bits})
+        res (decision/decide
+             {:head (get-in loop [:decision :head])
+              :action-model model
+              :t step
+              :efe-opts {:state env-state
+                         :preferences [0.0 2.0]
+                         :horizon 2 :gamma 0.9
+                         :costs [0.0 0.5]
+                         :action-space as}
+              :habitual (:habitual loop)
+              :phi phi
+              :arbiter (:arbiter loop)
+              :arbiter-features {0 phi 1 phi}
+              :combine {:planning-uncertainty-threshold 0.35}})
+        action (long (:action res))
+        [env' reward outcome] (slice-env-step env action)
+        next-drive (max 0.0 (min 1.0 (+ drive0 (if (zero? action) -0.3 0.1))))
+        [credit' credited] (credit/compose
+                            (:credit loop)
+                            {:drive-reduction (- drive0 next-drive)
+                             :env-reward reward})
+        [attn' _] (attention/cycle
+                   (:attention loop)
+                   {:salience {:reward (Math/abs reward) :action 1.0}
+                    :novelty {:action 1.0}
+                    :drives {:drive next-drive}
+                    :outcome-goals {:drive (- drive0 next-drive)}
+                    :reward credited})
+        hab' (habitual/learn (:habitual loop) phi action reward [] false)
+        pending' {:action action :state env-state
+                  :next-state (:state env') :outcome outcome :reward reward}
+        loop' {:schema-version sm/state-schema-version
+               :step (inc step)
+               :observation sm-obs
+               :htm tm-in
+               :regions rs'
+               :beliefs {:action-model (:action-model rs')}
+               :decision {:head (:head res)
+                          :selection (:selection res)
+                          :efe (:efe res)
+                          :action action}
+               :habitual hab'
+               :attention attn'
+               :credit credit'
+               :telemetry {:stage-counts (update (:stage-counts (:telemetry loop) {})
+                                                 :steps (fnil inc 0))
+                           :last-action action
+                           :last-reward reward
+                           :planning-mode (get-in res [:selection :planning-mode])
+                           :planning-uncertainty (get-in res [:selection :planning-uncertainty])
+                           :candidates (vec (sort (keys (get-in res [:selection :scores]))))}
+               :pipeline pipe'
+               :sp sp'
+               :scope scope'
+               :arbiter (:arbiter res)
+               :action-space as
+               :descriptor desc
+               :feature-space space
+               :prev-action action
+               :env env'
+               :drive next-drive
+               :last-reward reward
+               :pending-transition pending'}]
+    (sm/validate-state loop')
+    loop'))
+
+(defn- loop-encode-key [loop]
+  (let [tm-enc (ck/encode-tm (:htm loop))
+        sp-enc (sp/encode-sp (:sp loop))]
+    {:observation (agent-state/encode (:observation loop))
+     :decision (agent-state/encode (:decision loop))
+     :habitual (:habitual loop)
+     :attention (:attention loop)
+     :credit (:credit loop)
+     :telemetry (:telemetry loop)
+     :regions (rcp/encode (rcp/checkpoint (:regions loop)))
+     :tm [(:meta tm-enc) (vec (:data tm-enc))]
+     :sp [(:meta sp-enc) (vec (:data sp-enc))]
+     :scope (let [rt (:scope loop)
+                 m (:model rt)
+                 zero (lat/action-transition m 0)
+                 one (lat/action-transition m 1)]
+             {:scope (select-keys (:scope rt) [:n :observations :fine-parents])
+              :fine-count (get-in rt [:scope :fine :count])
+              :coarse-count (get-in rt [:scope :coarse :count])
+              :model {:index (:index m) :bin (:bin m) :order (vec (:order m))
+                      :node-ids (mapv :id (:nodes m))
+                      :rates-0 (into {} (for [[k v] zero] [k (vec v)]))
+                      :rates-1 (into {} (for [[k v] one] [k (vec v)]))}})
+     :arbiter (dissoc (:arbiter loop) :rng)
+     :prev-action (:prev-action loop)
+     :env (:env loop)
+     :drive (:drive loop)
+     :last-reward (:last-reward loop)
+     :pending-transition (:pending-transition loop)
+     :pipeline-step (:step (:pipeline loop))
+     :pipeline-state (mapv #(get-in % [:instance :state]) (:sensors (:pipeline loop)))
+     :pipeline-inst-steps (mapv #(get-in % [:instance :step]) (:sensors (:pipeline loop)))}))
+
+(deftest xlq-full-closed-loop-efe-habitual-slice-snapshot-restore-reset
+  (let [loop0 (slice-loop-initial)
+        loop1 (slice-loop-step loop0)
+        loop2 (slice-loop-step loop1)
+        snap (sm/snapshot-state loop2)
+        loop3a (slice-loop-step loop2)
+        loop3b (slice-loop-step (sm/restore-state snap))
+        ka (loop-encode-key loop3a)
+        kb (loop-encode-key loop3b)
+        loop4 (slice-loop-step loop3a)
+        model (:action-model (:regions loop4))
+        head4 (get-in loop4 [:decision :head])
+        sel4 (get-in loop4 [:decision :selection])
+        efe4 (get-in loop4 [:decision :efe])
+        rev (decision/decide
+             {:action-model model
+              :efe-opts {:state 0 :preferences [2.0 0.0]
+                         :horizon 2 :gamma 0.9
+                         :costs [0.0 0.5]}
+              :habitual (:habitual loop4)
+              :phi (habitual/joint-sdr (:descriptor loop4)
+                                       {:htm [] :region [0] :drive [0]})
+              :arbiter (:arbiter loop4)
+              :arbiter-features {0 [] 1 []}
+              :combine {:planning-uncertainty-threshold 0.35}})
+        ;; deterministic episode reset from the initial state
+        reset0 (-> (slice-loop-initial)
+                   (assoc :observation (:observation loop0)))
+        reset1 (slice-loop-step reset0)]
+    (is (= sm/state-schema-version (:schema-version loop1)))
+    (is (= 1 (:step loop1)))
+    (is (= 2 (long (:step (:pipeline loop1)))))
+    (is (= 1 (long (:timestep (:sp loop1))))
+        "SP stage invoked and advanced")
+    (is (pos? (long (:lru-step (:htm loop1))))
+        "TM stage invoked and advanced")
+    (is (= 5 (long (:observations (:action-model (:regions loop2)))))
+        "pending action-conditioned belief transition commits on the next step")
+    (is (= 7 (long (:observations (:action-model (:regions loop4)))))
+        "four loop transitions accumulate after pre-training")
+    (is (> (long (get-in loop1 [:scope :model :stats :bins] 0))
+           (long (get-in loop0 [:scope :model :stats :bins] 0)))
+        "scope/lattice stage ran and advanced")
+    (is (= 4 (:visits head4)))
+    (is (= #{0 1} (set (keys (:scores efe4))))
+        "both EFE candidates are real scored actions")
+    (is (= 2 (count (get-in efe4 [:candidate-scores])))
+        "recursive rollout returns scored candidate traces")
+    (is (= #{0 1} (set (:candidates sel4))))
+    (is (= 0 (get-in loop1 [:decision :action]))
+        "EFE selects the preferred outcome action")
+    (is (not= (:state (:env loop0)) (:state (:env loop1)))
+        "environment stepped with one shared action-space action")
+    (is (= 1.0 (:last-reward loop1)))
+    (is (= 1 (long (:step (:habitual loop1))))
+        "habitual actor-critic learned from the loop transition")
+    (is (not= {} (:weights (:habitual loop1))))
+    (is (seq (:prev-focus (:attention loop1)))
+        "attention credited the loop outcome")
+    (is (not= 0.0 (:ema (:credit loop1)))
+        "credit composition updated from env reward and drive delta")
+    (is (= [0] (sm/decode-action-sdr (:action-space loop1)
+                                     (sm/encode-action-sdr (:action-space loop1)
+                                                           [(:prev-action loop1)]))))
+    (is (contains? (:beliefs loop1) :action-model))
+    (testing "snapshot/restore continue bit-exactly"
+      (is (= ka kb))
+      (is (= (vec (:rng (:arbiter loop3a)))
+             (vec (:rng (:arbiter loop3b))))))
+    (testing "preference/drive changes flip EFE selection"
+      (let [pref-flip (decision/counterfactual-scores
+                       model {:state 0 :preferences [2.0 0.0]
+                              :horizon 2 :gamma 0.9 :costs [0.0 0.5]})]
+        (is (> (get-in pref-flip [1 :score])
+               (get-in pref-flip [0 :score])))
+        (is (= 1 (:action rev))
+            "reversed preferences select the outcome-0 action")))
+    (testing "episode reset reproduces the deterministic first step"
+      (is (= (agent-state/encode (:decision loop1))
+             (agent-state/encode (:decision reset1))))
+      (is (= 1 (:step reset1)))
+      (is (= (:env loop1) (:env reset1)))
+      (is (= 2 (long (:step (:pipeline loop1))))
+          "pipeline step tracking remains monotonic before reset")
+      (is (= 1 (long (:step (:pipeline loop0))))
+          "fresh reset state starts from the initial pipeline observation")
+      (is (= (agent-state/encode (:observation loop1))
+             (agent-state/encode (:observation reset1)))))))

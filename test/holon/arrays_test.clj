@@ -20,3 +20,17 @@
     (is (= 3 (aget ^longs (get-in copy [:a 1 :b]) 0)))
     (is (arrays/primitive-array? (arrays/clone-array i)))
     (is (not (arrays/primitive-array? :kw)))))
+
+(deftest clone-value-deep-copies-object-arrays-with-cycles
+  (let [d (double-array [1.0 2.0])
+        ^objects oa (object-array [d nil])
+        _ (aset oa 1 oa)
+        copy (arrays/clone-value oa)
+        inner (aget ^objects copy 0)
+        ^objects cyc (aget ^objects copy 1)]
+    (is (arrays/object-array? copy))
+    (is (not (identical? oa copy)))
+    (is (not (identical? d inner)))
+    (is (identical? copy cyc) "object-array cycles preserve identity")
+    (aset d 0 9.0)
+    (is (= 1.0 (aget ^doubles inner 0)) "object array snapshot isolated")))

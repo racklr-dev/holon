@@ -7,7 +7,8 @@
   adapters, SP/TM, regions/beliefs/EFE, policy/Q/arbiter and telemetry.
   Higher-level loops and checkpoint/restore live in the dedicated stage
   integrations and the synthetic vertical slice."
-  (:require [holon.sdr :as sdr]
+  (:require [holon.arrays :as arrays]
+            [holon.sdr :as sdr]
             [holon.sensory :as sensory]))
 
 (set! *unchecked-math* true)
@@ -255,3 +256,20 @@
            {:step (:step state)}))
   (validate-observation (:observation state))
   state)
+
+
+(defn snapshot-state
+  "Build an independent deep-copied snapshot of a validated whole-loop state.
+  Primitive arrays in observations/columns/TM/SP/scope/region state are
+  cloned; immutable values and callback specs are shared. Later steps on the
+  original cannot mutate the snapshot."
+  [state]
+  (validate-state state)
+  (arrays/clone-value state))
+
+(defn restore-state
+  "Restore an independent whole-loop state from snapshot-state output. The
+  snapshot itself is not retained or mutated by later steps."
+  [snapshot]
+  (validate-state snapshot)
+  (arrays/clone-value snapshot))
