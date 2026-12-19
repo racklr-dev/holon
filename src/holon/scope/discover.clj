@@ -250,15 +250,9 @@
        {:id nc :similarity (if (neg? best-sim) 0.0 best-sim)
         :created? true :capped? false}])))
 
-(defn force-observe!
-  "Like observe!, but allocates fresh fine and coarse centroids on surprise
-  growth even if the SDR is above the similarity threshold. Returns
-  [scope' result] with the same shape as observe!."
-  [{:keys [fine coarse] :as scope} bits]
-  (let [^longs bits (normalize-bits bits)
-        [fine' fres] (force-level fine bits)
-        [coarse' cres] (force-level coarse bits)
-        c-id (:id cres) f-id (:id fres)]
+(defn- finish-observe
+  [scope fine' fres coarse' cres]
+  (let [c-id (:id cres) f-id (:id fres)]
     [(-> scope
          (assoc :fine fine' :coarse coarse')
          (update :observations inc)
@@ -267,8 +261,18 @@
       :created [(boolean (:created? cres)) (boolean (:created? fres))]
       :capped [(boolean (:capped? cres)) (boolean (:capped? fres))]
       :fine-similarity (:similarity fres)
-      :coarse-similarity (:similarity cres)
-      :forced? true}]))
+      :coarse-similarity (:similarity cres)}]))
+
+(defn force-observe!
+  "Like observe!, but allocates fresh fine and coarse centroids on surprise
+  growth even if the SDR is above the similarity threshold. Returns
+  [scope' result] with the same shape as observe!."
+  [{:keys [fine coarse] :as scope} bits]
+  (let [^longs bits (normalize-bits bits)
+        [fine' fres] (force-level fine bits)
+        [coarse' cres] (force-level coarse bits)
+        [scope' res] (finish-observe scope fine' fres coarse' cres)]
+    [scope' (assoc res :forced? true)]))
 
 (defn observe!
   "Observe one SDR (sorted long-array of active bits). Returns [scope' result]
@@ -278,16 +282,7 @@
   (let [^longs bits (normalize-bits bits)
         [fine' fres] (observe-level fine bits)
         [coarse' cres] (observe-level coarse bits)]
-    (let [c-id (:id cres) f-id (:id fres)]
-      [(-> scope
-           (assoc :fine fine' :coarse coarse')
-           (update :observations inc)
-           (update-in [:fine-parents f-id] (fnil conj #{}) c-id))
-       {:path [c-id f-id]
-        :created [(boolean (:created? cres)) (boolean (:created? fres))]
-        :capped [(boolean (:capped? cres)) (boolean (:capped? fres))]
-        :fine-similarity (:similarity fres)
-        :coarse-similarity (:similarity cres)}])))
+    (finish-observe scope fine' fres coarse' cres)))
 
 (defn preview-scope
   "Compute the result `observe!` would return for `bits` without mutating the
