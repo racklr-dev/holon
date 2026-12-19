@@ -67,6 +67,7 @@
             [holon.spatial-online-test]
             [holon.replay-equivalence-test]
             [holon.sensory-test]
+            [holon.sensorimotor-test]
 ))
 
 (def test-namespaces
@@ -136,7 +137,8 @@
     holon.region.cross-domain-test
     holon.spatial-online-test
     holon.replay-equivalence-test
-    holon.sensory-test])
+    holon.sensory-test
+    holon.sensorimotor-test])
 
 (defn -main [& _]
   (let [{:keys [fail error]} (apply t/run-tests test-namespaces)]

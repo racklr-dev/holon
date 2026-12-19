@@ -1,0 +1,257 @@
+(ns holon.sensorimotor
+  "Unified sensorimotor contract schemas and shared descriptors.
+
+  Default-off and additive: no engine defaults change. Provides the single
+  feature-space/block descriptor, action-space descriptor, versioned
+  observation/state schemas and closed-loop stage order shared by sensory
+  adapters, SP/TM, regions/beliefs/EFE, policy/Q/arbiter and telemetry.
+  Higher-level loops and checkpoint/restore live in the dedicated stage
+  integrations and the synthetic vertical slice."
+  (:require [holon.sdr :as sdr]
+            [holon.sensory :as sensory]))
+
+(set! *unchecked-math* true)
+
+(def schema-version 1)
+(def observation-schema-version 1)
+(def state-schema-version 1)
+(def closed-loop-stages
+  [:perceive :fuse :spatial-pooler :temporal-memory :regions-belief
+   :decision :act :learn :efference-copy])
+
+(defn- fail! [msg data] (sensory/fail! msg data))
+
+(defn- mask-words [n]
+  (long-array (quot (+ (long n) 63) 64)))
+
+(defn- set-mask-bit! [^longs words ^long bit]
+  (aset words (quot bit 64)
+        (bit-or (aget words (quot bit 64)) (bit-shift-left 1 (mod bit 64)))))
+
+(defn- descriptor-masks [order blocks]
+  (let [masks (reduce (fn [m id]
+                        (let [mod (:modality (get blocks id))]
+                          (if (contains? m mod) m
+                              (assoc m mod (mask-words (count order))))))
+                      {} order)]
+    (doseq [i (range (count order))
+            :let [id (nth order i)
+                  mod (:modality (get blocks id))]]
+      (set-mask-bit! (get masks mod) i))
+    masks))
+
+(defn- canonical-block-descriptor [b]
+  (let [id (:id b) width (:width b) kind (or (:kind b) :bits)
+        modality (or (:modality b) :unspecified)]
+    (when-not (keyword? id) (fail! "block descriptor needs keyword :id" {:block b}))
+    (when-not (sensory/positive-int? width)
+      (fail! "block descriptor needs positive :width" {:block b}))
+    (when-not (keyword? modality)
+      (fail! "block descriptor :modality must be keyword" {:block b}))
+    (when-not (contains? #{:bits :scalar} kind)
+      (fail! "block descriptor :kind must be :bits or :scalar" {:block b}))
+    {:id id :kind kind :width (long width) :modality modality}))
+
+(defn- check-block-descriptors [blocks]
+  (when-not (sequential? blocks)
+    (fail! "feature blocks must be a sequence" {:blocks blocks}))
+  (let [bs (mapv canonical-block-descriptor blocks)
+        ids (mapv :id bs)]
+    (when (not= (count ids) (count (distinct ids)))
+      (fail! "duplicate feature block id" {:ids ids}))
+    bs))
+
+(defn- assign-block-offsets [bs]
+  (reduce (fn [[off m] b]
+            (let [b' (assoc b :offset off)]
+              [(+ (long off) (long (:width b')))
+               (assoc m (:id b') b')]))
+          [0 {}] bs))
+
+(defn feature-space-descriptor
+  "Canonical shared feature-space descriptor from ordered block descriptors
+  {:id :width :kind? :modality?}. Offsets are disjoint and sequential."
+  [blocks]
+  (let [bs (check-block-descriptors blocks)
+        [n by-id] (assign-block-offsets bs)
+        order (mapv :id bs)
+        masks (descriptor-masks order by-id)]
+    {:schema-version schema-version
+     :n (long n)
+     :block-order order
+     :blocks by-id
+     :modalities (vec (sort-by str (keys masks)))
+     :modality-masks masks}))
+
+(defn features-space->descriptor
+  "Convert an existing holon.agent.features space map into the shared
+  descriptor (bits/scalar blocks ordered by offset; modality :unspecified)."
+  [space]
+  (let [bs (->> (vals (:blocks space))
+                (sort-by :offset)
+                (mapv (fn [b] {:id (:id b) :kind (:kind b) :width (:width b)
+                               :modality (or (:modality b) :unspecified)})))
+        desc (feature-space-descriptor bs)]
+    (when-not (= (long (:n desc)) (long (:n space)))
+      (fail! "feature space width mismatch" {:descriptor (:n desc) :space (:n space)}))
+    desc))
+
+(defn observation-feature-descriptor
+  "Shared descriptor for a canonical sensory observation (plus optional extra
+  block descriptors such as scalar needs blocks)."
+  ([obs] (observation-feature-descriptor obs []))
+  ([obs extra-blocks]
+   (let [obs (sensory/validate-observation obs)
+         blocks (vec (for [id (:block-order obs)]
+                       {:id id
+                        :width (get-in obs [:blocks id :width])
+                        :modality (get-in obs [:blocks id :modality])}))
+         blocks (into blocks extra-blocks)]
+     (feature-space-descriptor blocks))))
+
+(defn- validate-action-groups [groups]
+  (when-not (and (sequential? groups) (seq groups))
+    (fail! "action space needs non-empty groups" {:groups groups}))
+  (let [gs (mapv (fn [g]
+                   (when-not (and (keyword? (:id g))
+                                  (sensory/positive-int? (:actions g)))
+                     (fail! "action group needs keyword :id and positive :actions"
+                            {:group g}))
+                   {:id (:id g) :actions (long (:actions g))})
+                 groups)
+        ids (mapv :id gs)]
+    (when (not= (count ids) (count (distinct ids)))
+      (fail! "duplicate action group id" {:ids ids}))
+    gs))
+
+(defn- assign-action-offsets [gs]
+  (reduce (fn [[off m out] g]
+            (let [g' (assoc g :offset (long off))]
+              [(+ (long off) (long (:actions g')))
+               (assoc m (:id g') g') (conj out g')]))
+          [0 {} []] gs))
+
+(defn action-space
+  "Shared action-space descriptor from ordered groups [{:id keyword
+  :actions positive-int} ...] with disjoint index ranges."
+  [groups]
+  (let [gs (validate-action-groups groups)
+        [n by-id gs'] (assign-action-offsets gs)]
+    {:schema-version schema-version
+     :modality :action
+     :n (long n)
+     :groups gs'
+     :block-order (mapv :id gs)
+     :blocks by-id}))
+
+(defn action-vector [aspace actions]
+  (let [gs (:groups aspace)
+        acts (cond
+               (map? actions) (mapv #(get actions (:id %)) gs)
+               (sequential? actions) (vec actions)
+               :else (fail! "actions must be a map or sequence" {:actions actions}))]
+    (when-not (= (count acts) (count gs))
+      (fail! "action vector length mismatch" {:groups (count gs) :actions acts}))
+    (mapv (fn [g a]
+            (when-not (and (integer? a) (<= 0 (long a) (dec (long (:actions g)))))
+              (fail! "action index out of range"
+                     {:group (:id g) :action a :actions (:actions g)}))
+            (long a))
+          gs acts)))
+
+(defn encode-action-sdr
+  "Sorted efference-copy SDR: one active bit per action group at
+  group-offset + action index in the shared action space."
+  ^longs [aspace actions]
+  (let [acts (action-vector aspace actions)]
+    (sdr/sdr (for [i (range (count acts))
+                   :let [g (nth (:groups aspace) i)]]
+               (+ (long (:offset g)) (long (nth acts i)))))))
+
+(defn decode-action-sdr
+  "Decode one shared action-space SDR back into action indices per group."
+  [aspace ^longs bits]
+  (let [gs (:groups aspace)
+        n (long (:n aspace))]
+    (when-not (every? #(and (integer? %) (<= 0 (long %) (dec n))) bits)
+      (fail! "action SDR bit out of bounds" {:width n :bits (vec bits)}))
+    (mapv (fn [g]
+            (let [off (long (:offset g))
+                  size (long (:actions g))
+                  hits (filterv #(<= off (long %) (dec (+ off size))) bits)]
+              (when-not (= 1 (count hits))
+                (fail! "action SDR must activate exactly one bit per group"
+                       {:group (:id g) :hits (vec hits)}))
+              (- (long (first hits)) off)))
+          gs)))
+
+(defn- check-numeric-map [label m]
+  (when-not (and (map? m) (every? keyword? (keys m))
+                 (every? sensory/finite? (vals m)))
+    (fail! "observation numeric map malformed" {:field label :value m})))
+
+(defn- previous-action-record [aspace previous-action]
+  (when (and aspace (some? previous-action))
+    (let [acts (action-vector aspace previous-action)]
+      {:actions acts :sdr (encode-action-sdr aspace acts)
+       :width (long (:n aspace))})))
+
+(defn encode-observation
+  "Combine a canonical sensory observation with previous-action efference
+  copy, need/drive scalars and attention focus into the versioned shared
+  sensorimotor observation schema."
+  [sensory-obs {:keys [action-space previous-action needs drives attention]
+                :or {needs {} drives {} attention {}}}]
+  (let [obs (sensory/validate-observation sensory-obs)]
+    (check-numeric-map :needs needs)
+    (check-numeric-map :drives drives)
+    (when-not (and (map? attention)
+                   (or (nil? (:focus attention)) (sequential? (:focus attention))))
+      (fail! "observation attention must be a map with sequential focus"
+             {:attention attention}))
+    {:schema-version observation-schema-version
+     :step (long (:step obs))
+     :sensory obs
+     :previous-action (previous-action-record action-space previous-action)
+     :needs (into {} (for [[k v] needs] [k (double v)]))
+     :drives (into {} (for [[k v] drives] [k (double v)]))
+     :attention attention}))
+
+(defn- valid-previous-action? [pa]
+  (or (nil? pa)
+      (and (map? pa) (sequential? (:actions pa))
+           (sdr/sdr? (:sdr pa)) (sensory/positive-int? (:width pa)))))
+
+(defn validate-observation
+  "Validate a shared sensorimotor observation schema."
+  [obs]
+  (when-not (and (map? obs) (= observation-schema-version (:schema-version obs)))
+    (fail! "unsupported sensorimotor observation schema" {:observation obs}))
+  (let [s (:sensory obs)]
+    (when-not (and (map? s) (= sensory/schema-version (:schema-version s)))
+      (fail! "sensorimotor observation needs canonical sensory observation"
+             {:sensory s}))
+    (when-not (valid-previous-action? (:previous-action obs))
+      (fail! "previous-action must be nil or a valid action map"
+             {:observation obs})))
+  obs)
+
+(def state-keys
+  "Required top-level keys of a closed-loop sensorimotor state snapshot."
+  [:schema-version :step :observation :htm :regions :beliefs :decision
+   :habitual :attention :credit :telemetry])
+
+(defn validate-state
+  "Validate the versioned whole-loop state schema. Stage substructures are
+  documented in docs/SENSORIMOTOR-ARCHITECTURE.md and owned by their stages."
+  [state]
+  (when-not (and (map? state) (= state-schema-version (:schema-version state)))
+    (fail! "unsupported sensorimotor state schema" {:state state}))
+  (doseq [k state-keys]
+    (when-not (contains? state k)
+      (fail! "sensorimotor state missing key" {:key k})))
+  (when-not (and (integer? (:step state)) (not (neg? (long (:step state)))))
+    (fail! "sensorimotor state :step must be a non-negative integer"
+           {:step (:step state)}))
+  (validate-observation (:observation state))
+  state)
