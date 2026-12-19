@@ -15,9 +15,19 @@ Before/after history:
 - clean `18e2366` (after doom dedup, agent primitive traces, TM/lattice/GLA/
   region perf batches, canonical dedup, lint cleanup, and reviewed schema-2
   baseline refresh): **129 duplicate families** (199 -> 129, -35%), 800 queue
-  entries, 76 lints with only 5 warning/error lints in parked spatial_e6/online
-  files (non-parked warning/error lints = 0), `duplicate-defs=0`, quality gate
-  PASS against the reviewed baseline (`docs/QUALITY-BASELINE-REVIEW.md`).
+  entries, 76 lints with only 5 warning/error lints in spatial_e6/online
+  files (then parked S1b-2; non-S1b-2 warning/error lints = 0),
+  `duplicate-defs=0`, quality gate PASS against the reviewed baseline
+  (`docs/QUALITY-BASELINE-REVIEW.md`).
+- clean `0698b40` (after landing stopped S1b-2 WIP baseline `04333ce`,
+  removing hygiene exclusions, deleting dead shadowed `adoption-criteria`,
+  resolving `arm-end-row`/`find-bootstrap`, online/GLA/region/loop/lattice
+  fixes, and timing cleanup; reviewed schema-2 baseline refresh): **129
+  duplicate families** unchanged, 805 queue entries (7 new + 81 small
+  reach/fan-out worse entries reviewed in
+  `docs/QUALITY-BASELINE-REVIEW.md`), 77 lints (72 info / 5 warning / 0
+  error; new-or-worse warning/error = 0, new-info = 1), `duplicate-defs=0`,
+  quality gate PASS against the refreshed baseline.
 
 ## Consolidated in this pass
 
@@ -40,7 +50,13 @@ Before/after history:
   replaced boxed loops and removed dead locals/lints; lattice model/track
   shape codecs and pure/native kernels remain intentionally separate.
 - `holon.memory.gla`: flat forward path removes per-timestep cache slices;
-  shared softmax/argmax/snapshot helpers reduce duplicate wrappers.
+  shared softmax/argmax/snapshot helpers reduce duplicate wrappers; non-SWA
+  streaming uses a plain native mix region with empty shared SWA dummies and
+  synchronized shared workspace holders.
+- `holon.spatial.online`: canonical add-affinity/evict cleanup, primitive
+  occupancy array and per-thread BFS scratch, exclude-pair filtered batch
+  affinity, and complete snapshot/restore state (opt-in/unvalidated, no
+  adoption/default change).
 - `holon.columns`/`spatial`/`store`: shared lower-bound/sorted-member,
   sparse affinity/hierarchy/SOM optimization, plain/typed decoder sharing,
   dead-helper cleanup, active-columns/winner-cells independent-array contracts.
@@ -50,10 +66,15 @@ Before/after history:
 
 ## Reviewed remaining families
 
-- Parked S1b-2 (`bench/src/holon/bench/spatial_e6.clj`,
+- S1b-2 (`bench/src/holon/bench/spatial_e6.clj`,
   `demos/doom/src/doom/spatial_e6.clj`, `src/holon/spatial/online.clj`, and
-  their tests) are excluded until S1b-2 lands; their duplicate/lint entries
-  are expected and not modified.
+  their tests) was landed as the stopped preflight baseline (`04333ce`, not
+  adopted, no default change; P-S1b2 paused/unvalidated per scope-change
+  amendment `0698b40`) and is scanned like all other files: no hygiene
+  exclusions remain. Its duplicate top-level definition
+  (`adoption-criteria`) was deleted, `arm-end-row`/`find-bootstrap` was
+  resolved, and its lints/queue entries are included in the reviewed
+  `0698b40` baseline; no new duplicate family was introduced.
 - Pure/native twins required for differential parity (`policy` 16, lattice
   `kernels` 16, `spatial` interpreted/native 7, `gla`/`pure` 2) are kept.
 - Frozen pre-registration fixtures (`s1c_c0_fixtures.clj`, 7 similar fixture
@@ -88,6 +109,7 @@ Before/after history:
 - `holon.quality` baseline schema 2 records canonical duplicate families
   (line/distance/endpoint-order independent) and the duplicate-top-level-def
   gate uses `holon.source-hygiene` (catching duplicate `def`/`defn`/
-  `defmacro`/`defonce`/`deftest` etc., ignoring `declare`/`defmethod`).
+  `defmacro`/`defonce`/`deftest` etc., ignoring `declare`/`defmethod`, across
+  all source roots with no exclusions).
 - Before/after duplicate/lint evidence is required per fix group; helper reuse
   rules and canonical examples are in `docs/HELPER-REUSE-CHECKLIST.md`.
