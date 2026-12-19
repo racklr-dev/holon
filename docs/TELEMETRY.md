@@ -91,8 +91,14 @@ automatic tuning gates:
 generic, read-only, default-off and deterministic. It accepts Doom
 agent-episode-telemetry records, Doom size-sweep `episode-summaries`, v5
 episode telemetry records, or generic rows with `:reward` plus optional
-flat/nested telemetry fields. The result is EDN/JSON-safe and never mutates
-inputs or reads RNG state.
+flat/nested telemetry fields. Multi-seed rows with repeated `:episode` indices
+are pooled by episode index before analysis (`tel/pool-episode-rows` averages
+numeric metrics per episode index; `:pooling` records input/used row counts and
+`:mode :episode-index-average`). This prevents seed resets from being read as a
+single timeline for progress blocks, capacity windows or noise; sweep
+per-config entries pool their per-seed episode rows explicitly, while
+per-trial Doom sweep records keep per-seed diagnostics. The result is
+EDN/JSON-safe and never mutates inputs or reads RNG state.
 
 Progress (`:progress`): status is `:insufficient-data`, `:improving`,
 `:plateaued` or `:peaked-declining`. Config defaults:
@@ -363,11 +369,15 @@ latency is per-12-episode trial p50/p99 from nearest-rank stats):
 
 All configs are healthy (no dead cells, no bounded saturation, high-burst +
 headroom is not capacity pressure; over-capacity/headroom is reported
-separately). Learning-health diagnostics on the 36 pooled episode summaries
-per config (3 seeds x 12 episodes) report **progress :plateaued**, **capacity
-:headroom**, recommendation **:change-representation-or-learning-params**
-(consistent with the flat reward means and large unused-cell headroom), and
-the reports render reward/utilization/accuracy/burst/trace trends. On basic, 256x8 has the highest numerical mean (-13.19 vs -23.58)
+separately). Learning-health diagnostics pool the 36 raw episode summaries per
+config (3 seeds x 12 episodes) by episode index to 12 aligned episode means
+(and 12 aligned capacity observations): on basic all configs report **progress
+:plateaued**, **capacity :headroom**, recommendation
+**:change-representation-or-learning-params**; on defend 128x4, 256x4 and
+256x8 report **:improving / :headroom / :continue-training** while 64x4, 64x8
+and 128x8 report **:plateaued / :headroom /
+:change-representation-or-learning-params**. The reports render
+reward/utilization/accuracy/burst/trace trends for each pooled config. On basic, 256x8 has the highest numerical mean (-13.19 vs -23.58)
 but is not significantly superior to 64x4 under the paired-seed bootstrap;
 because the baseline is healthy and no config is significantly superior, the
 baseline remains the selection reference and the smallest tied healthy config
