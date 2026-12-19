@@ -1,0 +1,141 @@
+(ns doom.telemetry-test
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [doom.agent :as agent]
+            [doom.baselines :as baselines]
+            [doom.env :as denv]
+            [doom.modular :as mod]
+            [doom.scenarios :as sc]
+            [doom.size-sweep :as size-sweep]
+            [doom.telemetry :as telemetry]
+            [holon.agent.loop :as loop]
+            [holon.columns.temporal-memory :as tm]
+            [holon.telemetry :as tel]))
+
+(deftest tm-size-parameterization-preserves-default-and-scales-opt-in
+  (testing "default feature space/context unchanged"
+    (is (= 627 (:n (agent/make-space))))
+    (let [obs {:items {} :scalars {} :events #{} :phase :explore :targets {}}
+          sdr (agent/context-sdr obs)]
+      (is (= 11 (alength ^longs sdr)))
+      (is (every? #(< (long %) 64) (vec sdr)))
+      (is (= 256 (get-in (agent/make-space) [:blocks :tm :width])))))
+  (testing "opt-in tm-size scales context SDR and TM feature block"
+    (let [space (agent/make-space {:tm-cells (* 128 8)})
+          obs {:items {} :scalars {:health 100.0} :events #{} :phase :combat
+               :targets {:enemy-bearing 0.0}}
+          sdr (agent/context-sdr obs 128)
+          cfg (sc/load-scenario :basic)
+          {:keys [agent tm-state space]} (agent/make-agent
+                                          (denv/toy-env cfg) cfg
+                                          {:seed 3 :tm-size {:columns 128
+                                                             :cells-per-column 8}})]
+      (is (= (+ 371 (* 128 8)) (:n space)))
+      (is (every? #(< (long %) 128) (vec sdr)))
+      (is (some #(>= (long %) 64) (vec sdr))
+          "scaled context uses columns beyond the 64-column baseline width")
+      (let [[a1 _] (loop/step! agent)
+            tm-cur (:tm @tm-state)]
+        (is (contains? tm-cur :active-cells))
+        (is (pos? (alength ^longs (tm/get-active-cells tm-cur))))))))
+
+(deftest linear-q-and-modular-snapshots
+  (let [lq (baselines/make-linear-q [{:id :a :actions 2}] (agent/make-space) 8
+                                     {:eta 0.1})
+        lq1 (baselines/linear-q-update lq (long-array [0 2]) [1] 1.0
+                                       (long-array [1]) false)
+        ls (telemetry/linear-q-snapshot lq1)]
+    (is (= :linear-q (:kind ls)))
+    (is (= tel/schema-version (:schema-version ls)))
+    (is (= 16 (:trace-capacity ls)))
+    (is (>= (:trace-nonzero ls) 2))
+    (is (> (:trace-occupancy ls) 0.0))
+    (is (> (:trace-norm ls) 0.0))
+    (is (= 1 (count (:groups ls)))))
+  (let [sc (sc/load-scenario :basic)
+        learner (-> (mod/make-learner sc [:env :threat :aim]
+                                      {:arbiter? true :seed 1})
+                    (mod/reset-episode {:items {} :scalars {} :events #{} :phase :explore
+                                        :targets {} :need-values {}}))
+        obs {:items {} :scalars {:health 100.0 :ammo-frac 1.0} :events #{} :phase :explore
+             :targets {} :need-values {}}
+        [l1 info] (mod/prepare-step learner obs)
+        res {:observation obs :reward 1.0 :done? false :info {}}
+        l2 (mod/finish-step l1 obs obs res (:actions info) info)
+        ms (telemetry/modular-learner-snapshot l2)
+        rec (telemetry/v5-telemetry-record l2
+                                           {:scenario :basic :arm "arbiter-needs-env"
+                                            :seed 1 :episode 0
+                                            :action-counts {[0 0] 3 [0 1] 1}}
+                                           {[0 0] 3 [0 1] 1}
+                                           [:env :threat :aim])]
+    (is (= :modular-learner (:kind ms)))
+    (is (= [:env :threat :aim] (:module-ids ms)))
+    (is (= 627 (:feature-width ms)))
+    (is (pos? (:trace-capacity ms)))
+    (is (= 3 (count (:modules ms))))
+    (is (= :arbiter (:kind (:arbiter ms))))
+    (is (= :v5-episode-telemetry (:kind rec)))
+    (is (contains? rec :indicators))
+    (is (number? (:action-entropy rec)))))
+
+(deftest default-agent-episode-telemetry
+  (let [sc (sc/load-scenario :basic)
+        env (denv/toy-env sc)
+        {:keys [agent space tm-state]} (agent/make-agent env sc {:seed 5})
+        [a1 _] (loop/step! agent)
+        [a2 _] (loop/step! a1)
+        row {:scenario :basic :seed 5 :episode 1 :action-counts {[0 0] 2 [1 1] 2}}
+        rec (telemetry/agent-episode-telemetry a2 space tm-state row)]
+    (is (= :episode-telemetry (:kind rec)))
+    (is (= tel/schema-version (:schema-version rec)))
+    (is (= 627 (get-in rec [:config :feature-width])))
+    (is (= :temporal-memory (get-in rec [:snapshots :temporal-memory :kind])))
+    (is (= :policy (get-in rec [:snapshots :policy :kind])))
+    (is (= :value (get-in rec [:snapshots :value :kind])))
+    (is (contains? rec :indicators))
+    (is (number? (:action-entropy rec)))))
+
+(deftest file-artifacts-roundtrip
+  (let [dir (str (System/getProperty "java.io.tmpdir")
+                 "/doom-telemetry-test-" (System/nanoTime))
+        recs [{:schema-version 1 :kind :test :scenario "smoke" :episode 0}
+              {:schema-version 1 :kind :test :scenario "smoke" :episode 1}]
+        out (telemetry/write-telemetry-artifacts! dir "events" recs)
+        html (telemetry/render-report
+              [{:label "smoke" :scenario "smoke" :seed 1
+                :summary {:mean-reward 1.0 :reached 1 :n 1}
+                :episodes [{:episode 0 :reward 1.0 :reached? true}]}]
+              (str dir "/report.html") "Smoke report")]
+    (try
+      (is (= recs (tel/read-edn-lines (:edn out))))
+      (is (= 2 (count (tel/read-jsonl (:jsonl out)))))
+      (is (.exists (io/file html)))
+      (is (str/includes? (slurp html) "Smoke report"))
+      (finally
+        (doseq [f (reverse (file-seq (io/file dir)))] (.delete ^java.io.File f))))))
+
+(deftest doom-size-sweep-telemetry-summary-and-artifacts
+  (is (= 256 (:size (first size-sweep/default-configs))))
+  (is (some #(and (= 64 (:columns %)) (= 4 (:cells-per-column %)))
+            size-sweep/default-configs))
+  (let [ep-tels
+        [{:snapshots {:temporal-memory {:activity {:burst-rate 0.25
+                                                   :prediction-accuracy 0.75}
+                                        :used-cells 20 :unused-cells 40
+                                        :dead-cells 0
+                                        :connections {:basal {:capacities {:live-synapses 100}}}
+                                        :state-bytes 500}
+                      :policy {:trace-occupancy 0.1}
+                      :value {:trace-occupancy 0.2}
+                      :attention {:focus-count 2}}
+          :indicators {:x true}
+          :scenario :basic :seed 1 :episode 0
+          :episode-row {:reward 2.0 :steps 5}
+          :action-entropy 0.5}]
+        ts (size-sweep/telemetry-summary ep-tels)]
+    (is (< (Math/abs (- 0.25 (get-in ts [:metrics :tm-burst-rate]))) 1e-12))
+    (is (< (Math/abs (- 20.0 (get-in ts [:metrics :tm-used-cells]))) 1e-12))
+    (is (= 1 (get-in ts [:telemetry :episodes])))
+    (is (= 500 (:state-bytes ts)))))

@@ -89,26 +89,27 @@
   :reward-centering (R2)."
   [scenario {:keys [seed episodes max-steps attention? tm? credit critic teacher? modulators
                     advantage-baseline advantage-scale reward-centering
-                    extra-fn extra-width
-                    trace-every trace-atom]
+                    extra-fn extra-width tm-size
+                    trace-every trace-atom telemetry-fn]
              :or {seed 1 episodes 1 max-steps 200 attention? true tm? true}}]
   (let [config (assoc scenario :seed seed :teacher? (boolean teacher?))
         scenario (cond-> scenario
                    credit (update :credit merge credit))
         fs (long (or (:frame-skip scenario) 4))
         env (denv/sidecar-env config)
-        {:keys [agent groups space]} (agent/make-agent
-                                      env scenario
-                                      {:seed seed
-                                       :attention? attention?
-                                       :tm? tm?
-                                       :modulators modulators
-                                       :critic critic
-                                       :advantage-baseline advantage-baseline
-                                       :advantage-scale advantage-scale
-                                       :reward-centering reward-centering
-                                       :extra-fn extra-fn
-                                       :extra-width (long (or extra-width 0))})]
+        {:keys [agent groups space tm-state]} (agent/make-agent
+                                               env scenario
+                                               {:seed seed
+                                                :attention? attention?
+                                                :tm? tm?
+                                                :modulators modulators
+                                                :critic critic
+                                                :advantage-baseline advantage-baseline
+                                                :advantage-scale advantage-scale
+                                                :reward-centering reward-centering
+                                                :extra-fn extra-fn
+                                                :extra-width (long (or extra-width 0))
+                                                :tm-size tm-size})]
     (try
       (loop [agent agent
              ep 0
@@ -160,7 +161,13 @@
                           :phase (name (or (get-in agent' [:obs :phase]) :unknown))
                           :focus (vec (:focus info))
                           :tau (:tau info) :eta (:eta info)})
-                  _ (when line (swap! trace-atom conj line))]
+                  _ (when line (swap! trace-atom conj line))
+                  _ (when telemetry-fn
+                      (telemetry-fn {:event :step
+                                     :episode ep :step step-in-ep'
+                                     :agent agent' :space space :tm-state tm-state
+                                     :info info :obs obs
+                                     :scenario scenario :seed seed}))]
               (if episode-end?
                 (let [rec {:scenario (:id scenario) :policy :agent :seed seed
                            :config-hash (:config-hash scenario)
@@ -175,6 +182,12 @@
                            :feature-width (+ (:n space) (long (or extra-width 0)))
                            :base-feature-width (:n space)
                            :where-width (long (or extra-width 0))}
+                      _ (when telemetry-fn
+                          (telemetry-fn {:event :episode-end
+                                         :row rec :episode ep :total total
+                                         :agent agent' :space space
+                                         :tm-state tm-state
+                                         :scenario scenario :seed seed}))
                       episodes-out (conj episodes-out rec)]
                   (if (>= (inc ep) episodes)
                     {:episodes episodes-out

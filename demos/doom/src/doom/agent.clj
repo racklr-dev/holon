@@ -25,18 +25,23 @@
 
 (def tm-cells 256)
 
-(defn make-space []
-  (features/make-space
-   [{:id :items :width 256}
-    {:id :health :kind :scalar :scalar {:min 0.0 :max 100.0 :w 5 :buckets 8}}
-    {:id :ammo :kind :scalar :scalar {:min 0.0 :max 1.5 :w 5 :buckets 6}}
-    {:id :threat :kind :scalar :scalar {:min 0.0 :max 4.0 :w 4 :buckets 5}}
-    {:id :enemy-prox :kind :scalar :scalar {:min 0.0 :max 1.0 :w 4 :buckets 4}}
-    {:id :enemy-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 21}}
-    {:id :health-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 11}}
-    {:id :ammo-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 11}}
-    {:id :events :width 32}
-    {:id :tm :width tm-cells}]))
+(defn make-space
+  "Build the Doom feature space. Optional :tm-cells overrides the temporal
+  memory context block width for opt-in size sweeps (default 256 = 64x4);
+  all other blocks are fixed."
+  ([] (make-space {}))
+  ([{:keys [tm-cells] :or {tm-cells doom.agent/tm-cells}}]
+   (features/make-space
+    [{:id :items :width 256}
+     {:id :health :kind :scalar :scalar {:min 0.0 :max 100.0 :w 5 :buckets 8}}
+     {:id :ammo :kind :scalar :scalar {:min 0.0 :max 1.5 :w 5 :buckets 6}}
+     {:id :threat :kind :scalar :scalar {:min 0.0 :max 4.0 :w 4 :buckets 5}}
+     {:id :enemy-prox :kind :scalar :scalar {:min 0.0 :max 1.0 :w 4 :buckets 4}}
+     {:id :enemy-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 21}}
+     {:id :health-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 11}}
+     {:id :ammo-bearing :kind :scalar :scalar {:min -1.0 :max 1.0 :w 2 :buckets 11}}
+     {:id :events :width 32}
+     {:id :tm :width tm-cells}])))
 
 (defn- event-bits [obs]
   (let [evs (:events obs #{})
@@ -93,33 +98,41 @@
   Target-bearing columns are disjoint from the folded legacy columns, so
   observations that differ only in a target bearing always produce distinct
   context SDRs. Output is sorted unique column indices in 0..63."
-  [obs]
-  (let [^booleans on (boolean-array 64)
-        mark! (fn [i] (aset on (int (mod (long i) 64)) true))
-        item-bits (mapcat (fn [[_ it]] (vec (:code it))) (:items obs {}))
-        sc (:scalars obs {})
-        evs (:events obs #{})
-        phase (:phase obs :explore)
-        tg (:targets obs {})
-        phase-idx (max 0 (.indexOf ^java.util.List (vec phases) phase))]
-    ;; legacy context bits folded into columns 0..44
-    (doseq [b item-bits] (mark! (mod (long b) 45)))
-    (mark! (mod (long (:health sc 100.0)) 45))
-    (mark! (mod (+ 16 (long (* 8.0 (double (:ammo-frac sc 1.0))))) 45))
-    (mark! (mod (+ 32 (long (:threat sc 0.0))) 45))
-    (mark! (mod (+ 40 phase-idx) 45))
-    (doseq [e evs]
-      (mark! (mod (+ 48 (max 0 (.indexOf ^java.util.List (vec events) e))) 45)))
-    ;; target bearings: 5 buckets per bearing in disjoint columns 45..59
-    (mark! (+ 45 (bearing-bucket (get tg :enemy-bearing))))
-    (mark! (+ 50 (bearing-bucket (get tg :health-bearing))))
-    (mark! (+ 55 (bearing-bucket (get tg :ammo-bearing))))
-    ;; constant warm bits
-    (dotimes [i 4] (mark! (+ 60 i)))
-    (loop [i 0 acc []]
-      (if (< i 64)
-        (recur (inc i) (if (aget on i) (conj acc i) acc))
-        (long-array acc)))))
+  ([obs] (context-sdr obs 64))
+  ([obs columns]
+   (let [columns (long (or columns 64))
+         _ (when (< columns 64)
+             (throw (ex-info "context-sdr requires at least 64 columns" {:columns columns})))
+         legacy-span (long (Math/floor (* 45.0 (/ (double columns) 64.0))))
+         legacy-span (max 1 legacy-span)
+         bearing-base legacy-span
+         const-base (- columns 4)
+         ^booleans on (boolean-array columns)
+         mark! (fn [i] (aset on (int (mod (long i) columns)) true))
+         item-bits (mapcat (fn [[_ it]] (vec (:code it))) (:items obs {}))
+         sc (:scalars obs {})
+         evs (:events obs #{})
+         phase (:phase obs :explore)
+         tg (:targets obs {})
+         phase-idx (max 0 (.indexOf ^java.util.List (vec phases) phase))]
+     ;; legacy context bits folded into the legacy span
+     (doseq [b item-bits] (mark! (mod (long b) legacy-span)))
+     (mark! (mod (long (:health sc 100.0)) legacy-span))
+     (mark! (mod (+ 16 (long (* 8.0 (double (:ammo-frac sc 1.0))))) legacy-span))
+     (mark! (mod (+ 32 (long (:threat sc 0.0))) legacy-span))
+     (mark! (mod (+ 40 phase-idx) legacy-span))
+     (doseq [e evs]
+       (mark! (mod (+ 48 (max 0 (.indexOf ^java.util.List (vec events) e))) legacy-span)))
+     ;; target bearings: 5 buckets per bearing in disjoint columns
+     (mark! (+ bearing-base (bearing-bucket (get tg :enemy-bearing))))
+     (mark! (+ bearing-base 5 (bearing-bucket (get tg :health-bearing))))
+     (mark! (+ bearing-base 10 (bearing-bucket (get tg :ammo-bearing))))
+     ;; constant warm bits at the end of the context width
+     (dotimes [i 4] (mark! (+ const-base i)))
+     (loop [i 0 acc []]
+       (if (< i columns)
+         (recur (inc i) (if (aget on i) (conj acc i) acc))
+         (long-array acc))))))
 
 (defn present-focus
   "Attention focus restricted to items actually present in the current
@@ -142,11 +155,17 @@
 (defn make-feature-fn
   "Feature function for the generic loop: focused items only when attention
   is on, all items otherwise, plus scalar and event/phase blocks and optional
-  temporal-memory active cells as context bits."
-  [space tm?]
-  (let [tm-state (atom {:tm (tm/sequence-memory tm-params)
-                       :last-key nil
-                       :cells []})
+  temporal-memory active cells as context bits. Optional `tm-state` atom lets
+  callers inspect the adapter's TM state (telemetry only; nil preserves the
+  default private state)."
+  ([space tm?] (make-feature-fn space tm? nil))
+  ([space tm? tm-state] (make-feature-fn space tm? tm-state {}))
+  ([space tm? tm-state {:keys [tm-params* context-columns]
+                        :or {tm-params* tm-params context-columns 64}}]
+  (let [tm-state (or tm-state
+                     (atom {:tm (tm/sequence-memory tm-params*)
+                            :last-key nil
+                            :cells []}))
         phi-cache (atom {:key nil :phi nil})]
     (fn [agent obs]
       (let [attn (:attention agent)
@@ -174,9 +193,9 @@
               (let [s @tm-state]
                 (if (or (nil? (:last-key s)) (not= tkey (:last-key s)))
                   (let [m0 (if (contains? (:events obs #{}) :episode-start)
-                             (tm/sequence-memory tm-params)
+                             (tm/sequence-memory tm-params*)
                              (:tm s))
-                        m1 (tm/compute m0 (context-sdr obs) nil nil true)
+                        m1 (tm/compute m0 (context-sdr obs context-columns) nil nil true)
                         s' {:tm m1 :last-key tkey
                             :cells (vec (tm/get-active-cells m1))}]
                     (reset! tm-state s')
@@ -188,7 +207,7 @@
           (:phi cached)
           (let [phi (encode-observation space selected obs cells)]
             (reset! phi-cache {:key pkey :phi phi})
-            phi))))))
+            phi)))))))
 
 (defn make-agent
   "Build a Holon loop agent with the Doom adapter feature space/actions and
@@ -201,9 +220,15 @@
   ([env scenario] (make-agent env scenario {}))
   ([env scenario {:keys [seed attention? tm? modulators
                          advantage-baseline advantage-scale reward-centering
-                         critic extra-fn extra-width]
+                         critic extra-fn extra-width tm-state tm-size]
                   :or {attention? true tm? true extra-width 0}}]
-   (let [space (make-space)
+   (let [tm-columns (long (or (:columns tm-size) (:column-count tm-params)))
+         tm-cpc (long (or (:cells-per-column tm-size) (:cells-per-column tm-params)))
+         tm-cfg (if tm-size
+                  (assoc tm-params :column-count tm-columns :cells-per-column tm-cpc)
+                  tm-params)
+         tm-cell-count (* tm-columns tm-cpc)
+         space (if tm-size (make-space {:tm-cells tm-cell-count}) (make-space))
          groups (actions/make-groups (:action-groups scenario))
          seed (or seed (:seed scenario) 42)
          attn-opts (when attention?
@@ -221,7 +246,13 @@
                        advantage-scale (assoc :advantage-scale advantage-scale))
          critic-opts (merge {:alpha 0.1 :gamma 0.95}
                             (:critic scenario) critic)
-         base-ffn (make-feature-fn space tm?)
+         tm-state (or tm-state
+                      (atom {:tm (tm/sequence-memory tm-cfg)
+                             :last-key nil
+                             :cells []}))
+         base-ffn (make-feature-fn space tm? tm-state
+                                   {:tm-params* tm-cfg
+                                    :context-columns tm-columns})
          full-ffn (if extra-fn
                     (fn [agent obs]
                       (let [base (base-ffn agent obs)
@@ -245,7 +276,8 @@
                          :seed seed}
                   advantage-baseline
                   (assoc :advantage-baseline advantage-baseline)))]
-     {:agent agent :space space :groups groups :scenario scenario})))
+     {:agent agent :space space :groups groups :scenario scenario
+      :tm-state tm-state})))
 
 (defn feature-vector
   "Policy feature vector for an observation without attention/TM context

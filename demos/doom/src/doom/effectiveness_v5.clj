@@ -11,7 +11,9 @@
             [doom.modular :as mod]
             [doom.scenarios :as sc]
             [doom.shared-util :refer [quantile parse-args action-counts-update]]
-            [holon.agent.env :as env-api]))
+            [doom.telemetry :as telemetry]
+            [holon.agent.env :as env-api]
+            [holon.telemetry]))
 
 (def seeds [1 2 3 4 5])
 (def scenarios [:basic :health_gathering :defend_the_center])
@@ -72,8 +74,8 @@
 (defn run-episodes
   "Run v5 arm episodes on an existing env instance. Returns {:episodes rows
   :learner final-learner :module-ids ids}. opts: :seed :episodes :max-steps
-  :block-size."
-  [scenario arm env {:keys [seed episodes max-steps block-size]
+  :block-size :telemetry-fn."
+  [scenario arm env {:keys [seed episodes max-steps block-size telemetry-fn]
                      :or {seed 1 episodes 60 block-size 12}}]
   (let [spec (or (get arm-specs arm)
                  (throw (ex-info "unknown v5 arm" {:arm arm})))
@@ -126,7 +128,15 @@
                                :feature-width (:width learner2)}
                         (:candidate? spec)
                         (assoc :module-counts ep-module-counts'))
-                  rows' (conj rows rec)]
+                  rows' (conj rows rec)
+                  _ (when telemetry-fn
+                      (telemetry-fn {:event :episode-end
+                                     :row rec
+                                     :episode ep
+                                     :learner learner2
+                                     :module-ids module-ids
+                                     :scenario (:id scenario)
+                                     :seed seed}))]
               (if (>= (inc ep) eps)
                 {:scenario (:id scenario) :arm arm :seed seed
                  :module-ids module-ids :episodes rows' :learner learner2}
@@ -142,8 +152,11 @@
   (denv/close-env! env))
 
 (defn run-v5-arm-seed
-  "Run one v5 arm/scenario/seed on the sidecar; returns shard map."
-  [scenario-id arm seed episodes-n block-size-n]
+  "Run one v5 arm/scenario/seed on the sidecar; returns shard map. Optional
+  opts map accepts :telemetry-fn (default nil: identical frozen behavior)."
+  ([scenario-id arm seed episodes-n block-size-n]
+   (run-v5-arm-seed scenario-id arm seed episodes-n block-size-n {}))
+  ([scenario-id arm seed episodes-n block-size-n opts]
   (let [scenario (sc/load-scenario scenario-id)
         config (assoc scenario :seed seed :teacher? false)
         env (denv/sidecar-env config)]
@@ -151,7 +164,8 @@
       (let [res (run-episodes scenario arm env
                                {:seed seed :episodes episodes-n
                                 :max-steps (:max-steps scenario)
-                                :block-size block-size-n})]
+                                :block-size block-size-n
+                                :telemetry-fn (:telemetry-fn opts)})]
         {:scenario scenario-id
          :arm arm
          :seed seed
@@ -159,12 +173,14 @@
          :module-ids (:module-ids res)
          :episodes (:episodes res)
          :kind :v5-arm-shard})
-      (finally (close-sidecar env)))))
+      (finally (close-sidecar env))))))
 
 (defn run-v5-curve-seed
-  [scenario-id arm seed episodes-n block-size-n]
-  (let [res (run-v5-arm-seed scenario-id arm seed episodes-n block-size-n)]
-    (assoc res :kind :curve-v5-shard)))
+  ([scenario-id arm seed episodes-n block-size-n]
+   (run-v5-curve-seed scenario-id arm seed episodes-n block-size-n {}))
+  ([scenario-id arm seed episodes-n block-size-n opts]
+   (let [res (run-v5-arm-seed scenario-id arm seed episodes-n block-size-n opts)]
+     (assoc res :kind :curve-v5-shard))))
 
 ;; --- latency -----------------------------------------------------------------
 
@@ -351,16 +367,54 @@
             arm (:arm opts)
             seed (parse-long (str (:seed opts)))
             eps (parse-long (str (:episodes opts)))
-            res (run-v5-arm-seed sid arm seed eps block-size)]
+            tlog (atom [])
+            telemetry? (boolean (:telemetry-out opts))
+            res (run-v5-arm-seed sid arm seed eps block-size
+                                 (when telemetry?
+                                   {:telemetry-fn
+                                    (fn [ev]
+                                      (when (= :episode-end (:event ev))
+                                        (let [row (:row ev)
+                                              learner (:learner ev)]
+                                          (swap! tlog conj
+                                                 (telemetry/v5-telemetry-record
+                                                  learner row
+                                                  (:action-counts row)
+                                                  (:module-ids ev))))))}))]
         (write-edn! (:out opts) res)
+        (when telemetry?
+          (let [tout (:telemetry-out opts)
+                f (io/file tout)]
+            (when-let [p (.getParentFile f)] (.mkdirs p))
+            (spit f (str (pr-str @tlog) "\n"))
+            (when-let [jout (:telemetry-jsonl opts)]
+              (holon.telemetry/write-jsonl! jout @tlog))))
         (println "v5 arm" arm sid seed "episodes" (count (:episodes res))))
       "curve-arm"
       (let [sid (keyword (:scenario opts))
             arm (:arm opts)
             seed (parse-long (str (:seed opts)))
             eps (parse-long (str (:episodes opts)))
-            res (run-v5-curve-seed sid arm seed eps curve-block-size)]
+            tlog (atom [])
+            telemetry? (boolean (:telemetry-out opts))
+            res (run-v5-curve-seed sid arm seed eps curve-block-size
+                                   (when telemetry?
+                                     {:telemetry-fn
+                                      (fn [ev]
+                                        (when (= :episode-end (:event ev))
+                                          (let [row (:row ev)
+                                                learner (:learner ev)]
+                                            (swap! tlog conj
+                                                   (telemetry/v5-telemetry-record
+                                                    learner row
+                                                    (:action-counts row)
+                                                    (:module-ids ev))))))}))]
         (write-edn! (:out opts) res)
+        (when telemetry?
+          (let [tout (:telemetry-out opts)
+                f (io/file tout)]
+            (when-let [p (.getParentFile f)] (.mkdirs p))
+            (spit f (str (pr-str @tlog) "\n"))))
         (println "v5 curve" arm sid seed "episodes" (count (:episodes res))))
       "latency"
       (let [res (measure-all-latency
