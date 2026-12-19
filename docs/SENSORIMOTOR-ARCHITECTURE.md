@@ -199,6 +199,18 @@ glue fixes:
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
   with EFE and the Bayesian arbiter when planning uncertainty is low.
 
+`holon-9zx` updates action/TM/sensory efficacy: shared action-space SDRs use
+disjoint multi-bit blocks per action (default 12 bits/action, configurable),
+TM `split-growth-candidates` keeps apical growth bits in apical context
+instead of misclassifying high indices as action bits, and the visual adapter
+splits arbitrary input channels into generic `channel-<c>-mean/contrast/change`
+blocks plus optional luminance `:tile-*` blocks (`:luminance-channels`
+configurable; no color-opponent or semantic rules) and encodes tile scalars
+with overlapping sliding-window multi-bit codes (`:active-bits`, default
+min(2, buckets-1)); tests cover wrong-action gating/preservation, apical
+boundaries and channel/overlap decode. (TM default threshold 13/sample 20 are
+unchanged and validated against multi-bit action blocks.)
+
 `holon.sensorimotor.runtime` is the generic closed-loop runtime wrapper over
 the schema-v1 state so Doom wiring only supplies sensory mapping, env
 actions/rewards/needs and configuration. `make-runtime` takes `:adapters` (or

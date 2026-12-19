@@ -5,7 +5,14 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.rng :as rng]
-            [holon.columns.temporal-memory :as tm]))
+            [holon.columns.temporal-memory :as tm]
+            [holon.sensorimotor :as sm]))
+
+(defn- tm-sensorimotor-action-space []
+  (sm/action-space [{:id :act :actions 2}]))
+(defn- tm-encode-action [as a] (sm/encode-action-sdr as [a]))
+(defn- tm-decode-action-bits [as bits]
+  (sm/decode-action-sdr as bits))
 
 (def ^:private n 2048)
 (def ^:private w 40)
@@ -1146,3 +1153,67 @@
           (str "cell " cell " segments bounded")))
     (is (<= (long (:seg-count c)) (* 16 2))
         "live and recycled segment storage stays bounded by the per-cell cap")))
+
+(deftest bwo-multibit-action-sdr-required-for-prediction
+  (let [as (tm-sensorimotor-action-space)]
+    (is (= 12 (:bits-per-action as)))
+    (is (= [1] (tm-decode-action-bits as (tm-encode-action as 1))))
+    (let [params {:column-count 32 :cells-per-column 1
+                  :min-threshold 10 :activation-threshold 13
+                  :reduced-basal-threshold 13 :sample-size 20
+                  :initial-permanence 0.5 :connected-permanence 0.6
+                  :permanence-increment 0.1 :permanence-decrement 0.02
+                  :basal-predicted-segment-decrement 0.01
+                  :apical-input-size 0 :action-input-size (:n as) :seed 42}
+          a0 (tm-encode-action as 0)
+          a1 (tm-encode-action as 1)
+          A (vec (range 0 16))
+          B (vec (range 24 32))
+          step (fn [m cols bits learn?]
+                 (tm/compute-action m {:active-columns cols
+                                       :action-sdr bits
+                                       :apical-input (long-array 0)
+                                       :learn? learn?}))
+          train-epoch (fn [m]
+                        (let [m (tm/reset m)
+                              m (step m A a0 true)]
+                          (step m B a0 true)))
+          trained (reduce (fn [m _] (train-epoch m))
+                          (tm/sequence-memory params) (range 12))
+          p-ok (step (tm/reset trained) A a0 false)
+          p-wrong (step (tm/reset trained) A a1 false)
+          pred-ok (set (tm/get-next-predicted-cells p-ok))
+          pred-wrong (set (tm/get-next-predicted-cells p-wrong))
+          ;; Repeated wrong-action learning must not depress the action-0
+          ;; synapses into uselessness: the segment stays non-matching below
+          ;; min-threshold instead of being reinforced wrong.
+          trained-wrong (reduce (fn [m _]
+                                  (let [m (tm/reset m)
+                                        m (step m A a1 true)]
+                                    (step m B a1 true)))
+                                trained (range 8))
+          p-after (step (tm/reset trained-wrong) A a0 false)
+          pred-after (set (tm/get-next-predicted-cells p-after))]
+      (is (= #{} pred-wrong)
+          "sensory context alone under wrong action does not reach basal threshold")
+      (is (seq pred-ok))
+      (is (every? #(<= 24 (long %) 31) pred-ok)
+          "correct action predicts the trained next pattern")
+      (is (= pred-ok pred-after)
+          "wrong-action learning trials do not destroy the valid action-block synapses"))))
+
+(deftest bwo-split-growth-candidates-apical-offsets
+  (let [params {:column-count 4 :cells-per-column 2 :basal-input-size 4
+                :apical-input-size 8 :action-input-size 4
+                :min-threshold 2 :activation-threshold 2
+                :reduced-basal-threshold 2 :sample-size 4 :seed 7}
+        m (tm/pair-memory params)
+        split (var-get #'holon.columns.temporal-memory/split-growth-candidates)
+        [basal-act basal-ctx] (split m :basal (long-array [0 1 4 5 6 7]))
+        [apical-act apical-ctx] (split m :apical (long-array [0 1 4 5 7]))]
+    (is (= [4 5 6 7] (vec basal-act)))
+    (is (= [0 1] (vec basal-ctx)))
+    (is (empty? (vec apical-act))
+        "apical growth bits are never misclassified as action bits")
+    (is (= [0 1 4 5 7] (vec apical-ctx))
+        "all apical growth candidates stay in apical context including high indices")))

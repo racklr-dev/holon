@@ -1,5 +1,6 @@
 (ns holon.sensory-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
             [holon.agent.env :as env]
             [holon.agent.features :as features]
             [holon.agent.loop :as loop]
@@ -138,9 +139,10 @@
       (is (every? #(= 48 (:width %)) (vals (:blocks o3))))
       (is (zero? (double (get-in o1 [:scalars :change]))))
       (is (zero? (double (get-in o2 [:scalars :change]))))
-      (is (= (vec (mapcat (fn [i] [(+ (* 4 i) 1)]) (range 12)))
-             (obs-bits o1 :tile-mean)))
-      (is (= (vec (mapcat (fn [i] [(+ (* 4 i) 0)]) (range 12)))
+      (is (= (vec (mapcat (fn [i] [(+ (* 4 i) 0) (+ (* 4 i) 1)]) (range 12)))
+             (obs-bits o1 :tile-mean))
+          "sliding-window code activates two adjacent bits per tile")
+      (is (= (vec (mapcat (fn [i] [(+ (* 4 i) 0) (+ (* 4 i) 1)]) (range 12)))
              (obs-bits o1 :tile-contrast)))
       (is (empty? (:events o1)))
       (is (some #(= :motion (:kind %)) (:events o3)))
@@ -405,3 +407,58 @@
     (is (= [:custom/count] (sensory/modality-block-ids fused :custom)))
     (is (= 2.0 (double (get-in fused [:scalars :custom/value]))))
     (is (= [2] (obs-bits fused :custom/count)))))
+
+(deftest visual-generic-channel-blocks-and-overlapping-codes
+  (let [spec (visual/adapter {:id :cam :width 4 :height 4 :channels 3
+                              :grid [2 2] :buckets 8 :pooling :mean
+                              :active-bits 2 :event-threshold 0.1})
+        [inst obs] (sensory/observe
+                    (sensory/open spec)
+                    (vec (mapcat (fn [_] [0.2 0.6 0.9]) (range 16))))
+        mean-bits (fn [id] (vec (get-in obs [:blocks id :sdr])))]
+    (is (every? #(contains? (:blocks obs) %)
+                [:channel-0-mean :channel-1-mean :channel-2-mean
+                 :channel-0-contrast :channel-2-change
+                 :tile-mean :tile-contrast :tile-change])
+        "each raw channel plane plus luminance gets separate generic blocks")
+    (is (not= (mean-bits :channel-0-mean) (mean-bits :channel-1-mean)))
+    (is (not= (mean-bits :channel-1-mean) (mean-bits :channel-2-mean)))
+    (is (= 32 (get-in obs [:blocks :channel-0-mean :width]))
+        "block width tiles*buckets")
+    (let [decoded (sensory/decode inst obs)
+          ch0 (:mean (first (:channels decoded)))
+          ch1 (:mean (second (:channels decoded)))
+          ch2 (:mean (nth (:channels decoded) 2))]
+      (is (= 3 (count (:channels decoded))))
+      (is (approx-num? (/ 1.0 6.0) (nth ch0 0)))
+      (is (approx-num? (/ 4.0 6.0) (nth ch1 0)))
+      (is (approx-num? (/ 5.0 6.0) (nth ch2 0))))
+    (testing "nearby scalar values share sliding-window bits"
+      (let [one (visual/adapter {:id :cam :width 4 :height 4 :channels 1
+                                 :grid [1 1] :buckets 8 :active-bits 3})
+            bits-for (fn [v]
+                       (let [[_ o] (sensory/observe (sensory/open one)
+                                                    (vec (repeat 16 v)))]
+                         (vec (get-in o [:blocks :tile-mean :sdr]))))
+            b0 (bits-for 0.20)
+            b1 (bits-for 0.30)
+            bf (bits-for 0.95)
+            [_ od] (sensory/observe (sensory/open one)
+                                    (vec (repeat 16 0.30)))]
+        (is (= 3 (count b0)))
+        (is (seq (clojure.set/intersection (set b0) (set b1)))
+            "nearby values share code bits")
+        (is (not= b0 b1))
+        (is (empty? (clojure.set/intersection (set b0) (set bf))))
+        (is (approx-num? (/ 2.0 5.0)
+                         (first (:mean (sensory/decode (sensory/open one) od))))))
+      (is (thrown? Exception (visual/adapter {:width 4 :height 4 :buckets 4
+                                              :active-bits 4}))))
+    (testing "luminance block is optional and channels stay independent"
+      (let [no-luma (visual/adapter {:id :cam :width 4 :height 4 :channels 3
+                                     :grid [2 2] :buckets 4 :luminance? false})
+            [_ o] (sensory/observe (sensory/open no-luma)
+                                   (vec (mapcat (fn [_] [0.2 0.6 0.9]) (range 16))))]
+        (is (contains? (:blocks o) :channel-0-mean))
+        (is (not (contains? (:blocks o) :tile-mean)))
+        (is (contains? (:blocks o) :channel-2-change))))))

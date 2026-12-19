@@ -125,25 +125,42 @@
       (fail! "duplicate action group id" {:ids ids}))
     gs))
 
-(defn- assign-action-offsets [gs]
-  (reduce (fn [[off m out] g]
-            (let [g' (assoc g :offset (long off))]
-              [(+ (long off) (long (:actions g')))
+(def default-action-bits 12)
+
+(defn- assign-action-offsets [gs bits]
+  (reduce (fn [[action-off bit-off m out] g]
+            (let [na (long (:actions g))
+                  g' (assoc g :offset (long action-off)
+                            :bit-offset (long bit-off)
+                            :bit-width (* na (long bits)))]
+              [(+ (long action-off) na)
+               (+ (long bit-off) (* na (long bits)))
                (assoc m (:id g') g') (conj out g')]))
-          [0 {} []] gs))
+          [0 0 {} []] gs))
 
 (defn action-space
   "Shared action-space descriptor from ordered groups [{:id keyword
-  :actions positive-int} ...] with disjoint index ranges."
-  [groups]
-  (let [gs (validate-action-groups groups)
-        [n by-id gs'] (assign-action-offsets gs)]
-    {:schema-version schema-version
-     :modality :action
-     :n (long n)
-     :groups gs'
-     :block-order (mapv :id gs)
-     :blocks by-id}))
+  :actions positive-int} ...] with disjoint action index ranges and disjoint
+  multi-bit action SDR code blocks per action. Options map (second arity):
+  :bits-per-action positive integer (default 12, recommended 8-16). Each
+  action occupies a disjoint block of bits-per-action active bits at
+  :bit-offset + action*bits-per-action, so wrong actions share no bits."
+  ([groups] (action-space groups {}))
+  ([groups {:keys [bits-per-action] :or {bits-per-action default-action-bits}}]
+   (when-not (and (integer? bits-per-action) (pos? (long bits-per-action)))
+     (fail! "action-space :bits-per-action must be a positive integer"
+            {:bits-per-action bits-per-action}))
+   (let [gs (validate-action-groups groups)
+         bits (long bits-per-action)
+         [n-actions n-bits by-id gs'] (assign-action-offsets gs bits)]
+     {:schema-version schema-version
+      :modality :action
+      :bits-per-action bits
+      :action-count (long n-actions)
+      :n (long n-bits)
+      :groups gs'
+      :block-order (mapv :id gs)
+      :blocks by-id})))
 
 (defn action-vector [aspace actions]
   (let [gs (:groups aspace)
@@ -161,29 +178,48 @@
           gs acts)))
 
 (defn encode-action-sdr
-  "Sorted efference-copy SDR: one active bit per action group at
-  group-offset + action index in the shared action space."
+  "Sorted efference-copy multi-bit action SDR: for each action group the
+  selected action activates its full disjoint bit block
+  [bit-offset + action*bits-per-action, + bits-per-action)."
   ^longs [aspace actions]
-  (let [acts (action-vector aspace actions)]
+  (let [acts (action-vector aspace actions)
+        bits (long (:bits-per-action aspace))]
     (sdr/sdr (for [i (range (count acts))
-                   :let [g (nth (:groups aspace) i)]]
-               (+ (long (:offset g)) (long (nth acts i)))))))
+                   :let [g (nth (:groups aspace) i)
+                         base (+ (long (:bit-offset g))
+                                 (* (long (nth acts i)) bits))]
+                   j (range bits)]
+               (+ base (long j))))))
 
 (defn decode-action-sdr
-  "Decode one shared action-space SDR back into action indices per group."
+  "Decode one shared action-space SDR back into action indices per group.
+  Requires exactly one full action bit block active per group."
   [aspace ^longs bits]
   (let [gs (:groups aspace)
-        n (long (:n aspace))]
-    (when-not (every? #(and (integer? %) (<= 0 (long %) (dec n))) bits)
-      (fail! "action SDR bit out of bounds" {:width n :bits (vec bits)}))
+        n (long (:n aspace))
+        code-bits (long (:bits-per-action aspace))
+        sorted (vec (sort (distinct bits)))]
+    (when-not (and (= (count sorted) (count bits))
+                   (every? #(and (integer? %) (<= 0 (long %) (dec n))) bits))
+      (fail! "action SDR bits must be distinct and in bounds"
+             {:width n :bits (vec bits)}))
     (mapv (fn [g]
-            (let [off (long (:offset g))
-                  size (long (:actions g))
-                  hits (filterv #(<= off (long %) (dec (+ off size))) bits)]
-              (when-not (= 1 (count hits))
-                (fail! "action SDR must activate exactly one bit per group"
+            (let [off (long (:bit-offset g))
+                  width (long (:bit-width g))
+                  end (+ off width)
+                  hits (filterv #(<= off (long %) (dec end)) sorted)]
+              (when (empty? hits)
+                (fail! "action SDR missing active block for group"
                        {:group (:id g) :hits (vec hits)}))
-              (- (long (first hits)) off)))
+              (let [first-bit (long (first hits))
+                    action (quot (- first-bit off) code-bits)
+                    block-start (+ off (* action code-bits))
+                    expected (vec (range block-start (+ block-start code-bits)))]
+                (when-not (and (>= action 0) (< action (long (:actions g)))
+                               (= (vec hits) expected))
+                  (fail! "action SDR must activate one full action block per group"
+                         {:group (:id g) :hits (vec hits) :action action}))
+                (long action))))
           gs)))
 
 (defn- check-numeric-map [label m]

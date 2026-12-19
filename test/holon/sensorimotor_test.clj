@@ -51,23 +51,34 @@
     (is (thrown? Exception (sm/feature-space-descriptor [{:id :a :width 2 :kind :bad}])))))
 
 (deftest shared-action-space-descriptor-and-efference-sdr
-  (let [as (sm/action-space [{:id :turn :actions 3} {:id :fire :actions 2}])]
-    (is (= 5 (:n as)))
+  (let [as (sm/action-space [{:id :turn :actions 3} {:id :fire :actions 2}])
+        bits (:bits-per-action as)
+        expected-bits (vec (concat (range (* 2 bits) (* 3 bits))
+                                   (range (* 4 bits) (* 5 bits))))]
+    (is (= 60 (:n as)))
+    (is (= 12 bits))
+    (is (= 5 (:action-count as)))
     (is (= :action (:modality as)))
     (is (= 0 (get-in as [:blocks :turn :offset])))
     (is (= 3 (get-in as [:blocks :fire :offset])))
+    (is (= 36 (get-in as [:blocks :fire :bit-offset])))
     (let [s (sm/encode-action-sdr as [2 1])]
       (is (sdr/sdr? s))
-      (is (= [2 4] (vec s)))
+      (is (= expected-bits (vec s)))
+      (is (= 24 (count s)) "two groups each activate one 12-bit action block")
       (is (= [2 1] (sm/decode-action-sdr as s)))
       (is (= (vec s) (vec (sm/encode-action-sdr as {:turn 2 :fire 1}))))
       (is (= (vec s) (vec (sm/encode-action-sdr as [2 1])))))
-    (is (= [2 4] (vec (sm/encode-action-sdr as {:turn 2 :fire 1}))))
+    (is (= expected-bits (vec (sm/encode-action-sdr as {:turn 2 :fire 1}))))
     (is (thrown? Exception (sm/encode-action-sdr as [3 0])))
-    (is (thrown? Exception (sm/decode-action-sdr as (long-array [2]))))
+    (is (thrown? Exception (sm/decode-action-sdr as (long-array [24]))))
+    (is (thrown? Exception (sm/decode-action-sdr as (long-array [0 1]))))
     (is (thrown? Exception (sm/action-space [{:id :a :actions 2}
                                              {:id :a :actions 2}])))
-    (is (thrown? Exception (sm/action-space [{:id :a :actions 0}])))))
+    (is (thrown? Exception (sm/action-space [{:id :a :actions 0}])))
+    (is (thrown? Exception (sm/action-space [{:id :a :actions 2}]
+                                             {:bits-per-action 0})))))
+
 
 (deftest sensorimotor-observation-schema-and-previous-action
   (let [[_ obs] (sample-obs)
@@ -80,8 +91,8 @@
     (is (= sm/observation-schema-version (:schema-version sm-obs)))
     (is (= 1 (:step sm-obs)))
     (is (= [2] (get-in sm-obs [:previous-action :actions])))
-    (is (= [2] (vec (get-in sm-obs [:previous-action :sdr]))))
-    (is (= 3 (get-in sm-obs [:previous-action :width])))
+    (is (= (vec (range 24 36)) (vec (get-in sm-obs [:previous-action :sdr]))))
+    (is (= 36 (get-in sm-obs [:previous-action :width])))
     (is (= {:energy 0.5} (:needs sm-obs)))
     (is (= {:energy 0.25} (:drives sm-obs)))
     (is (= [2] (sm/decode-action-sdr as (get-in sm-obs [:previous-action :sdr]))))
@@ -121,7 +132,7 @@
   (vec (for [y (range 4) x (range 4)]
          (case kind
            :a 0.2
-           :b (if (< y 2) 0.9 0.1)
+           :b (if (even? (+ x y)) 1.0 0.0)
            :c (if (< x 2) 0.9 0.1)))))
 
 (defn- slice-pipeline []
@@ -195,8 +206,8 @@
       (is (= [0] (:acts (act-sdr 0))))
       (is (= [1] (:acts (act-sdr 1))))
       (is (pos? (long (:lru-step model))))
-      (is (= [0] (vec (:prev-action-input m0))))
-      (is (= [1] (vec (:prev-action-input m1)))))
+      (is (= (vec (sm/encode-action-sdr as [0])) (vec (:prev-action-input m0))))
+      (is (= (vec (sm/encode-action-sdr as [1])) (vec (:prev-action-input m1)))))
     (testing "action-conditioned TM separates action-shifted next patterns"
       (is (= (set p1) pred0))
       (is (= (set p2) pred1))
@@ -215,8 +226,8 @@
         space (slice-space)
         nfeat (:n space)
         sp-params {:column-dimensions [16] :input-size nfeat
-                   :activation-level 0.25
-                   :ff-potential-radius 1.0 :ff-init-frac 0.5
+                   :activation-level 0.25 :random-seed 3
+                   :ff-potential-radius 1.0 :ff-init-frac 0.1
                    :proximal {:stimulus-threshold 2 :learn-threshold 2}}
         [pipe1 obs-a _ cols-a] (slice-step-psi (slice-pipeline) space (slice-frame :a))
         [pipe2 obs-b _ cols-b] (slice-step-psi pipe1 space (slice-frame :b))
@@ -241,8 +252,9 @@
         [rt2 i2] (srt/observe! rt1 sdr-b y-low {:action 1})
         rt3 (reduce (fn [rt t]
                       (let [a (mod t 2)
+                            sdr (if (zero? a) sdr-a sdr-b)
                             y (if (zero? a) y-high y-low)]
-                        (first (srt/observe! rt sdr-a y {:action a}))))
+                        (first (srt/observe! rt sdr y {:action a}))))
                     rt2 (range 30))
         model (:model rt3)
         fa-node (:node i1)

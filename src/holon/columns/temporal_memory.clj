@@ -729,10 +729,14 @@
       (first (conn/prune-segments-per-cell conn0 (max 0 (dec cap)) needing))
       conn0)))
 
-(defn- split-growth-candidates [tm growth-input]
-  (let [offset (long (param tm :sensory-basal-input-size))]
-    [(long-array (filter #(>= (long %) offset) growth-input))
-     (long-array (filter #(< (long %) offset) growth-input))]))
+(defn- split-growth-candidates [tm conn-key growth-input]
+  (let [growth (as-arr growth-input)
+        action-size (long (param tm :action-input-size))
+        offset (long (param tm :sensory-basal-input-size))]
+    (if (and (= conn-key :basal) (pos? action-size))
+      [(long-array (filter #(>= (long %) offset) growth))
+       (long-array (filter #(< (long %) offset) growth))]
+      [empty-longs growth])))
 
 (defn- create-split-segments [tm conn-key {:keys [conn new-cells act ctx num-new initial]}]
   (let [action-n (min (long num-new) (alength ^longs act))]
@@ -762,7 +766,7 @@
           num-new (alength ^longs growth-input)
           num-new (if (= sample-size -1) num-new (min num-new sample-size))
           num-new (if (= max-syn -1) num-new (min num-new max-syn))
-          [act ctx] (split-growth-candidates tm growth-input)
+          [act ctx] (split-growth-candidates tm conn-key growth-input)
           [conn ids] (create-split-segments
                       tm conn-key {:conn conn1 :new-cells new-cells :act act :ctx ctx
                                    :num-new (max 0 num-new) :initial initial})
