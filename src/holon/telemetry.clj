@@ -1512,19 +1512,60 @@
      :reasons reasons
      :informational? true}))
 
+(defn pool-episode-rows
+  "Align multi-seed episode rows by :episode index: numeric metrics are
+  averaged per episode index (excluding :episode and differing :seed), and
+  non-numeric fields take the first non-nil value. Rows missing :episode are
+  returned unchanged."
+  [rows]
+  (let [rs (vec rows)]
+    (if (or (empty? rs) (some #(nil? (:episode %)) rs))
+      rs
+      (let [groups (group-by :episode rs)]
+        (vec (for [ep (sort (keys groups))
+                   :let [g (vec (get groups ep))
+                         ks (sort-by pr-str (distinct (mapcat keys g)))]
+                   :let [m (reduce
+                            (fn [acc k]
+                              (if (= k :episode)
+                                acc
+                                (let [vals (vec (keep #(when (number? (get % k))
+                                                         (double (get % k)))
+                                                      g))
+                                      first-v (first (filter #(some? (get % k)) g))
+                                      v (cond
+                                          (= k :seed)
+                                          (when (apply = (map :seed g)) (:seed (first g)))
+                                          (seq vals)
+                                          (/ (reduce + 0.0 vals) (double (count vals)))
+                                          first-v (get first-v k)
+                                          :else nil)]
+                                  (if (some? v) (assoc acc k v) acc))))
+                            {:episode ep} ks)]]
+                 m))))))
+
+(defn- auto-pool-rows [rows]
+  (let [rs (vec rows)]
+    (if (and (> (count (distinct (map :seed rs))) 1)
+             (every? #(contains? % :episode) rs)
+             (> (count rs) (count (distinct (map :episode rs)))))
+      (pool-episode-rows rs)
+      rs)))
+
 (defn learning-diagnostics
   "Compact, read-only learning-health diagnostics over an episode stream.
-  Accepts Doom agent-episode-telemetry records, Doom size-sweep
+  Accepts adapter agent-episode-telemetry records, size-sweep
   episode-summaries, v5 episode telemetry records or generic rows with :reward
-  and optional flat/nested telemetry fields. Returns deterministic EDN/JSON-
-  safe status for progress (:insufficient-data/:improving/:plateaued/
-  :peaked-declining), capacity over a recent window (:insufficient-data/
-  :headroom/:pressure/:saturated), learning-signal series/trends and an
-  informational recommendation (never adjusts defaults). opts are documented
-  in docs/TELEMETRY.md."
+  and optional flat/nested telemetry fields. Multi-seed rows with repeated
+  :episode indices are pooled by episode index before analysis. Returns
+  deterministic EDN/JSON-safe status for progress (:insufficient-data/
+  :improving/:plateaued/:peaked-declining), capacity over a recent window
+  (:insufficient-data/:headroom/:pressure/:saturated), learning-signal
+  series/trends and an informational recommendation (never adjusts defaults).
+  opts are documented in docs/TELEMETRY.md."
   ([rows] (learning-diagnostics rows {}))
   ([rows opts]
-   (let [rs (vec rows)
+   (let [rs (auto-pool-rows rows)
          series (learning-series rs)
          progress-opts (select-keys opts [:min-episodes :block-size :window
                                           :patience :min-delta :noise-k :noise])
@@ -1540,6 +1581,10 @@
       :capacity capacity
       :series (assoc series :rolling-reward (:rolling-means progress))
       :recommendation rec
+      :pooling {:mode :episode-index-average
+                :input-rows (count rows)
+                :used-rows (count rs)
+                :grouped? (not= (count rows) (count rs))}
       :config {:min-episodes (:min-episodes progress)
                :block-size (:block-size progress)
                :window (:window progress)

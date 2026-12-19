@@ -213,3 +213,38 @@
     (is (= :improving (get-in d [:progress :status])))
     (is (map? (:learning-diagnostics (first runs))))
     (is (= 6 (count (get-in (first runs) [:learning-diagnostics :series :reward]))))))
+
+(deftest sweep-pools-multi-seed-episode-rows-by-episode-index
+  (let [mk (fn [seed ep reward burst used unused]
+             {:seed seed :episode ep :reward (double reward)
+              :tm-burst-rate burst :tm-used-cells used
+              :tm-unused-cells unused :tm-dead-cells 0
+              :tm-prediction-accuracy 0.8 :action-entropy 0.5
+              :policy-trace-occupancy 0.2 :critic-trace-occupancy 0.1})
+        r1 (mapv (fn [ep] (mk 1 ep (if (< ep 3) 1.0 9.0) 0.1 20 80)) (range 6))
+        r2 (mapv (fn [ep] (mk 2 ep 5.0 0.8 80 20)) (range 6))
+        tm {:kind :temporal-memory :activity {:burst-rate 0.45}
+            :live-cells 100 :used-cells 50 :unused-cells 50 :dead-cells 0
+            :connections {:basal {:segments {:synapse-cap-bounded? false}}}}
+        sw {:schema-version 1 :kind :sweep :seeds [1 2]
+            :configs [{:size 1}]
+            :results [{:config {:size 1} :seed 1 :metrics {:reward 5.0}
+                       :state-bytes 10 :elapsed-ms 1.0 :episode-rows r1
+                       :snapshots {:temporal-memory tm}}
+                      {:config {:size 1} :seed 2 :metrics {:reward 5.0}
+                       :state-bytes 10 :elapsed-ms 1.0 :episode-rows r2
+                       :snapshots {:temporal-memory tm}}]}
+        sum (sweep/summarize-sweep sw {:primary-metric :reward :metrics [:reward]
+                                       :seed 7 :reps 20})
+        v (get-in sum [:configs (pr-str (sorted-map :size 1))])
+        d (:learning-diagnostics v)
+        run (first (sweep/sweep->report-runs sw sum))]
+    (is (= 6 (count (:episode-rows v))))
+    (is (= [3.0 3.0 3.0 7.0 7.0 7.0] (mapv :reward (:episode-rows v))))
+    (is (= :improving (get-in d [:progress :status])))
+    (is (= :headroom (get-in d [:capacity :status])))
+    (is (= 6 (get-in d [:capacity :observations])))
+    (is (= 6 (get-in run [:learning-diagnostics :progress :n-episodes])))
+    (is (= :improving (get-in run [:learning-diagnostics :progress :status])))
+    (is (= [3.0 7.0]
+           (mapv :mean (get-in run [:learning-diagnostics :progress :blocks]))))))

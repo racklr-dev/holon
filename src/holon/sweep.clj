@@ -102,7 +102,7 @@
                       :metrics (into {}
                                      (for [m metric-keys]
                                        [m (mean (map #(result-metric % m) xs))]))})]))
-        episode-rows (vec (mapcat :episode-rows rs))
+        episode-rows (tel/pool-episode-rows (vec (mapcat :episode-rows rs)))
         diag (when (seq episode-rows) (tel/learning-diagnostics episode-rows))]
     (cond->
      {:config config

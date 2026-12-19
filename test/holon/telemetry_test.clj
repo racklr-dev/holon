@@ -722,3 +722,46 @@
       (is (clojure.string/includes? html "trace occupancy trend"))
       (is (not (clojure.string/includes? html-plain "Learning health")))
       (is (not (clojure.string/includes? html-plain "reward trend"))))))
+
+(deftest learning-diagnostics-pools-multi-seed-episode-rows-by-index
+  (let [mk-row (fn [seed ep reward tm-burst used unused]
+                 {:seed seed :episode ep :reward (double reward)
+                  :tm-burst-rate tm-burst
+                  :tm-used-cells used :tm-unused-cells unused
+                  :tm-dead-cells 0
+                  :tm-prediction-accuracy 0.8
+                  :action-entropy 0.5
+                  :policy-trace-occupancy 0.2
+                  :critic-trace-occupancy 0.1})
+        seed1 (mapv (fn [ep]
+                      (mk-row 1 ep (if (< ep 3) 1.0 9.0) 0.1 20 80))
+                    (range 6))
+        seed2 (mapv (fn [ep]
+                      (mk-row 2 ep 5.0 0.8 80 20))
+                    (range 6))
+        concat-rows (vec (concat seed1 seed2))
+        pooled (tel/pool-episode-rows concat-rows)
+        d-concat (tel/learning-diagnostics concat-rows)
+        d-pooled (tel/learning-diagnostics pooled)]
+    (testing "pooling aligns by episode index across seeds"
+      (is (= 6 (count pooled)))
+      (is (= [3.0 3.0 3.0 7.0 7.0 7.0] (mapv :reward pooled)))
+      (is (every? #(approx? 50.0 (:tm-used-cells %) 1e-12) pooled))
+      (is (every? #(approx? 50.0 (:tm-unused-cells %) 1e-12) pooled))
+      (is (every? #(approx? 0.45 (:tm-burst-rate %) 1e-12) pooled))
+      (is (= [] (tel/pool-episode-rows []))) )
+    (testing "progress uses aligned episodes, not seed resets"
+      (is (= :improving (get-in d-concat [:progress :status])))
+      (is (= [3.0 7.0] (mapv :mean (get-in d-concat [:progress :blocks]))))
+      (is (= 6 (get-in d-concat [:progress :n-episodes])))
+      (is (:grouped? (:pooling d-concat)))
+      (is (= 12 (get-in d-concat [:pooling :input-rows])))
+      (is (= 6 (get-in d-concat [:pooling :used-rows]))))
+    (testing "capacity averages observations per episode index"
+      (is (= :headroom (get-in d-concat [:capacity :status])))
+      (is (= 6 (get-in d-concat [:capacity :observations])))
+      (is (= (get-in d-concat [:capacity :status])
+             (get-in d-pooled [:capacity :status]))))
+    (testing "rows without :episode are left unchanged"
+      (let [rows [{:reward 1.0} {:reward 2.0}]]
+        (is (= rows (tel/pool-episode-rows rows)))))))
