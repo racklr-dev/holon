@@ -281,7 +281,8 @@
           (aset ts i (long (or (:step e) 0)))
           (when (and (>= key 0) (< key (alength lookup)))
             (aset ^longs lookup key (inc i)))
-          (recur (inc i) (rest xs)))))
+          (recur (inc i) (rest xs))))
+        nil)
     {:ids ids :lookup lookup :vals vals :ts ts :n m}))
 
 (defn migrate-legacy-state
