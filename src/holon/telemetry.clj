@@ -993,7 +993,7 @@
                      at-cap (long (or (get-in sp [:proximal :columns-at-synapse-cap]) 0))
                      under? (or (pos? at-cap) (>= always-rate 0.2))
                      over? (and (pos? columns)
-                                (>= (+ never stalled) (* 0.5 (double columns))))]
+                                (>= (max never stalled) (* 0.5 (double columns))))]
                  (assoc base :spatial-pooler
                         {:under-capacity? under?
                          :over-capacity? over?
@@ -1062,17 +1062,18 @@
                (let [vocc (double (or (:trace-occupancy value) 0.0))
                      qocc (double (or (:trace-occupancy qa) 0.0))
                      qhits (long (or (:cap-hit-groups qa) 0))
-                     vhits (long (or (:cap-hit-groups value) 0))]
+                     q? (some? qa)
+                     v? (some? value)]
                  (assoc base :rl
                         {:value-trace-occupancy vocc
                          :q-trace-occupancy qocc
                          :q-cap-hit-groups qhits
-                         :q-under-capacity? (or (>= qocc 0.8) (pos? qhits))
-                         :q-over-capacity? (< qocc 0.1)
-                         :q-saturated? (or (pos? qhits) (>= qocc 0.95))
-                         :value-under-capacity? (or (>= vocc 0.8) (pos? vhits))
-                         :value-over-capacity? (< vocc 0.1)
-                         :value-saturated? (or (pos? vhits) (>= vocc 0.95))}))
+                         :q-under-capacity? (and q? (or (>= qocc 0.8) (pos? qhits)))
+                         :q-over-capacity? (and q? (< qocc 0.1))
+                         :q-saturated? (and q? (or (pos? qhits) (>= qocc 0.95)))
+                         :value-under-capacity? (and v? (>= vocc 0.8))
+                         :value-over-capacity? (and v? (< vocc 0.1))
+                         :value-saturated? (and v? (>= vocc 0.95))}))
                base)
         base (if agent
                (assoc base :agent {:episode-reward (:episode-reward agent)})
@@ -1230,7 +1231,7 @@
         n (count xs)]
     (vec (for [i (range n)]
            (let [from (max 0 (- (inc i) w))
-                 vals (vec (keep #(when (number? %) (double %))
+                 vals (vec (keep #(when (finite? %) (double %))
                                  (subvec xs from (inc i))))]
              (if (seq vals)
                (/ (reduce + 0.0 vals) (double (count vals)))
@@ -1239,8 +1240,11 @@
 (defn progress-diagnostics
   "Reward progress status from block/rolling means with noise-scaled
   thresholds: :insufficient-data, :improving, :plateaued or
-  :peaked-declining. opts: :min-episodes 6, :block-size 3, :window 6,
-  :patience 1, :min-delta 0.0, :noise-k 1.0."
+  :peaked-declining. Noise is the pooled within-block standard error
+  (pooled within-block variance / sqrt(block-size)), so clean slopes do not
+  inflate their own threshold; explicit non-negative finite :noise overrides
+  it. opts: :min-episodes 6, :block-size 3, :window 6, :patience 1,
+  :min-delta 0.0, :noise-k 1.0, :noise optional."
   [reward-series opts]
   (let [min-ep (long (:min-episodes opts 6))
         bs (max 1 (long (:block-size opts 3)))
@@ -1249,12 +1253,14 @@
         min-delta (double (:min-delta opts 0.0))
         noise-k (double (:noise-k opts 1.0))
         all-rewards (vec reward-series)
-        valid (vec (keep #(when (number? %) (double %)) all-rewards))
+        valid (vec (keep #(when (finite? %) (double %)) all-rewards))
         n (count valid)
         rolling (rolling-means all-rewards window)
         nblocks (quot n bs)
+        chunks (vec (for [b (range nblocks)]
+                      (subvec valid (* b bs) (* (inc b) bs))))
         blocks (vec (for [b (range nblocks)
-                          :let [chunk (subvec valid (* b bs) (* (inc b) bs))
+                          :let [chunk (nth chunks b)
                                 m (/ (reduce + 0.0 chunk) (double bs))]]
                       {:block b :start (* b bs) :end (* (inc b) bs)
                        :n bs :mean m}))
@@ -1263,8 +1269,23 @@
         reward-stats (summary-stats valid)
         block-sd (double (:sd block-stats))
         reward-sd (double (:sd reward-stats))
-        block-se (* reward-sd (Math/sqrt (/ 2.0 (double bs))))
-        noise (max block-sd block-se)
+        within-ss (reduce + 0.0
+                          (for [i (range nblocks)
+                                :let [chunk (nth chunks i)
+                                      m (double (nth block-means i))]]
+                            (reduce + 0.0 (map (fn [x]
+                                                 (let [d (- (double x) m)] (* d d)))
+                                               chunk))))
+        dof (* nblocks (max 0 (dec bs)))
+        within-sd (if (pos? dof)
+                    (Math/sqrt (/ within-ss (double dof)))
+                    0.0)
+        within-se (* within-sd (Math/sqrt (/ 2.0 (double bs))))
+        explicit-noise (:noise opts)
+        explicit? (and (finite? explicit-noise)
+                       (>= (double explicit-noise) 0.0))
+        noise (if explicit? (double explicit-noise) within-se)
+        noise-source (if explicit? :explicit :within-block)
         threshold (max min-delta (* noise-k noise))
         recent (if (seq valid)
                  (let [from (max 0 (- n window))]
@@ -1309,6 +1330,9 @@
      :min-delta min-delta
      :noise-k noise-k
      :noise noise
+     :noise-source noise-source
+     :within-sd within-sd
+     :within-se within-se
      :threshold threshold
      :reward-mean (double (:mean reward-stats))
      :reward-sd reward-sd
@@ -1512,11 +1536,39 @@
      :reasons reasons
      :informational? true}))
 
+(defn- deep-pool-values [vals]
+  (let [xs (vec (remove nil? vals))]
+    (cond
+      (empty? xs) nil
+      (every? map? xs)
+      (let [ks (sort-by pr-str (distinct (mapcat keys xs)))]
+        (into {}
+              (keep (fn [k]
+                      (let [vs (keep #(when (contains? % k) (get % k)) xs)
+                            v (deep-pool-values vs)]
+                        (when (some? v) [k v]))))
+              ks))
+      (every? #(or (number? %) (boolean? %)) xs)
+      (if (every? boolean? xs)
+        (boolean (some true? xs))
+        (let [nums (vec (keep #(when (finite? %) (double %)) xs))]
+          (cond
+            (empty? nums) nil
+            (apply = nums) (first xs)
+            :else (/ (reduce + 0.0 nums) (double (count nums))))))
+      (every? #(or (sequential? %) (set? %)) xs)
+      (let [vecs (mapv #(if (set? %) (vec (sort-by pr-str %)) %) xs)]
+        (if (apply = (map count vecs))
+          (mapv deep-pool-values (apply map vector vecs))
+          (first xs)))
+      :else (first xs))))
+
 (defn pool-episode-rows
-  "Align multi-seed episode rows by :episode index: numeric metrics are
-  averaged per episode index (excluding :episode and differing :seed), and
-  non-numeric fields take the first non-nil value. Rows missing :episode are
-  returned unchanged."
+  "Align multi-seed episode rows by :episode index. Numeric metrics (including
+  nested snapshot maps/vectors) are averaged per episode index, booleans are
+  OR-combined (so any seed's saturation/pressure survives), and non-numeric
+  fields take the first non-nil value. Rows missing :episode are returned
+  unchanged."
   [rows]
   (let [rs (vec rows)]
     (if (or (empty? rs) (some #(nil? (:episode %)) rs))
@@ -1524,25 +1576,18 @@
       (let [groups (group-by :episode rs)]
         (vec (for [ep (sort (keys groups))
                    :let [g (vec (get groups ep))
-                         ks (sort-by pr-str (distinct (mapcat keys g)))]
-                   :let [m (reduce
+                         ks (sort-by pr-str (distinct (mapcat keys g)))
+                         m (reduce
                             (fn [acc k]
                               (if (= k :episode)
                                 acc
-                                (let [vals (vec (keep #(when (number? (get % k))
-                                                         (double (get % k)))
-                                                      g))
-                                      first-v (first (filter #(some? (get % k)) g))
-                                      v (cond
-                                          (= k :seed)
+                                (let [raw (keep #(when (contains? % k) (get % k)) g)
+                                      v (if (= k :seed)
                                           (when (apply = (map :seed g)) (:seed (first g)))
-                                          (seq vals)
-                                          (/ (reduce + 0.0 vals) (double (count vals)))
-                                          first-v (get first-v k)
-                                          :else nil)]
+                                          (deep-pool-values raw))]
                                   (if (some? v) (assoc acc k v) acc))))
                             {:episode ep} ks)]]
-                 m))))))
+               m))))))
 
 (defn- auto-pool-rows [rows]
   (let [rs (vec rows)]

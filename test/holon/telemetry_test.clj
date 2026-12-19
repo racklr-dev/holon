@@ -765,3 +765,133 @@
     (testing "rows without :episode are left unchanged"
       (let [rows [{:reward 1.0} {:reward 2.0}]]
         (is (= rows (tel/pool-episode-rows rows)))))))
+
+(deftest progress-noise-math-overrides-and-finite-filtering
+  (let [rows (fn [rewards] (mapv (fn [r] {:reward r}) rewards))
+        diag (fn [rewards & [opts]]
+               (tel/learning-diagnostics (rows rewards) (or opts {})))
+        inc (diag (range 1 13))
+        dec (diag (reverse (range 1 13)))
+        post-peak (diag [12 12 12 11 10 9])
+        flat (diag (repeat 9 5.0))
+        noisy (diag [4 7 4 5 8 3 4 6 5 5 5 5])
+        override-hi (diag (range 1 7) {:noise 10.0})
+        override-lo (diag (range 1 7) {:noise 0.1})
+        with-nan (diag [1 2 3 4 5 6 Double/NaN Double/POSITIVE_INFINITY])]
+    (testing "noiseless linear slope is improving; threshold does not swallow it"
+      (is (= :improving (get-in inc [:progress :status])))
+      (is (= [2.0 5.0 8.0 11.0] (mapv :mean (get-in inc [:progress :blocks]))))
+      (is (< (double (get-in inc [:progress :threshold])) 3.0))
+      (is (number? (get-in inc [:progress :within-sd]))))
+    (testing "descending and steady post-peak collapse are peaked-declining"
+      (is (= :peaked-declining (get-in dec [:progress :status])))
+      (is (= :peaked-declining (get-in post-peak [:progress :status])))
+      (is (> (double (get-in post-peak [:progress :peak-gap])) 0.0)))
+    (testing "flat and noisy bounded plateaus stay plateaued"
+      (is (= :plateaued (get-in flat [:progress :status])))
+      (is (approx? 0.0 (get-in flat [:progress :noise]) 1e-12))
+      (is (= :plateaued (get-in noisy [:progress :status])))
+      (is (> (double (get-in noisy [:progress :noise])) 0.5)))
+    (testing "explicit :noise override is honored"
+      (is (= :plateaued (get-in override-hi [:progress :status])))
+      (is (approx? 10.0 (get-in override-hi [:progress :noise]) 1e-12))
+      (is (= :explicit (get-in override-hi [:progress :noise-source])))
+      (is (= :improving (get-in override-lo [:progress :status])))
+      (is (approx? 0.1 (get-in override-lo [:progress :noise]) 1e-12)))
+    (testing "NaN/Inf rewards are excluded from blocks and rolling means"
+      (is (= 6 (get-in with-nan [:progress :n-episodes])))
+      (is (every? #(and (number? %) (= (double %) (double %)))
+                  (mapv :mean (get-in with-nan [:progress :blocks]))))
+      (is (every? #(or (nil? %) (and (number? %) (= (double %) (double %))))
+                  (get-in with-nan [:series :reward]))))))
+
+(deftest capacity-indicators-sp-and-rl-guards
+  (testing "SP over-capacity does not double-count never-active as stalled"
+    (let [ind (fn [stalled never]
+                (tel/capacity-indicators
+                 {:spatial-pooler {:config {:columns 16}
+                                   :utilization {:never-active never :stalled stalled
+                                                 :always-active-rate 0.0}
+                                   :proximal {:columns-at-synapse-cap 0}}}))
+          quarter (ind 4 4)
+          half (ind 8 8)]
+      (is (false? (get-in quarter [:spatial-pooler :over-capacity?])))
+      (is (true? (get-in half [:spatial-pooler :over-capacity?])))))
+  (testing "qa-only saturation has no phantom value headroom"
+    (let [qa {:schema-version 1 :kind :q-actor :trace-occupancy 0.96
+              :trace-cap 100 :cap-hit-groups 0}
+          ind (tel/capacity-indicators {:q-actor qa})
+          rl (:rl ind)
+          rows (vec (repeat 3 {:reward 1.0 :snapshots {:q-actor qa}}))
+          cd (tel/capacity-diagnostics rows {})]
+      (is (true? (:q-saturated? rl)))
+      (is (false? (:q-over-capacity? rl)))
+      (is (false? (:value-over-capacity? rl)))
+      (is (false? (:value-under-capacity? rl)))
+      (is (false? (:value-saturated? rl)))
+      (is (= :saturated (:status cd)))
+      (is (approx? 0.0 (:headroom-rate cd) 1e-12))
+      (is (some #{:rl-saturation} (:reasons cd))))
+    (testing "value-only occupancy flags"
+      (let [over (tel/capacity-indicators {:value {:trace-occupancy 0.05}})
+            sat (tel/capacity-indicators {:value {:trace-occupancy 0.96}})]
+        (is (true? (get-in over [:rl :value-over-capacity?])))
+        (is (false? (get-in over [:rl :q-over-capacity?])))
+        (is (false? (get-in over [:rl :q-under-capacity?])))
+        (is (true? (get-in sat [:rl :value-saturated?])))
+        (is (false? (get-in sat [:rl :q-saturated?])))
+        (is (false? (get-in sat [:rl :value-over-capacity?])))))))
+
+(deftest pooling-preserves-all-seed-nested-capacity-snapshots
+  (let [headroom {:temporal-memory
+                  {:schema-version 1 :kind :temporal-memory
+                   :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                   :live-cells 100 :used-cells 20 :unused-cells 80 :dead-cells 0
+                   :connections {:basal {:segments
+                                         {:synapse-cap-bounded? false
+                                          :saturated-segments nil :saturation-rate nil
+                                          :per-cell {:segment-cap-bounded? false
+                                                     :saturated nil}}}}}}
+        saturated {:temporal-memory
+                   {:schema-version 1 :kind :temporal-memory
+                    :activity {:burst-rate 0.1 :prediction-accuracy 0.9}
+                    :live-cells 100 :used-cells 90 :unused-cells 10 :dead-cells 0
+                    :connections {:basal {:segments
+                                          {:synapse-cap-bounded? true
+                                           :saturated-segments 2 :saturation-rate 0.2
+                                           :per-cell {:segment-cap-bounded? false
+                                                      :saturated nil}}}}}}
+        pressure {:temporal-memory
+                  {:schema-version 1 :kind :temporal-memory
+                   :activity {:burst-rate 0.9 :prediction-accuracy 0.2}
+                   :live-cells 100 :used-cells 95 :unused-cells 5 :dead-cells 0
+                   :connections {:basal {:segments
+                                         {:synapse-cap-bounded? false
+                                          :saturated-segments nil :saturation-rate nil
+                                          :per-cell {:segment-cap-bounded? false
+                                                     :saturated nil}}}}}}
+        rows (fn [seed snaps]
+               (mapv (fn [ep] {:seed seed :episode ep
+                               :reward (double (+ ep seed))
+                               :snapshots snaps})
+                     (range 4)))
+        sat-rows (vec (concat (rows 1 headroom) (rows 2 saturated)))
+        press-rows (vec (concat (rows 1 headroom) (rows 2 pressure)))
+        dsat (tel/learning-diagnostics sat-rows)
+        dpress (tel/learning-diagnostics press-rows)
+        pooled (tel/pool-episode-rows sat-rows)]
+    (testing "pooled nested snapshot preserves boolean OR and averaged numerics"
+      (is (= 4 (count pooled)))
+      (is (true? (get-in (first pooled)
+                         [:snapshots :temporal-memory :connections :basal
+                          :segments :synapse-cap-bounded?])))
+      (is (approx? 55.0 (get-in (first pooled)
+                                [:snapshots :temporal-memory :used-cells]) 1e-12)))
+    (testing "seed2 saturation is detected over seed1 headroom"
+      (is (= :saturated (get-in dsat [:capacity :status])))
+      (is (approx? 1.0 (get-in dsat [:capacity :saturation-rate]) 1e-12))
+      (is (approx? 0.0 (get-in dsat [:capacity :headroom-rate]) 1e-12)))
+    (testing "seed2 pressure is detected over seed1 headroom"
+      (is (= :pressure (get-in dpress [:capacity :status])))
+      (is (approx? 1.0 (get-in dpress [:capacity :pressure-rate]) 1e-12))
+      (is (approx? 0.0 (get-in dpress [:capacity :headroom-rate]) 1e-12)))))
