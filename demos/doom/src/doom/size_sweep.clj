@@ -44,6 +44,11 @@
               :columns (long cols)
               :cells-per-column (long cpc)})))))
 
+(defn- cli-configs [opts]
+  (if-let [cs (:configs opts)]
+    (parse-configs cs)
+    default-configs))
+
 (defn- mean [xs]
   (if (seq xs) (/ (reduce + 0.0 (map double xs)) (double (count xs))) 0.0))
 
@@ -247,13 +252,10 @@
                 [1 2 3])
         episodes (parse-long (str (or (:episodes opts) "12")))
         margin (if-let [m (:margin opts)] (double (parse-long (str m))) 0.0)
-        configs (if-let [cs (:configs opts)]
-                  (parse-configs cs)
-                  default-configs)
         out-dir (or (:out-dir opts) "results/size-sweep")]
     (doseq [sid scenarios]
-      (let [res (run-doom-sweep {:scenario sid :configs configs :seeds seeds
-                                 :episodes episodes :margin margin})
+      (let [res (run-doom-sweep {:scenario sid :configs (cli-configs opts)
+                                 :seeds seeds :episodes episodes :margin margin})
             dir (str (io/file out-dir (name sid)))
             paths (write-sweep-outputs! res dir)]
         (println "doom size sweep" (name sid) "recommendation"
