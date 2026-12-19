@@ -67,5 +67,28 @@ and long-run/immutability tests (122 tests / 60,014 assertions).
 | arbiter observe-only | ~2.3 us/op | ~2.3 us/op flat across W=30..4096 (O(|fs|)) |
 
 
-(Additional subsystem rows for lattice/GLA/TM/region are appended as
+
+## Temporal memory and connections (c1t.3, `1dbf978`)
+
+TM learning uses primitive two-pointer merge kernels for predicted/bursting/
+inactive-column segment filters and removes per-step `max-news` map/boxing;
+connections `grow-one` uses fixnum-safe reusable mask/stamp scratch with exact
+restore, and `remove-synapse!` unlinks posting lists in O(1) using derived
+`syn-pre-prev` links cached outside the connection map (checkpoint layout and
+fresh/restored parity preserved; legacy/restored maps rebuild lazily).
+
+| Probe (same workload before -> after) | Before | After |
+|---|---:|---:|
+| TM sequence training step | 182 us | 146–150 us |
+| TM activation old-vs-new (isolated) | 221 us | 151 us (~1.46x) |
+| TM pair training step | 105 us | 71 us (~1.48x) |
+| connections grow 256 segments | 3839 us | 2252 us (~1.7x) |
+| connections grow skip-existing | 3188 us | 932 us (~3.4x) |
+| adjust/destroy 1000 synapses on one posting list | 3224 us | 125 us (~25x) |
+| destroy segments 1000 segs on one posting list | 3358 us | 249 us (~13.5x) |
+
+Isolated suites: TM/connections/checkpoint/metrics/spatial-pooler/
+sequence-bench/readout 72 tests / 4,963 assertions green.
+
+(Additional subsystem rows for lattice/GLA/region are appended as
 their batches land.)
