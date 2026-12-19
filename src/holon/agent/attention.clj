@@ -27,6 +27,9 @@
    :salience-cap 0.1
    :salience-decay 0.5
    :bottom-up-rate 0.1
+   :assoc-decay 0.99
+   :assoc-cap 1.0
+   :learned-salience-decay 0.99
    :fund 10.0})
 
 (defn make-attention
@@ -208,17 +211,56 @@
 (defn learn-goal-assoc!
   "Strengthen item-goal associations for focused items. `goal-deltas` maps
   goal id -> signed outcome valence (for example per-need drive deltas);
-  importance association uses magnitude: A[i,g] += :assoc-rate * |delta|,
-  clipped >= 0. Valence sign belongs to policy/value/preference, not to the
-  attention association weight."
-  [attn focused goal-deltas]
-  (let [rate (double (:assoc-rate attn))]
-    (reduce (fn [a [i g]]
-              (let [v (+ (double (get-in a [:assoc [i g]] 0.0))
-                         (* rate (Math/abs (double (get goal-deltas g 0.0)))))]
-                (assoc-in a [:assoc [i g]] (max 0.0 v))))
-            attn
-            (for [i focused [g d] goal-deltas :when (not= 0.0 (double d))] [i g]))))
+  importance association uses magnitude and is bounded by :assoc-cap
+  (default 1.0) with gentle :assoc-decay (default 0.99) applied to updated
+  pairs: A[i,g]' = min(cap, assoc-decay*A[i,g] + assoc-rate*|delta|).
+  :assoc-decay 1.0 preserves additive updates. Valence sign belongs to
+  policy/value/preference, not to the attention association weight."
+  ([attn focused goal-deltas] (learn-goal-assoc! attn focused goal-deltas true))
+  ([attn focused goal-deltas decay-old?]
+   (let [rate (double (:assoc-rate attn))
+         cap (max 0.0 (double (:assoc-cap attn 1.0)))
+         decay (if decay-old?
+                 (max 0.0 (min 1.0 (double (:assoc-decay attn 0.99))))
+                 1.0)]
+     (reduce (fn [a [i g]]
+               (let [old (double (get-in a [:assoc [i g]] 0.0))
+                     v (+ (* decay old)
+                          (* rate (Math/abs (double (get goal-deltas g 0.0)))))]
+                 (assoc-in a [:assoc [i g]] (max 0.0 (min cap v)))))
+             attn
+             (for [i focused [g d] goal-deltas :when (not= 0.0 (double d))] [i g])))))
+
+(defn decay-assoc!
+  "Decay all item-goal associations by :assoc-decay (default 0.99), dropping
+  negligible weights so stale early associations cannot permanently freeze
+  focus over the conserved STI economy."
+  [attn]
+  (let [d (max 0.0 (min 1.0 (double (:assoc-decay attn 0.99))))]
+    (if (== d 1.0)
+      attn
+      (assoc attn :assoc
+             (into {} (for [[[i g] w] (:assoc attn)
+                            :let [v (* d (double w))]
+                            :when (> v 1e-12)]
+                        [[i g] v]))))))
+
+(defn- decay-learned-salience
+  "Gentle adaptation of learned salience each cycle so recurring background
+  items cannot pin at :salience-cap forever; 1.0 disables decay."
+  [attn]
+  (let [d (max 0.0 (min 1.0 (double (:learned-salience-decay attn 0.99))))]
+    (if (== d 1.0)
+      attn
+      (update attn :items
+              (fn [items]
+                (into {}
+                      (for [[id item] items
+                            :let [learned (max 0.0 (* d (learned-salience item)))
+                                  observed (observed-salience item)]]
+                        [id (assoc item
+                                   :learned-salience learned
+                                   :salience (effective-salience learned observed))])))))))
 
 (defn learn-salience!
   "Raise learned salience of focused items in proportion to reward magnitude
@@ -298,8 +340,8 @@
   Salience and goal associations also use magnitudes; valence sign is left to
   policy/value/preference. When `outcome-goals` is absent/empty or has no
   nonzero delta, the reward magnitude is broadcast to driven goals."
-  [attn focused {:keys [drives outcome-goals reward reward-scale]
-                 :or {reward 0.0 reward-scale 1.0}}]
+  [attn focused {:keys [drives outcome-goals reward reward-scale assoc-decay?]
+                 :or {reward 0.0 reward-scale 1.0 assoc-decay? true}}]
   (let [reward-focus (filterv #(contains? (:items attn) %) (distinct focused))
         ;; bottom-up weights for wage split: effective salience * novelty,
         ;; at least epsilon
@@ -320,14 +362,15 @@
                         [a' (assoc paid id p)]))
                     [attn {}] reward-focus))
           [attn {}])
-        goal-deltas (if (some (fn [[_ d]] (not= 0.0 (double d))) outcome-goals)
-                      outcome-goals
+        explicit-goals? (some? outcome-goals)
+        goal-deltas (if explicit-goals?
+                      (or outcome-goals {})
                       (if (pos? magnitude)
                         (into {} (for [g (keys drives)] [g magnitude]))
                         {}))
         attn (if (pos? magnitude)
                (-> attn
-                   (learn-goal-assoc! reward-focus goal-deltas)
+                   (learn-goal-assoc! reward-focus goal-deltas assoc-decay?)
                    (learn-salience! reward-focus magnitude))
                attn)]
     [attn wages]))
@@ -348,29 +391,33 @@
                           :salience-decay each cycle and merged by max with
                           new observation values into :observed-salience.
                           Learned reward salience lives separately in
-                          :learned-salience; effective :salience is
-                          max(learned, observed), so spikes decay instead of
-                          staying permanently sticky while learned salience is
-                          preserved.
+                          :learned-salience and decays gently by
+                          :learned-salience-decay (default 0.99; 1.0 disables)
+                          so background items do not pin at the cap. Effective
+                          :salience is max(learned, observed).
     :drives               map goal id -> drive
     :outcome-goals        map goal id -> signed outcome delta for association
                           learning (association uses |delta|, e.g. per-need
-                          drive deltas from the agent loop)
+                          drive deltas from the agent loop). Absent/nil keeps
+                          the reward-magnitude fallback broadcast to driven
+                          goals; an explicit zero/empty map disables broadcast.
     :reward               scalar outcome valence; attention credit uses its
                           magnitude (wages/salience/assoc), while the loop's
                           policy/value/preference layers carry the sign.
                           Reward is credited to the previous cycle's focus
                           (:prev-focus), not the newly observed focus; on the
                           first cycle it falls back to the current focus.
-  Order: decay/observe bottom-up salience/novelty, compute focus, pay wages
-  from the fund for reward magnitude, learn goal associations and learned
-  salience for the reward focus, collect rent, diffuse STI along links,
-  update Hebbian links among the current focus, forget below-floor items,
-  recompute focus, and remember it as :prev-focus. Returns [attn' info]."
+  Order: decay learned and observed salience + goal associations, observe
+  bottom-up salience/novelty, compute focus, pay wages from the fund for
+  reward magnitude, learn goal associations (capped) and learned salience for
+  the reward focus, collect rent, diffuse STI along links, update Hebbian
+  links among the current focus, forget below-floor items, recompute focus,
+  and remember it as :prev-focus. Returns [attn' info]."
   [attn {:keys [salience novelty drives outcome-goals reward reward-scale]
          :or {reward 0.0 reward-scale 1.0}}]
   (let [prior-focus (vec (or (:prev-focus attn) []))
         decay (observed-decay attn)
+        attn (-> attn decay-learned-salience decay-assoc!)
         attn (update attn :items
                      (fn [items]
                        (into {}
@@ -419,7 +466,8 @@
                                     {:drives drives
                                      :outcome-goals outcome-goals
                                      :reward reward
-                                     :reward-scale reward-scale})
+                                     :reward-scale reward-scale
+                                     :assoc-decay? false})
         attn (collect-rent! attn)
         attn (diffuse! attn)
         attn (hebbian-update! attn focused)

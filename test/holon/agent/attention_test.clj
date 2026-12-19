@@ -1,5 +1,5 @@
 (ns holon.agent.attention-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.attention :as a]))
 
 (defn- approx [x y] (< (Math/abs (- (double x) (double y))) 1e-9))
@@ -135,6 +135,7 @@
 
 (deftest learned-salience-survives-next-cycle-observation
   (let [attn (a/make-attention [:x] {:sti 1.0 :fund 10.0 :salience-rate 0.1
+                                     :learned-salience-decay 1.0
                                      :rent-rate 0.0 :diffusion-rate 0.0
                                      :lti-decay 0.0 :hebbian-rate 0.0})
         learned (a/learn-salience! attn [:x] 1.0)
@@ -174,11 +175,12 @@
     (is (approx 0.0 (get-in attn2 [:items :b :salience])))
     (is (pos? (double (get-in attn2 [:assoc [:a :goal]])))
         "outcome association learned for prior focus")
-    (is (approx 1.0 (get-in attn2 [:assoc [:b :goal]]))
-        "current focus did not receive prior reward association")))
+    (is (approx 0.99 (get-in attn2 [:assoc [:b :goal]]))
+        "current focus did not receive prior reward association; stale association decays gently")))
 
 (deftest observed-salience-spike-decays-while-learned-salience-persists
   (let [attn (a/make-attention [:x] {:sti 1.0 :fund 10.0 :salience-rate 0.1
+                                     :learned-salience-decay 1.0
                                      :rent-rate 0.0 :diffusion-rate 0.0
                                      :lti-decay 0.0 :hebbian-rate 0.0
                                      :bottom-up-rate 0.0 :lti-floor 0.0
@@ -274,3 +276,74 @@
         "learned salience survives episode reset")
     (is (approx 0.1 (get-in reset [:items :a :salience]))
         "effective salience falls back to learned salience")))
+
+(deftest goal-associations-are-capped-and-decay
+  (let [attn (a/make-attention [:early] {:assoc-rate 0.2 :assoc-decay 0.5
+                                        :assoc-cap 0.4})
+        trained (reduce (fn [a _] (a/learn-goal-assoc! a [:early] {:need 1.0}))
+                        attn (range 20))]
+    (is (<= (get-in trained [:assoc [:early :need]]) 0.4)
+        "goal association cannot grow without bound")
+    (is (< 0.39 (double (get-in trained [:assoc [:early :need]])) 0.4000001))
+    (is (< (double (get-in (a/decay-assoc! trained) [:assoc [:early :need]]))
+           0.4)
+        "associations decay explicitly across cycles")
+    (let [a-decayed (reduce (fn [a _] (first (a/cycle a {:drives {} :reward 0.0})))
+                            trained (range 10))]
+      (is (< (double (get-in a-decayed [:assoc [:early :need]] 0.0))
+             (double (get-in trained [:assoc [:early :need]])))
+          "all associations decay across cycles so stale items cannot freeze focus"))
+    (testing "long-run recurring early reward does not freeze focus forever"
+      (let [attn0 (a/make-attention [:early :late]
+                                    {:sti 1.0 :fund 10.0 :budget 1
+                                     :assoc-rate 0.5 :assoc-decay 0.5
+                                     :assoc-cap 0.3 :rent-rate 0.0
+                                     :diffusion-rate 0.0 :hebbian-rate 0.0
+                                     :wage-rate 0.0 :bottom-up-rate 1.0
+                                     :lti-floor 0.0 :salience-rate 0.0})
+            early-trained (reduce (fn [a _]
+                                    (-> (first (a/cycle a {:drives {:need 1.0}
+                                                           :reward 1.0
+                                                           :outcome-goals {:need 1.0}}))
+                                        (assoc :prev-focus [:early])))
+                                  attn0 (range 20))
+            recovered (reduce (fn [a _]
+                                (first (a/cycle a {:salience {:late 1.0}
+                                                   :novelty {:late 1.0}
+                                                   :drives {} :reward 0.0})))
+                              early-trained (range 30))]
+        (is (= [:late] (a/focus recovered {}))
+            "late item can overtake stale early association after decay")))))
+
+(deftest learned-salience-decays-when-not-reinforced
+  (let [attn (a/make-attention [:x] {:salience-rate 0.5 :salience-cap 0.1
+                                     :learned-salience-decay 0.5
+                                     :rent-rate 0.0 :diffusion-rate 0.0
+                                     :hebbian-rate 0.0 :bottom-up-rate 0.0
+                                     :lti-floor 0.0 :salience-decay 0.5})
+        trained (a/learn-salience! attn [:x] 1.0)
+        [decayed _] (a/cycle trained {:salience {:x 0.0} :novelty {:x 1.0}})]
+    (is (approx 0.1 (get-in trained [:items :x :learned-salience])))
+    (is (approx 0.05 (get-in decayed [:items :x :learned-salience]))
+        "unreinforced learned salience decays below the ceiling")
+    (is (approx 0.05 (get-in decayed [:items :x :salience]))))
+  (let [attn (a/make-attention [:x] {:salience-rate 0.5 :salience-cap 0.1
+                                     :learned-salience-decay 1.0
+                                     :rent-rate 0.0 :diffusion-rate 0.0
+                                     :hebbian-rate 0.0 :bottom-up-rate 0.0
+                                     :lti-floor 0.0 :salience-decay 0.5})
+        trained (a/learn-salience! attn [:x] 1.0)]
+    (is (approx 0.1 (get-in (first (a/cycle trained {:drives {} :reward 0.0}))
+                            [:items :x :learned-salience]))
+        "learned-salience-decay 1.0 preserves persistence opt-out")))
+
+(deftest explicit-zero-outcome-goals-do-not-broadcast-reward
+  (let [zero (credit-probe 1.0 {:goal 0.0})
+        empty-map (credit-probe 1.0 {})
+        absent (credit-probe 1.0 nil)]
+    (is (approx 0.0 (get-in zero [:assoc [:a :goal]] 0.0))
+        "explicit zero outcome-goals do not broadcast reward across drives")
+    (is (approx 0.0 (get-in empty-map [:assoc [:a :goal]] 0.0))
+        "explicit empty outcome-goals map does not broadcast reward")
+    (is (approx 0.1 (get-in absent [:assoc [:a :goal]]))
+        "absent outcome-goals retains the reward-magnitude broadcast fallback")))

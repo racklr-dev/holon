@@ -19,7 +19,9 @@
   smoothly over a margin above :floor and saturates at weight * cap so credit
   abs-EMA scale, modulators and attention budget stay well-behaved. A need
   may override with :floor-penalty (weighted cap) and :floor-margin (ramp
-  width above :floor, default max(1, 0.1 * range span))."
+  width above :floor, default min(max(1, 0.1*range-span), 0.5*(lo-floor)),
+  so the default floor ramp ends below the healthy lower bound and adds zero
+  drive inside the healthy range for normalized needs)."
   1.0)
 
 (defn- need-range [need]
@@ -32,9 +34,11 @@
     (let [f (double floor)
           w (double (or (:weight need) 1.0))
           cap (double (or (:floor-penalty need) floor-penalty-cap))
+          default-margin (let [gap (max 0.0 (- lo f))
+                               ideal (max 1.0 (* 0.1 (max 0.0 (- hi lo))))]
+                           (max 1e-12 (min ideal (* 0.5 gap))))
           margin (max 1e-12
-                      (double (or (:floor-margin need)
-                                  (max 1.0 (* 0.1 (max 0.0 (- hi lo)))))))
+                      (double (or (:floor-margin need) default-margin)))
           ;; t=1 at/below floor, t=0 at floor+margin; smoothstep has zero
           ;; slope at both ends (continuous, bounded, monotone).
           t (max 0.0 (min 1.0 (/ (- (+ f margin) h) margin)))

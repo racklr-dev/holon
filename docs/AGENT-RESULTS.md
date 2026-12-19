@@ -203,8 +203,16 @@ new tuning experiments use new result directories):
   (`|reward|`, `|drive delta|`), while policy/value/preference carry the sign.
   Negative outcomes no longer confiscate STI or lower salience; they pay the
   same magnitude wage and strengthen salience/association. `learn-goal-assoc!`
-  clips `>= 0` and uses `|delta|`; when `outcome-goals` has no nonzero delta,
-  attention broadcasts reward magnitude to driven goals.
+  uses `|delta|` with bounded `:assoc-cap` (1.0) and gentle `:assoc-decay`
+  (0.99); cycle-level association decay prevents stale early associations
+  from freezing focus. Explicit zero/empty `outcome-goals` maps disable the
+  reward-magnitude broadcast fallback; absent/nil retains broadcast to driven
+  goals. Learned salience also decays gently by `:learned-salience-decay`
+  (0.99; 1.0 opt-out) so background items do not pin at the cap.
+- Floor-penalty ramp margin defaults to
+  `min(max(1, 0.1*range-span), 0.5*(lo-floor))` (positive epsilon floor) so
+  normalized 0..1 needs incur zero drive inside the healthy range while the
+  smooth bounded floor penalty remains outside it.
 - Attention defaults seed a positive conserved STI fund (`:fund 10.0`) so ECAN
   wages are active from empty items; pass `:fund 0.0` explicitly to disable.
   Learned salience is bounded by `:salience-cap 0.1` so unsigned magnitude

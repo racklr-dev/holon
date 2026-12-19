@@ -332,7 +332,8 @@
         (if (= 1 @ep) (obs :x 0) (obs :y 1)))
       (step-env [_ _]
         (if (= 1 @ep)
-          {:observation (obs :x 0) :reward 2.0 :done? true}
+          {:observation (assoc (obs :x 0) :need-values {:energy 0.8})
+           :reward 2.0 :done? true}
           {:observation (obs :y 1) :reward 0.0 :done? false})))))
 
 (deftest terminal-reward-credits-attention-without-episode-leak
@@ -371,9 +372,11 @@
           "episode 2 item gets no terminal salience credit from episode 1")
       (is (zero? (double (get-in a2 [:attention :assoc [:y :energy]] 0.0)))
           "episode 2 item gets no terminal goal-association leak")
-      (is (approx? sal-x (double (get-in a2 [:attention :items :x :salience])))
-          "terminal focus is not credited a second time in episode 2")
-      (is (approx? assoc-x (double (get-in a2 [:attention :assoc [:x :energy]])))))))
+      (is (approx? (* 0.99 sal-x)
+                   (double (get-in a2 [:attention :items :x :salience])))
+          "terminal focus is not credited a second time in episode 2; learned salience only decays")
+      (is (approx? (* 0.99 assoc-x)
+                   (double (get-in a2 [:attention :assoc [:x :energy]])))))))
 
 (defn- focus-switch-env []
   (reify env/Env

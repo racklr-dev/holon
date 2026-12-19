@@ -163,3 +163,21 @@
       (is (= 0.0 (get prefs-old :health)))
       (is (neg? (get prefs-new :health)))
       (is (< (get prefs-new :health) (get prefs-old :health))))))
+
+(deftest normalized-floor-margin-stays-outside-healthy-range
+  (let [need {:id :energy :setpoint 1.0 :range [0.5 1.0]
+              :weight 0.02 :exponent 2.0 :floor 0.1}
+        drive-at (fn [h] (g/drive need h))]
+    (is (= 0.0 (drive-at 0.5)))
+    (is (= 0.0 (drive-at 0.6)))
+    (is (= 0.0 (drive-at 0.75)))
+    (is (= 0.0 (drive-at 1.0))
+        "default floor margin does not inject drive inside healthy range")
+    (is (pos? (drive-at 0.2))
+        "floor penalty still activates between floor and healthy range")
+    (is (pos? (drive-at 0.1)))
+    (is (< (drive-at 0.2) (drive-at 0.1))
+        "floor penalty remains smooth above the floor")
+    (let [custom (assoc need :floor-margin 0.05)]
+      (is (= 0.0 (g/drive custom 0.5)))
+      (is (pos? (g/drive custom 0.12))))))
