@@ -1282,31 +1282,39 @@
         :neighbors neighbors
         :cell-index cell-index}))))
 
-(defn- coordinate-target-cell [id coords frame R]
-  (let [[x y z] (get coords id)]
-    (when (nil? x)
-      (throw (ex-info "coordinate addressing requires coordinates for every id"
-                      {:id id})))
-    (case frame
-      :geo (lon-lat->cell [x y] R)
-      :abstract
-      (let [all (vals coords)
-            n (count all)
-            cx (/ (reduce + 0.0 (map first all)) n)
-            cy (/ (reduce + 0.0 (map second all)) n)
-            cz (/ (reduce + 0.0 (map #(nth % 2) all)) n)
-            dx (- x cx) dy (- y cy) dz (- z cz)
-            r (Math/sqrt (+ (* dx dx) (* dy dy) (* dz dz)))
-            rr (if (pos? r) r 1.0)
-            lon (if (pos? r)
-                  (* (/ 180.0 3.141592653589793) (Math/atan2 dy dx))
-                  0.0)
-            lat (if (pos? r)
-                  (* (/ 180.0 3.141592653589793)
-                     (Math/asin (max -1.0 (min 1.0 (/ dz rr)))))
-                  0.0)]
-        (lon-lat->cell [lon lat] R))
-      (throw (ex-info "unknown coordinate frame" {:frame frame})))))
+(defn- coordinates-centroid [coords]
+  (let [all (vals coords)
+        n (count all)]
+    [(/ (reduce + 0.0 (map first all)) n)
+     (/ (reduce + 0.0 (map second all)) n)
+     (/ (reduce + 0.0 (map #(nth % 2) all)) n)]))
+
+(defn- coordinate-target-cell
+  ([id coords frame R]
+   (coordinate-target-cell id coords frame R
+                           (when (= frame :abstract)
+                             (coordinates-centroid coords))))
+  ([id coords frame R centroid]
+   (let [[x y z] (get coords id)]
+     (when (nil? x)
+       (throw (ex-info "coordinate addressing requires coordinates for every id"
+                       {:id id})))
+     (case frame
+       :geo (lon-lat->cell [x y] R)
+       :abstract
+       (let [[cx cy cz] centroid
+             dx (- x cx) dy (- y cy) dz (- z cz)
+             r (Math/sqrt (+ (* dx dx) (* dy dy) (* dz dz)))
+             rr (if (pos? r) r 1.0)
+             lon (if (pos? r)
+                   (* (/ 180.0 3.141592653589793) (Math/atan2 dy dx))
+                   0.0)
+             lat (if (pos? r)
+                   (* (/ 180.0 3.141592653589793)
+                      (Math/asin (max -1.0 (min 1.0 (/ dz rr)))))
+                   0.0)]
+         (lon-lat->cell [lon lat] R))
+       (throw (ex-info "unknown coordinate frame" {:frame frame}))))))
 
 (defn- layout-from-coordinates
   [ids channels opts]
@@ -1317,7 +1325,9 @@
     (let [R (long (or (:resolution opts)
                       (throw (ex-info "coordinate addressing requires :resolution" {}))))
           frame (or (:frame opts) :geo)
-          targets (mapv #(coordinate-target-cell % coords frame R) ids)
+          centroid (when (= frame :abstract)
+                     (coordinates-centroid coords))
+          targets (mapv #(coordinate-target-cell % coords frame R centroid) ids)
           occupied (atom #{})
           assigned (long-array (count ids))
           displaced (atom 0)]

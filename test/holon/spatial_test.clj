@@ -475,3 +475,81 @@
       (is (= 16 (count (distinct (vec (:addresses l))))))
       (is (= (vec (:addresses l)) (vec (:addresses l2))))
       (is (= (vec (:addresses l)) (vec (:addresses li)))))))
+
+(deftest coordinate-abstract-centroid-precompute-parity
+  (let [ids [:a :b :c :d :e]
+        coords {:a [0.0 0.0 0.0] :b [1.0 0.0 0.0] :c [0.0 2.0 0.0]
+                :d [0.0 0.0 3.0] :e [1.0 1.0 1.0]
+                :extra [10.0 -4.0 2.0]}
+        R 8
+        all (vals coords)
+        n (count all)
+        cx (/ (reduce + 0.0 (map first all)) n)
+        cy (/ (reduce + 0.0 (map second all)) n)
+        cz (/ (reduce + 0.0 (map #(nth % 2) all)) n)
+        reference (fn [id]
+                    (let [[x y z] (get coords id)
+                          dx (- x cx) dy (- y cy) dz (- z cz)
+                          r (Math/sqrt (+ (* dx dx) (* dy dy) (* dz dz)))
+                          rr (if (pos? r) r 1.0)
+                          lon (if (pos? r)
+                                (* (/ 180.0 3.141592653589793)
+                                   (Math/atan2 dy dx))
+                                0.0)
+                          lat (if (pos? r)
+                                (* (/ 180.0 3.141592653589793)
+                                   (Math/asin (max -1.0 (min 1.0 (/ dz rr)))))
+                                0.0)]
+                      (spatial/lon-lat->cell [lon lat] R)))
+        l (spatial/make-layout ids {:hints {:coordinates coords}}
+                               {:addressing :coordinate :frame :abstract
+                                :resolution R})]
+    (is (= 0 (:collision-displaced l)))
+    (doseq [id ids]
+      (is (= (reference id) (spatial/layout-address l id))
+          (str "abstract target differs for " id)))))
+
+(deftest coordinate-abstract-layout-scales-linearly
+  (let [bench (fn [f warm n]
+                (dotimes [_ warm] (f))
+                (let [ts (double-array n)]
+                  (dotimes [i n]
+                    (let [t0 (System/nanoTime)]
+                      (f)
+                      (aset ts i (/ (double (- (System/nanoTime) t0)) 1000.0))))
+                  (let [s (java.util.Arrays/copyOf ts (int n))]
+                    (java.util.Arrays/sort s)
+                    (aget s 0))))
+        layout-time (fn [n]
+                      (let [ids (mapv #(keyword (str "c" %)) (range n))
+                            coords (into {} (for [i (range n)
+                                                  :let [z (- 1.0 (/ (* 2.0 (+ i 0.5)) n))
+                                                        r (Math/sqrt (max 0.0 (- 1.0 (* z z))))
+                                                        a (* 2.399963229728653 i)]]
+                                              [(nth ids i)
+                                               [(* r (Math/cos a))
+                                                (* r (Math/sin a))
+                                                z]]))]
+                        (bench #(spatial/make-layout
+                                 ids {:hints {:coordinates coords}}
+                                 {:addressing :coordinate :frame :abstract
+                                  :resolution 5})
+                               1 3)))
+        t300 (layout-time 300)
+        t600 (layout-time 600)
+        ratio (/ t600 (max 1.0 t300))]
+    (println (format "spatial abstract layout n=300 %.1f us n=600 %.1f us ratio %.2f"
+                     (double t300) (double t600) (double ratio)))
+    ;; old per-ID centroid recomputation was O(n^2): ratio ~4
+    (is (< ratio 3.0)
+        (str "abstract layout scaling ratio " ratio " suggests quadratic centroid")))
+  (testing "geo frame remains unchanged and does not require centroid"
+    (let [ids [:a :b]
+          coords {:a [0.0 0.0 0.0] :b [0.01 0.01 0.0]}
+          l (spatial/make-layout ids {:hints {:coordinates coords}}
+                                 {:addressing :coordinate :frame :geo
+                                  :resolution 23})]
+      (is (= (spatial/lon-lat->cell [0.0 0.0] 23)
+             (spatial/layout-address l :a)))
+      (is (= (spatial/lon-lat->cell [0.01 0.01] 23)
+             (spatial/layout-address l :b))))))

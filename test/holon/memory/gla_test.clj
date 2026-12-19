@@ -533,3 +533,129 @@
         (is (< (Math/abs (get-param' k 0)) (Math/abs 0.5)) (str "matrix not decayed: " k)))
       (doseq [k [:bup :bgate :bdown :b_lag]]
         (is (= (get-param k 0) (get-param' k 0)) (str "bias/lag bias decayed: " k))))))
+
+(deftest stream-advance-reads-live-parameter-arrays-without-mutating-them
+  (let [spec {:vocab 7 :d-in 3 :d-k 2 :d-v 2 :d-ff 4 :swa-window 3
+              :d-swa 2 :seed 5 :conv-kernel 3}
+        m (gla/init-model spec)
+        st (gla/init-stream-state m)
+        snapshot (fn [] (into {} (for [[k ^doubles a] (:params m)]
+                                   [k (vec a)])))
+        before (snapshot)
+        _ (gla/stream-advance m st 0)
+        after (snapshot)]
+    (testing "stream-advance does not mutate parameter arrays or state"
+      (is (= before after)))
+    (testing "in-place updates to every packed parameter group are observed"
+      (let [params (:params m)
+            bump! (fn [k idx delta]
+                    (let [^doubles a (get params k)]
+                      (aset a idx (+ (aget a idx) delta))))
+            put! (fn [k idx v]
+                   (let [^doubles a (get params k)]
+                     (aset a idx v)))]
+        (doseq [[k idx delta]
+                [[:conv-k 0 0.25] [:conv-b 0 0.1] [:Wq 0 0.2] [:Wk 1 -0.1]
+                 [:Wv 0 0.3] [:Wg 1 0.15] [:bg 0 0.05] [:Wz 0 -0.2]
+                 [:bz 1 0.1] [:Wr 0 0.05] [:br 1 -0.05] [:Wup 0 0.2]
+                 [:bup 0 0.1] [:Wgate 0 -0.1] [:bgate 1 0.05]
+                 [:Wdown 0 0.1] [:bdown 1 0.1] [:Wqa 0 0.2]
+                 [:Wka 0 -0.1] [:Wva 0 0.15] [:b_lag 0 0.2]]]
+          (bump! k idx delta))
+        (put! :rms-g 0 1.3)
+        (put! :bo 0 0.4))
+      (let [got (:probs (gla/stream-advance m st 0))
+            expected (gla/next-probs m [0])]
+        (dotimes [i 7]
+          (is (< (Math/abs (- (aget ^doubles expected i)
+                              (aget ^doubles got i)))
+                 1e-12)
+              (str "mutated parameter not observed at " i)))))))
+
+(deftest stream-advance-microbench-without-per-token-repack
+  (let [bench (fn [f warm n]
+                (dotimes [_ warm] (f))
+                (let [ts (double-array n)]
+                  (dotimes [i n]
+                    (let [t0 (System/nanoTime)]
+                      (f)
+                      (aset ts i (/ (double (- (System/nanoTime) t0)) 1000.0))))
+                  (let [s (java.util.Arrays/copyOf ts (int n))]
+                    (java.util.Arrays/sort s)
+                    [(aget s 0) (aget s (quot n 2))])))
+        m (gla/init-model {:vocab 256 :d-in 12 :d-k 12 :d-v 12
+                           :d-ff 24 :swa-window 16 :seed 1})
+        st (gla/init-stream-state m)
+        results (vec (repeatedly 3 #(bench #(gla/stream-advance m st 5) 40 400)))
+        min-us (reduce min (map first results))
+        best-med (reduce min (map second results))]
+    (println (format "GLA stream-advance combined dff24 W16 min %.2f us med %.2f us"
+                     (double min-us) (double best-med)))
+    ;; baseline at HEAD packed every weight matrix per token (~16 us min)
+    (is (< min-us 14.0)
+        (str "stream-advance min " min-us " us suggests per-token repacking"))))
+
+(deftest backward-targetless-skips-zero-multiply-work
+  (let [spec {:vocab 6 :d-in 3 :d-k 2 :d-v 2 :d-ff 4 :swa-window 3
+              :d-swa 2 :seed 4 :conv-kernel 3}
+        m (gla/init-model spec)
+        toks [1 2 0 4]
+        f (gla/forward m toks)
+        fp (pure/forward m toks)
+        same? (fn [x y]
+                (or (= x y)
+                    (and (Double/isNaN x) (Double/isNaN y))
+                    (< (Math/abs (- x y)) 1e-12)))
+        compare-grads (fn [gn gp label]
+                        (is (= (set (keys gn)) (set (keys gp)))
+                            (str label " grad keys"))
+                        (doseq [k (keys gn)]
+                          (let [^doubles a (get gn k)
+                                ^doubles b (get gp k)]
+                            (dotimes [i (alength a)]
+                              (is (same? (aget a i) (aget b i))
+                                  (str label " grad mismatch " k " " i
+                                       " native=" (aget a i)
+                                       " pure=" (aget b i)))))))]
+    (testing "all-targetless finite gradients are exact zeros and match pure"
+      (let [neg (assoc f :cache (mapv #(assoc % :target -1) (:cache f)))
+            negp (assoc fp :cache (mapv #(assoc % :target -1) (:cache fp)))
+            gn (gla/backward m neg)
+            gp (pure/backward m negp)]
+        (doseq [k (keys gn)]
+          (let [^doubles a (get gn k)]
+            (dotimes [i (alength a)]
+              (is (= 0.0 (aget a i))
+                  (str "targetless grad not zero " k " " i)))))
+        (compare-grads gn gp "all-targetless finite")))
+    (testing "NaN and Inf readout weights propagate exactly through targetless path"
+      (let [^doubles wo (get-in m [:params :Wo])]
+        (aset wo 0 Double/NaN)
+        (aset wo 5 Double/POSITIVE_INFINITY))
+      (let [neg (assoc f :cache (mapv #(assoc % :target -1) (:cache f)))
+            negp (assoc fp :cache (mapv #(assoc % :target -1) (:cache fp)))
+            gn (gla/backward m neg)
+            gp (pure/backward m negp)]
+        (compare-grads gn gp "all-targetless non-finite")))))
+
+(deftest backward-targetless-microbench
+  (let [bench (fn [f warm n]
+                (dotimes [_ warm] (f))
+                (let [ts (double-array n)]
+                  (dotimes [i n]
+                    (let [t0 (System/nanoTime)]
+                      (f)
+                      (aset ts i (/ (double (- (System/nanoTime) t0)) 1000.0))))
+                  (let [s (java.util.Arrays/copyOf ts (int n))]
+                    (java.util.Arrays/sort s)
+                    [(aget s 0) (aget s (quot n 2))])))
+        m (gla/init-model {:vocab 512 :d-in 8 :d-k 4 :d-v 4 :seed 1 :conv-kernel 3})
+        toks (vec (take 32 (cycle [1 2 3 4 5 6 7 8])))
+        f (gla/forward m toks)
+        neg (assoc f :cache (mapv #(assoc % :target -1) (:cache f)))
+        [min-us med-us] (bench #(gla/backward m neg) 10 100)]
+    (println (format "GLA backward all-target<0 T=32 V=512 min %.2f us med %.2f us"
+                     (double min-us) (double med-us)))
+    ;; baseline at HEAD: min ~94 us from T*V*dv zero multiplies
+    (is (< min-us 80.0)
+        (str "targetless backward min " min-us " us suggests per-step zero loop"))))

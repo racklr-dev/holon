@@ -524,25 +524,6 @@
         (when (>= tgt V)
           (throw (ex-info "target id out of range" {:index i :target tgt :vocab V})))))))
 
-(defn- softmax-inplace-region
-  [^long V ^doubles probs]
-  (native ^:hold-gc [^long V ^doubles probs]
-    (let [mx (loop [i 0 m (aget probs 0)]
-               (if (< i V)
-                 (let [v (aget probs i)]
-                   (recur (inc i) (if (> v m) v m)))
-                 m))
-          total (loop [i 0 s 0.0]
-                  (if (< i V)
-                    (let [z (- (aget probs i) mx)
-                          ev (if (= z z) (Math/exp z) z)]
-                      (aset probs i ev)
-                      (recur (inc i) (+ s ev)))
-                    s))]
-      (dotimes [i V]
-        (aset probs i (/ (aget probs i) total)))
-      nil)))
-
 (defn- softmax-loss-region ^double
   [^long V ^long T ^long bLogits ^long bProbs ^longs tgts ^doubles B]
   (native [^long V ^long T ^long bLogits ^long bProbs ^longs tgts ^doubles B]
@@ -642,68 +623,25 @@
        :final-state final-state}
       {::tokens toks ::targets targets ::buffers B})))
 
-(def ^:private stream-base-param-keys
-  [:conv-k :conv-b :Wq :Wk :Wv :Wg :bg :Wz :bz :Wr :br :rms-g :bo])
+(def ^:private empty-param-array (double-array 0))
 
-(defn- stream-param-keys-for [^long dff ^long W]
-  (cond-> stream-base-param-keys
-    (pos? dff) (into [:Wup :bup :Wgate :bgate :Wdown :bdown])
-    (pos? W) (into swa-param-keys)))
-
-(defn- pack-stream-params ^doubles [V di dk dv K dff dswa W params]
-  (let [ks (stream-param-keys-for dff W)
-        total (reduce (fn [^long acc k]
-                        (+ acc (param-size k V di dk dv K dff dswa W)))
-                      0 ks)
-        a (double-array total)]
-    (loop [ks ks off 0]
-      (if (seq ks)
-        (let [k (first ks)
-              ^doubles src (get params k)
-              sz (alength src)]
-          (System/arraycopy src 0 a (long off) sz)
-          (recur (next ks) (+ (long off) sz)))
-        a))))
-
-(defn- stream-region
-  "One-token streaming GLA step. E and Wo are passed directly; the remaining
-  parameters are packed in `P` in stream-param-keys order. Reads recurrent
-  state Sold; writes Snew and logits into probs, using scratch for activations."
-  [^long V ^long di ^long dk ^long dv ^long K ^long tok ^long dff
-   ^long W ^long dswa ^long n
-   ^longs rec ^doubles E ^doubles Wo ^doubles P
-   ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch
-   ^doubles ring-k ^doubles ring-v]
-  (native ^{:specialize [V di dk dv K] :max-variants 16}
-           [^long V ^long di ^long dk ^long dv ^long K ^long tok ^long dff
-            ^long W ^long dswa ^long n
-            ^longs rec ^doubles E ^doubles Wo ^doubles P
-            ^doubles Sold ^doubles Snew ^doubles probs ^doubles scratch
-            ^doubles ring-k ^doubles ring-v]
+(defn- stream-proj-region
+  "Streaming causal conv and input projections over raw parameter arrays.
+  Writes conv/projection activations into `scratch`."
+  [^long di ^long dk ^long dv ^long K ^long tok
+   ^longs rec ^doubles E
+   ^doubles conv-k ^doubles conv-b
+   ^doubles Wq ^doubles Wk ^doubles Wv ^doubles Wg ^doubles bg
+   ^doubles Wz ^doubles bz ^doubles Wr ^doubles br
+   ^doubles scratch]
+  (native ^{:specialize [di dk dv] :max-variants 16}
+           [^long di ^long dk ^long dv ^long K ^long tok
+            ^longs rec ^doubles E
+            ^doubles conv-k ^doubles conv-b
+            ^doubles Wq ^doubles Wk ^doubles Wv ^doubles Wg ^doubles bg
+            ^doubles Wz ^doubles bz ^doubles Wr ^doubles br
+            ^doubles scratch]
     (let [nrec (alength rec)
-          oConvK 0
-          oConvB (+ oConvK (* di K))
-          oWq (+ oConvB di)
-          oWk (+ oWq (* dk di))
-          oWv (+ oWk (* dk di))
-          oWg (+ oWv (* dv di))
-          oBg (+ oWg (* dk di))
-          oWz (+ oBg dk)
-          oBz (+ oWz (* dv di))
-          oWr (+ oBz dv)
-          oBr (+ oWr (* dv di))
-          oRms (+ oBr dv)
-          oBo (+ oRms dv)
-          oWup (+ oBo V)
-          oBup (+ oWup (* dff dv))
-          oWgate (+ oBup dff)
-          oBgate (+ oWgate (* dff dv))
-          oWdown (+ oBgate dff)
-          oBdown (+ oWdown (* dv dff))
-          oWqa (if (> dff 0) (+ oBdown dv) (+ oBo V))
-          oWka (+ oWqa (* dswa di))
-          oWva (+ oWka (* dswa di))
-          oBLag (+ oWva (* dv di))
           sE 0
           sQ (+ sE di)
           sK (+ sQ dk)
@@ -712,23 +650,18 @@
           sZg (+ sV dv)
           sSil (+ sZg dv)
           sRgate (+ sSil dv)
-          sOGated (+ sRgate dv)
-          sONorm (+ sOGated dv)
-          toff (* tok di)
-          swa-out (double-array (if (> W 0) dv 1))
-          swa-q (double-array (if (> W 0) dswa 1))
-          swa-scores (double-array (if (> W 0) W 1))]
+          toff (* tok di)]
       ;; causal conv
       (dotimes [i di]
         (let [base (* i K)]
-          (loop [l 0 acc (aget P (+ oConvB i))]
+          (loop [l 0 acc (aget conv-b i)]
             (if (< l K)
               (let [acc (if (= l 0)
-                          (+ acc (* (aget P (+ oConvK base l))
+                          (+ acc (* (aget conv-k (+ base l))
                                     (aget E (+ toff i))))
                           (if (<= l nrec)
                             (let [pt (aget rec (- nrec l))]
-                              (+ acc (* (aget P (+ oConvK base l))
+                              (+ acc (* (aget conv-k (+ base l))
                                         (aget E (+ (* pt di) i)))))
                             acc))]
                 (recur (inc l) acc))
@@ -740,29 +673,55 @@
             (if (< i di)
               (let [ei (aget scratch (+ sE i))]
                 (recur (inc i)
-                       (+ aq (* (aget P (+ oWq off i)) ei))
-                       (+ ak (* (aget P (+ oWk off i)) ei))
-                       (+ aw (* (aget P (+ oWg off i)) ei))))
+                       (+ aq (* (aget Wq (+ off i)) ei))
+                       (+ ak (* (aget Wk (+ off i)) ei))
+                       (+ aw (* (aget Wg (+ off i)) ei))))
               (do
                 (aset scratch (+ sQ j) aq)
                 (aset scratch (+ sK j) ak)
-                (aset scratch (+ sG j) (native-sigmoid (+ aw (aget P (+ oBg j))))))))))
+                (aset scratch (+ sG j) (native-sigmoid (+ aw (aget bg j)))))))))
       (dotimes [l dv]
         (let [off (* l di)]
           (loop [i 0 av 0.0 az 0.0 ar 0.0]
             (if (< i di)
               (let [ei (aget scratch (+ sE i))]
                 (recur (inc i)
-                       (+ av (* (aget P (+ oWv off i)) ei))
-                       (+ az (* (aget P (+ oWz off i)) ei))
-                       (+ ar (* (aget P (+ oWr off i)) ei))))
-              (let [zl (+ az (aget P (+ oBz l)))
+                       (+ av (* (aget Wv (+ off i)) ei))
+                       (+ az (* (aget Wz (+ off i)) ei))
+                       (+ ar (* (aget Wr (+ off i)) ei))))
+              (let [zl (+ az (aget bz l))
                     sg (native-sigmoid zl)]
                 (aset scratch (+ sV l) av)
                 (aset scratch (+ sZg l) zl)
                 (aset scratch (+ sSil l) (* zl sg))
                 (aset scratch (+ sRgate l)
-                      (native-sigmoid (+ ar (aget P (+ oBr l))))))))))
+                      (native-sigmoid (+ ar (aget br l)))))))))
+      nil)))
+
+(defn- stream-mix-region
+  "Streaming recurrence, optional causal sliding-window attention, and the
+  gated write into scratch. Reads raw parameter arrays."
+  [^long di ^long dk ^long dv ^long W ^long dswa ^long n
+   ^doubles scratch ^doubles Sold ^doubles Snew
+   ^doubles ring-k ^doubles ring-v
+   ^doubles Wqa ^doubles Wka ^doubles Wva ^doubles b_lag]
+  (native ^{:specialize [di dk dv] :max-variants 16}
+           [^long di ^long dk ^long dv ^long W ^long dswa ^long n
+            ^doubles scratch ^doubles Sold ^doubles Snew
+            ^doubles ring-k ^doubles ring-v
+            ^doubles Wqa ^doubles Wka ^doubles Wva ^doubles b_lag]
+    (let [sE 0
+          sQ (+ sE di)
+          sK (+ sQ dk)
+          sG (+ sK dk)
+          sV (+ sG dk)
+          sZg (+ sV dv)
+          sSil (+ sZg dv)
+          sRgate (+ sSil dv)
+          sOGated (+ sRgate dv)
+          swa-out (double-array (if (> W 0) dv 1))
+          swa-q (double-array (if (> W 0) dswa 1))
+          swa-scores (double-array (if (> W 0) W 1))]
       ;; recurrence
       (dotimes [j dk]
         (let [gj (aget scratch (+ sG j))
@@ -782,7 +741,7 @@
                 (if (< i di)
                   (let [ei (aget scratch (+ sE i))]
                     (recur (inc i)
-                           (+ aq (* (aget P (+ oWqa (+ off i))) ei))))
+                           (+ aq (* (aget Wqa (+ off i)) ei))))
                   (aset swa-q j aq)))))
           (dotimes [j dswa]
             (let [off (* j di)]
@@ -790,7 +749,7 @@
                 (if (< i di)
                   (let [ei (aget scratch (+ sE i))]
                     (recur (inc i)
-                           (+ ak (* (aget P (+ oWka (+ off i))) ei))))
+                           (+ ak (* (aget Wka (+ off i)) ei))))
                   (aset ring-k (+ (* slot dswa) j) ak)))))
           (dotimes [l dv]
             (let [off (* l di)]
@@ -798,7 +757,7 @@
                 (if (< i di)
                   (let [ei (aget scratch (+ sE i))]
                     (recur (inc i)
-                           (+ av (* (aget P (+ oWva (+ off i))) ei))))
+                           (+ av (* (aget Wva (+ off i)) ei))))
                   (aset ring-v (+ (* slot dv) l) av)))))
           (let [nwin (if (>= (+ n 1) W) W (+ n 1))
                 inv (/ 1.0 (Math/sqrt (double dswa)))]
@@ -813,7 +772,7 @@
                                               (aget ring-k (+ kbase j)))))
                              acc))]
                 (aset swa-scores lag
-                      (+ (* dotv inv) (aget P (+ oBLag lag))))))
+                      (+ (* dotv inv) (aget b_lag lag)))))
             (let [mx (loop [lag 0 m (aget swa-scores 0)]
                        (if (< lag nwin)
                          (let [v (aget swa-scores lag)]
@@ -838,58 +797,89 @@
                             s))]
                 (aset swa-out l acc)))))
         nil)
-      (let [silm (aget scratch sSil)
-            ffn-h (double-array (if (> dff 0) dff 1))
-            ffn-o (double-array dv)]
-        (dotimes [l dv]
-          (let [val (loop [j 0 acc 0.0]
-                      (if (< j dk)
-                        (recur (inc j)
-                               (+ acc (* (aget scratch (+ sQ j))
-                                         (aget Snew (+ (* j dv) l)))))
-                        acc))
-                val (if (> W 0) (+ val (aget swa-out l)) val)]
-            (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
-        (if (> dff 0)
-          (do
-            (dotimes [h dff]
-              (let [off (* h dv)]
-                (loop [l 0 aup (aget P (+ oBup h))
-                       ag (aget P (+ oBgate h))]
-                  (if (< l dv)
-                    (let [ol (aget scratch (+ sOGated l))]
-                      (recur (inc l)
-                             (+ aup (* (aget P (+ oWup (+ off l))) ol))
-                             (+ ag (* (aget P (+ oWgate (+ off l))) ol))))
-                    (let [sg (native-sigmoid ag)]
-                      (aset ffn-h h (* ag sg aup)))))))
-            (dotimes [l dv]
-              (loop [h 0 acc (aget P (+ oBdown l))]
-                (if (< h dff)
-                  (recur (inc h)
-                         (+ acc (* (aget P (+ oWdown (+ (* l dff) h)))
-                                   (aget ffn-h h))))
-                  (aset ffn-o l (+ (aget scratch (+ sOGated l)) acc))))))
-          (dotimes [l dv]
-            (aset ffn-o l (aget scratch (+ sOGated l)))))
-        (let [sq (loop [l 0 s 0.0]
-                   (if (< l dv)
-                     (let [vv (aget ffn-o l)]
-                       (recur (inc l) (+ s (* vv vv))))
-                     s))
-              rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))]
-          (dotimes [l dv]
-            (aset scratch (+ sONorm l)
-                  (* (aget P (+ oRms l))
-                     (/ (aget ffn-o l) rms))))
-          (dotimes [c V]
-            (let [off (* c dv)]
-              (loop [l 0 acc (aget P (+ oBo c))]
+      (dotimes [l dv]
+        (let [val (loop [j 0 acc 0.0]
+                    (if (< j dk)
+                      (recur (inc j)
+                             (+ acc (* (aget scratch (+ sQ j))
+                                       (aget Snew (+ (* j dv) l)))))
+                      acc))
+              val (if (> W 0) (+ val (aget swa-out l)) val)]
+          (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
+      nil)))
+
+(defn- stream-out-region
+  "Streaming SwiGLU FFN, RMSNorm and readout over raw parameter arrays.
+  Writes logits into `probs`."
+  [^long V ^long di ^long dk ^long dv ^long dff
+   ^doubles scratch ^doubles probs
+   ^doubles Wup ^doubles bup ^doubles Wgate ^doubles bgate
+   ^doubles Wdown ^doubles bdown
+   ^doubles rms-g ^doubles bo ^doubles Wo]
+  (native ^{:specialize [V di dk dv] :max-variants 16}
+           [^long V ^long di ^long dk ^long dv ^long dff
+            ^doubles scratch ^doubles probs
+            ^doubles Wup ^doubles bup ^doubles Wgate ^doubles bgate
+            ^doubles Wdown ^doubles bdown
+            ^doubles rms-g ^doubles bo ^doubles Wo]
+    (let [sOGated (+ di (* 3 dk) (* 4 dv))
+          sONorm (+ di (* 3 dk) (* 5 dv))
+          ffn-h (double-array (if (> dff 0) dff 1))
+          ffn-o (double-array dv)]
+      (if (> dff 0)
+        (do
+          (dotimes [h dff]
+            (let [off (* h dv)]
+              (loop [l 0 aup (aget bup h)
+                     ag (aget bgate h)]
                 (if (< l dv)
-                  (recur (inc l)
-                         (+ acc (* (aget Wo (+ off l))
-                                   (aget scratch (+ sONorm l)))))
-                  (aset probs c acc)))))
+                  (let [ol (aget scratch (+ sOGated l))]
+                    (recur (inc l)
+                           (+ aup (* (aget Wup (+ off l)) ol))
+                           (+ ag (* (aget Wgate (+ off l)) ol))))
+                  (let [sg (native-sigmoid ag)]
+                    (aset ffn-h h (* ag sg aup)))))))
+          (dotimes [l dv]
+            (loop [h 0 acc (aget bdown l)]
+              (if (< h dff)
+                (recur (inc h)
+                       (+ acc (* (aget Wdown (+ (* l dff) h))
+                                 (aget ffn-h h))))
+                (aset ffn-o l (+ (aget scratch (+ sOGated l)) acc))))))
+        (dotimes [l dv]
+          (aset ffn-o l (aget scratch (+ sOGated l)))))
+      (let [sq (loop [l 0 s 0.0]
+                 (if (< l dv)
+                   (let [vv (aget ffn-o l)]
+                     (recur (inc l) (+ s (* vv vv))))
+                   s))
+            rms (Math/sqrt (+ 1e-5 (/ sq (double dv))))]
+        (dotimes [l dv]
+          (aset scratch (+ sONorm l)
+                (* (aget rms-g l)
+                   (/ (aget ffn-o l) rms))))
+        (dotimes [c V]
+          (let [off (* c dv)]
+            (loop [l 0 acc (aget bo c)]
+              (if (< l dv)
+                (recur (inc l)
+                       (+ acc (* (aget Wo (+ off l))
+                                 (aget scratch (+ sONorm l)))))
+                (aset probs c acc)))))
+        (let [mx (loop [i 0 m (aget probs 0)]
+                   (if (< i V)
+                     (let [v (aget probs i)]
+                       (recur (inc i) (if (> v m) v m)))
+                     m))
+              total (loop [i 0 s 0.0]
+                      (if (< i V)
+                        (let [z (- (aget probs i) mx)
+                              ev (if (= z z) (Math/exp z) z)]
+                          (aset probs i ev)
+                          (recur (inc i) (+ s ev)))
+                        s))]
+          (dotimes [i V]
+            (aset probs i (/ (aget probs i) total)))
           nil)))))
 
 (defn init-stream-state
@@ -934,19 +924,45 @@
           swa? (pos? W)
           ^doubles ring-k (if swa?
                             (aclone ^doubles (or (:swa-k state) (zeros (* W dswa))))
-                            (double-array 0))
+                            empty-param-array)
           ^doubles ring-v (if swa?
                             (aclone ^doubles (or (:swa-v state) (zeros (* W dv))))
-                            (double-array 0))
+                            empty-param-array)
           n (long (if swa? (or (:swa-n state) 0) 0))
-          P (pack-stream-params V di dk dv K dff dswa W params)
+          ^doubles E (:E params)
+          ^doubles Wo (:Wo params)
+          ^doubles conv-k (:conv-k params)
+          ^doubles conv-b (:conv-b params)
+          ^doubles Wq (:Wq params)
+          ^doubles Wk (:Wk params)
+          ^doubles Wv (:Wv params)
+          ^doubles Wg (:Wg params)
+          ^doubles bg (:bg params)
+          ^doubles Wz (:Wz params)
+          ^doubles bz (:bz params)
+          ^doubles Wr (:Wr params)
+          ^doubles br (:br params)
+          ^doubles rms-g (:rms-g params)
+          ^doubles bo (:bo params)
+          ^doubles Wup (if (pos? dff) (:Wup params) empty-param-array)
+          ^doubles bup (if (pos? dff) (:bup params) empty-param-array)
+          ^doubles Wgate (if (pos? dff) (:Wgate params) empty-param-array)
+          ^doubles bgate (if (pos? dff) (:bgate params) empty-param-array)
+          ^doubles Wdown (if (pos? dff) (:Wdown params) empty-param-array)
+          ^doubles bdown (if (pos? dff) (:bdown params) empty-param-array)
+          ^doubles Wqa (if swa? (:Wqa params) empty-param-array)
+          ^doubles Wka (if swa? (:Wka params) empty-param-array)
+          ^doubles Wva (if swa? (:Wva params) empty-param-array)
+          ^doubles b_lag (if swa? (:b_lag params) empty-param-array)
           Snew (zeros (* dk dv))
           probs (zeros V)
           scratch (zeros (+ di (* 3 dk) (* 6 dv)))]
-      (stream-region V di dk dv K tok dff W dswa n rec
-                     ^doubles (:E params) ^doubles (:Wo params) P
-                     S Snew probs scratch ring-k ring-v)
-      (softmax-inplace-region V probs)
+      (stream-proj-region di dk dv K tok rec E conv-k conv-b
+                          Wq Wk Wv Wg bg Wz bz Wr br scratch)
+      (stream-mix-region di dk dv W dswa n scratch S Snew ring-k ring-v
+                         Wqa Wka Wva b_lag)
+      (stream-out-region V di dk dv dff scratch probs
+                         Wup bup Wgate bgate Wdown bdown rms-g bo Wo)
       (cond-> {:S Snew
                :recent (if (> K 1)
                          (vec (take-last (dec K) (conj recent tok)))
@@ -1036,7 +1052,24 @@
           ffn-o (double-array dv)
           swa-scores (double-array (if (> W 0) W 1))
           swa-dalpha (double-array (if (> W 0) W 1))
-          swa-dq (double-array (if (> W 0) dswa 1))]
+          swa-dq (double-array (if (> W 0) dswa 1))
+          has-targetless?
+          (loop [i 0 b false]
+            (if (< i T)
+              (recur (inc i) (or b (< (aget tgts i) 0)))
+              b))
+          wo-targetless (double-array (if has-targetless? dv 1))]
+      ;; For target<0 the readout gradient do[l] is sum_c 0.0*Wo[c,l]:
+      ;; +0.0 unless that column holds NaN/Inf. Compute that once instead of
+      ;; multiplying every targetless step by the whole readout matrix.
+      (if has-targetless?
+        (dotimes [c V]
+          (let [off (* c dv)]
+            (dotimes [l dv]
+              (let [z (* 0.0 (aget P (+ oWo off l)))]
+                (if (not= z z)
+                  (aset wo-targetless l z))))))
+        nil)
       (loop [t (dec T)]
         (if (>= t 0)
           (let [dkoff (* t dk)
@@ -1079,11 +1112,7 @@
                                (+ acc (* dl (aget P (+ oWo (* c dv) l))))))
                       (aset do l acc)))))
               (dotimes [l dv]
-                (loop [c 0 acc 0.0]
-                  (if (< c V)
-                    (recur (inc c)
-                           (+ acc (* 0.0 (aget P (+ oWo (* c dv) l)))))
-                    (aset do l acc)))))
+                (aset do l (aget wo-targetless l))))
             ;; SwiGLU FFN forward recompute (needed for RMSNorm input and grads)
             (if (> dff 0)
               (do
