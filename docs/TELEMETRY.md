@@ -67,9 +67,11 @@ automatic tuning gates:
 
 - **SP**: `:under-capacity?` is pressure/misconfiguration — columns at the
   configured synapse cap, or >= 20% always-active columns. `:over-capacity?`
-  is unused headroom — at least half the columns never-active/stalled. SP
-  per-step `:selection-saturated?` means `overlapping-columns > target slots`
-  (excess demand), not merely selecting the target number of columns.
+  is unused headroom — `max(never-active, stalled) >= 50%` of columns (stalled
+  already includes never-active, so 25% inactive is not double-counted into
+  half). SP per-step `:selection-saturated?` means
+  `overlapping-columns > target slots` (excess demand), not merely selecting
+  the target number of columns.
 - **TM**: `:under-capacity?` is real pressure/fault — bounded cap saturation
   (only when a cap is actually configured; unbounded caps report nil), dead
   fraction >= 25%, or burst rate >= 50% *with less than 50% unused headroom*.
@@ -77,7 +79,9 @@ automatic tuning gates:
   issue, not undersized capacity. `:over-capacity?` means unused fraction
   >= 50% (headroom).
 - **RL traces**: `:under-capacity?` is near-full (>= 80%) or cap-hit groups;
-  `:over-capacity?` is mostly empty (< 10% occupancy).
+  `:over-capacity?` is mostly empty (< 10% occupancy); q/value flags are only
+  evaluated when that layer's snapshot is present (absent qa/value never
+  creates phantom headroom), and value cap-hit groups are not invented.
 - `tel/health-assessment` rejects under-capacity/pressure flags (reasons
   `:spatial-under-capacity`, `:temporal-memory-under-capacity`,
   `:policy-under-capacity`, `:q-under-capacity`, `:value-under-capacity`) and
@@ -105,10 +109,16 @@ Progress (`:progress`): status is `:insufficient-data`, `:improving`,
 `:min-episodes 6`, `:block-size 3`, `:window 6`, `:patience 1`,
 `:min-delta 0.0`, `:noise-k 1.0`.
 
-- Reward series keeps numeric episode rewards; rolling means use the last
-  `:window` rewards; block means use consecutive full blocks of `:block-size`.
-- Noise context: `noise = max(sd(block-means), sd(rewards) * sqrt(2/block-size))`;
-  effective threshold = `max(:min-delta, :noise-k * noise)`.
+- Reward series keeps finite numeric episode rewards (NaN/Inf excluded);
+  rolling means use the last `:window` finite rewards; block means use
+  consecutive full blocks of `:block-size`.
+- Noise context: pooled within-block standard deviation
+  `within-sd = sqrt(SS_within / (nblocks * (block-size - 1)))`, giving
+  `noise = within-sd * sqrt(2/block-size)` (so clean slopes do not inflate
+  their own threshold). An explicit non-negative finite `:noise` option
+  overrides this (`:noise-source :explicit` vs `:within-block`); effective
+  threshold = `max(:min-delta, :noise-k * noise)`. Descriptive `:block-sd`,
+  `:reward-sd`, `:within-sd` and `:within-se` are also reported.
 - With fewer than `:min-episodes` rewards or fewer than `patience + 1` blocks,
   status is `:insufficient-data` (`:reason :too-few-episodes-or-blocks`).
 - `:improving`: the last `:patience` block-to-block differences are all above
@@ -119,7 +129,8 @@ Progress (`:progress`): status is `:insufficient-data`, `:improving`,
 - `:plateaued`: otherwise (block differences within noise threshold).
 - Output includes `:block-means`, `:blocks`, `:block-diffs`, `:rolling-means`,
   `:recent-mean`, `:prior-mean`, `:delta`, `:reward-sd`, `:block-sd`,
-  `:noise`, `:threshold`, `:peak-gap` and `:reason`.
+  `:within-sd`, `:within-se`, `:noise`, `:noise-source`, `:threshold`,
+  `:peak-gap` and `:reason`.
 
 Capacity (`:capacity`): status is `:insufficient-data`, `:headroom`,
 `:pressure` or `:saturated`, derived from per-episode capacity observations
@@ -292,14 +303,17 @@ the baseline with paired-seed bootstrap intervals, reports `:best-config` and
 significantly superior, the baseline is the selection reference; if a config
 is significantly superior or the baseline is unhealthy, the best healthy
 config is the reference. Candidates non-inferior to the reference are ranked
-by size and the smallest is recommended. Mean/sd ignore non-numeric metric
-values (configs may omit metric keys), omitted `:seeds` derive deterministically
-from result `:seed` values, and empty paired seed sets fail non-inferiority
-instead of reporting a bogus `[0,0]` CI. `:healthy-fn` (config) or
-`:entry-healthy-fn` (summary entry with full per-seed snapshots) gates
-eligibility. `sweep->report-runs` passes per-config latency stats into run
-entries, keys fallback telemetry snapshots by their `:kind`, and reports accept
-latency sequences or stats maps.
+by size and the smallest is recommended. Mean/sd ignore non-numeric and
+non-finite metric values (configs may omit metric keys and NaN/Inf cannot
+poison summaries); per-seed means are nil when a seed has no finite primary
+observations and paired comparisons use only common finite seeds; omitted
+`:seeds` derive deterministically from result `:seed` values, and empty paired
+seed sets fail non-inferiority instead of reporting a bogus `[0,0]` CI.
+`:healthy-fn` (config) or `:entry-healthy-fn` (summary entry with full
+per-seed snapshots) gates eligibility. `sweep->report-runs` passes per-config
+latency stats into run entries, keys fallback telemetry snapshots by
+`(or (:kind tele) :temporal-memory)` (explicit nil kind uses the default), and
+reports accept latency sequences or stats maps.
 
 ### Synthetic sequence and association tasks
 
