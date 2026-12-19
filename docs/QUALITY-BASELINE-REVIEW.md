@@ -1,6 +1,56 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `d886012` (2026-12-19)
+## Current baseline: refreshed from clean commit `56799cb` (2026-12-19)
+
+Refreshed from a clean archive of commit `56799cb` (audit fix batch: sweep
+heterogeneous metrics/seeds, engine Q occupancy bars, report guards, engine
+spatial/GLA hygiene) using `jolt metrics-baseline` with pinned jolt-metrics
+v0.9.0 and the deterministic static profile (`:git false :abstractions false`).
+No dirty or uncommitted files were involved and no source code was changed
+for the baseline refresh.
+
+- Clean analysis at `56799cb`: files=265, unreadable=0, functions=3917,
+  loc=87173, maintainability-avg=55.273, queue=858 (314 critical / 544
+  warning), lints=77 (new-or-worse warning/error=0), duplicate families=129,
+  duplicate-top-level-defs=0.
+- Queue delta vs previous baseline `a10b6f1` / source `d886012`: fixed=0,
+  improved=0, worse=3, new=0, unchanged=855, not-analyzed=0.
+- Worse entries (3): `q-occupancy-bars` 1.48->7.38 (engine group capacity
+  fallback and nested/module occupancy resolution), `summarize-sweep`
+  8.53->11.37 (derived default seeds and empty paired-CI handling) and
+  `snapshot-section` 4.35->5.80 (trace-bar data computed before rendering to
+  avoid empty attention-only charts). These are explicit correctness fixes for
+  reviewed audit findings; no new lint warnings or duplicate families were
+  introduced (engine hygiene/spatial/GLA fixes reduced/removed dead locals and
+  dummies without metric regressions).
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+
+Review disposition:
+
+- Sweep/report/telemetry fixes: numeric-only mean/sd for heterogeneous metric
+  sets, deterministic seed derivation and non-vacuous paired CIs, engine
+  q-snapshot per-group cap/occupancy with report capacity fallbacks, telemetry
+  kind-aware fallback snapshot keying, and attention-only trace-bar guard.
+- Engine hygiene/spatial/GLA fixes: unused region make-state locals removed,
+  stray `^:private` metadata removed from local `B` in `materialize-cache`,
+  zero-SWA workspace dummies use shared empty typed parameter arrays (no tiny
+  unused ring/bias allocations), `assign-nearest-free-idx` terminates on full
+  occupancy returning raw index, and online `restore` uses resolution-table
+  `M` consistently for occ/state while rejecting mismatched checkpoint `:M`.
+- Clean-archive verification at `56799cb`: engine **601 tests / 200,281
+  assertions**, bench **41 / 2,827**, Doom unit **82 / 3,606**, Doom+sidecar
+  **91 / 3,642** — all green; C0 PASS (Revision 3, all 20 checks true;
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical; `perf.edn`
+  timing varies); v5 aggregate rerun byte-identical to committed
+  summary/jsonl/report; synthetic sweep deterministic ignoring timing;
+  example data reproducible ignoring timing fields.
+- Future changes fail on any new duplicate family or duplicate top-level
+  definition, any new/worse warning/error lint, and any new/worse queue entry
+  relative to this reviewed baseline.
+
+## Previous baseline: refreshed from clean commit `d886012` (2026-12-19)
 
 Refreshed from a clean archive of commit `d886012` (telemetry/quantile/
 capacity/sweep/v5 aggregation fixes on top of the prior baseline source

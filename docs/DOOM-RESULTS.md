@@ -1141,10 +1141,10 @@ adoption gate and adoption is evaluated only on the 60-ep arms).
 
 ### Operations, determinism and answer
 
-- Clean-archive checks at `b631e08` (base `a0b251e` plus telemetry, report,
-  sweep and v5-aggregation fixes): engine **594 tests / 200,247 assertions**,
-  bench **41 / 2,827**, demo unit **82 / 3,606**, demo+sidecar **91 / 3,642**
-  — all green. C0 runner PASS (Revision 3, all 20 checks true; `summary.edn`,
+- Clean-archive checks at `56799cb` (base `a0b251e` plus telemetry, report,
+  sweep, v5-aggregation and audit/hygiene fixes): engine **601 tests /
+  200,281 assertions**, bench **41 / 2,827**, demo unit **82 / 3,606**,
+  demo+sidecar **91 / 3,642** — all green. C0 runner PASS (Revision 3, all 20 checks true; `summary.edn`,
   `rows.edn`, `calibration.edn` byte-identical to committed artifacts;
   `perf.edn` timing varies by run); engine generic/no domain tokens; accepted
   `effectiveness-v5/` artifacts unchanged. Quality gate baseline refreshed
