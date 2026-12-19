@@ -16,7 +16,7 @@
     (is (= 64 (count (:columns state))))
     (is (= 8 (count (:regions state))))
     (is (= 8 (count (:candidates state))))
-    (is (= 8 (count (:active (:active arbiter)))))
+    (is (= 8 (count (:active arbiter))))
     (is (= 256 (count (:edges (:affinity state))))))
   (testing "candidate psi 4 distinct features within width"
     (let [fs (bench/candidate-features 7 8)]
