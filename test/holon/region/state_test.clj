@@ -5,6 +5,7 @@
             [holon.region.schema :as schema]
             [holon.region.calibration :as cal]
             [holon.region.checkpoint :as cp]
+            [holon.region.belief :as belief]
             [holon.bench.s1c-c0-fixtures :as fx]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-9))
@@ -184,7 +185,7 @@
              :prior (vec (repeat 31 1.0))
              :support-bins (mapv (fn [i] {:outcome i}) (range 31))}
         c0 (ids/col-id 0)
-        s0 (st/make-state {:seed 10
+        s0 (st/make-state {:seed 10 :belief-forget 1.0 :belief-shock-discount 1.0
                            :initial-columns [{:id c0 :atom :a0}]
                            :initial-regions [{:id (fx/reg 0) :members [c0]}]})
         s1 (st/commit s0 {:channel-events
@@ -238,7 +239,7 @@
              :prior {:alpha 1.0 :beta 1.0}
              :support-bins [{:outcome 0} {:outcome 1}]}
         c0 (ids/col-id 0)
-        s0 (st/make-state {:seed 11
+        s0 (st/make-state {:seed 11 :belief-forget 1.0 :belief-shock-discount 1.0
                            :initial-columns [{:id c0 :atom :a0}]
                            :initial-regions
                            [{:id (fx/reg 0) :members [c0]
@@ -307,7 +308,7 @@
                   :prior [1.0 1.0]
                   :support-bins [{:outcome 0} {:outcome 1}]}
             c0 (ids/col-id 0)
-            s0 (st/make-state {:seed 14
+            s0 (st/make-state {:seed 14 :belief-forget 1.0 :belief-shock-discount 1.0
                                :initial-columns [{:id c0 :atom :a0}]
                                :initial-channels {:ch-global gsch}
                                :initial-regions [{:id (fx/reg 0) :members [c0]}]})
@@ -332,7 +333,7 @@
 (deftest update-channel-validation-before-calibration-binary
   (let [bin (assoc (fx/channel-binary 2) :channel-id :p)
         c0 (ids/col-id 0)
-        s0 (st/make-state {:seed 21
+        s0 (st/make-state {:seed 21 :belief-forget 1.0 :belief-shock-discount 1.0
                            :initial-columns [{:id c0 :atom :a0}]
                            :initial-regions
                            [{:id (fx/reg 0) :members [c0]
@@ -567,3 +568,98 @@
                 [s2b ctx2b] (st/phase-death s1 ctx1)]
             (is (= (enc s2a) (enc s2b)))
             (is (= ctx2a ctx2b))))))))
+
+(deftest belief-forgetting-and-cusum-shock-discounting
+  (let [cnt (assoc (fx/channel-count 1) :channel-id :c)
+        c0 (ids/col-id 0)
+        mk (fn [opts]
+             (st/make-state
+              (merge {:seed 55
+                      :initial-columns [{:id c0 :atom :a0}]
+                      :initial-regions
+                      [{:id (fx/reg 0) :members [c0]
+                        :channels {:c cnt}}]}
+                     opts)))
+        s0 (mk {})
+        s1 (st/commit s0 {:channels {:c 3}})
+        s2 (st/commit s1 {:channels {:c 2}})
+        n1 (get-in s1 [:regions (fx/reg 0) :channels :c])
+        n2 (get-in s2 [:regions (fx/reg 0) :channels :c])
+        sd0 (mk {:belief-forget 1.0 :belief-shock-discount 1.0})
+        sd1 (st/commit sd0 {:channels {:c 3}})
+        sd2 (st/commit sd1 {:channels {:c 1}})]
+    (is (approx= 3.0 (:sum-counts n1)))
+    (is (approx= 1.0 (:exposure n1)))
+    (is (approx= (+ (* 0.99 3.0) 2.0) (:sum-counts n2))
+        "default state belief updates apply exponential forgetting")
+    (is (approx= (+ (* 0.99 1.0) 1.0) (:exposure n2)))
+    (is (= 4.0 (get-in sd2 [:regions (fx/reg 0) :channels :c :sum-counts]))
+        "explicit forget=1 opt-out keeps the additive v1 conjugate contract")
+    (is (= 2.0 (get-in sd2 [:regions (fx/reg 0) :channels :c :exposure])))
+    (let [s0f (mk {:belief-forget 0.5 :belief-shock-discount 0.25})
+          s1f (st/commit s0f {:channels {:c 3}})
+          s2f (st/commit s1f {:channels {:c 2}})
+          s3f (st/commit s2f {:channels {:c 1000}})
+          n2f (get-in s2f [:regions (fx/reg 0) :channels :c])
+          n3f (get-in s3f [:regions (fx/reg 0) :channels :c])
+          ckf (get (:channel-calibration s3f) [(fx/reg 0) :c])]
+      (is (approx= 3.5 (:sum-counts n2f)))
+      (is (approx= 1.5 (:exposure n2f)))
+      (is (= :shock (:regime ckf)) "large residual CUSUM flags a shock")
+      (is (approx= (* 0.25 (+ (* 0.5 3.5) 1000.0)) (:sum-counts n3f))
+          "shock discounts accumulated count posterior")
+      (is (approx= (* 0.25 (+ (* 0.5 1.5) 1.0)) (:exposure n3f)))
+      (is (approx= (/ (+ (/ 1001.75 4.0) 1.0) (+ (/ 1.75 4.0) 1.0))
+                   (:mean (belief/predictive n3f)))))))
+
+(deftest region-decision-heads-learn-from-channel-evidence
+  (let [bin (assoc (fx/channel-binary 2) :channel-id :p)
+        c0 (ids/col-id 0)
+        s0 (st/make-state {:seed 56
+                           :initial-columns [{:id c0 :atom :a0}]
+                           :initial-regions
+                           [{:id (fx/reg 0) :members [c0]
+                             :channels {:p bin}}]})
+        ev {:observations [{:entity-id c0 :features [0] :value 1.0}]
+            :channels {:p 1}}
+        s1 (st/commit s0 ev)
+        h1 (get-in s1 [:regions (fx/reg 0) :decision-head])
+        s1e (st/commit s1 {})
+        h1e (get-in s1e [:regions (fx/reg 0) :decision-head])
+        s2 (st/commit s1 ev)
+        h2 (get-in s2 [:regions (fx/reg 0) :decision-head])]
+    (is (= 1 (:visits h1)))
+    (is (= 1 (:last-event h1)))
+    (is (not= [0.0 0.0] (:option-values h1))
+        "active region decision head learns option values from belief evidence")
+    (is (= h1 h1e) "empty batches leave decision heads untouched")
+    (is (= 2 (:visits h2)))
+    (is (= 2 (:last-event h2)))
+    (is (not= (:option-values h1) (:option-values h2)))
+    (is (pos? (:confidence h2)))
+    (is (= schema/decision-schema (:schema h2)))
+    (is (= (get-in s2 [:regions (fx/reg 0) :decision-head])
+           (get-in (cp/roundtrip s2) [:regions (fx/reg 0) :decision-head])))))
+
+(deftest split-counters-drop-newly-split-region
+  (let [{:keys [s99 s120]} (fx/life-split-basic)]
+    (is (contains? (:split-counters s99) (fx/reg 0)))
+    (is (not (contains? (:split-counters s120) (fx/reg 0)))
+        "newly split survivor region id is cleared from split counters")
+    (is (empty? (:split-counters s120)))
+    (is (= #{:region:0 :region:1} (set (keys (:regions s120)))))))
+
+
+(deftest region-decision-head-action-outcome-update
+  (let [c0 (ids/col-id 0)
+        s0 (st/make-state {:seed 57
+                           :initial-columns [{:id c0 :atom :a0}]
+                           :initial-regions [{:id (fx/reg 0) :members [c0]}]})
+        s1 (st/commit s0 {:observations [{:entity-id c0 :features [0] :value 1.0}]
+                          :actions {:option 1 :reward 0.8}})
+        h1 (get-in s1 [:regions (fx/reg 0) :decision-head])]
+    (is (= 1 (:visits h1)))
+    (is (= 1 (:last-event h1)))
+    (is (approx= 0.0 (first (:option-values h1))))
+    (is (approx= 0.08 (second (:option-values h1))))
+    (is (pos? (:confidence h1)))))

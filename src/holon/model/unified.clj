@@ -52,16 +52,22 @@
   controller or a fresh holon.controller/make-controller), :calibrator
   (defaults to a fresh holon.lattice.calibrate/make-calibrator),
   :lattice-max-active (controller budget for lattice forecast routing,
-  default 1), :apical-input-size (optional shorthand for the hybrid TM apical
-  input width, default 0 = off), :spatial-pooler (optional shorthand for the
-  hybrid's holon.columns.spatial-pooler options; default nil leaves the
-  random-SDR path bit-identical). When the TM apical width is positive, the
-  unified loop supplies a compact SDR derived from the previous token and its
-  scope/lattice path before processing the current token; it is reset per
-  sequence."
+  default 1), :forecast-sims-per-sweep (Monte Carlo lattice forecast draws per
+  controller sweep, default 64), :apical-input-size (optional shorthand for
+  the hybrid TM apical input width, default 0 = off), :spatial-pooler
+  (optional shorthand for the hybrid's holon.columns.spatial-pooler options;
+  default nil leaves the random-SDR path bit-identical). When the TM apical
+  width is positive, the unified loop supplies a compact SDR derived from the
+  previous token and its scope/lattice path before processing the current
+  token; it is reset per sequence."
   [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active
-           apical-input-size spatial-pooler]}]
-  (let [hopts (cond-> (or hybrid-opts {})
+           apical-input-size spatial-pooler forecast-sims-per-sweep]}]
+  (let [fsp (or forecast-sims-per-sweep 64)
+        _ (when-not (and (integer? fsp) (pos? (long fsp)))
+            (throw (ex-info "unified :forecast-sims-per-sweep must be a positive integer"
+                            {:forecast-sims-per-sweep forecast-sims-per-sweep})))
+        sps (long fsp)
+        hopts (cond-> (or hybrid-opts {})
                 (some? apical-input-size) (assoc :apical-input-size apical-input-size)
                 (some? spatial-pooler) (assoc :spatial-pooler spatial-pooler))
         ctrl (or controller (:controller hopts) (ctl/make-controller {}))
@@ -75,6 +81,7 @@
      :controller ctrl
      :calibrator calib
      :lattice-max-active (long (or lattice-max-active 1))
+     :forecast-sims-per-sweep sps
      :mix-temperature 1.0
      :prev nil
      :ctx []
@@ -169,7 +176,10 @@
         ledger (ledger/resolve! ledger id correct)
         calibrated-confidence (double (:calibrated-confidence info))
         burst (double (:burst-rate info))
-        sdr (nth (:symbols h') (long x))
+        spatial-columns (:spatial-columns info)
+        sdr (if (seq spatial-columns)
+              spatial-columns
+              (nth (:symbols h') (long x)))
         st
         (if learn?
           (let [[_ preview-info] (srt/preview! runtime sdr)
@@ -212,7 +222,8 @@
                 lattice-unc (Math/min 1.0 (Math/max (double (:uncertainty info))
                                                     em-disagreement))
                 lattice-sweeps (if ctrl (ctl/allocate-sweeps ctrl lattice-unc) 1)
-                sims (* 8 (long lattice-sweeps))
+                sims (* (long (:forecast-sims-per-sweep u 64))
+                        (long lattice-sweeps))
                 forecast (when (seq active-ids)
                            (lat/forecast model {:sims sims :seed (+ 1 (long step))
                                                 :nodes active-ids}))
@@ -230,7 +241,7 @@
             {:rt rt :info2 info2 :ctrl ctrl :grow? grow?
              :forecast-miss? forecast-miss? :resolved resolved
              :active-ids active-ids :emergent coarse-feat
-             :lattice-sweeps lattice-sweeps :forecast forecast
+             :lattice-sweeps lattice-sweeps :forecast-sims sims :forecast forecast
              :pending pending' :temp-next temp-next
              :lattice-surprise growth-signal
              :fc-covered (+ (long (:forecast-covered u 0)) (long (:covered resolved)))
@@ -238,13 +249,14 @@
           {:rt runtime :info2 nil :ctrl controller :grow? false
            :forecast-miss? false
            :resolved {:pending pending-forecasts :covered 0 :total 0 :errors 0.0}
-           :active-ids nil :emergent nil :lattice-sweeps 1 :forecast nil
+           :active-ids nil :emergent nil :lattice-sweeps 1
+           :forecast-sims nil :forecast nil
            :pending pending-forecasts :temp-next input-temp
            :lattice-surprise norm-surprise
            :fc-covered (long (:forecast-covered u 0))
            :fc-total (long (:forecast-total u 0))})
         {:keys [rt info2 ctrl grow? forecast-miss? resolved active-ids emergent
-                lattice-sweeps forecast pending temp-next lattice-surprise
+                lattice-sweeps forecast-sims forecast pending temp-next lattice-surprise
                 fc-covered fc-total]} st
         h'' (assoc h' :controller ctrl :calibrator (:calibrator h'))
         apical-size (long (or (:apical-input-size h'') 0))
@@ -278,6 +290,7 @@
                :calibrated-confidence calibrated-confidence
                :lattice-active (or active-ids [])
                :lattice-sweeps lattice-sweeps
+               :forecast-sims forecast-sims
                :emergent emergent
                :forecast forecast
                :forecast-check {:covered (:covered resolved)

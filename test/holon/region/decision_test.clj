@@ -123,3 +123,25 @@
     (testing "state commit never introduces C1 learning/proposal fields"
       (is (not-any? #(contains? c0 %)
                     [:proposals :efe :evc :policy :option-updates :proposal-values])))))
+
+(deftest online-option-value-update-from-evidence
+  (let [h (d/make-head {:option-values [1.0 0.0] :visits 0})
+        h1 (d/observe-values h [0.6 0.4] 5 0.5)
+        h2 (d/observe-values h1 [0.6 0.4] 6 0.5)
+        arch (d/archive-head h)
+        arch2 (d/observe-values arch [0.6 0.4] 9 0.5)]
+    (is (approx= 0.8 (first (:option-values h1))))
+    (is (approx= 0.2 (second (:option-values h1))))
+    (is (= 1 (:visits h1)))
+    (is (= 5 (:last-event h1)))
+    (is (false? (:archived? h1)))
+    (is (= schema/decision-schema (:schema h1)))
+    (is (approx= (* (/ 0.6 1.6) (/ 1.0 2.0)) (:confidence h1)))
+    (is (approx= 0.7 (first (:option-values h2))))
+    (is (= 2 (:visits h2)))
+    (is (= 6 (:last-event h2)))
+    (is (> (:confidence h2) (:confidence h1)))
+    (is (= arch arch2) "archived heads are not updated")
+    (is (= [1.0 0.0] (:option-values h)) "input head is immutable")
+    (is (thrown? Exception (d/observe-values h [0.5] 1 0.5)))
+    (is (thrown? Exception (d/observe-values h [0.5 0.5] 1 1.5)))))

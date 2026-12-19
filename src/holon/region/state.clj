@@ -294,9 +294,18 @@
   ([{:keys [seed region-code-slots initial-columns initial-regions initial-edges
             initial-channels initial-birth-counters initial-merge-counters
             initial-split-counters initial-slots position-schedule
-            initial-scope-mappings]
+            initial-scope-mappings belief-forget belief-shock-discount]
       :or {seed 1 region-code-slots 4096}}]
    (let [seed (long seed)
+         bf (double (if (some? belief-forget) belief-forget belief/default-forget))
+         bsd (double (if (some? belief-shock-discount)
+                       belief-shock-discount belief/default-shock-discount))
+         _ (when-not (and (<= 0.0 bf 1.0) (== bf bf))
+             (throw (ex-info "belief-forget must be in [0,1]"
+                             {:error :invalid-input :belief-forget belief-forget})))
+         _ (when-not (and (<= 0.0 bsd 1.0) (== bsd bsd))
+             (throw (ex-info "belief-shock-discount must be in [0,1]"
+                             {:error :invalid-input :belief-shock-discount belief-shock-discount})))
          reg0 (ids/make-registry)
          ;; columns
          [reg1 cols atom->col]
@@ -525,7 +534,10 @@
                          :calibration {:seed (+ 3 seed) :state (+ 3 seed)}
                          :bootstrap {:seed 20261217 :state 20261217}}
           :last-event-index 0
-          :initialized? true}]
+          :initialized? true}
+         state (cond-> state
+                 (some? belief-forget) (assoc :belief-forget bf)
+                 (some? belief-shock-discount) (assoc :belief-shock-discount bsd))]
      (with-meta state {::structure-cache (build-structure-cache state)
                        ::inactivity (rebuild-inactivity-meta state)
                        ::geometry-version 0
@@ -743,7 +755,7 @@
 
 (defn- next-event-index [state] (inc (long (:observation-epoch state 0))))
 
-(defn- calibrate-and-update-node
+(defn- calibrate-and-update-node-legacy
   "Validate/update belief node first, then compute benchmark calibration from
   pre-update predictive statistics. Returns [node' cal']."
   [node ckal outcome]
@@ -851,16 +863,176 @@
         [node' ckal']))
     (let [node' (belief/update-node node outcome)]
       [node' ckal])))
+
+(declare calibrate-and-update-node-decayed)
+
+(defn- calibrate-and-update-node
+  "Validate/update belief node and compute benchmark calibration from
+  pre-update predictive statistics. The additive legacy path is used when
+  :belief-forget and :belief-shock-discount are both 1.0; otherwise applies
+  exponential forgetting and CUSUM shock discounting. Returns [node' cal']."
+  ([node ckal outcome]
+   (calibrate-and-update-node-legacy node ckal outcome))
+  ([node ckal outcome forget shock-discount]
+   (let [f (double forget)
+         sd (double shock-discount)]
+     (if (and (== f 1.0) (== sd 1.0))
+       (calibrate-and-update-node-legacy node ckal outcome)
+       (calibrate-and-update-node-decayed node ckal outcome f sd)))))
+
+(defn- calibrate-and-update-node-decayed
+  "Forgetting/shock-discounting calibration update path (opt-in). Returns [node' cal']."
+  [node ckal outcome forget shock-discount]
+   (let [[node0 ckal']
+         (case (:type node)
+           :count
+           (let [o outcome
+                 _ (when-not (and (number? o) (>= (double o) 0.0))
+                     (throw (ex-info "count outcome must be non-negative"
+                                     {:error :invalid-outcome :outcome o})))
+                 old-sum (double (get node :sum-counts 0.0))
+                 old-exp (double (get node :exposure 0.0))
+                 sum-d (if (zero? old-sum) old-sum (* forget old-sum))
+                 exp-d (if (zero? old-exp) old-exp (* forget old-exp))
+                 sc (double (+ (double sum-d) (double o)))
+                 ex (+ (double exp-d) 1.0)
+                 node0 (if (= 10 (count node))
+                         {:schema (:schema node) :type :count
+                          :channel-id (:channel-id node) :K (:K node)
+                          :prior (:prior node) :sum-counts sc :exposure ex
+                          :source-weights (:source-weights node)
+                          :forecast-ledger-id (:forecast-ledger-id node)
+                          :archived? (:archived? node)}
+                         (assoc node :sum-counts sc :exposure ex))
+                 a (+ old-sum (double (get-in node [:prior :alpha] 1.0)))
+                 b (+ old-exp (double (get-in node [:prior :beta] 1.0)))
+                 mean (/ a b)
+                 var (+ mean (/ mean (max b 1e-12)))
+                 sd (Math/sqrt (max (double var) 1e-9))
+                 z (/ (- (double outcome) (double mean)) (max sd 1e-9))
+                 cp0 (max 0.0 (+ (double (get ckal :cusum-pos 0.0)) (- z 0.5)))
+                 cn0 (max 0.0 (+ (double (get ckal :cusum-neg 0.0)) (- (- z) 0.5)))
+                 [cp cn regime]
+                 (cond
+                   (>= cp0 5.0) [0.0 cn0 :shock]
+                   (>= cn0 5.0) [cp0 0.0 :shock]
+                   (> cp0 1.0) [cp0 cn0 :rising]
+                   (> cn0 1.0) [cp0 cn0 :falling]
+                   :else [cp0 cn0 :stable])
+                 n (inc (long (:n ckal 0)))
+                 ckal' (if (= 7 (count ckal))
+                         {:n n :mean-ell (:mean-ell ckal) :var-ell (:var-ell ckal)
+                          :cusum-pos cp :cusum-neg cn :last-z z :regime regime}
+                         (assoc ckal :n n :last-z z
+                                :cusum-pos cp :cusum-neg cn :regime regime))]
+             [node0 ckal'])
+           :binary
+           (let [old-s (get node :successes 0)
+                 old-f (get node :failures 0)
+                 b (cond
+                     (or (= outcome true) (= outcome 1) (= outcome 1.0)) 1
+                     (or (= outcome false) (= outcome 0) (= outcome 0.0)) 0
+                     :else (throw (ex-info "binary outcome must be 0/1"
+                                           {:error :invalid-outcome :outcome outcome})))
+                 s-d (if (or (== forget 1.0) (zero? (double old-s)))
+                       old-s (* forget (double old-s)))
+                 f-d (if (or (== forget 1.0) (zero? (double old-f)))
+                       old-f (* forget (double old-f)))
+                 node0 (if (= b 1)
+                         (assoc node :successes (inc s-d) :failures f-d)
+                         (assoc node :failures (inc f-d) :successes s-d))
+                 a (+ (double old-s) (double (get-in node [:prior :alpha] 1.0)))
+                 b0 (+ (double old-f) (double (get-in node [:prior :beta] 1.0)))
+                 p (/ a (+ a b0))
+                 q [(- 1.0 p) p]
+                 idx (if (= b 1) 1 0)]
+             [node0 (cal/benchmark-cat-step ckal q idx)])
+           (:categorical :binned)
+           (let [K (long (:K node))
+                 k (long outcome)
+                 _ (when-not (and (>= k 0) (< k K))
+                     (throw (ex-info "outcome outside declared support"
+                                     {:error :invalid-outcome :outcome outcome :K K})))
+                 counts (:counts node)
+                 new-counts
+                 (if (== forget 1.0)
+                   (assoc counts k (inc (get counts k 0)))
+                   (let [n (count counts)]
+                     (loop [i 0 out (transient counts)]
+                       (if (< i n)
+                         (let [v (nth counts i)]
+                           (recur (inc i)
+                                  (if (zero? (double v))
+                                    out
+                                    (assoc! out i (* forget (double v))))))
+                         (let [out (persistent! out)]
+                           (assoc out k (inc (get out k 0))))))))
+                 node0 (if (= 9 (count node))
+                         {:schema (:schema node) :type (:type node)
+                          :channel-id (:channel-id node) :K (:K node)
+                          :prior (:prior node) :counts new-counts
+                          :source-weights (:source-weights node)
+                          :forecast-ledger-id (:forecast-ledger-id node)
+                          :archived? (:archived? node)}
+                         (assoc node :counts new-counts))
+                 prior (:prior node)
+                 cs-k (+ (double (get counts k 0))
+                         (double (get prior k 1.0)))
+                 tot (loop [i 0 acc 0.0]
+                       (if (< i K)
+                         (let [cs-i (+ (double (nth counts i 0))
+                                       (double (nth prior i 1.0)))]
+                           (recur (inc i) (+ acc cs-i)))
+                         acc))
+                 q-k (/ cs-k tot)
+                 ell (Math/log (max q-k 1e-300))
+                 mean-ell (:mean-ell ckal)
+                 var-ell (:var-ell ckal)
+                 sd (Math/sqrt (max (double var-ell) 1e-12))
+                 z (/ (- ell (double mean-ell)) (max sd 1e-6))
+                 mean2 (+ (* 0.99 (double mean-ell)) (* 0.01 ell))
+                 d (- ell (double mean-ell))
+                 d2 (* d d)
+                 var2 (+ (* 0.99 (double var-ell)) (* 0.01 d2))
+                 cp0 (max 0.0 (+ (double (get ckal :cusum-pos 0.0)) (- z 0.5)))
+                 cn0 (max 0.0 (+ (double (get ckal :cusum-neg 0.0)) (- (- z) 0.5)))
+                 [cp cn regime]
+                 (cond
+                   (>= cp0 5.0) [0.0 cn0 :shock]
+                   (>= cn0 5.0) [cp0 0.0 :shock]
+                   (> cp0 1.0) [cp0 cn0 :rising]
+                   (> cn0 1.0) [cp0 cn0 :falling]
+                   :else [cp0 cn0 :stable])
+                 n (inc (long (:n ckal 0)))
+                 ckal' (if (= 7 (count ckal))
+                         {:n n :mean-ell mean2 :var-ell var2
+                          :cusum-pos cp :cusum-neg cn :last-z z :regime regime}
+                         (assoc ckal :n n :mean-ell mean2 :var-ell var2
+                                :last-z z :cusum-pos cp :cusum-neg cn :regime regime))]
+             [node0 ckal'])
+           (throw (ex-info "cannot update non-channel node" {:error :invalid-node})))
+         sd (double shock-discount)
+         node' (if (and (not (== sd 1.0)) (= :shock (:regime ckal')))
+                 (belief/shock-discount node0 sd)
+                 node0)]
+     [node' ckal']))
+
 (defn- update-channel!
+  "Update one region channel and return [state' pre/current last-z]."
   [state rid cid outcome]
   (let [ck-key [rid cid]
         node (get-in state [:regions rid :channels cid])
         ckal (or (get-in state [:channel-calibration ck-key])
                  (cal/make-benchmark-channel-cal))
-        [node' ckal'] (calibrate-and-update-node node ckal outcome)]
-    (-> state
-        (assoc-in [:regions rid :channels cid] node')
-        (assoc-in [:channel-calibration ck-key] ckal'))))
+        forget (double (or (:belief-forget state) belief/default-forget))
+        shock-discount (double (or (:belief-shock-discount state)
+                                   belief/default-shock-discount))
+        [node' ckal'] (calibrate-and-update-node node ckal outcome
+                                                 forget shock-discount)]
+    [(-> state
+         (assoc-in [:regions rid :channels cid] node')
+         (assoc-in [:channel-calibration ck-key] ckal'))
+     (:last-z ckal')]))
 
 (defn- entity-active-column [state ident]
   (or (get-in state [:columns ident :id])
@@ -1836,7 +2008,10 @@
              st))
          st8c split-eligible)
         ;; reset split counters for split/merged modified regions
-        st9 (assoc st9 :split-counters split-counters-new)
+        split-counters-out (reduce (fn [m [rid _]]
+                                     (dissoc m rid))
+                                   split-counters-new split-eligible)
+        st9 (assoc st9 :split-counters split-counters-out)
         split-happened? (not= (count (:regions st9)) (count (:regions st8c)))
         cache-final (if (or merge-happened? split-happened?) nil cache2)
         split-settled-final (when (empty? split-counters-new)
@@ -1986,12 +2161,25 @@
       [state ctx]
       (phase-placement-run state ctx))))
 
+(defn- record-decision-evidence!
+  [evidence rid z]
+  (let [az (Math/abs (double (or z 0.0)))]
+    (vswap! evidence update rid
+             (fn [[s n]]
+               (if n [(+ (double s) az) (inc (long n))]
+                   [az 1])))))
+
 (defn- phase-channels-slow
-  "Channel-event lazy attach/update and scalar channel outcome updates."
+  "Channel-event lazy attach/update and scalar channel outcome updates.
+  Accumulates per-region predictive residual evidence for decision heads."
   [state ctx]
   (let [t (:t ctx)
         ev (:ev ctx)
         st10 state
+        forget (double (or (:belief-forget state) belief/default-forget))
+        shock-discount (double (or (:belief-shock-discount state)
+                                   belief/default-shock-discount))
+        evidence (volatile! {})
         ledger (volatile! (:ledger ctx []))
         region-map-change (volatile! (:region-map-change? ctx false))
         output-change (volatile! (:output-change? ctx false))
@@ -2002,50 +2190,53 @@
                         r (get-in st [:regions rid])]
                     (if-not r
                       st
-                      (if (get-in st [:regions rid :channels cid])
-                        (update-channel! st rid cid outcome)
-                        (let [schema-map (or (:schema ce)
-                                             (get (:channel-schemas st) cid)
-                                             (get-in st [:regions rid :channels cid :schema]))]
-                          (if-not schema-map
-                            (throw (ex-info "lazy channel attach missing schema"
-                                            {:error :missing-channel-schema :channel-id cid}))
-                            (let [schema-map (cond-> schema-map
-                                               (nil? (:channel-id schema-map))
-                                               (assoc :channel-id cid))
-                                  node (belief/make-channel-node schema-map)
-                                  blocks (cs/block-count (:K node))
-                                  reqs (vec (for [b (range blocks)]
-                                              {:kind :channel :region-id rid
-                                               :channel-id cid :block-index b}))
-                                  [cs' allocs] (cs/allocate-requests (:codespace st) reqs)
-                                  allocs (vec (sort-by :block-index allocs))
-                                  slots (mapv :slot allocs)
-                                  st (-> st
-                                         (assoc :codespace cs')
-                                         (assoc-in [:regions rid :channels cid] node)
-                                         (assoc-in [:regions rid :channel-slots cid] slots)
-                                         (assoc-in [:channel-schemas cid] (:schema node))
-                                         (assoc-in [:regions rid :schema-hashes :lattice]
-                                                   (schema/lattice-schema-hash
-                                                    (assoc (get-in st [:regions rid :channels]) cid node))))
-                                  _ (vreset! output-change true)
-                                  _ (vswap! region-map-change (constantly true))]
-                              (doseq [a allocs]
-                                (vswap! ledger conj
-                                        {:kind :slot-alloc :from {}
-                                         :to {:region-id rid :channel-id cid
-                                              :slot (:slot a)
-                                              :block-index (long (:block-index a))}
-                                         :schema-hashes
-                                         {:lattice (schema/lattice-schema-hash
-                                                    (assoc (get-in st [:regions rid :channels]) cid node))
-                                          :decision (schema/digest
-                                                     (:schema (get-in st [:regions rid :decision-head])))
-                                          :output (schema/output-schema-hash
-                                                   (:version cs') (:capacity cs') (:slot-width cs'))}
-                                         :state-transfer {:mode :fresh}}))
-                              (update-channel! st rid cid outcome))))))))
+                      (let [[st' z]
+                            (if (get-in st [:regions rid :channels cid])
+                              (update-channel! st rid cid outcome)
+                              (let [schema-map (or (:schema ce)
+                                                   (get (:channel-schemas st) cid)
+                                                   (get-in st [:regions rid :channels cid :schema]))]
+                                (if-not schema-map
+                                  (throw (ex-info "lazy channel attach missing schema"
+                                                  {:error :missing-channel-schema :channel-id cid}))
+                                  (let [schema-map (cond-> schema-map
+                                                     (nil? (:channel-id schema-map))
+                                                     (assoc :channel-id cid))
+                                        node (belief/make-channel-node schema-map)
+                                        blocks (cs/block-count (:K node))
+                                        reqs (vec (for [b (range blocks)]
+                                                    {:kind :channel :region-id rid
+                                                     :channel-id cid :block-index b}))
+                                        [cs' allocs] (cs/allocate-requests (:codespace st) reqs)
+                                        allocs (vec (sort-by :block-index allocs))
+                                        slots (mapv :slot allocs)
+                                        st (-> st
+                                               (assoc :codespace cs')
+                                               (assoc-in [:regions rid :channels cid] node)
+                                               (assoc-in [:regions rid :channel-slots cid] slots)
+                                               (assoc-in [:channel-schemas cid] (:schema node))
+                                               (assoc-in [:regions rid :schema-hashes :lattice]
+                                                         (schema/lattice-schema-hash
+                                                          (assoc (get-in st [:regions rid :channels]) cid node))))
+                                        _ (vreset! output-change true)
+                                        _ (vswap! region-map-change (constantly true))]
+                                    (doseq [a allocs]
+                                      (vswap! ledger conj
+                                              {:kind :slot-alloc :from {}
+                                               :to {:region-id rid :channel-id cid
+                                                    :slot (:slot a)
+                                                    :block-index (long (:block-index a))}
+                                               :schema-hashes
+                                               {:lattice (schema/lattice-schema-hash
+                                                          (assoc (get-in st [:regions rid :channels]) cid node))
+                                                :decision (schema/digest
+                                                           (:schema (get-in st [:regions rid :decision-head])))
+                                                :output (schema/output-schema-hash
+                                                         (:version cs') (:capacity cs') (:slot-width cs'))}
+                                               :state-transfer {:mode :fresh}}))
+                                    (update-channel! st rid cid outcome)))))]
+                        (record-decision-evidence! evidence rid z)
+                        st'))))
                 st10 (:channel-events ev))
         ;; scalar channels map update existing region channels (batched)
         st12
@@ -2066,7 +2257,8 @@
                                     ckal (or (get ckals0 ck-key)
                                              (cal/make-benchmark-channel-cal))
                                     [node' ckal'] (calibrate-and-update-node
-                                                   node ckal (val ce))]
+                                                   node ckal (val ce) forget shock-discount)]
+                                (record-decision-evidence! evidence rid (:last-z ckal'))
                                 [(assoc cm cid node')
                                  (assoc cks ck-key ckal')
                                  true])
@@ -2083,7 +2275,8 @@
     [st12 (assoc ctx
                  :ledger @ledger
                  :region-map-change? @region-map-change
-                 :output-change? @output-change)]))
+                 :output-change? @output-change
+                 :decision-evidence @evidence)]))
 
 (defn phase-channels
   "Channel-event lazy attach/update and scalar channel outcome updates."
@@ -2096,6 +2289,12 @@
         (phase-channels-slow state ctx))
       (let [regions0 (:regions state)
             ckals0 (:channel-calibration state)
+            forget (double (or (:belief-forget state) belief/default-forget))
+            shock-discount (double (or (:belief-shock-discount state)
+                                       belief/default-shock-discount))
+            active-regions (:active-region-ids ctx #{})
+            active-empty? (empty? active-regions)
+            evidence (volatile! {})
             [regs-out ckals-out]
             (loop [rs (seq regions0) regs regions0 ckals ckals0]
               (if-let [[rid r] (first rs)]
@@ -2103,24 +2302,34 @@
                       cal-keys (::cal-keys (meta r))]
                   (if (empty? chans)
                     (recur (rest rs) regs ckals)
-                    (let [[cm cks changed?]
+                    (let [ev? (or active-empty? (contains? active-regions rid))
+                          [cm cks changed? zsum zn]
                           (loop [es (seq chans)
                                  cm chans
                                  cks ckals
-                                 changed? false]
+                                 changed? false
+                                 zsum 0.0
+                                 zn 0]
                             (if-let [[cid node] (first es)]
                               (if-let [ce (find ev-channels cid)]
                                 (let [ck-key (or (get cal-keys cid) [rid cid])
                                       ckal (or (get ckals0 ck-key)
                                                (cal/make-benchmark-channel-cal))
                                       [node' ckal'] (calibrate-and-update-node
-                                                     node ckal (val ce))]
+                                                     node ckal (val ce)
+                                                     forget shock-discount)
+                                      zsum (if ev?
+                                             (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
+                                             zsum)
+                                      zn (if ev? (inc zn) zn)]
                                   (recur (rest es)
                                          (assoc cm cid node')
                                          (assoc cks ck-key ckal')
-                                         true))
-                                (recur (rest es) cm cks changed?))
-                              [cm cks changed?]))]
+                                         true zsum zn))
+                                (recur (rest es) cm cks changed? zsum zn))
+                              [cm cks changed? zsum zn]))]
+                      (when (pos? (long zn))
+                        (vswap! evidence assoc rid [zsum zn]))
                       (recur (rest rs)
                              (if changed?
                                (assoc regs rid (assoc r :channels cm))
@@ -2130,10 +2339,38 @@
         (if (identical? regs-out regions0)
           [state ctx]
           [(assoc state :regions regs-out
-                  :channel-calibration ckals-out) ctx])))))
+                  :channel-calibration ckals-out)
+           (assoc ctx :decision-evidence @evidence)])))))
+
+(defn- action-decision-evidence [ctx state]
+  (let [ev (:ev ctx)
+        actions (:actions ev)
+        outcome (:outcome ev)
+        reward (cond
+                 (number? (get actions :reward)) (get actions :reward)
+                 (number? (get actions :outcome)) (get actions :outcome)
+                 (number? outcome) outcome
+                 :else nil)
+        option (cond
+                 (and (map? actions) (integer? (:option actions))) (long (:option actions))
+                 (and (map? actions) (integer? (:action actions))) (long (:action actions))
+                 :else nil)]
+    (when (and (map? actions) reward option
+               (== (double reward) (double reward))
+               (< (Math/abs (double reward)) Double/POSITIVE_INFINITY))
+      (let [rid (:region-id actions)
+            active (:active-region-ids ctx #{})
+            rids (cond
+                   (and rid (contains? (:regions state) rid)) [rid]
+                   (seq active) (vec (sort-by pr-str (filter #(contains? (:regions state) %)
+                                                             active)))
+                   :else (vec (sort-by pr-str (keys (:regions state)))))]
+        {:option option :reward (double reward) :regions rids}))))
 
 (defn phase-decisions
-  "Inert decision-head updates and scheduled position updates."
+  "Per-region decision-head updates from region belief evidence and explicit
+  action/outcome records, legacy candidate bookkeeping, and scheduled
+  position updates."
   [state ctx]
   (let [t (:t ctx)
         st12 state
@@ -2142,7 +2379,54 @@
                                         head
                                         (decision/inert-advance head t))))
                        {} (:candidates st12))
-        st13 (assoc st12 :candidates cands')]
+        st12 (assoc st12 :candidates cands')
+        st12
+        (let [evidence (:decision-evidence ctx)]
+          (if (empty? evidence)
+            st12
+            (loop [es (seq evidence) st st12]
+              (if es
+                (let [[rid [sum n]] (first es)
+                      r (get-in st [:regions rid])
+                      head (when r (:decision-head r))]
+                  (if (or (nil? head) (:archived? head))
+                    (recur (next es) st)
+                    (let [z-avg (/ (double sum) (double (max 1 (long n))))
+                          expected (max 0.0 (min 1.0 (Math/exp (- z-avg))))
+                          ov (:option-values head [])
+                          targets (if (= 2 (count ov))
+                                    [expected (- 1.0 expected)]
+                                    (mapv (fn [i]
+                                            (if (zero? (long i)) expected (- 1.0 expected)))
+                                          (range (count ov))))
+                          head' (decision/observe-values head targets t)]
+                      (recur (next es)
+                             (assoc-in st [:regions rid :decision-head] head')))))
+                st))))
+        ev (:ev ctx)
+        acts (:actions ev)
+        action-ev-present? (or (number? (:outcome ev))
+                               (and (map? acts)
+                                    (or (number? (:reward acts))
+                                        (number? (:outcome acts)))))
+        st12
+        (if-let [{:keys [option reward regions]}
+                 (when action-ev-present?
+                   (action-decision-evidence ctx st12))]
+          (reduce (fn [st rid]
+                    (if-let [r (get-in st [:regions rid])]
+                      (let [head (:decision-head r)
+                            ov (:option-values head [])]
+                        (if (or (nil? head) (:archived? head)
+                                (>= (long option) (count ov)))
+                          st
+                          (let [targets (assoc (vec ov) (int option) reward)
+                                head' (decision/observe-values head targets t)]
+                            (assoc-in st [:regions rid :decision-head] head'))))
+                      st))
+                  st12 regions)
+          st12)
+        st13 st12]
     (if (empty? (:position-schedule st13))
       [st13 ctx]
       (let [updates (filter #(= t (long (:at % 0))) (:position-schedule st13))

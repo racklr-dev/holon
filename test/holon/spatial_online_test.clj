@@ -914,3 +914,44 @@
     (is (thrown? Exception
                  (online/restore (assoc cp :M (inc table-M))))
         "mismatched checkpoint :M is rejected deterministically")))
+
+(deftest step-copy-on-write-shares-unchanged-buffers-and-preserves-input
+  (let [m (online/make-map {:n-max 4 :eta-rep 0.0
+                            :initial-features {:a {:u [1.0 0.0 0.0]}}})
+        cp0 (online/snapshot m)
+        m1 (online/step m [:a])
+        cp1 (online/snapshot m1)]
+    (is (= cp0 (online/snapshot m))
+        "step leaves the input state unmodified")
+    (is (identical? (:occ m) (:occ m1))
+        "occupancy buffer is shared when no address commit is needed")
+    (is (identical? (:positions m) (:positions m1))
+        "positions are shared when no position changes")
+    (is (identical? (:anchor-flags m) (:anchor-flags m1)))
+    (is (= (:features cp0) (:features cp1)))
+    (let [m2 (online/step m [:b])
+          cp-m2 (online/snapshot m2)
+          m3 (online/step m [:c])
+          cp-m3 (online/snapshot m3)]
+      (is (= cp0 (online/snapshot m))
+          "birth step does not mutate the input state")
+      (is (contains? (:features cp-m2) :b))
+      (is (not (contains? (:features cp-m2) :c)))
+      (is (contains? (:features cp-m3) :c))
+      (is (not (contains? (:features cp-m3) :b))
+          "independent branches from the same input state do not alias")
+      (is (= (:occ-version cp-m2) (:occ-version cp-m3)))))
+  (testing "attraction step clones positions before mutating and preserves input"
+    (let [m (online/make-map {:n-max 4 :eta-rep 0.0
+                              :initial-features {:a {:u [1.0 0.0 0.0]}
+                                                 :b {:u [0.0 1.0 0.0]}}})
+          m1 (online/step m [:a])
+          cp0 (online/snapshot m1)
+          m2 (online/step m1 [:b])
+          cp2 (online/snapshot m2)]
+      (is (= cp0 (online/snapshot m1)))
+      (is (not= (get-in cp0 [:features :a :u])
+                (get-in cp2 [:features :a :u]))
+          "pair attraction moved the active feature")
+      (is (= cp2 (online/snapshot (online/step (online/restore cp0) [:b])))
+          "copy-on-write step remains deterministic across restore"))))

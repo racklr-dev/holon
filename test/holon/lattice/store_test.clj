@@ -252,3 +252,25 @@
         (is (= ["z" "a"] (vec (:parents bf))))
         (is (= ["f" "z" "a"] (vec (:sources bf)))
             "stored sources match regenerated sources on reload")))))
+
+
+(deftest store-round-trip-preserves-action-conditioned-effects
+  (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                       {:channels 1 :action-count 2 :action-prior-weight 2.0
+                        :action-forget 0.95})
+        m (reduce (fn [mm t]
+                    (let [a (mod t 2)
+                          y (if (zero? a) 4.0 1.0)]
+                      (lat/observe! mm t {"dst" (double-array [y])} {:action a})))
+                  m0 (range 150))
+        s (store/memory-store)
+        _ (lst/save-model! s m)
+        back (lst/load-model s)]
+    (is (models-bit-equal? m back)
+        "action conditioning arrays and config round-trip bit-exact")
+    (is (= (lat/action-multiplier m "dst" 0 0)
+           (lat/action-multiplier back "dst" 0 0)))
+    (is (= (lat/action-multiplier m "dst" 0 1)
+           (lat/action-multiplier back "dst" 0 1)))
+    (is (forecast-bit-equal? (lat/forecast m {:sims 32 :seed 5 :action 0})
+                             (lat/forecast back {:sims 32 :seed 5 :action 0})))))

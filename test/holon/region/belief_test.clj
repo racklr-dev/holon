@@ -236,6 +236,7 @@
         c-schema (sch :c :count 1)
         s0 (st/make-state
             {:seed 777
+             :belief-forget 1.0 :belief-shock-discount 1.0
              :initial-columns [{:id :col:0 :atom :a}]
              :initial-regions
              [{:id :region:0 :members [:col:0]
@@ -258,3 +259,63 @@
              (cp/encode (cp/checkpoint cont))))
       (is (= 2 (get-in orig [:regions :region:0 :channels :p :successes])))
       (is (= 6.0 (get-in orig [:regions :region:0 :channels :c :sum-counts]))))))
+
+(deftest forgetting-and-shock-discount-node-statistics
+  (testing "forget-node decays every sufficient statistic toward the prior"
+    (let [c (-> (b/make-channel-node (sch :c :count 1))
+                (b/update-node 3) (b/update-node 2))
+          cf (b/forget-node c 0.5)
+          p (-> (b/make-channel-node (sch :p :binary 2))
+                (b/update-node 1) (b/update-node 1) (b/update-node 0))
+          pf (b/forget-node p 0.5)
+          k (-> (b/make-channel-node (sch :k :categorical 4))
+                (b/update-node 2) (b/update-node 2))
+          kf (b/forget-node k 0.5)]
+      (is (approx= 2.5 (:sum-counts cf)))
+      (is (approx= 1.0 (:exposure cf)))
+      (is (approx= 1.75 (:mean (b/predictive cf))))
+      (is (approx= 1.0 (:successes pf)))
+      (is (approx= 0.5 (:failures pf)))
+      (is (approx= (/ 2.0 3.5) (:mean (b/predictive pf))))
+      (is (= [0.0 0.0 1.0 0.0] (mapv double (:counts kf))))
+      (is (approx= (/ 1.0 5.0) (first (:probs (b/predictive kf)))))
+      (is (thrown? Exception (b/forget-node c -0.1)))
+      (is (thrown? Exception (b/forget-node c 1.1)))))
+  (testing "update-node 3-arity forgets old evidence before adding the outcome"
+    (let [c0 (b/make-channel-node (sch :c :count 1))
+          c1 (b/update-node c0 3 0.5)
+          c2 (b/update-node c1 2 0.5)
+          p0 (b/make-channel-node (sch :p :binary 2))
+          p1 (b/update-node p0 1 0.5)
+          p2 (b/update-node p1 0 0.5)
+          k0 (b/make-channel-node (sch :k :categorical 4))
+          k1 (b/update-node k0 1 0.5)
+          k2 (b/update-node k1 2 0.5)]
+      (is (= 3.0 (:sum-counts c1)))
+      (is (= 1.0 (:exposure c1)))
+      (is (approx= 3.5 (:sum-counts c2)))
+      (is (approx= 1.5 (:exposure c2)))
+      (is (approx= 1.0 (:successes p1)))
+      (is (approx= 0.0 (:failures p1)))
+      (is (approx= 0.5 (:successes p2)))
+      (is (approx= 1.0 (:failures p2)))
+      (is (= [0.0 1.0 0.0 0.0] (mapv double (:counts k1))))
+      (is (= [0.0 0.5 1.0 0.0] (mapv double (:counts k2))))
+      (is (thrown? Exception (b/update-node c0 1 1.5)))))
+  (testing "shock-discount tempers the posterior toward the prior"
+    (let [c (-> (b/make-channel-node (sch :c :count 1))
+                (b/update-node 10) (b/update-node 10))
+          before (b/predictive c)
+          d (b/shock-discount c 0.25)
+          after (b/predictive d)]
+      (is (approx= 5.0 (:sum-counts d)))
+      (is (approx= 0.5 (:exposure d)))
+      (is (< (:mean after) (:mean before)))
+      (is (> (:mean after) 1.0))
+      (is (approx= 20.0 (:sum-counts c)) "input node unchanged")))
+  (testing "binary predictive accepts fractional sufficient statistics"
+    (let [n0 (b/make-channel-node (sch :p :binary 2))
+          n1 (b/update-node (b/update-node n0 1 1.0) 0 0.5)]
+      (is (approx= 0.5 (:successes n1)))
+      (is (approx= 1.0 (:failures n1)))
+      (is (approx= (/ 1.5 3.5) (:mean (b/predictive n1)))))))

@@ -7,6 +7,50 @@
             [holon.region.calibration :as cal]
             [holon.lattice.ledger :as ledger]))
 
+(def default-forget 0.99)
+(def default-shock-discount 0.25)
+
+(defn- valid-rho [rho]
+  (let [r (double rho)]
+    (when-not (and (number? rho) (== r r) (<= 0.0 r 1.0))
+      (throw (ex-info "belief forgetting factor must be in [0,1]"
+                      {:forget rho})))
+    r))
+
+(defn forget-node
+  "Exponentially discount a channel node's sufficient statistics toward its
+  prior by factor `rho` in [0,1] (1 = unchanged). Does not add an outcome."
+  [node rho]
+  (let [r (valid-rho rho)]
+    (if (== r 1.0)
+      node
+      (case (:type node)
+        :count
+        (if (and (zero? (double (get node :sum-counts 0.0)))
+                 (zero? (double (get node :exposure 0.0))))
+          node
+          (assoc node
+                 :sum-counts (* r (double (get node :sum-counts 0.0)))
+                 :exposure (* r (double (get node :exposure 0.0)))))
+        :binary
+        (if (and (zero? (double (get node :successes 0)))
+                 (zero? (double (get node :failures 0))))
+          node
+          (assoc node
+                 :successes (* r (double (get node :successes 0)))
+                 :failures (* r (double (get node :failures 0)))))
+        (:categorical :binned)
+        (if (every? zero? (:counts node))
+          node
+          (assoc node :counts (mapv #(* r (double %)) (:counts node))))
+        (throw (ex-info "cannot forget non-channel node" {:error :invalid-node}))))))
+
+(defn shock-discount
+  "Temper a channel node's accumulated posterior evidence toward the prior
+  after a calibration shock; returns the discounted node."
+  [node factor]
+  (forget-node node factor))
+
 (defn make-channel-node
   "Create a channel node from a channel schema map (or schema record)."
   [{:keys [channel-id type K prior support-bins bin-edges] :as ch}]
@@ -39,35 +83,41 @@
    :n-samples 0 :source-weights {}})
 
 (defn update-node
-  "Observe one outcome on a channel node; returns updated node. O(1)."
-  [node outcome]
-  (let [o outcome]
-    (case (:type node)
-      :count
-      (do
-        (when-not (and (number? o) (>= (double o) 0.0))
-          (throw (ex-info "count outcome must be non-negative" {:error :invalid-outcome :outcome o})))
-        (let [c (double o)]
-          (assoc node
-                 :sum-counts (+ (double (get node :sum-counts 0.0)) c)
-                 :exposure (+ (double (get node :exposure 0.0)) 1.0))))
-      :binary
-      (let [b (cond
-                (or (= o true) (= o 1) (= o 1.0)) 1
-                (or (= o false) (= o 0) (= o 0.0)) 0
-                :else nil)]
-        (when (nil? b)
-          (throw (ex-info "binary outcome must be 0/1" {:error :invalid-outcome :outcome o})))
-        (if (= b 1)
-          (assoc node :successes (inc (long (:successes node 0))))
-          (assoc node :failures (inc (long (:failures node 0))))))
-      (:categorical :binned)
-      (let [k (long o)]
-        (when-not (and (>= k 0) (< k (long (:K node))))
-          (throw (ex-info "outcome outside declared support"
-                          {:error :invalid-outcome :outcome o :K (:K node)})))
-        (assoc node :counts (update (:counts node) k inc)))
-      (throw (ex-info "cannot update non-channel node" {:error :invalid-node})))))
+  "Observe one outcome on a channel node; returns updated node. O(1).
+  3-arity applies exponential forgetting factor `rho` in [0,1] to the old
+  sufficient statistics before adding the new outcome; 2-arity is additive
+  (rho=1) for the frozen v1 conjugate contract."
+  ([node outcome] (update-node node outcome 1.0))
+  ([node outcome rho]
+   (let [r (valid-rho rho)
+         o outcome
+         base (if (== r 1.0) node (forget-node node r))]
+     (case (:type node)
+       :count
+       (do
+         (when-not (and (number? o) (>= (double o) 0.0))
+           (throw (ex-info "count outcome must be non-negative" {:error :invalid-outcome :outcome o})))
+         (let [c (double o)]
+           (assoc base
+                  :sum-counts (+ (double (get base :sum-counts 0.0)) c)
+                  :exposure (+ (double (get base :exposure 0.0)) 1.0))))
+       :binary
+       (let [b (cond
+                 (or (= o true) (= o 1) (= o 1.0)) 1
+                 (or (= o false) (= o 0) (= o 0.0)) 0
+                 :else nil)]
+         (when (nil? b)
+           (throw (ex-info "binary outcome must be 0/1" {:error :invalid-outcome :outcome o})))
+         (if (= b 1)
+           (assoc base :successes (inc (get base :successes 0)))
+           (assoc base :failures (inc (get base :failures 0)))))
+       (:categorical :binned)
+       (let [k (long o)]
+         (when-not (and (>= k 0) (< k (long (:K node))))
+           (throw (ex-info "outcome outside declared support"
+                           {:error :invalid-outcome :outcome o :K (:K node)})))
+         (assoc base :counts (update (:counts base) k inc)))
+       (throw (ex-info "cannot update non-channel node" {:error :invalid-node}))))))
 
 (defn predictive
   "Posterior predictive distribution over declared outcomes/bins."
@@ -82,8 +132,8 @@
        :support (vec (:support-bins (:schema node)))
        :mean mean :variance var})
     :binary
-    (let [a (+ (long (:successes node)) (double (get-in node [:prior :alpha] 1.0)))
-          b (+ (long (:failures node)) (double (get-in node [:prior :beta] 1.0)))
+    (let [a (+ (double (get node :successes 0)) (double (get-in node [:prior :alpha] 1.0)))
+          b (+ (double (get node :failures 0)) (double (get-in node [:prior :beta] 1.0)))
           p (/ a (+ a b))]
       {:type :beta-binomial :params {:alpha a :beta b}
        :support [{:outcome 0 :prob (- 1.0 p)} {:outcome 1 :prob p}]
@@ -144,8 +194,8 @@
                                                  (or (:source-weights b) {})))]
         [n :combined])
       :binary
-      [(assoc a :successes (+ (long (:successes a)) (long (:successes b)))
-              :failures (+ (long (:failures a)) (long (:failures b)))) :combined]
+      [(assoc a :successes (+ (:successes a) (:successes b))
+              :failures (+ (:failures a) (:failures b))) :combined]
       (:categorical :binned)
       [(assoc a :counts (mapv + (:counts a) (:counts b))) :combined])))
 

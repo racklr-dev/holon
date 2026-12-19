@@ -9,8 +9,10 @@
   learned arrays, including dispersion, exceedance/coverage calibration
   and CUSUM/regime fields. Arrays are stored as little-endian doubles (long
   arrays round-trip through the typed decoder), so a model restored from a
-  store is bit-for-bit the model that was saved; derived indices, source
-  blocks and mu/alpha are refreshed from the restored statistics.
+  store is bit-for-bit the model that was saved; derived indices and source
+  blocks are rebuilt from the structure and stored derived arrays (including
+  mu/alpha, which may be lazily stale on inactive sparse nodes) are preserved
+  bit-exact rather than recomputed.
 
   Calibration/spread/track evaluation state is caller-owned and can be
   passed as extra parts."
@@ -23,11 +25,11 @@
 (def saved-double-keys
   "Learned/state double arrays stored per node: sufficient statistics,
   running means, dispersion, exceedance/coverage calibration and CUSUM
-  state, plus derived parameters refreshed on load."
+  state, plus derived parameters restored bit-exact on load."
   [:prior :mu-share :h :obs :ybar :mu :smu :tmu :alpha :sa :ta :r
    :lam-own :lam :calib-pred :lam-ch :chsum :kappa :sk :tk :loss-own
    :loss-ch :disp :cal-n :cal-pos :cal-scale :frac :res-hist :res-scale
-   :res-total :cusum-pos :cusum-neg :regime-strength])
+   :res-total :cusum-pos :cusum-neg :regime-strength :action-sum :action-exp])
 
 (def saved-long-keys [:regime-flag :regime-last])
 
@@ -134,8 +136,7 @@
         (throw (ex-info "stored node sources do not fit the structure"
                         {:id (:id row)})))
       (decode-into! node (:data row)))
-    (lat/refresh! (merge mdl
-                         (select-keys header [:bin :stats :unit])))))
+    (merge mdl (select-keys header [:bin :stats :unit]))))
 
 (defn save-model!
   "Write `mdl` to `store` (header, every node row, deleting dropped node

@@ -114,3 +114,32 @@
     (is (> (aget ^doubles (:obs forced-node) 0) 1.0)
         "the forced node is observed at creation and revisited")
     (is (> (aget ^doubles (:obs forced-coarse) 0) 1.0))))
+
+(deftest runtime-perceptual-observation-leaves-inactive-siblings-unobserved
+  (let [r0 (rt/make-runtime {:n 128 :fine-threshold 0.8 :coarse-threshold 0.25 :alpha 0.05}
+                            (cfg {}))
+        a (long-array (range 0 24))
+        b (long-array (sort (concat (range 4 20) (range 90 98))))
+        obs (double-array [1.0])
+        [r1 i1] (rt/observe! r0 a obs)
+        [r2 i2] (rt/observe! r1 b obs)
+        model0 (:model r2)
+        b-id (:node i2)
+        b-copy (fn [m]
+                 (let [n (lat/node m b-id)]
+                   (into {}
+                         (for [k [:h :obs :ybar :mu :alpha :lam :calib-pred]]
+                           [k (vec (get n k))]))))
+        before (b-copy model0)
+        bins0 (long (get-in model0 [:stats :bins]))
+        r3 (reduce (fn [r _] (first (rt/observe! r a obs))) r2 (range 4))
+        model (:model r3)
+        fine (filter #(= 0 (:level %)) (:nodes model))
+        coarse (filter #(= 1 (:level %)) (:nodes model))]
+    (is (= 1 (count coarse)) "the two fine scopes share one coarse parent")
+    (is (= 2 (count fine)))
+    (is (= before (b-copy model))
+        "inactive sibling fine scope is not zero-filled or updated")
+    (is (= (+ bins0 4) (long (get-in model [:stats :bins]))))
+    (is (> (aget ^doubles (:obs (lat/node model (:node i1))) 0) 1.0))
+    (is (> (aget ^doubles (:obs (lat/node model (:coarse-node i1))) 0) 1.0))))

@@ -329,3 +329,48 @@
         (is (= [(:burst-rate i1) (:burst-rate i2)]
                [(:burst-rate j1) (:burst-rate j2)]))
         (is (= (:burst-rate j2) (metrics/burst-rate (get-in v2 [:hybrid :tm]))))))))
+
+(defn- scope-sig [s]
+  {:fine (vec (:flat (:fine s)))
+   :coarse (vec (:flat (:coarse s)))
+   :f (scope/fine-count s)
+   :c (scope/coarse-count s)})
+
+(deftest unified-scope-discovery-uses-spatial-columns-when-pooler-enabled
+  (let [scope-opts {:n 32 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}
+        u0 (unified/make-unified
+            {:hybrid-opts {:vocab 6 :seed 61 :column-count 32 :sym-width 6}
+             :spatial-pooler {:ff-potential-radius 1.0 :ff-init-frac 0.5
+                              :activation-level 0.15
+                              :proximal {:stimulus-threshold 1 :learn-threshold 1}}
+             :scope-opts scope-opts
+             :lattice-cfg {:channels 1}})
+        [u1 info] (unified/step! u0 0 true)
+        cols (:spatial-columns info)
+        sym (nth (get-in u1 [:hybrid :symbols]) 0)
+        sc (get-in u1 [:runtime :scope])
+        expected (first (scope/observe! (scope/make-scope scope-opts) cols))
+        wrong (first (scope/observe! (scope/make-scope scope-opts) sym))]
+    (is (seq cols))
+    (is (= (scope-sig expected) (scope-sig sc))
+        "scope discovery observes the spatial-pooler active columns")
+    (is (not= (scope-sig wrong) (scope-sig sc))
+        "raw symbol SDRs are not used when the spatial pooler is enabled")))
+
+(deftest unified-forecast-default-draws-and-configuration
+  (let [mk (fn [overrides]
+             (unified/make-unified
+              (merge {:hybrid-opts {:vocab 6 :seed 61}
+                      :scope-opts {:n 128 :fine-threshold 0.7
+                                   :coarse-threshold 0.25 :alpha 0.1}
+                      :lattice-cfg {:channels 1}}
+                     overrides)))]
+    (let [[_ info] (unified/step! (mk {}) 0 true)]
+      (is (= (* 64 (long (:lattice-sweeps info)))
+             (long (:forecast-sims info)))
+          "default forecast uses 64 draws per sweep instead of 8")
+      (is (> (long (:forecast-sims info)) 10)))
+    (let [[_ info] (unified/step! (mk {:forecast-sims-per-sweep 128}) 0 true)]
+      (is (>= (long (:forecast-sims info)) 128)))
+    (is (thrown? Exception (mk {:forecast-sims-per-sweep 0})))
+    (is (thrown? Exception (mk {:forecast-sims-per-sweep 1.5})))))

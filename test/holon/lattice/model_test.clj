@@ -2655,3 +2655,96 @@
     (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
       (is (< ms 15.0)
           (str "posterior-nb forecast " ms " ms suggests boxed simulation loop")))))
+
+(defn- node-array-copy [node]
+  (into {}
+        (for [k [:h :obs :ybar :mu :alpha :lam-own :lam :lam-ch :chsum :calib-pred]]
+          [k (vec (get node k))])))
+
+(deftest perceptual-observation-does-not-zero-fill-inactive-siblings
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}]}
+        mk (fn [] (lat/create struct (cfg {:alpha-l1 0.0 :prior-normalize :total})))
+        obs (fn [v] (double-array [(double v)]))
+        seed-model (fn []
+                     (reduce (fn [m t]
+                               (lat/observe! m t
+                                             {"p" (obs 5.0) "c1" (obs 5.0) "c2" (obs 5.0)}
+                                             {:active ["p" "c1" "c2"]}))
+                             (mk) (range 3)))
+        c2-before (node-array-copy (lat/node (seed-model) "c2"))
+        bins0 3
+        mp (reduce (fn [m t]
+                     (lat/observe! m t {"p" (obs 2.0) "c1" (obs 2.0)}
+                                   {:active ["p" "c1"]
+                                    :observation-mode :perceptual}))
+                   (seed-model) (range 3 10))
+        mc (reduce (fn [m t]
+                     (lat/observe! m t {"p" (obs 2.0) "c1" (obs 2.0)}
+                                   {:active ["p" "c1"]}))
+                   (seed-model) (range 3 10))]
+    (is (= c2-before (node-array-copy (lat/node mp "c2")))
+        "inactive sibling is not fed zero observations or updated")
+    (is (not= c2-before (node-array-copy (lat/node mc "c2")))
+        "default calendar mode still zero-fills absent children")
+    (is (= (+ bins0 7) (long (get-in mp [:stats :bins])))
+        "calendar bins advance once per contextual observation")
+    (is (> (aget ^doubles (:obs (lat/node mp "c1")) 0) 3.0))
+    (is (> (aget ^doubles (:obs (lat/node mp "p")) 0) 3.0))
+    (is (thrown? Exception
+                 (lat/observe! (seed-model) 10 {"p" (obs 1.0)}
+                               {:observation-mode :bogus})))))
+
+(deftest action-conditioned-transition-learns-and-forecasts
+  (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
+                       (cfg {:action-count 2 :action-prior-weight 2.0
+                             :action-forget 0.95 :cusum-enabled false}))
+        m (reduce (fn [mm t]
+                    (let [a (mod t 2)
+                          y (if (zero? a) 4.0 1.0)]
+                      (lat/observe! mm t {"dst" (double-array [y])} {:action a})))
+                  m0 (range 300))
+        ma (lat/action-multiplier m "dst" 0 0)
+        mb (lat/action-multiplier m "dst" 0 1)
+        tr0 (get (lat/action-transition m 0) "dst")
+        tr1 (get (lat/action-transition m 1) "dst")
+        base (get (lat/predict-rates m) "dst")
+        pol (get (lat/policy-transition m {0 0.25 1 0.75}) "dst")
+        f0 (get (lat/forecast m {:sims 400 :seed 7 :action 0}) "dst")
+        f1 (get (lat/forecast m {:sims 400 :seed 7 :action 1}) "dst")]
+    (is (> ma 1.2) (str "action 0 multiplier " ma))
+    (is (< mb 0.8) (str "action 1 multiplier " mb))
+    (is (> ma mb))
+    (is (< (Math/abs (- (aget tr0 0) (* (aget base 0) ma))) 1e-9))
+    (is (< (Math/abs (- (aget tr1 0) (* (aget base 0) mb))) 1e-9))
+    (is (< (Math/abs (- (aget pol 0)
+                         (+ (* 0.25 (aget tr0 0)) (* 0.75 (aget tr1 0))))) 1e-9))
+    (is (> (aget ^doubles (:mean f0) 0)
+           (aget ^doubles (:mean f1) 0)))
+    (is (thrown? Exception (lat/action-transition m 2)))
+    (is (thrown? Exception (lat/observe! m 300 {"dst" (double-array [1.0])} {:action 2})))
+    (is (thrown? Exception (lat/create {:nodes [{:id "dst" :level 0}]}
+                                       {:action-count -1})))
+    (is (thrown? Exception (lat/forecast m {:sims 32 :action 1 :horizon 2})))))
+
+(deftest forecast-quantiles-use-interior-draws-at-configured-sims
+  (let [m (reduce (fn [mm t]
+                    (lat/observe! mm t {"dst" (double-array [(double (nth [4.0 8.0 12.0]
+                                                                           (mod t 3)))])}))
+                  (lat/create {:nodes [{:id "dst" :level 0}]}
+                              (cfg {:cusum-enabled false :coverage? false
+                                    :disp-min 1.0 :disp-max 1.0}))
+                  (range 40))
+        f8 (get (lat/forecast m {:sims 8 :seed 3 :samples? true}) "dst")
+        f64 (get (lat/forecast m {:sims 64 :seed 3 :samples? true}) "dst")
+        s8 (vec (aget ^objects (:samples f8) 0))
+        s64 (vec (aget ^objects (:samples f64) 0))]
+    (is (= (apply min s8) (aget ^doubles (:lo f8) 0))
+        "8 draws collapse the 10% sample quantile to the sample min")
+    (is (= (apply max s8) (aget ^doubles (:hi f8) 0))
+        "8 draws collapse the 90% sample quantile to the sample max")
+    (is (not= (apply min s64) (aget ^doubles (:lo f64) 0))
+        "64-draw lo is an interior 10% quantile, not the sample min")
+    (is (not= (apply max s64) (aget ^doubles (:hi f64) 0))
+        "64-draw hi is an interior 90% quantile, not the sample max")))

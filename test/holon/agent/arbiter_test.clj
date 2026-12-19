@@ -267,6 +267,14 @@
     :else (/ (* v prior)
              (+ (* gamma prior) (* (- 1.0 gamma) v)))))
 
+(defn- ref-decay-mu [mu v gamma prior]
+  (cond
+    (== gamma 1.0) (double mu)
+    (<= prior 0.0) (double mu)
+    (<= v 0.0) (double mu)
+    :else (let [nv (ref-forget-var v gamma prior)]
+            (* (double mu) gamma (/ nv v)))))
+
 (defn- ref-fresh [arb]
   (let [w (long (:feature-width arb))
         pv (double (:prior-var arb))
@@ -312,10 +320,14 @@
                  (into {}
                        (for [[cid st] (:active arb)]
                          (let [^doubles oldv (:var st)
-                               nv (double-array w)]
+                               ^doubles oldmu (:mu st)
+                               nv (double-array w)
+                               nmu (double-array w)]
                            (dotimes [j w]
-                             (aset nv j (ref-forget-var (aget oldv j) forget prior)))
-                           [cid (assoc st :var nv)]))))
+                             (let [vj (aget oldv j)]
+                               (aset nv j (ref-forget-var vj forget prior))
+                               (aset nmu j (ref-decay-mu (aget oldmu j) vj forget prior))))
+                           [cid (assoc st :var nv :mu nmu)]))))
         st (get active id)
         ^doubles mu (:mu st)
         ^doubles var (:var st)
@@ -617,3 +629,38 @@
             (is (every? true?
                         (map (fn [x y] (< (Math/abs (- (double x) (double y))) 1e-12))
                              (:var c5) (:var c6))))))))))
+
+(deftest stale-posterior-means-decay-with-forgetting
+  (let [prior 0.04 sigma2 0.02 gamma 0.5
+        a0 (-> (arb/make-arbiter {:feature-width 2 :prior-var prior
+                                  :sigma2 sigma2 :forget gamma :explore :greedy})
+               (arb/add-candidate 0)
+               (arb/add-candidate 1))
+        a1 (arb/observe a0 0 [0] 1.0)
+        st1 (arb/candidate-state a1 0)
+        mu0 (double (first (:mu st1)))
+        v0 (double (first (:var st1)))
+        a2 (loop [a a1 i 0]
+             (if (< i 25) (recur (arb/observe a 1 [1] 0.0) (inc i)) a))
+        st2 (arb/candidate-state a2 0)
+        mu25 (double (first (:mu st2)))
+        v25 (double (first (:var st2)))
+        gp (Math/pow gamma 25.0)
+        tau0 (/ 1.0 v0)
+        tau25 (+ (* gp tau0) (/ (- 1.0 gp) prior))
+        exp-v (/ 1.0 tau25)
+        exp-mu (* mu0 (/ (* gp tau0) tau25))
+        info (second (arb/select a2 {0 [0] 1 [1]}))
+        a3 (loop [a a2 i 0]
+             (if (< i 2000) (recur (arb/observe a 1 [1] 0.0) (inc i)) a))
+        mu-long (double (first (:mu (arb/candidate-state a3 0))))]
+    (is (> mu0 0.0))
+    (is (> mu25 0.0))
+    (is (< (Math/abs mu25) (Math/abs mu0))
+        "stale posterior mean decays together with precision forgetting")
+    (is (approx? mu25 exp-mu 1e-12))
+    (is (approx? v25 exp-v 1e-12))
+    (is (approx? (get-in info [:means 0]) mu25 1e-12)
+        "greedy select reports the lazily decayed mean")
+    (is (< (Math/abs mu-long) 1e-12)
+        "mean decays to the zero prior mean after a long untouched gap")))

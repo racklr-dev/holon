@@ -587,20 +587,30 @@
     o))
 
 (defn- clone-state [s]
+  (let [base (assoc s
+                    :positions (copy-doubles (:positions s))
+                    :ks (copy-longs (:ks s))
+                    :addrs (copy-longs (:addrs s))
+                    :versions (copy-ints (:versions s))
+                    :addr-idxs (copy-ints (:addr-idxs s))
+                    :raw-cache-idx (copy-ints (:raw-cache-idx s))
+                    :raw-valid (copy-ints (:raw-valid s))
+                    :need-raw (copy-ints (:need-raw s))
+                    :need-cur (copy-ints (:need-cur s))
+                    :need-occ (copy-longs (:need-occ s))
+                    :anchor-flags (copy-longs (:anchor-flags s))
+                    :birth-events (copy-longs (:birth-events s))
+                    :occ (copy-ints (:occ s)))]
+    (if (some? (:skip-masks s))
+      (assoc base :skip-masks (copy-longs (:skip-masks s)))
+      base)))
+
+(defn- own-pos-ks
+  "Copy-on-write the position/visit-count arrays before a step mutation."
+  [s]
   (assoc s
          :positions (copy-doubles (:positions s))
-         :ks (copy-longs (:ks s))
-         :addrs (copy-longs (:addrs s))
-         :versions (copy-ints (:versions s))
-         :addr-idxs (copy-ints (:addr-idxs s))
-         :raw-cache-idx (copy-ints (:raw-cache-idx s))
-         :raw-valid (copy-ints (:raw-valid s))
-         :need-raw (copy-ints (:need-raw s))
-         :need-cur (copy-ints (:need-cur s))
-         :need-occ (copy-longs (:need-occ s))
-         :anchor-flags (copy-longs (:anchor-flags s))
-         :birth-events (copy-longs (:birth-events s))
-         :occ (copy-ints (:occ s))))
+         :ks (copy-longs (:ks s))))
 
 (defn- get-pos [state slot]
   (let [p ^doubles (:positions state)
@@ -973,7 +983,7 @@
   "Optimized atomic commit using slot indices directly. new-slots are appended
   birth slots (already in deterministic id order); dirty-slots are existing
   slots to validate/re-address. Mutates work-state arrays."
-  [state new-slots dirty-slots {:keys [reason force]}]
+  [state new-slots dirty-slots {:keys [reason force cow?]}]
   (let [n (long (:n state))
         L (long (:L state))
         addrs ^longs (:addrs state)
@@ -1049,7 +1059,28 @@
     (if (and (zero? n-new) (zero? n-needs))
       (assoc state
              :persistence-total (+ (long (:persistence-total state)) n))
-      (let [cells ^longs (:cells scratch)
+      (let [state (if cow?
+                    (assoc state
+                           :addrs (copy-longs (:addrs state))
+                           :addr-idxs (copy-ints (:addr-idxs state))
+                           :raw-cache-idx (copy-ints (:raw-cache-idx state))
+                           :raw-valid (copy-ints (:raw-valid state))
+                           :need-raw (copy-ints (:need-raw state))
+                           :need-cur (copy-ints (:need-cur state))
+                           :need-occ (copy-longs (:need-occ state))
+                           :versions (copy-ints (:versions state))
+                           :occ (copy-ints (:occ state)))
+                    state)
+            addrs ^longs (:addrs state)
+            addr-idxs ^ints (:addr-idxs state)
+            raw-cache ^ints (:raw-cache-idx state)
+            raw-valid ^ints (:raw-valid state)
+            need-raw ^ints (:need-raw state)
+            need-cur ^ints (:need-cur state)
+            need-occ ^longs (:need-occ state)
+            ^ints occ (:occ state)
+            versions ^ints (:versions state)
+            cells ^longs (:cells scratch)
             _ (loop [slots new-slots]
                 (if (seq slots)
                   (let [slot (long (first slots))
@@ -1514,20 +1545,27 @@
   "Process one stream step (one stream event) with active feature ids.
   Births -> chronological pair events -> repulsion -> periodic hint sweep
   (every 100 events) -> atomic address commit. Does not run sleep; callers
-  invoke consolidate at the pre-registered schedule."
+  invoke consolidate at the pre-registered schedule.
+
+  Copy-on-write: non-birth steps clone only the arrays they actually mutate
+  (positions/ks on attraction/repulsion, raw cache/valid masks and only the
+  commit arrays when an address commit needs them; the full occupancy buffer
+  is copied lazily only on births or address changes). Unmodified arrays are
+  shared with the input state, which remains immutable."
   [state active-ids]
-  (let [work (clone-state state)
-        active (if (= 1 (count active-ids))
+  (let [active (if (= 1 (count active-ids))
                  (vec active-ids)
                  (vec (sort-by pr-str (distinct active-ids))))
-        T (inc (long (:stream-event-count work)))
-        work0 (assoc work :stream-event-count T)
-        id->slot0 (:id->slot work0)
+        T (inc (long (:stream-event-count state)))
+        id->slot0 (:id->slot state)
         tracked-all? (every? #(contains? id->slot0 %) active)
-        pre-n (long (:n work0))
-        work1 (if (or tracked-all? (empty? active))
-                work0
-                (first (birth-ids! work0 active T)))
+        pre-n (long (:n state))
+        need-births? (and (not tracked-all?) (seq active))
+        work0 (assoc (if need-births? (clone-state state) state)
+                     :stream-event-count T)
+        work1 (if need-births?
+                (first (birth-ids! work0 active T))
+                work0)
         new-slots (vec (range pre-n (long (:n work1))))
         work1 (if (and (seq new-slots) (:skip-masks work1))
                 (rebuild-skip-masks work1)
@@ -1544,12 +1582,12 @@
             n-hist (count prev-steps)
             singleton? (and (= 1 (count active))
                             (every? #(<= (count %) 1) prev-steps))
-            [s2 n-pairs]
+            [s2 n-pairs pos-ks-owned?]
             (if singleton?
               (let [cur (first active)
                     cur-slot (long (get (:id->slot work1) cur))
                     max-dt (min (dec (long temporal-window)) n-hist)]
-                (loop [dt 1 s work1 n 0]
+                (loop [dt 1 s work1 n 0 owned? need-births?]
                   (if (<= dt max-dt)
                     (let [prev-step (nth prev-steps (- n-hist dt))
                           prev-tok (first prev-step)]
@@ -1557,51 +1595,68 @@
                               (= prev-tok cur)
                               (and (not exclude-empty?)
                                    (contains? (get exclude-nb prev-tok #{}) cur)))
-                        (recur (inc dt) s n)
+                        (recur (inc dt) s n owned?)
                         (let [w (if (= dt 1) 2.0 1.0)
-                          [pa pb] (canonical-pair cur prev-tok)
-                          slot-prev (long (get (:id->slot s) prev-tok))
-                          s1 (apply-attraction-work! s pa pb w)
-                          s2 (assoc s1 :affinity
-                                    (add-affinity (:affinity s1) pa pb w))]
+                              [pa pb] (canonical-pair cur prev-tok)
+                              slot-prev (long (get (:id->slot s) prev-tok))
+                              s (if owned? s (own-pos-ks s))
+                              s1 (apply-attraction-work! s pa pb w)
+                              s2 (assoc s1 :affinity
+                                        (add-affinity (:affinity s1) pa pb w))]
                           (aset dirty-flags cur-slot 1)
                           (aset dirty-flags slot-prev 1)
-                          (recur (inc dt) s2 (inc n)))))
-                    [s n])))
+                          (recur (inc dt) s2 (inc n) true))))
+                    [s n owned?])))
               (let [evs (pair-events prev-steps active)]
-                (loop [es evs s work1 n 0]
+                (loop [es evs s work1 n 0 owned? need-births?]
                   (if (seq es)
                     (let [e (first es)
                           a (:a e) b (:b e) w (:w e)
                           cp [a b]]
                       (if (contains? (:exclude-pairs s) cp)
-                        (recur (rest es) s n)
+                        (recur (rest es) s n owned?)
                         (let [sa (long (get (:id->slot s) a))
                               sb (long (get (:id->slot s) b))
+                              s (if owned? s (own-pos-ks s))
                               s1 (apply-attraction-work! s a b w)
                               s2 (assoc s1 :affinity
                                         (add-affinity (:affinity s1) a b w))]
                           (aset dirty-flags (int sa) 1)
                           (aset dirty-flags (int sb) 1)
-                          (recur (rest es) s2 (inc n)))))
-                    [s n]))))
+                          (recur (rest es) s2 (inc n) true))))
+                    [s n owned?]))))
             s3 (if (pos? (long n-pairs))
                  (assoc s2 :pair-event-count
                         (+ (long (:pair-event-count s2)) (long n-pairs)))
                  s2)
+            s3 (if (and (>= (long (:n s3)) 2)
+                        (not pos-ks-owned?)
+                        (not (zero? (double (:eta-rep s3)))))
+                 (own-pos-ks s3)
+                 s3)
+            pos-ks-owned? (or pos-ks-owned?
+                              (and (>= (long (:n s3)) 2)
+                                   (not (zero? (double (:eta-rep s3))))))
             [s4 repelled] (repulsion-work! s3)
             _ (doseq [slot repelled]
                 (aset dirty-flags (int slot) 1))
             [s5 hint-dirty]
             (if (zero? (mod T (long hint-sweep-interval)))
-              (apply-hint-events-work! s4)
+              (let [s (if pos-ks-owned? s4 (own-pos-ks s4))]
+                (apply-hint-events-work! s))
               [s4 #{}])
             _ (let [id->slot (:id->slot s5)]
                 (doseq [id hint-dirty]
                   (when-let [slot (get id->slot id)]
                     (aset dirty-flags (int slot) 1))))
             dirty-slots (dirty-slots-from-flags s5 dirty-flags)
-            s6 (commit-slots! s5 new-slots dirty-slots {:reason :step})
+            s5 (if (and (not need-births?) (seq dirty-slots))
+                 (assoc s5
+                        :raw-cache-idx (copy-ints (:raw-cache-idx s5))
+                        :raw-valid (copy-ints (:raw-valid s5)))
+                 s5)
+            s6 (commit-slots! s5 new-slots dirty-slots
+                              {:reason :step :cow? (not need-births?)})
             s7 (update-history s6 active)]
         s7))))
 

@@ -22,9 +22,11 @@
   - Forgetting is lazy and exact in closed form. Precision interpolation
     tau' = gamma*tau + (1-gamma)/prior applied dt times has closed form
     tau_dt = gamma^dt*tau + (1-gamma^dt)/prior, equivalently
-    v_dt = v*prior / (gamma^dt*prior + (1-gamma^dt)*v). It is evaluated only
-    for touched features at observe/select/candidate-state, never by scanning
-    or copying all feature-width arrays per observe."
+    v_dt = v*prior / (gamma^dt*prior + (1-gamma^dt)*v). Posterior information
+    (mean*precision) fades by gamma^dt, so stale posterior means decay toward
+    the prior mean 0 as mu_dt = mu * gamma^dt * tau / tau_dt = mu*gamma^dt*v_dt/v.
+    It is evaluated only for touched features at observe/select/candidate-state,
+    never by scanning or copying all feature-width arrays per observe."
   (:require [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
@@ -191,6 +193,30 @@
                   hi (Math/max v prior)]
               (if (< res lo) lo (if (> res hi) hi res)))))))))
 
+(defn- forget-v-gp
+  ^double [^double v ^double prior ^double gp]
+  (cond
+    (<= prior 0.0) 0.0
+    (<= v 0.0) 0.0
+    (== gp 0.0) prior
+    (== v prior) prior
+    :else
+    (let [res (/ (* v prior) (+ (* gp prior) (* (- 1.0 gp) v)))]
+      (if (or (Double/isNaN res) (Double/isInfinite res))
+        prior
+        (let [lo (Math/min v prior)
+              hi (Math/max v prior)]
+          (if (< res lo) lo (if (> res hi) hi res)))))))
+
+(defn- forget-mean-gp
+  ^double [^double mu ^double v ^double v' ^double gp]
+  (if (or (<= v 0.0) (== gp 0.0))
+    0.0
+    (let [f (* gp (/ v' v))]
+      (if (or (Double/isNaN f) (Double/isInfinite f))
+        0.0
+        (* mu f)))))
+
 (defn candidate-state
   "Inspect candidate posterior state without mutating the arbiter. Returns
   {:id id :active? bool :mu [..] :var [..]}. Works for active or archived ids;
@@ -212,10 +238,15 @@
           va (double-array w)]
       (dotimes [j w]
         (if-let [e (get feat j)]
-          (do
-            (aset mu j (double (nth e 0)))
-            (aset va j (forget-dt (double (nth e 1)) forget pv
-                                  (- local (long (nth e 2))))))
+          (let [dt (- local (long (nth e 2)))
+                mu0 (double (nth e 0))
+                v0 (double (nth e 1))]
+            (if (or (== forget 1.0) (<= dt 0))
+              (do (aset mu j mu0) (aset va j v0))
+              (let [gp (if (== dt 1) forget (Math/pow forget (double dt)))
+                    v' (forget-v-gp v0 pv gp)]
+                (aset mu j (forget-mean-gp mu0 v0 v' gp))
+                (aset va j v'))))
           (aset va j pv)))
       {:id id
        :active? active?
@@ -257,18 +288,25 @@
              (assoc-in [:archived id] archived-st)))))))
 
 (defn- sparse-features [features fw]
-  (let [fs (vec features)]
-    (doseq [j fs]
-      (when-not (and (number? j)
-                     (== (double j) (double (long j)))
-                     (>= (long j) 0)
-                     (< (long j) (long fw)))
-        (throw (ex-info "arbiter feature index out of range"
-                        {:feature j :feature-width fw}))))
-    (when-not (= (count fs) (count (distinct fs)))
-      (throw (ex-info "arbiter feature indices must be distinct"
-                      {:features fs})))
-    fs))
+  (let [fw (long fw)
+        fs (if (vector? features) features (vec features))
+        n (count fs)]
+    (loop [i 0 p 0]
+      (if (< i n)
+        (let [j (nth fs i)]
+          (when-not (and (number? j)
+                         (== (double j) (double (long j)))
+                         (>= (long j) 0)
+                         (< (long j) fw))
+            (throw (ex-info "arbiter feature index out of range"
+                            {:feature j :feature-width fw})))
+          (if (< p i)
+            (if (= (long (nth fs p)) (long j))
+              (throw (ex-info "arbiter feature indices must be distinct"
+                              {:features fs}))
+              (recur i (inc p)))
+            (recur (inc i) 0)))
+        fs))))
 
 (defn- box-muller! ^double [^longs r]
   (let [u1 (double (rng/next-double! r))
@@ -296,6 +334,7 @@
           thompson? (= :thompson (:explore arb))
           tau (double (:tau arb))
           r (long-array [(rng/state (:rng arb))])
+          n (count ids)
           fmap (into {}
                      (for [id ids]
                        (do
@@ -303,56 +342,63 @@
                            (throw (ex-info "missing features for active candidate"
                                            {:id id})))
                          [id (sparse-features (get features-by-id id) w)])))
-          entries
-          (mapv
-           (fn [id]
-             (let [st (get-in arb [:active id])
-                   feat (:feat st)
-                   local (- clock (long (:offset st)))
-                   fs (get fmap id)
-                   k (count fs)
-                   m (loop [i 0 acc 0.0]
-                       (if (< i k)
-                         (let [f (long (nth fs i))
-                               e (get feat f)]
-                           (recur (inc i)
-                                  (+ acc (if e (double (nth e 0)) 0.0))))
-                         acc))
-                   pv (max 0.0
-                           (loop [i 0 acc 0.0]
-                             (if (< i k)
-                               (let [f (long (nth fs i))
-                                     e (get feat f)
-                                     v (if e
-                                         (forget-dt (double (nth e 1)) forget prior
-                                                    (- local (long (nth e 2))))
-                                         prior)]
-                                 (recur (inc i) (+ acc v)))
-                               acc)))
-                   sd (Math/sqrt (max pv 1.0e-12))
-                   z (if thompson? (box-muller! r) 0.0)
-                   score (if thompson? (+ m (* tau sd z)) m)]
-               [id m pv sd score]))
-           ids)
-          chosen-entry
-          (reduce (fn [best e]
-                    (if (> (double (nth e 4)) (double (nth best 4)))
-                      e best))
-                  (first entries) (rest entries))
-          chosen (first chosen-entry)
-          arb' (if thompson? (assoc arb :rng r) arb)
-          info
-          {:chosen chosen
-           :means (into {} (map (fn [e] [(nth e 0) (double (nth e 1))]) entries))
-           :vars (into {} (map (fn [e] [(nth e 0) (double (nth e 2))]) entries))
-           :sds (into {} (map (fn [e] [(nth e 0) (Math/sqrt (max 0.0 (double (nth e 2))))]) entries))
-           :precisions (into {}
-                             (map (fn [e]
-                                    [(nth e 0)
-                                     (/ 1.0 (+ (double (nth e 2)) 1.0e-12))])
-                                  entries))
-           :scores (into {} (map (fn [e] [(nth e 0) (double (nth e 4))]) entries))}]
-      [arb' info])))
+          means (transient {})
+          vars (transient {})
+          sds (transient {})
+          precisions (transient {})
+          scores (transient {})
+          result
+          (loop [i 0 best-id nil best-score 0.0
+                 ms means vs vars ss sds ps precisions scs scores]
+            (if (< i n)
+              (let [id (nth ids i)
+                    st (get-in arb [:active id])
+                    feat (:feat st)
+                    local (- clock (long (:offset st)))
+                    fs (get fmap id)
+                    k (count fs)
+                    [m pv0] (loop [j 0 macc 0.0 vacc 0.0]
+                              (if (< j k)
+                                (let [f (long (nth fs j))
+                                      e (get feat f)]
+                                  (if-not e
+                                    (recur (inc j) macc (+ vacc prior))
+                                    (let [dt (- local (long (nth e 2)))
+                                          mu0 (double (nth e 0))
+                                          v0 (double (nth e 1))]
+                                      (if (or (== forget 1.0) (<= dt 0))
+                                        (recur (inc j) (+ macc mu0) (+ vacc v0))
+                                        (let [gp (if (== dt 1) forget
+                                                     (Math/pow forget (double dt)))
+                                              v' (forget-v-gp v0 prior gp)
+                                              m' (forget-mean-gp mu0 v0 v' gp)]
+                                          (recur (inc j) (+ macc m') (+ vacc v')))))))
+                                [macc vacc]))
+                    pv (max 0.0 pv0)
+                    sd (Math/sqrt (max pv 1.0e-12))
+                    sd-info (Math/sqrt (max 0.0 pv))
+                    z (if thompson? (box-muller! r) 0.0)
+                    score (if thompson? (+ m (* tau sd z)) m)
+                    better? (or (nil? best-id) (> score best-score))]
+                (recur (inc i)
+                       (if better? id best-id)
+                       (if better? score best-score)
+                       (assoc! ms id m)
+                       (assoc! vs id pv)
+                       (assoc! ss id sd-info)
+                       (assoc! ps id (/ 1.0 (+ pv 1.0e-12)))
+                       (assoc! scs id score)))
+              [best-id (persistent! ms) (persistent! vs) (persistent! ss)
+               (persistent! ps) (persistent! scs)]))
+          [chosen means* vars* sds* precisions* scores*] result
+          arb' (if thompson? (assoc arb :rng r) arb)]
+      [arb'
+       {:chosen chosen
+        :means means*
+        :vars vars*
+        :sds sds*
+        :precisions precisions*
+        :scores scores*}])))
 
 (defn observe
   "Observe reward y for active candidate id on its sparse active features.
@@ -377,32 +423,36 @@
         feat (:feat st)
         k (count fs)
         vbuf (double-array k)
-        m (loop [i 0 acc 0.0]
-            (if (< i k)
-              (let [f (long (nth fs i))
-                    e (get feat f)]
-                (recur (inc i) (+ acc (if e (double (nth e 0)) 0.0))))
-              acc))
-        sum-v (loop [i 0 acc 0.0]
-                (if (< i k)
-                  (let [f (long (nth fs i))
-                        e (get feat f)
-                        v (if e
-                            (forget-dt (double (nth e 1)) forget prior
-                                       (- local (long (nth e 2))))
-                            prior)]
-                    (aset vbuf i v)
-                    (recur (inc i) (+ acc v)))
-                  acc))
+        mbuf (double-array k)
+        [m sum-v]
+        (loop [i 0 macc 0.0 vacc 0.0]
+          (if (< i k)
+            (let [f (long (nth fs i))
+                  e (get feat f)
+                  [mu-f v]
+                  (if-not e
+                    [0.0 prior]
+                    (let [dt (- local (long (nth e 2)))
+                          mu0 (double (nth e 0))
+                          v0 (double (nth e 1))]
+                      (if (or (== forget 1.0) (<= dt 0))
+                        [mu0 v0]
+                        (let [gp (if (== dt 1) forget
+                                     (Math/pow forget (double dt)))
+                              v' (forget-v-gp v0 prior gp)]
+                          [(forget-mean-gp mu0 v0 v' gp) v']))))
+                  ]
+              (aset mbuf i mu-f)
+              (aset vbuf i v)
+              (recur (inc i) (+ macc mu-f) (+ vacc v)))
+            [macc vacc]))
         denom (+ s2 sum-v)
         err (- yy m)
         feat' (loop [i 0 fm feat]
                 (if (< i k)
                   (let [f (long (nth fs i))
-                        e (get feat f)
-                        mu-f (if e (double (nth e 0)) 0.0)
                         v (aget vbuf i)
-                        new-mu (+ mu-f (* (/ v denom) err))
+                        new-mu (+ (aget mbuf i) (* (/ v denom) err))
                         new-v (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom)))]
                     (recur (inc i) (assoc fm f [new-mu new-v local])))
                   fm))

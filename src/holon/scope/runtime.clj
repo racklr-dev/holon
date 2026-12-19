@@ -93,14 +93,23 @@
 
 (defn observe-model!
   "Feed `observation` to the lattice nodes in `info` (fine node and coarse
-  parent), updating only those active nodes sparsely. Returns runtime'."
-  [{:keys [model] :as rt} info observation]
-  (let [f-node (:node info)
-        c-node (:coarse-node info)
-        bin (long (or (get-in model [:stats :bins]) 0))
-        model (lat/observe! model bin {f-node observation c-node observation}
-                            {:active [f-node c-node]})]
-    (assoc rt :model model)))
+  parent), updating only those active nodes sparsely. Uses perceptual
+  observation mode so inactive sibling fine scopes under the same coarse
+  parent are not fed zero observations (they stay prediction context only).
+  Optional `opts` may carry :action (forwarded to action-conditioned lattice
+  transitions). Returns runtime'."
+  ([rt info observation] (observe-model! rt info observation nil))
+  ([{:keys [model] :as rt} info observation opts]
+   (let [f-node (:node info)
+         c-node (:coarse-node info)
+         bin (long (or (get-in model [:stats :bins]) 0))
+         action (:action opts)
+         lat-opts (cond-> {:active [f-node c-node]
+                           :observation-mode :perceptual}
+                    (some? action) (assoc :action action))
+         model (lat/observe! model bin {f-node observation c-node observation}
+                             lat-opts)]
+     (assoc rt :model model))))
 
 (defn observe!
   "Observe one SDR and its channel observation (a double-array). Updates scope
@@ -112,5 +121,5 @@
    (let [[rt1 info] (if (:force-new? opts)
                       (force-grow! rt sdr)
                       (prepare! rt sdr))
-         rt2 (observe-model! rt1 info observation)]
+         rt2 (observe-model! rt1 info observation opts)]
      [rt2 info])))

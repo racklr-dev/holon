@@ -30,6 +30,65 @@
       :last-event (or last-event 0)
       :archived? false})))
 
+(def default-learning-rate 0.1)
+
+(defn observe-values
+  "Online EMA update of option values toward `targets` (same length):
+  v_i' = (1-lr) v_i + lr target_i. Advances visits and last-event, and
+  recomputes confidence from the updated values. Archived heads are returned
+  unchanged. Schema and keys are preserved."
+  ([head targets t] (observe-values head targets t default-learning-rate))
+  ([head targets t lr]
+   (when-not (and (number? lr) (<= 0.0 (double lr) 1.0))
+     (throw (ex-info "decision learning rate must be in [0,1]" {:lr lr})))
+   (let [ov (:option-values head)
+         targets (if (vector? targets) targets (vec targets))
+         n (count ov)]
+     (when-not (= n (count targets))
+       (throw (ex-info "decision targets must be finite and match option values"
+                       {:option-values ov :targets targets})))
+     (if (:archived? head)
+       head
+       (let [r (double lr)
+             omr (- 1.0 r)
+             nv (if (== n 2)
+                  (let [t0 (nth targets 0) t1 (nth targets 1)]
+                    (when-not (and (number? t0) (number? t1)
+                                   (== (double t0) (double t0))
+                                   (== (double t1) (double t1))
+                                   (< (Math/abs (double t0)) Double/POSITIVE_INFINITY)
+                                   (< (Math/abs (double t1)) Double/POSITIVE_INFINITY))
+                      (throw (ex-info "decision targets must be finite"
+                                      {:targets targets})))
+                    [(+ (* omr (double (nth ov 0))) (* r (double t0)))
+                     (+ (* omr (double (nth ov 1))) (* r (double t1)))])
+                  (loop [i 0 out []]
+                    (if (< i n)
+                      (let [tv (nth targets i)]
+                        (when-not (and (number? tv)
+                                       (== (double tv) (double tv))
+                                       (< (Math/abs (double tv)) Double/POSITIVE_INFINITY))
+                          (throw (ex-info "decision targets must be finite"
+                                          {:targets targets})))
+                        (recur (inc i)
+                               (conj out (+ (* omr (double (nth ov i)))
+                                            (* r (double tv))))))
+                      out)))
+             visits (inc (long (:visits head 0)))
+             t (long t)
+             conf (head-confidence nv visits)]
+         (if (= 8 (count head))
+           {:schema-version (:schema-version head)
+            :schema (:schema head)
+            :schema-hash (:schema-hash head)
+            :option-values nv
+            :visits visits
+            :confidence (double conf)
+            :last-event t
+            :archived? (:archived? head)}
+           (assoc head :option-values nv :visits visits
+                  :confidence (double conf) :last-event t)))))))
+
 (defn inert-advance
   "Frozen C0 inert bookkeeping update: visits++, confidence from stored option
   values and visits, last-event; option values unchanged."

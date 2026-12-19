@@ -144,7 +144,10 @@
    :param-uncertainty false
    :bottom-up #{}
    :shock {:sd 0.0 :volume 20.0}
-   :level-noise 0.0})
+   :level-noise 0.0
+   :action-count 0
+   :action-forget 0.99
+   :action-prior-weight 1.0})
 
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
@@ -257,6 +260,17 @@
                       {:cov-qlo (:cov-qlo cfg) :cov-qhi (:cov-qhi cfg)})))
     (when-not (and (finite? (:cov-min cfg)) (>= (double (:cov-min cfg)) 0.0))
       (throw (ex-info "lattice :cov-min must be non-negative" {:cov-min (:cov-min cfg)})))
+    (when-not (and (integral? (:action-count cfg)) (>= (long (:action-count cfg)) 0))
+      (throw (ex-info "lattice :action-count must be a non-negative integer"
+                      {:action-count (:action-count cfg)})))
+    (when-not (and (finite? (:action-forget cfg))
+                   (< 0.0 (double (:action-forget cfg)) 1.0000000001))
+      (throw (ex-info "lattice :action-forget must be in (0,1]"
+                      {:action-forget (:action-forget cfg)})))
+    (when-not (and (finite? (:action-prior-weight cfg))
+                   (pos? (double (:action-prior-weight cfg))))
+      (throw (ex-info "lattice :action-prior-weight must be positive"
+                      {:action-prior-weight (:action-prior-weight cfg)})))
     (let [shock (:shock cfg)]
       (when-not (map? shock)
         (throw (ex-info "lattice :shock must be a map" {:shock shock})))
@@ -458,6 +472,11 @@
               :res-hist (double-array (* C (long (:cov-bins cfg))))
               :res-scale (ones C)
               :res-total (double-array C)}
+        node (if (pos? (long (:action-count cfg 0)))
+               (assoc node
+                      :action-sum (double-array (* C (long (:action-count cfg))))
+                      :action-exp (double-array (* C (long (:action-count cfg)))))
+               node)
         node (if (:cusum-enabled cfg)
                (let [flags (long-array C)
                      lasts (long-array C)]
@@ -619,6 +638,11 @@
      :rho-c (double-array C)
      :level-c (double-array C)
      :obs-ch (double-array C)
+     :ctx-lam-own (double-array C)
+     :ctx-lam (double-array C)
+     :ctx-lam-ch (double-array C)
+     :ctx-chsum (double-array C)
+     :ctx-calib-pred (double-array C)
      :cal-edges (double-array (map double (:calib-edges cfg)))
      :pi-ip (long-array 5)
      :pi-dp (double-array 2)
@@ -882,33 +906,39 @@
   with fewer than :cusum-warmup prior observations are skipped. On an alarm
   set the timestamped regime flag and strength=1 for that channel and reset
   both accumulators."
-  [model active-idxs ys bin pure? unit]
-  (let [cfg (:config model)
+  ([model active-idxs ys bin pure? unit]
+   (update-cusum! model active-idxs nil ys bin pure? unit))
+  ([model active-idxs update-slots ys bin pure? unit]
+   (let [cfg (:config model)
         C (long (:channels cfg))
         nodes (:nodes model)
         scratch (:scratch model)
         ^longs ip (:cusum-ip scratch)
         ^doubles dp (:cusum-dp scratch)
-        ^doubles drel (:disp-rel scratch)]
+        ^doubles drel (:disp-rel scratch)
+        one! (fn [slot]
+               (let [slot (long slot)
+                     node (nodes (long (nth active-idxs slot)))
+                     ^doubles disp (:disp node)]
+                 (dotimes [c C] (aset drel c (/ (aget disp c) unit)))
+                 (if pure?
+                   (k/update-cusum-pure! (aget ys slot) (:calib-pred node)
+                                         (:cusum-pos node) (:cusum-neg node)
+                                         (:regime-strength node) (:regime-flag node)
+                                         (:obs node) drel ip dp)
+                   (k/update-cusum! (aget ys slot) (:calib-pred node)
+                                    (:cusum-pos node) (:cusum-neg node)
+                                    (:regime-strength node) (:regime-flag node)
+                                    (:obs node) drel ip dp))))]
     (aset ip 0 C)
     (aset ip 1 bin)
     (aset ip 2 (long (:cusum-warmup cfg)))
     (aset dp 0 (double (:cusum-k cfg)))
     (aset dp 1 (double (:cusum-h cfg)))
     (aset dp 2 (double (:cusum-disp-power cfg)))
-    (dotimes [slot (count active-idxs)]
-      (let [node (nodes (long (nth active-idxs slot)))
-            ^doubles disp (:disp node)
-            _ (dotimes [c C] (aset drel c (/ (aget disp c) unit)))]
-        (if pure?
-          (k/update-cusum-pure! (aget ys slot) (:calib-pred node)
-                                (:cusum-pos node) (:cusum-neg node)
-                                (:regime-strength node) (:regime-flag node)
-                                (:obs node) drel ip dp)
-          (k/update-cusum! (aget ys slot) (:calib-pred node)
-                           (:cusum-pos node) (:cusum-neg node)
-                           (:regime-strength node) (:regime-flag node)
-                           (:obs node) drel ip dp))))))
+    (if update-slots
+      (doseq [slot update-slots] (one! slot))
+      (dotimes [slot (count active-idxs)] (one! slot))))))
 
 (defn- validate-observation!
   [model obs]
@@ -1120,20 +1150,32 @@
                         (Math/pow cusum-decay
                                   (double (- bin (inc last)))))))))))
 
-(defn- observe-decay-regimes! [model active-idxs ^long bin]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        nodes (:nodes model)
-        cusum-decay (double (:cusum-decay cfg))]
-    (doseq [i active-idxs]
-      (decay-regime-node! (nodes (long i)) bin C cusum-decay))))
+(defn- observe-decay-regimes!
+  ([model active-idxs bin]
+   (observe-decay-regimes! model active-idxs nil bin))
+  ([model active-idxs update-slots ^long bin]
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         nodes (:nodes model)
+         cusum-decay (double (:cusum-decay cfg))]
+     (if update-slots
+       (doseq [slot update-slots]
+         (decay-regime-node! (nodes (long (nth active-idxs (long slot)))) bin C cusum-decay))
+       (doseq [i active-idxs]
+         (decay-regime-node! (nodes (long i)) bin C cusum-decay))))))
 
-(defn- observe-predict-node! [pctx ^long i]
+(defn- observe-predict-node!
+  [pctx ^long i write?]
   (let [node (nth (:nodes pctx) i)
         ^longs ch (:child-idx node)
         ^longs ip (:pi-ip pctx)
         C (long (:C pctx))
-        sc (long (:sc pctx))]
+        sc (long (:sc pctx))
+        lam-own (if write? (:lam-own node) (:ctx-lam-own pctx))
+        lam (if write? (:lam node) (:ctx-lam pctx))
+        lam-ch (if write? (:lam-ch node) (:ctx-lam-ch pctx))
+        chsum (if write? (:chsum node) (:ctx-chsum pctx))
+        calib-pred (if write? (:calib-pred node) (:ctx-calib-pred pctx))]
     (aset ip 0 (long (:k node)))
     (aset ip 1 C)
     (aset ip 2 sc)
@@ -1142,13 +1184,13 @@
     (let [predict! (if (:small? pctx)
                      k/predict-issued-node-pure!
                      k/predict-issued-node!)]
-      (predict! (:lam-own node) (:lam node) (:lam-ch node) (:chsum node)
-                (:calib-pred node) (:mu node) (:alpha node) (:ybar node)
+      (predict! lam-own lam lam-ch chsum
+                calib-pred (:mu node) (:alpha node) (:ybar node)
                 (:kappa node) (:loss-own node) (:loss-ch node)
                 (:hflat pctx) (:ybarflat pctx) (:lamflat pctx) (:calibflat pctx)
                 (:src node) ch ip (:pi-dp pctx)))))
 
-(defn- observe-predict-sparse! [model active-idxs small?]
+(defn- observe-predict-sparse! [model active-idxs update-slots small?]
   (let [cfg (:config model)
         C (long (:channels cfg))
         sc (* (count (:decays cfg)) C)
@@ -1157,17 +1199,33 @@
         pctx {:nodes (:nodes model) :C C :sc sc :small? small?
               :hflat (:h-flat scratch) :ybarflat (:ybar-flat scratch)
               :lamflat (:lam-flat scratch) :calibflat (:calib-flat scratch)
-              :pi-ip (:pi-ip scratch) :pi-dp pi-dp}]
+              :pi-ip (:pi-ip scratch) :pi-dp pi-dp
+              :ctx-lam-own (:ctx-lam-own scratch)
+              :ctx-lam (:ctx-lam scratch)
+              :ctx-lam-ch (:ctx-lam-ch scratch)
+              :ctx-chsum (:ctx-chsum scratch)
+              :ctx-calib-pred (:ctx-calib-pred scratch)}]
     (aset pi-dp 0 (double (:max-growth cfg)))
     (aset pi-dp 1 (double (:max-branching cfg)))
-    (doseq [i active-idxs]
-      (observe-predict-node! pctx (long i)))))
+    (if update-slots
+      (let [m (count active-idxs)
+            nu (count update-slots)]
+        (loop [slot 0 ui 0]
+          (when (< slot m)
+            (let [upd? (and (< ui nu) (= slot (long (nth update-slots ui))))]
+              (observe-predict-node! pctx (long (nth active-idxs slot)) upd?)
+              (recur (inc slot) (if upd? (inc ui) ui))))))
+      (doseq [i active-idxs]
+        (observe-predict-node! pctx (long i) true)))))
 
-(defn- observe-predict! [model active-idxs sparse? small?]
-  (if sparse?
-    (observe-predict-sparse! model active-idxs small?)
-    (do (predict-all! model nil)
-        (fill-issued! model (:order model)))))
+(defn- observe-predict!
+  ([model active-idxs sparse? small?]
+   (observe-predict! model active-idxs nil sparse? small?))
+  ([model active-idxs update-slots sparse? small?]
+   (if sparse?
+     (observe-predict-sparse! model active-idxs update-slots small?)
+     (do (predict-all! model nil)
+         (fill-issued! model (:order model))))))
 
 (defn- observe-learn-kernel! [lctx node ^doubles y]
   (let [scratch (:scratch lctx)
@@ -1330,15 +1388,21 @@
     (observe-node-se node y (long (:C lctx)))))
 
 (defn- observe-learn-sum! [lctx]
-  (let [^doubles dp (:dp lctx)]
+  (let [^doubles dp (:dp lctx)
+        update-slots (:update-slots lctx)]
     (aset dp 0 (double (:rho0 lctx)))
     (aset dp 1 (double (:level0 lctx)))
     (aset dp 2 (double (:cusum-forget lctx)))
     (aset dp 3 (double (:cusum-level lctx)))
-    (loop [slot 0 se 0.0]
-      (if (< slot (count (:active-idxs lctx)))
-        (recur (inc slot) (+ se (observe-learn-slot! lctx slot)))
-        se))))
+    (if update-slots
+      (loop [i 0 se 0.0]
+        (if (< i (count update-slots))
+          (recur (inc i) (+ se (observe-learn-slot! lctx (long (nth update-slots i)))))
+          se))
+      (loop [slot 0 se 0.0]
+        (if (< slot (count (:active-idxs lctx)))
+          (recur (inc slot) (+ se (observe-learn-slot! lctx slot)))
+          se)))))
 
 (defn- observe-advance-history!
   [node ^doubles y ^doubles decays-arr ^long C]
@@ -1351,25 +1415,41 @@
           (aset h (+ off c)
                 (+ (* d (aget h (+ off c))) (* (- 1.0 d) (aget y c)))))))))
 
-(defn- observe-advance-histories! [model active-idxs ys]
-  (let [cfg (:config model)
-        C (long (:channels cfg))
-        ^doubles decays-arr (:decays (:scratch model))
-        nodes (:nodes model)]
-    (dotimes [slot (count active-idxs)]
-      (observe-advance-history!
-       (nth nodes (long (nth active-idxs slot)))
-       (aget ^objects ys slot) decays-arr C))))
+(defn- observe-advance-histories!
+  ([model active-idxs ys]
+   (observe-advance-histories! model active-idxs nil ys))
+  ([model active-idxs update-slots ys]
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         ^doubles decays-arr (:decays (:scratch model))
+         nodes (:nodes model)]
+     (if update-slots
+       (doseq [slot update-slots]
+         (let [slot (long slot)]
+           (observe-advance-history!
+            (nth nodes (long (nth active-idxs slot)))
+            (aget ^objects ys slot) decays-arr C)))
+       (dotimes [slot (count active-idxs)]
+         (observe-advance-history!
+          (nth nodes (long (nth active-idxs slot)))
+          (aget ^objects ys slot) decays-arr C))))))
 
-(defn- observe-sync-hflat! [model active-idxs]
-  (let [cfg (:config model)
-        sc (* (count (:decays cfg)) (long (:channels cfg)))
-        nodes (:nodes model)
-        ^doubles hf (:h-flat (:scratch model))]
-    (dotimes [slot (count active-idxs)]
-      (let [i (long (nth active-idxs slot))
-            ^doubles h (:h (nth nodes i))]
-        (System/arraycopy h 0 hf (* i sc) sc)))))
+(defn- observe-sync-hflat!
+  ([model active-idxs]
+   (observe-sync-hflat! model active-idxs nil))
+  ([model active-idxs update-slots]
+   (let [cfg (:config model)
+         sc (* (count (:decays cfg)) (long (:channels cfg)))
+         nodes (:nodes model)
+         ^doubles hf (:h-flat (:scratch model))
+         copy! (fn [slot]
+                 (let [slot (long slot)
+                       i (long (nth active-idxs slot))
+                       ^doubles h (:h (nth nodes i))]
+                   (System/arraycopy h 0 hf (* i sc) sc)))]
+     (if update-slots
+       (doseq [slot update-slots] (copy! slot))
+       (dotimes [slot (count active-idxs)] (copy! slot))))))
 
 (defn- observe-refresh-node! [model node small?]
   (let [cfg (:config model)
@@ -1394,18 +1474,48 @@
         (aset rs c (if (< v 1.0e-3) 0.0 v))
         (aset lasts c bin)))))
 
-(defn- observe-refresh-all! [model active-idxs opts]
-  (pack-ybar! model active-idxs)
+(defn- observe-refresh-all!
+  ([model active-idxs opts]
+   (observe-refresh-all! model active-idxs nil opts))
+  ([model active-idxs update-slots opts]
+   (pack-ybar! model active-idxs)
+   (let [cfg (:config model)
+         C (long (:channels cfg))
+         nodes (:nodes model)
+         small? (boolean (:small? opts))
+         cusum? (boolean (:cusum? opts))
+         bin (long (:bin opts))
+         one! (fn [i]
+                (let [node (nodes (long i))]
+                  (observe-refresh-node! model node small?)
+                  (when cusum? (observe-refresh-cusum! node bin C cfg))))]
+     (if update-slots
+       (doseq [slot update-slots]
+         (one! (long (nth active-idxs (long slot)))))
+       (doseq [i active-idxs] (one! i))))))
+
+(defn- observe-action-update!
+  [model ^long action active-idxs update-slots ys]
   (let [cfg (:config model)
         C (long (:channels cfg))
-        nodes (:nodes model)
-        small? (boolean (:small? opts))
-        cusum? (boolean (:cusum? opts))
-        bin (long (:bin opts))]
-    (doseq [i active-idxs]
-      (let [node (nodes (long i))]
-        (observe-refresh-node! model node small?)
-        (when cusum? (observe-refresh-cusum! node bin C cfg))))))
+        rho (double (:action-forget cfg))
+        nodes (:nodes model)]
+    (letfn [(one! [slot]
+              (let [slot (long slot)
+                    node (nodes (long (nth active-idxs slot)))
+                    ^doubles asum (:action-sum node)
+                    ^doubles aexp (:action-exp node)
+                    ^doubles y (aget ^objects ys slot)
+                    ^doubles base (:calib-pred node)
+                    off (* action C)]
+                (dotimes [c C]
+                  (let [i (+ off c)
+                        b (Math/max 1.0e-9 (aget base c))]
+                    (aset asum i (+ (* rho (aget asum i)) (aget y c)))
+                    (aset aexp i (+ (* rho (aget aexp i)) b))))))]
+      (if update-slots
+        (doseq [slot update-slots] (one! slot))
+        (dotimes [slot (count active-idxs)] (one! slot))))))
 
 (defn observe!
   "Feed one bin: `obs` maps node id -> double-array of per-channel counts
@@ -1423,7 +1533,15 @@
              so parent child sums stay fresh and match dense blending. The
              zero observations also count toward :obs for descendants, so
              routing uncertainty for a child reflects its parent-scope
-             exposure."
+             exposure.
+    :observation-mode :calendar (default) or :perceptual. In :perceptual mode
+             only nodes present in `obs` are learned/advanced/refreshed;
+             unobserved descendants are used as prediction context (for parent
+             bottom-up blending) but are not fed zero observations, preserving
+             calendar bins and parent sums for mutually-exclusive scopes.
+    :action  optional action index in [0, :action-count) conditioning the
+             transition when action conditioning is configured; updates the
+             learned per-node/channel action multipliers."
   ([model bin obs] (observe! model bin obs nil))
   ([model ^long bin obs opts]
    (validate-observation! model obs)
@@ -1433,15 +1551,36 @@
          S (count (:decays cfg))
          sc (* S C)
          nodes (:nodes model)
+         mode (or (:observation-mode opts) :calendar)
+         _ (when-not (contains? #{:calendar :perceptual} mode)
+             (throw (ex-info "lattice observe :observation-mode must be :calendar or :perceptual"
+                             {:observation-mode mode})))
+         perceptual? (= mode :perceptual)
          active-ids (:active opts)
          unit (double (or (:unit opts) 1.0))
          _ (when-not (and (finite? unit) (pos? unit))
              (throw (ex-info "lattice observe :unit must be a positive finite number"
                              {:unit unit})))
-         sparse? (some? active-ids)
+         action (:action opts)
+         acount (long (:action-count cfg 0))
+         _ (when (some? action)
+             (when-not (and (integral? action) (pos? acount)
+                            (<= 0 (long action)) (< (long action) acount))
+               (throw (ex-info "lattice observe :action out of range or actions disabled"
+                               {:action action :action-count acount}))))
+         sparse? (or (some? active-ids) perceptual?)
          pure-threshold (long (or (:sparse-pure-threshold cfg) 16))
-         active-idxs (observe-active-idxs model active-ids obs)
+         active-idxs (observe-active-idxs model
+                                          (if (and perceptual? (nil? active-ids))
+                                            []
+                                            active-ids)
+                                          obs)
          m (count active-idxs)
+         update-slots (when perceptual?
+                        (vec (for [slot (range m)
+                                   :let [node (nth nodes (long (nth active-idxs (long slot))))]
+                                   :when (contains? obs (:id node))]
+                               slot)))
          small? (and sparse? (<= m pure-threshold))
          model (observe-pack-flats! model active-idxs sparse?)
          scratch (:scratch model)
@@ -1481,6 +1620,7 @@
                (aset cd-dp 4 disp-rate-min)
                (aset cd-dp 5 unit))
          lctx {:nodes nodes :active-idxs active-idxs :obs obs :ys ys
+               :update-slots update-slots
                :scratch scratch :small? small? :C C :sc sc
                :ip (:ip scratch) :dp (:dp scratch) :unit unit :calib? calib?
                :cov-config? cov-config? :pnb? pnb? :const-disp? const-disp?
@@ -1489,24 +1629,27 @@
                :cov-rho cov-rho :disp-rate disp-rate :blend-rb blend-rb
                :wu (* w unit) :rho0 rho0 :level0 level0
                :cusum-forget cusum-forget :cusum-level cusum-level}]
-     ;; decay regime strength for bins this node missed while inactive
+     ;; decay regime strength for bins these nodes missed while inactive
      (when cusum?
-       (observe-decay-regimes! model active-idxs bin))
+       (observe-decay-regimes! model active-idxs update-slots bin))
      ;; predictions before update: :lam from predict-all! feeds learning/history;
      ;; calibration/CUSUM use the projected one-step rates issued by
      ;; predict-rates (same cap and recursive blend as forecast/scoring)
-     (observe-predict! model active-idxs sparse? small?)
+     (observe-predict! model active-idxs update-slots sparse? small?)
+     (when (some? action)
+       (observe-action-update! model (long action) active-idxs update-slots ys))
      (when cusum?
-       (update-cusum! model active-idxs ys bin small? unit))
-     (let [se (observe-learn-sum! lctx)]
+       (update-cusum! model active-idxs update-slots ys bin small? unit))
+     (let [se (observe-learn-sum! lctx)
+           n-upd (if update-slots (count update-slots) m)]
        ;; advance histories only after every active node has learned from old ones
-       (observe-advance-histories! model active-idxs ys)
-       ;; keep cached packed histories current for active nodes
+       (observe-advance-histories! model active-idxs update-slots ys)
+       ;; keep cached packed histories current for updated nodes
        (when sparse?
-         (observe-sync-hflat! model active-idxs))
+         (observe-sync-hflat! model active-idxs update-slots))
        ;; refresh only active nodes; decay regime strength after using it and
        ;; record this bin so skipped updates decay lazily
-       (observe-refresh-all! model active-idxs
+       (observe-refresh-all! model active-idxs update-slots
                              {:small? small? :cusum? cusum? :bin bin})
        (assoc model
               :bin bin
@@ -1514,7 +1657,7 @@
               :stats (-> (:stats model)
                          (update :bins inc)
                          (update :se + se)
-                         (update :points + (* m C))))))))
+                         (update :points + (* n-upd C))))))))
 
 (defn- project-node
   "Projected [mu-copy alpha-copy] for one node: excitation capped at
@@ -1840,6 +1983,120 @@
       (if (= (nth ids i) id) true (recur (inc i) n))
       false)))
 
+(defn- validate-action ^long [model action]
+  (let [A (long (get-in model [:config :action-count] 0))]
+    (when-not (pos? A)
+      (throw (ex-info "lattice action conditioning is disabled (:action-count 0)"
+                      {:action action :action-count A})))
+    (when-not (and (integral? action) (<= 0 (long action)) (< (long action) A))
+      (throw (ex-info "lattice action out of range"
+                      {:action action :action-count A})))
+    (long action)))
+
+(defn action-multiplier
+  "Learned multiplicative transition effect for node/channel under `action`:
+  (action-prior-weight + sum y) / (action-prior-weight + sum base), with
+  exponential forgetting. Returns 1.0 before any action-conditioned update."
+  [model node-id c action]
+  (let [a (validate-action model action)
+        C (long (get-in model [:config :channels]))
+        c (long c)
+        _ (when-not (and (>= c 0) (< c C))
+            (throw (ex-info "lattice channel out of range" {:channel c :channels C})))
+        i (get (:index model) node-id)
+        _ (when-not (some? i)
+            (throw (ex-info "unknown lattice node id" {:id node-id})))
+        node (nth (:nodes model) (long i))
+        ^doubles asum (:action-sum node)
+        ^doubles aexp (:action-exp node)
+        _ (when-not (and asum aexp)
+            (throw (ex-info "node lacks action-conditioned arrays" {:id node-id})))
+        off (+ (* a C) c)
+        pw (double (:action-prior-weight (:config model)))
+        v (/ (+ pw (aget asum off)) (+ pw (aget aexp off)))]
+    (if (or (Double/isNaN v) (Double/isInfinite v)) 1.0 (Math/max 0.0 v))))
+
+(defn action-transition
+  "Action-conditioned one-step projected rates map id -> double-array:
+  base predict-rates multiplied by the learned action multiplier. Does not
+  mutate model histories or parameters. Options: :nodes to restrict ids."
+  ([model action] (action-transition model action nil))
+  ([model action {:keys [nodes] :as opts}]
+   (let [a (validate-action model action)
+         base (if (some? nodes) (predict-rates model nodes) (predict-rates model))
+         C (long (get-in model [:config :channels]))
+         nodes-by-id (:nodes model)
+         index (:index model)]
+     (into {}
+           (for [[id ^doubles r] base]
+             (let [node (nth nodes-by-id (long (index id)))
+                   ^doubles asum (:action-sum node)
+                   ^doubles aexp (:action-exp node)
+                   pw (double (:action-prior-weight (:config model)))
+                   out (double-array C)
+                   off (* a C)]
+               (dotimes [c C]
+                 (let [m (/ (+ pw (aget asum (+ off c)))
+                            (+ pw (aget aexp (+ off c))))
+                       m (if (or (Double/isNaN m) (Double/isInfinite m))
+                           1.0 (Math/max 0.0 m))]
+                   (aset out c (* (aget r c) m))))
+               [id out]))))))
+
+(defn policy-transition
+  "Policy-weighted expected one-step action-conditioned rates (counterfactual
+  groundwork): `policy` is a map action -> probability/weight or a vector of
+  weights indexed by action. Returns map id -> double-array. Does not mutate
+  the model."
+  ([model policy] (policy-transition model policy nil))
+  ([model policy opts]
+   (let [entries
+         (cond
+           (map? policy)
+           (vec (for [[a w] policy]
+                  (do
+                    (when-not (and (number? w) (finite? w) (>= (double w) 0.0))
+                      (throw (ex-info "policy weights must be finite non-negative numbers"
+                                      {:action a :weight w})))
+                    [(long (validate-action model a)) (double w)])))
+           (sequential? policy)
+           (vec (map-indexed (fn [i w]
+                               (when-not (and (number? w) (finite? w) (>= (double w) 0.0))
+                                 (throw (ex-info "policy weights must be finite non-negative numbers"
+                                                 {:action i :weight w})))
+                               [(long (validate-action model i)) (double w)])
+                             policy))
+           :else
+           (throw (ex-info "policy must be a map action->weight or weight vector"
+                           {:policy policy})))
+         total (reduce + 0.0 (map second entries))]
+     (when-not (and (seq entries) (pos? total))
+       (throw (ex-info "policy must have positive total weight" {:policy policy})))
+     (let [parts (vec (for [[a w] entries
+                            :let [r (action-transition model a opts)
+                                  pr (/ w total)]]
+                        [pr r]))
+           ids (keys (second (first parts)))]
+       (into {}
+             (for [id ids]
+               (let [first-arr ^doubles (get-in (first parts) [1 id])
+                     arr (double-array (alength first-arr))]
+                 (doseq [[pr rs] parts
+                         :let [^doubles rr (get rs id)]]
+                   (dotimes [c (alength arr)]
+                     (aset arr c (+ (aget arr c) (* (double pr) (aget rr c))))))
+                 [id arr])))))))
+
+(defn counterfactual-transitions
+  "Map each candidate action in `actions` to its action-conditioned one-step
+  rates (no model mutation), for counterfactual comparison under policies."
+  ([model actions] (counterfactual-transitions model actions nil))
+  ([model actions opts]
+   (into {}
+         (for [a actions]
+           [(long (validate-action model a))
+            (action-transition model a opts)]))))
+
 (defn link-child!
   "Declare a parent -> child link in the lattice, adding both the parent's
   child entry and (if missing) the parent as a :parent source of the child.
@@ -1943,7 +2200,7 @@
   a vector of C double arrays of length :sims in draw order (the same draws
   used for the summary); the default false keeps the output unchanged."
   ([model] (forecast-one-step model {}))
-  ([model {:keys [sims seed nodes samples?] :or {sims 200 seed 1}}]
+  ([model {:keys [sims seed nodes samples? rates] :or {sims 200 seed 1}}]
    (when-not (and (integral? sims) (pos? (long sims)))
      (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
    (let [model (ensure-scratch! model)
@@ -1970,9 +2227,10 @@
                           acc))]
              (mapv (fn [^long i] (all-nodes i)) (sort idxs)))
            (:nodes model))
-         rates (if (some? nodes)
-                 (predict-rates model (mapv :id forecast-nodes))
-                 (predict-rates model))
+         rates (or rates
+                   (if (some? nodes)
+                     (predict-rates model (mapv :id forecast-nodes))
+                     (predict-rates model)))
          g (m/rng seed)
          sims (long sims)
          u (double (or (:unit model) 1.0))
@@ -3109,14 +3367,24 @@
   the totals sample. Default :shock in config is off ({:sd 0 :volume 20}),
   :level-noise 0."
   ([model] (forecast model {}))
-  ([model {:keys [sims seed nodes samples? horizon paths? shock level-noise]
+  ([model {:keys [sims seed nodes samples? horizon paths? shock level-noise action]
            :or {sims 200 seed 1 horizon 1} :as opts}]
    (when-not (and (integral? sims) (pos? (long sims)))
      (throw (ex-info "forecast :sims must be a positive integer" {:sims sims})))
    (when-not (and (integral? horizon) (pos? (long horizon)))
      (throw (ex-info "forecast :horizon must be a positive integer" {:horizon horizon})))
-   (if (= :posterior-nb (:forecast-mode (:config model)))
+   (cond
+     (some? action)
+     (do
+       (validate-action model action)
+       (when-not (and (= 1 (long horizon)) (not paths?))
+         (throw (ex-info "action-conditioned forecast supports horizon 1 without :paths"
+                         {:action action :horizon horizon :paths? paths?})))
+       (let [rates (action-transition model action {:nodes nodes})]
+         (forecast-one-step model (assoc opts :rates rates))))
+     (= :posterior-nb (:forecast-mode (:config model)))
      (forecast-posterior-nb model opts)
+     :else
      (let [cfg (:config model)
          _ (when (and (some? shock) (not (map? shock)))
              (throw (ex-info "forecast :shock must be a map" {:shock shock})))
@@ -3267,7 +3535,8 @@
         carried-double
         [:h :ybar :mu :smu :tmu :kappa :sk :tk :loss-own :loss-ch :disp
          :obs :calib-pred :cal-n :cal-pos :cal-scale :frac :res-hist :res-scale
-         :res-total :cusum-pos :cusum-neg :regime-strength]
+         :res-total :cusum-pos :cusum-neg :regime-strength
+         :action-sum :action-exp]
         carried-long [:regime-flag :regime-last]]
     (doseq [node new-nodes]
       (when-let [prev-idx (get old-index (:id node))]

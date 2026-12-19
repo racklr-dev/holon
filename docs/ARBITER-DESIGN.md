@@ -300,3 +300,20 @@ does not replace, the S1c column/region identity/output contract.
 - **No hand-assigned Doom regions:** Doom region/channel names are evaluation
   references only; no hand-assigned Doom regions, anchors, or ontologies may
   be used as construction rules for learned regions/decision nodes.
+
+
+## Post-A1 implementation note: lazy posterior-mean decay (`holon-hmf`)
+
+The A1 text above describes variance inflation per observation. The
+implemented sparse arbiter (`holon.agent.arbiter`, c1t.6) uses lazy exact
+closed-form forgetting and `holon-hmf` corrects the stale-mean defect so
+posterior means decay consistently with precision forgetting. For a feature
+untouched for `dt` clock steps, precision interpolates as
+`tau_dt = gamma^dt*tau + (1-gamma^dt)/prior` (`v_dt = 1/tau_dt`), while
+information `eta = mu*tau` fades by `gamma^dt`, giving
+`mu_dt = mu*gamma^dt*tau/tau_dt = mu*gamma^dt*v_dt/v` (prior mean 0).
+`candidate-state`, greedy `select` means, and touched-feature updates in
+`observe` all use the same formula; archived candidates stay frozen at
+retirement and reactivation resumes the clock local time. Variance inflation
+tests and differential parity against the dense reference remain in
+`holon.agent.arbiter-test`.

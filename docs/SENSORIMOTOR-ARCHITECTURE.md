@@ -125,14 +125,56 @@ segments; `:prev-action-input` is part of TM state/checkpoint. It also lands
 TM safety defaults (nonzero predicted-segment decrement, bounded synapses per
 segment, per-cell LRU segment cap/recycling via connections recency), the
 grow-one out-of-range candidate bounds fix, and gentle SP homeostatic/grow
-defaults. The executable synthetic non-Doom vertical slice now runs an
-integrated perceive -> sensory pipeline/fuse -> shared feature-space
-descriptor/columns -> action-conditioned TM (`compute-action` with shared
-action-space efference-copy SDRs) -> TM checkpoint/restore/replay test
-(`holon.sensorimotor-test/xlq-action-conditioned-tm-slice-perceive-fuse-tm-checkpoint`).
-The remaining stages (retinotopic SP activation, region/codespace/belief,
-recursive EFE/habitual arbitration, full-loop credit/attention/telemetry and
-whole-loop snapshot/restore) continue in `holon-xlq` as `holon-hmf` and
-`holon-tu2` land and before `holon-rfn` Doom wiring/evaluation. Contract
-fields or stage APIs that conflict with implementations must be updated in
-this document and the relevant beads before building disconnected pieces.
+defaults. `holon-hmf` adds the lattice/scope/unified/region/arbiter/spatial
+glue fixes:
+- `holon.lattice.model/observe!` accepts `:observation-mode :perceptual`
+  (default `:calendar` keeps zero-fill calendar sum semantics): only nodes
+  present in `obs` learn/advance/refresh, while unobserved descendants stay
+  prediction context for parent bottom-up blending without zero observations.
+  `holon.scope.runtime/observe-model!` uses perceptual mode and forwards
+  optional `:action` to action-conditioned updates.
+- `holon.model.unified` feeds spatial-pooler active columns to scope discovery
+  when `:spatial-pooler` is enabled (raw symbol SDRs otherwise), and lattice
+  forecasts default to 64 Monte Carlo draws per controller sweep
+  (`:forecast-sims-per-sweep`, configurable positive integer) instead of 8
+  draws that collapsed 10/90 sample bounds to min/max.
+- `holon.region.belief` adds exponential forgetting (`update-node` 3-arity,
+  `forget-node`) and `shock-discount`; `holon.region.state` applies them with
+  defaults `:belief-forget 0.99` and `:belief-shock-discount 0.25` (explicit
+  `1.0` restores the additive v1 contract for a state) and discounts the
+  posterior when calibration CUSUM flags `:shock`. Per-region decision heads
+  now receive real online option-value updates from active-region belief
+  evidence and explicit action/outcome records (`decision/observe-values`);
+  empty batches remain unchanged for C0 empty-commit compatibility. Split
+  counters clear the newly split survivor id after a split.
+- `holon.lattice.model` adds action-conditioned transition groundwork:
+  `:action-count` (default 0 off), per-node/channel learned multiplicative
+  action effects updated via `observe!` `:action`, `action-multiplier`,
+  `action-transition`, `policy-transition` and `counterfactual-transitions`;
+  one-step `forecast` accepts `:action`. Action arrays round-trip through
+  `holon.lattice.store`.
+- `holon.agent.arbiter` lazily decays stale posterior means with precision
+  forgetting (`mu_dt = mu*gamma^dt*v_dt/v`) consistently in
+  `observe`/`select`/`candidate-state`.
+- `holon.spatial.online/step` uses copy-on-write arrays: unmodified buffers
+  (including the full occupancy buffer) are shared with the immutable input
+  state and copied only on birth/position/address mutations; semantics and
+  snapshot/replay equivalence are unchanged.
+
+The executable synthetic non-Doom vertical slice now runs
+perceive -> sensory pipeline/fuse -> shared feature-space descriptor/columns
+-> action-conditioned TM with shared action-space efference-copy SDRs -> TM
+checkpoint/restore/replay
+(`holon.sensorimotor-test/xlq-action-conditioned-tm-slice-perceive-fuse-tm-checkpoint`),
+and a second slice test
+(`holon.sensorimotor-test/xlq-sp-region-belief-decision-slice`) covers SP
+active-column activation over fused feature blocks, perceptual scope/lattice
+observation with action-conditioned transition/forecast and snapshot restore,
+region observation with belief forgetting/shock discounting, decision-head
+updates, and region-state checkpoint restore. The remaining stages (recursive
+EFE/habitual arbitration with real scored candidates, full-loop
+credit/attention/telemetry and whole-loop snapshot/restore) continue in
+`holon-xlq` as `holon-tu2` lands and before `holon-rfn` Doom
+wiring/evaluation. Contract fields or stage APIs that conflict with
+implementations must be updated in this document and the relevant beads before
+building disconnected pieces.
