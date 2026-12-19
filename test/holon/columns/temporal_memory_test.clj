@@ -996,3 +996,23 @@
                     20 200)]
     {:sequence-train seq-train
      :pair-train pair-train}))
+
+(deftest inference-winner-cells-independent-array
+  (let [params (seq-params {:column-count 16 :cells-per-column 4 :min-threshold 3
+                            :activation-threshold 3 :reduced-basal-threshold 3
+                            :sample-size 4 :seed 7})
+        pats (mapv #(long-array %) [[0 3 7 11] [1 4 8 12] [2 5 9 13] [3 6 10 14]])
+        m (reduce (fn [m _]
+                    (reduce (fn [m p] (tm/compute m p (long-array 0) nil true))
+                            m pats))
+                  (tm/sequence-memory params) (range 3))
+        pred-cols (vec (sort (set (map #(quot (long %) 4) (:predicted-cells m)))))
+        _ (is (seq pred-cols))
+        o (tm/activate-cells m (long-array (take 2 pred-cols))
+                             (long-array 0) (long-array 0)
+                             (long-array 0) (long-array 0) false)]
+    (is (pos? (alength ^longs (:winner-cells o))))
+    (is (= (vec (tm/get-winner-cells o))
+           (vec (tm/get-predicted-active-cells o))))
+    (is (not (identical? (:winner-cells o) (:predicted-active-cells o)))
+        "winner cells getter returns an independent array")))

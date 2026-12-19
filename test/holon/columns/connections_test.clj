@@ -379,3 +379,17 @@
      :grow-skip-existing skip-time
      :remove-adjust remove-time
      :remove-destroy destroy-time}))
+
+(deftest grow-synapses-duplicate-seg-ids-keeps-unique-synapses
+  (let [[c ids] (conn/create-segments (conn/empty-connections 2 16) [0])
+        seg (aget ^longs ids 0)
+        c1 (conn/add-synapses c seg [1 2] [0.5 0.5])
+        c2 (conn/grow-synapses-to-sample c1 (rng/make-rng 1)
+                                         (long-array [seg seg])
+                                         (long-array [1 2 3 4]) 2 0.5)
+        pre-list (mapv (fn [e] (aget ^longs (:syn-pre c2) e))
+                       (:ids (segment-synapses c2 seg)))]
+    (is (= 4 (count pre-list)) "duplicate seg-ids do not add duplicate synapses")
+    (is (= 4 (count (set pre-list))))
+    (is (= #{1 2 3 4} (set pre-list)))
+    (check-posting-invariants! c2)))

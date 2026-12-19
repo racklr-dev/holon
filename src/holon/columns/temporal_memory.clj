@@ -778,12 +778,13 @@
           correct-arr (cond
                         (zero? co) empty-longs
                         (= co (alength out-correct)) out-correct
-                        :else (java.util.Arrays/copyOf out-correct co))]
+                        :else (java.util.Arrays/copyOf out-correct co))
+          ;; Keep winner cells as an independent array matching the previous
+          ;; getter aliasing contract.
+          winner-arr (java.util.Arrays/copyOf ^longs correct-arr (int co))]
       (assoc tm
              :active-cells active-arr
-             ;; inference winner cells are exactly the correctly predicted
-             ;; cells; share the primitive array instead of copying it.
-             :winner-cells correct-arr
+             :winner-cells winner-arr
              :predicted-active-cells correct-arr))))
 
 (defn activate-cells

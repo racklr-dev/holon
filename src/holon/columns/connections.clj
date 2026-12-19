@@ -1076,8 +1076,8 @@
                                (recur (inc k) (if (> v m) v m)))
                              (recur (inc k) m)))
                          m))
-        old-buf (long-array (max 1 max-existing))
-        res (loop [k 0 c conn]
+        old-buf0 (long-array (max 1 max-existing))
+        res (loop [k 0 c conn old-buf old-buf0]
               (if (< k n)
                 (let [id (aget seg-ids k)
                       mx (cond
@@ -1085,8 +1085,18 @@
                            (map? max-news) (long (get max-news id 0))
                            (fn? max-news) (long (max-news id))
                            :else (long 0))
+                      ;; Duplicate seg-ids can grow the same segment in an
+                      ;; earlier iteration; size old-buf to the current
+                      ;; segment synapse count before scanning its mask bits.
+                      ^longs ssc-c (:seg-syn-count c)
+                      need (if (and (>= id 0) (< id (alength ssc-c)))
+                             (max 1 (long (aget ssc-c id)))
+                             1)
+                      old-buf (if (< (alength old-buf) need)
+                                (long-array need)
+                                old-buf)
                       [c' _] (grow-one c rng id gc mx initial-perm cand-buf old-buf)]
-                  (recur (inc k) c'))
+                  (recur (inc k) c' old-buf))
                 c))]
     (finish-conn orig res)))
 
