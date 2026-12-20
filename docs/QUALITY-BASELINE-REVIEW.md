@@ -1,6 +1,56 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `c4406ca` (2026-12-19)
+## Current baseline: refreshed from clean commit `0407355` (2026-12-19)
+
+Refreshed from a clean archive of commit `0407355` (holon-rfn Doom adapter,
+separate rfn protocol/results, drive-feature joint SDR lane fix, scope
+observation negative-reward clamp and shared EDN shard reader) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). No dirty or
+uncommitted files were involved and no source code was changed for the
+baseline refresh.
+
+- Clean analysis at `0407355`: files=293, unreadable=0, functions=4565,
+  loc=99735, maintainability-avg=55.263, queue=936 (335 critical / 601
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=130, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`c4406ca`): fixed=0, improved=0, worse=216,
+  new=14, unchanged=706, not-analyzed=0. The 14 new entries are the new Doom
+  adapter/evaluation helpers: critical `doom.sensorimotor/env-spec`,
+  `initial-states` and `doom.rfn-eval/aggregate`; warning-level
+  `doom.rfn-eval/{compare-frozen, -main, accumulate-step, measure-latency,
+  episode-diagnostics, aggregate-runtime-diagnostics, report-md, run-episode}`,
+  `doom.sensorimotor/{initial-regions, runtime-config}` and the engine helper
+  `holon.sensorimotor.runtime/drive-feature-block-bits`. The 216 worse
+  entries are reach/fan-in graph metric shifts from the new Doom adapter/eval
+  namespaces requiring the unified runtime/scope/lattice/region/agent graph,
+  plus the two small engine bug fixes; no defaults or accepted artifacts
+  changed. No new/worse warning/error lints, no new info lints, no new
+  duplicate families (the temporary read-shards duplicate was consolidated
+  into shared `read-edn-dir` before refresh), no duplicate top-level defs.
+- New behavior reviewed: `doom.sensorimotor` maps Doom classified
+  observations into the generic tiled visual adapter and unified runtime
+  loop (shared multi-group action space, SP/TM/scope/regions/grounding
+  decisions, agenda/curiosity/credit/skill integration) with all Doom
+  mapping under `demos/doom`; `doom.rfn-eval` provides shard/aggregate/
+  latency commands and compares against frozen v5 controls without modifying
+  accepted v5/tuning artifacts or defaults. The pre-registered controlled
+  900-episode rfn run is honestly recorded as non-adopted in
+  `demos/doom/RFN-PREREGISTRATION.md`, `demos/doom/results/rfn/` and
+  `docs/DOOM-RESULTS.md`. Engine fixes: drive-feature joint SDR lane
+  activation precedence and clamping the default scope observation at zero
+  for negative env rewards; both have regression tests. Demo tests now
+  include toy-session adapter/runtime wiring and a sidecar one-episode smoke.
+- Clean-archive verification at `0407355` with refreshed baseline: engine
+  **722 tests / 201,873 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom+sidecar **98 / 3,714**, quality selftest **15 / 76**,
+  clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (quiet rerun;
+  concurrent heavy test load tripped the singleton timing row). The committed
+  rfn artifacts reproduce from the committed shards and arm source at
+  `fd11887`; only latency timings vary.
+
+## Previous baseline: refreshed from clean commit `c4406ca` (2026-12-19)
 
 Refreshed from a clean archive of commit `c4406ca` (unified sensorimotor
 integration: short-term skill learner from `ad5417f` plus runtime/decision/
