@@ -75,14 +75,22 @@
 
 (defn- goal-block-entry [gs]
   (let [n (count gs)
-        total (fn [k] (reduce + 0 (map #(long (get % k 0)) gs)))]
+        total (fn [k] (reduce + 0 (map #(long (get % k 0)) gs)))
+        steps (total :steps)
+        gls (total :goal-level-steps)]
     {:episodes n
      :mean-active-ids (mean-of (total :active-ids) n)
      :mean-archived-ids (mean-of (total :archived-ids) n)
-     :mean-goal-levels (mean-of (total :goal-levels) n)
-     :mean-sdr-bits (mean-of (total :sdr-bits-total) n)
-     :max-sdr-bits (long (reduce max 0
-                                 (map #(long (:sdr-bits-total % 0)) gs)))}))
+     :mean-goal-levels-final (mean-of (total :goal-levels) n)
+     :mean-sdr-bits-final (mean-of (total :sdr-bits-total) n)
+     :mean-peak-goal-levels (mean-of (total :peak-goal-levels) n)
+     :max-peak-goal-levels (long (reduce max 0
+                                         (map #(long (:peak-goal-levels % 0)) gs)))
+     :mean-goal-levels-step (mean-field gs [:mean-goal-levels-step])
+     :mean-sdr-bits-step (mean-field gs [:mean-sdr-bits-step])
+     :max-peak-sdr-bits (long (reduce max 0
+                                      (map #(long (:peak-sdr-bits % 0)) gs)))
+     :goal-level-step-fraction (if (pos? steps) (/ (double gls) (double steps)) 0.0)}))
 
 (defn- goal-block-stats [srows]
   (let [gs (vec (keep #(get-in % [:diagnostics :hierarchy :goal-blocks])

@@ -111,3 +111,34 @@ that is what occurs, and notes limitations. Shards contain no timing fields
 and aggregate output is intended to reproduce byte-identically from committed
 shards. Adoption is explicitly out of scope (`:adopted? false`); any tuning,
 amendment or adoption requires a separate reviewed protocol.
+
+
+## Amendment (2026-12-20): telemetry collection bugfix before publishing artifacts
+
+After an internal first full 30-shard run (never committed or published),
+a telemetry audit found two collection bugs that made pre-registered
+diagnostics misleading:
+
+1. Per-episode TM prediction-accuracy/burst metrics were snapshotted from the
+   runtime state after the engine's terminal soft reset, which clears TM
+   activity and therefore reported 0.0 for every episode. Episode rows now
+   accumulate `holon.telemetry/temporal-activity` over non-terminal steps and
+   report the per-episode mean plus step count (`tm-activity`), while final
+   connection/used-cell snapshots remain unchanged.
+2. Hierarchy goal-block SDRs are transiently cleared by the terminal episode
+   reset, so the pre-registered final-state goal-block summary reported only
+   registry counts and zero goal levels/SDR bits. Episode rows retain the
+   final registry counts and now also record per-episode per-step peak/mean
+   goal levels and goal-block SDR bits plus goal-level step fraction.
+   The hierarchy goal-block diagnostics in the report use both final and
+   peak/step summaries.
+3. The shared runtime aggregate divided agenda/planning/action counts by a
+   missing `:steps` diagnostic (producing raw counts rather than fractions);
+   it now normalizes by the episode rows' `:steps` sum.
+
+These are telemetry/diagnostic fixes only: arms, runtime configuration,
+scenarios/hashes, seeds, episode/block counts and thresholds are unchanged.
+All 30 scored shards and the aggregate/latency artifacts were regenerated
+from the amended code commit after discarding the internal run; no scored
+artifact from the first run is retained. The provenance records the amended
+code commit as both source and shard commit.

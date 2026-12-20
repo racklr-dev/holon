@@ -33,7 +33,11 @@
               :efe-fallback-rate 0.0 :skill-proposal-rate 1.0}
        hier? (assoc :hierarchy
                     {:goal-blocks {:active-ids 2 :archived-ids 1
-                                   :goal-levels 1 :sdr-bits-total 4}}))}))
+                                   :goal-levels 1 :sdr-bits-total 4
+                                   :peak-goal-levels 2 :peak-sdr-bits 8
+                                   :mean-goal-levels-step 1.5
+                                   :mean-sdr-bits-step 6.0
+                                   :goal-level-steps 5 :steps 10}}))}))
 
 (defn- sample-shards []
   (vec (for [arm lc/arms
@@ -74,6 +78,12 @@
     (is (= 1.0 (get-in summary [:arm-comparisons :basic :ci-lo])))
     (is (= 1.0 (get-in summary [:arm-comparisons :basic :ci-hi])))
     (is (= 60 (get-in diags [lc/hierarchy-arm :basic :goal-blocks :episodes])))
+    (is (= 2.0 (get-in diags [lc/hierarchy-arm :basic :goal-blocks
+                             :mean-peak-goal-levels])))
+    (is (= 8 (get-in diags [lc/hierarchy-arm :basic :goal-blocks
+                           :max-peak-sdr-bits])))
+    (is (= 0.5 (get-in diags [lc/hierarchy-arm :basic :goal-blocks
+                             :goal-level-step-fraction])))
     (is (contains? (get-in diags [lc/hierarchy-arm :basic]) :hierarchy))
     (is (not (contains? (get-in diags [lc/flat-arm :basic]) :hierarchy)))
     (is (not (contains? (get-in diags [lc/flat-arm :basic]) :goal-blocks)))

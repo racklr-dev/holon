@@ -19,11 +19,12 @@
   (case arm
     "sensorimotor-flat"
     {:arm lc/flat-arm :policy :sensorimotor-flat
-     :hierarchy false :episode-reset? true :include-hierarchy? false}
+     :hierarchy false :episode-reset? true :include-hierarchy? false
+     :track-activity? true}
     "sensorimotor-hierarchy"
     {:arm lc/hierarchy-arm :policy :sensorimotor-hierarchy
      :hierarchy true :episode-reset? true :include-hierarchy? true
-     :goal-blocks? true}
+     :goal-blocks? true :track-activity? true}
     (throw (ex-info "unknown learning-r2 arm" {:arm arm}))))
 
 (defn run-shard

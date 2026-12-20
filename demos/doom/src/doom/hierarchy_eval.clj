@@ -13,7 +13,8 @@
             [doom.scenarios :as sc]
             [doom.sensorimotor :as sm]
             [doom.shared-util :as shared :refer [mean parse-args quantile threshold-hit?]]
-            [holon.sensorimotor.runtime :as rt]))
+            [holon.sensorimotor.runtime :as rt]
+            [holon.telemetry :as tel]))
 
 (set! *unchecked-math* true)
 
@@ -274,34 +275,92 @@
            :spawn (:spawn end)
            :shock (:shock end)}})
 
-(defn- episode-outcome [scenario r0]
-  (let [max-steps (long (or (:max-steps scenario) 200))]
-    (loop [r r0 n 0 acc (base-acc r0)]
-      (if (or (>= n max-steps) (and (pos? n) (:terminal? r)))
-        {:final r :acc acc :steps n}
-        (let [r' (rt/step r)]
-          (recur r' (inc n) (step-acc acc r')))))))
+(def ^:private empty-track
+  {:n 0 :burst-sum 0.0 :pred-sum 0.0 :active-cols-sum 0.0 :active-cells-sum 0.0
+   :goal-levels-sum 0 :goal-levels-max 0 :goal-bits-sum 0 :goal-bits-max 0
+   :goal-level-steps 0})
 
-(defn- row-hierarchy-diag [{:keys [acc start end final opts]}]
+(defn- goal-state-counts [r]
+  (let [active (remove empty? (vals (:goal-sdrs (:hierarchy r) {})))]
+    [(count active) (reduce + 0 (map count active))]))
+
+(defn- track-step [track r]
+  (let [act (tel/temporal-activity (:htm r))
+        [levels bits] (goal-state-counts r)]
+    (-> track
+        (update :n inc)
+        (update :burst-sum + (double (:burst-rate act 0.0)))
+        (update :pred-sum + (double (:prediction-accuracy act 0.0)))
+        (update :active-cols-sum + (double (:active-columns act 0)))
+        (update :active-cells-sum + (double (:active-cells act 0)))
+        (update :goal-levels-sum + (long levels))
+        (update :goal-levels-max max (long levels))
+        (update :goal-bits-sum + (long bits))
+        (update :goal-bits-max max (long bits))
+        (cond-> (pos? (long levels)) (update :goal-level-steps inc)))))
+
+(defn- episode-outcome [scenario r0 opts]
+  (let [max-steps (long (or (:max-steps scenario) 200))]
+    (loop [r r0 n 0 acc (base-acc r0) track empty-track]
+      (if (or (>= n max-steps) (and (pos? n) (:terminal? r)))
+        {:final r :acc acc :steps n :track track}
+        (let [r' (rt/step r)
+              track' (if (and (:track-activity? opts) (not (:terminal? r')))
+                       (track-step track r') track)]
+          (recur r' (inc n) (step-acc acc r') track'))))))
+
+(defn- track-diagnostics [opts track]
+  (when (and (:track-activity? opts) (pos? (long (:n track 0))))
+    (let [n (double (:n track))]
+      {:tm-steps (long (:n track))
+       :tm-prediction-accuracy (/ (double (:pred-sum track)) n)
+       :tm-burst-rate (/ (double (:burst-sum track)) n)
+       :tm-active-columns-mean (/ (double (:active-cols-sum track)) n)
+       :tm-active-cells-mean (/ (double (:active-cells-sum track)) n)
+       :goal-levels-mean (/ (double (:goal-levels-sum track)) n)
+       :goal-levels-max (long (:goal-levels-max track))
+       :goal-bits-mean (/ (double (:goal-bits-sum track)) n)
+       :goal-bits-max (long (:goal-bits-max track))
+       :goal-level-step-fraction (/ (double (:goal-level-steps track)) n)})))
+
+(defn- row-goal-blocks [opts track final]
+  (let [gb (hier/goal-block-summary (:hierarchy final))
+        t (track-diagnostics opts track)]
+    (cond-> gb
+      t (assoc :peak-goal-levels (:goal-levels-max t)
+               :peak-sdr-bits (:goal-bits-max t)
+               :mean-goal-levels-step (:goal-levels-mean t)
+               :mean-sdr-bits-step (:goal-bits-mean t)
+               :goal-level-steps (long (Math/round (* (double (:goal-level-step-fraction t))
+                                                      (long (:tm-steps t)))))
+               :steps (long (:tm-steps t))))))
+
+(defn- row-hierarchy-diag [{:keys [acc start end final opts track]}]
   (let [hdiag (merge (step-diag acc) (end-diag start end))]
     (cond-> hdiag
       (:goal-blocks? opts)
-      (assoc :goal-blocks (hier/goal-block-summary (:hierarchy final))))))
+      (assoc :goal-blocks (row-goal-blocks opts track final)))))
 
-(defn- row-diagnostics [{:keys [acc final start end opts]}]
-  (let [base (rfn/episode-diagnostics acc final)]
+(defn- row-diagnostics [{:keys [acc final start end opts track]}]
+  (let [base (rfn/episode-diagnostics acc final)
+        base (if-let [t (track-diagnostics opts track)]
+               (-> base
+                   (assoc :tm-prediction-accuracy (:tm-prediction-accuracy t))
+                   (assoc :tm-burst-rate (:tm-burst-rate t))
+                   (assoc :tm-activity t))
+               base)]
     (if (get opts :include-hierarchy? true)
       (assoc base :hierarchy
              (row-hierarchy-diag {:acc acc :start start :end end
-                                  :final final :opts opts}))
+                                  :final final :opts opts :track track}))
       base)))
 
 (defn- episode-row [scenario seed episode
-                    {:keys [final acc steps start end opts]}]
+                    {:keys [final acc steps start end opts track]}]
   (let [fs (long (or (:frame-skip scenario) 4))
         raw (double (get-in final [:env :episode-raw-reward] 0.0))
         diag (row-diagnostics {:acc acc :final final :start start
-                               :end end :opts opts})]
+                               :end end :opts opts :track track})]
     {:scenario (:id scenario)
      :arm (or (:arm opts) arm)
      :policy (or (:policy opts) :sensorimotor-hierarchy)
@@ -315,11 +374,11 @@
 
 (defn run-episode-opts [{:keys [scenario r0 seed episode opts]}]
   (let [start (h-snapshot r0)
-        {:keys [final acc steps]} (episode-outcome scenario r0)
+        {:keys [final acc steps track]} (episode-outcome scenario r0 opts)
         end (h-snapshot final)
         row (episode-row scenario seed episode
                          {:final final :acc acc :steps steps
-                          :start start :end end :opts opts})]
+                          :start start :end end :opts opts :track track})]
     {:final final :row row}))
 
 (defn run-episode

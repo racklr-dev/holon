@@ -62,13 +62,16 @@
 (defn- goal-block-line [sid d]
   (let [g (:goal-blocks d)]
     (when g
-      (format "- %s goal-blocks: episodes %d, active IDs %.2f archived %.2f, goal levels %.2f, SDR bits mean %.2f max %d"
+      (format "- %s goal-blocks: episodes %d, active IDs %.2f archived %.2f, final/peak goal levels %.2f/%.2f, step-mean levels %.2f, step-mean/peak SDR bits %.2f/%d, goal-level-step-fraction %.3f"
               (name sid) (long (:episodes g 0))
               (double (:mean-active-ids g 0.0))
               (double (:mean-archived-ids g 0.0))
-              (double (:mean-goal-levels g 0.0))
-              (double (:mean-sdr-bits g 0.0))
-              (long (:max-sdr-bits g 0))))))
+              (double (:mean-goal-levels-final g 0.0))
+              (double (:mean-peak-goal-levels g 0.0))
+              (double (:mean-goal-levels-step g 0.0))
+              (double (:mean-sdr-bits-step g 0.0))
+              (long (:max-peak-sdr-bits g 0))
+              (double (:goal-level-step-fraction g 0.0))))))
 
 (defn- hierarchy-lines [diagnostics sids]
   (let [hdiag (get diagnostics lc/hierarchy-arm {})]
