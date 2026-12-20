@@ -1169,3 +1169,96 @@
     (is (= 0.4 (double (get-in r2 [:curiosity :errors
                                    [(:key ctx2) (:action ctx2)]]))))
     (is (= 0.4 (double (get-in r2 [:credit-channels :prediction-error]))))))
+
+
+(defn- soft-reset-opts []
+  (let [base (integration-opts)
+        env (:env base)
+        env' (assoc env
+                    :initial {:room :scope/a :health 0.1 :ammo 1.0 :step 0}
+                    :observe (fn [{:keys [health ammo]}]
+                               {:inputs {:cam (slice-frame :a)}
+                                :need-values {:health health :ammo ammo}
+                                :curiosity-key :soft-reset
+                                :decision-state 0
+                                :needs {:energy 0.5} :drives {:drive 0.8}})
+                    :step (fn [env {:keys [action]}]
+                            (let [step (inc (long (:step env 0)))
+                                  terminal? (= step 2)
+                                  h0 (double (:health env 0.1))
+                                  a0 (double (:ammo env 1.0))
+                                  h1 (if terminal? 1.0 h0)
+                                  a1 (if terminal? 1.0 a0)]
+                              {:env (assoc env :step step :health h1 :ammo a1)
+                               :reward (if terminal? 1.0 0.0)
+                               :terminal? terminal?
+                               :need-values {:health h1 :ammo a1}
+                               :need-deltas {:health (- h1 h0) :ammo (- a1 a0)}
+                               :outcome-signals {:health (if terminal? 0.9 0.0)
+                                                 :ammo 0.0}
+                               :drive-reduction (if terminal? 0.9 0.0)
+                               :signals {:drive-reduction (if terminal? 0.9 0.0)
+                                         :env-reward (if terminal? 1.0 0.0)
+                                         :feedback 0.0 :curiosity 0.0}
+                               :transition {:action action :state 0 :next-state 0
+                                            :outcome 0 :state-id (:room env)
+                                            :next-state-id (:room env)
+                                            :reward (if terminal? 1.0 0.0)}})))]
+    (assoc base :env env')))
+
+
+(deftest runtime-terminal-soft-episode-reset
+  (let [opts (soft-reset-opts)
+        r1 (rt/step (rt/make-runtime opts))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        r2-snap (rt/snapshot r2)
+        r3 (rt/step r2)
+        r3-restored (rt/step (rt/restore r2-snap))
+        htm2 (:htm r2)
+        htm3 (:htm r3)
+        attn2 (:attention r2)
+        reset0 (rt/reset r2)]
+    (is (false? (:terminal? r1)))
+    (is (true? (:terminal? r2)))
+    (is (nil? (:prev-action r2))
+        "terminal soft reset clears prev-action")
+    (is (nil? (:habitual-pending r2))
+        "terminal habitual pending update flushed")
+    (is (nil? (:curiosity-context r2))
+        "terminal soft reset clears pending curiosity attribution context")
+    (is (= {:health 1.0 :ammo 1.0} (:prev-need-values r2))
+        "terminal soft reset syncs prev-need-values to spawn needs")
+    (is (zero? (alength ^longs (:active-cells htm2)))
+        "terminal TM active activity reset via tm/reset")
+    (is (zero? (alength ^longs (:winner-cells htm2))))
+    (is (zero? (alength ^longs (:predicted-cells htm2))))
+    (is (zero? (alength ^longs (:prev-action-input htm2)))
+        "terminal TM action context cleared for next episode")
+    (is (pos? (long (get-in htm2 [:basal :seg-count])))
+        "TM learned connections preserved across soft reset")
+    (is (seq (:prev-focus (:attention r1))))
+    (is (empty? (:prev-focus attn2))
+        "attention episode transient focus reset")
+    (is (every? zero? (map #(double (:observed-salience %)) (vals (:items attn2))))
+        "attention transient observed salience cleared")
+    (is (some #(pos? (double (:learned-salience %))) (vals (:items attn2)))
+        "attention learned salience persists across soft reset")
+    (is (seq (:assoc attn2))
+        "attention learned associations persist across soft reset")
+    (is (seq (:weights (:habitual r2)))
+        "habitual learned weights exist at terminal")
+    (is (= (:weights (:habitual r2)) (:weights (:habitual r3)))
+        "habitual learned weights persist into next episode")
+    (is (pos? (long (get-in htm3 [:basal :seg-count]))))
+    (is (zero? (alength ^longs (:prev-predicted-cells htm3)))
+        "first spawn activation has no prior prediction from terminal frame")
+    (is (zero? (double (get-in r3 [:observation :drive-features :needs
+                                   :health :urgency])))
+        "no urgency spike across health reset into new episode")
+    (is (= (runtime-key r3) (runtime-key r3-restored))
+        "snapshot/restore parity across terminal soft reset")
+    (is (= (:curiosity-context r3) (:curiosity-context r3-restored)))
+    (is (= {} (:weights (:habitual reset0)))
+        "full runtime reset still wipes learned weights")
+    (is (= 0 (long (get-in reset0 [:htm :basal :seg-count])))
+        "full runtime reset still wipes TM learned connections")))

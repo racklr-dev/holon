@@ -1112,6 +1112,10 @@
             (fail! "learn collaborator must return a map" {:result learn-res}))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5))
+        ;; Terminal soft episode boundary: clear TM activity/predictions while
+        ;; keeping learned connections, clear transient attention state while
+        ;; keeping learned associations. Full runtime/reset remains separate.
+        htm-final (if terminal? (tm/reset htm'') htm'')
         explicit-prediction-error? (number? (:prediction-error env-result))
         resolved-prediction-error (double
                                    (if explicit-prediction-error?
@@ -1145,6 +1149,9 @@
                       (:habitual runtime)))
         attention' (if (contains? learn-res :attention)
                      (:attention learn-res) (:attention runtime))
+        attention-final (if (and terminal? (some? attention'))
+                          (attention/reset-episode! attention')
+                          attention')
         credit' (if (contains? learn-res :credit)
                   (:credit learn-res) (:credit runtime))
         drive-features' (when needs-spec
@@ -1155,7 +1162,7 @@
         state1 (cond-> (assoc runtime
                              :step (inc step-no)
                              :need-values next-values
-                             :prev-need-values need-values
+                             :prev-need-values (if terminal? next-values need-values)
                              :drive-features drive-features'
                              :agenda agenda1
                              :curiosity curiosity'
@@ -1169,17 +1176,19 @@
                       :observation sm-obs
                       :pipeline pipe'
                       :spatial-pooler sp'
-                      :htm htm''
+                      :htm htm-final
                       :scope scope'
                       :regions regions'
                       :beliefs (if (contains? dec-res :beliefs)
                                  (:beliefs dec-res) beliefs')
                       :decision decision'
                       :habitual habitual'
-                      :habitual-pending (if (contains? learn-res :habitual-pending)
-                                          (:habitual-pending learn-res)
-                                          (:habitual-pending runtime))
-                      :attention attention'
+                      :habitual-pending (if terminal?
+                                          nil
+                                          (if (contains? learn-res :habitual-pending)
+                                            (:habitual-pending learn-res)
+                                            (:habitual-pending runtime)))
+                      :attention attention-final
                       :credit credit'
                       :arbiter (if (contains? learn-res :arbiter)
                                  (:arbiter learn-res)
@@ -1187,7 +1196,7 @@
                       :env env'
                       :needs needs'
                       :drives drives'
-                      :prev-action action-vector
+                      :prev-action (when-not terminal? action-vector)
                       :last-reward reward
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
