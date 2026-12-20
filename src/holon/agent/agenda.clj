@@ -38,8 +38,10 @@
 (defn- concern-score [agenda e tick]
   (let [age (waiting-age e tick)
         stale (stale-age e tick)
-        aging (min (double (:aging-cap agenda 2.0))
-                   (* (double (:aging-rate agenda 0.01)) (double age)))
+        aging (if (= :pending (:status e))
+                (min (double (:aging-cap agenda 2.0))
+                     (* (double (:aging-rate agenda 0.01)) (double age)))
+                0.0)
         decay (* (double (:decay-rate agenda 0.0)) (double stale))
         w (:weights agenda)
         base (+ (* (double (get-in w [:drive] 1.0)) (double (:drive e 0.0)))
@@ -83,9 +85,11 @@
   required in fields when new). Candidates upsert status :pending (reopening
   resolved/expired entries); active concern stays unless resolved/expired/
   blocked or challenger score >= active + :hysteresis (respecting per-id
-  :cooldown); recurring candidate refresh preserves waiting age (:age-base-tick)
-  unless reopened or status/kind changes; entries below floor or TTL expire
-  with recorded reason; capacity
+  :cooldown); only :pending waiting concerns accrue aging lift (active gets
+  zero aging and its age base resets while active, and active -> pending
+  starts a fresh waiting baseline); recurring candidate refresh preserves
+  waiting age (:age-base-tick) unless reopened or status/kind changes; entries
+  below floor or TTL expire with recorded reason; capacity
   keeps total entries <= :max-entries (prefer expired/resolved/lowest score,
   never the active concern); log keeps the latest 128 transition events.
   Returns agenda'."
@@ -176,13 +180,17 @@
                    (and active-id (not= chosen active-id)
                         (contains? #{:pending :active}
                                    (:status (get scored active-id))))
-                   (assoc active-id (assoc (get scored active-id) :status :pending))
+                   (assoc active-id
+                          (let [e (assoc (get scored active-id)
+                                         :status :pending
+                                         :age-base-tick tick :age 0)]
+                            (assoc e :score (concern-score ticked e tick))))
                    (and chosen (contains? scored chosen))
-                   (assoc chosen (assoc (get scored chosen)
-                                        :status :active
-                                        :score (concern-score ticked
-                                                              (get scored chosen)
-                                                              tick))))
+                   (assoc chosen
+                          (let [e (assoc (get scored chosen)
+                                         :status :active
+                                         :age-base-tick tick :age 0)]
+                            (assoc e :score (concern-score ticked e tick)))))
         ;; capacity: evict expired/resolved first, then lowest score; never active
         [entries' evicted]
         (if (<= (count entries1) max-e)

@@ -3,6 +3,8 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.agenda :as ag]))
 
+(defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-9))
+
 (deftest agenda-ranking-aging-expiry-and-capacity
   (let [a0 (ag/make-agenda {:max-entries 3 :ttl 5 :floor 0.1
                             :aging-rate 0.1 :aging-cap 1.0 :hysteresis 0.5})
@@ -48,16 +50,19 @@
   (let [a0 (ag/make-agenda {:max-entries 8 :floor 0.01 :decay-rate 0.0
                             :aging-rate 0.05 :aging-cap 1.0 :ttl 100
                             :hysteresis 0.0})
-        a1 (ag/update-agenda a0 {:health {:drive 0.4}})
-        s1 (get-in (ag/ranking a1) [0 :score])
-        a2 (ag/update-agenda a1 {})
-        s2 (get-in (ag/ranking a2) [0 :score])
+        a1 (ag/update-agenda a0 {:incumbent {:drive 0.8}
+                                 :health {:drive 0.4}})
+        s1 (get-in a1 [:entries :health :score])
+        a2 (ag/update-agenda a1 {:incumbent {:drive 0.8}
+                                 :health {:drive 0.4}})
+        s2 (get-in a2 [:entries :health :score])
         d0 (ag/make-agenda {:max-entries 8 :floor 0.01 :decay-rate 0.05
                             :aging-rate 0.0 :ttl 100})
-        d1 (ag/update-agenda d0 {:health {:drive 0.4}})
+        d1 (ag/update-agenda d0 {:incumbent {:drive 0.8}
+                                 :health {:drive 0.4}})
         d2 (ag/update-agenda d1 {})
-        ds1 (get-in (ag/ranking d1) [0 :score])
-        ds2 (get-in (ag/ranking d2) [0 :score])
+        ds1 (get-in d1 [:entries :health :score])
+        ds2 (get-in d2 [:entries :health :score])
         recurring (reduce (fn [a i]
                             (ag/update-agenda
                              a {:health {:drive (+ 0.5 (* 0.2 (mod i 2)))}
@@ -127,7 +132,7 @@
 (deftest agenda-recurring-refresh-preserves-waiting-age
   (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
                             :decay-rate 0.0 :aging-rate 0.1 :aging-cap 2.0
-                            :hysteresis 0.0})
+                            :hysteresis 5.0})
         a1 (ag/update-agenda a0 {:health {:drive 0.4 :kind :need}
                                  :ammo {:drive 0.3 :kind :need}})
         a2 (reduce (fn [a _]
@@ -137,22 +142,27 @@
                    a1 (range 10))
         eh (get-in a2 [:entries :health])
         ea (get-in a2 [:entries :ammo])]
-    (is (= 1 (long (:age-base-tick eh)))
-        "identical recurring refresh does not reset waiting age baseline")
-    (is (= 1 (long (:age-base-tick ea))))
-    (is (= 10 (long (:age eh))) "recurring concern accumulates waiting age")
-    (is (= 10 (long (:age ea))))
-    (is (> (double (:score eh)) (double (get-in a1 [:entries :health :score])))
-        "aging lift is active for recurring refreshed concerns")))
+    (is (= :health (:active a1)))
+    (is (= 1 (long (:age-base-tick ea)))
+        "identical recurring refresh preserves pending waiting baseline")
+    (is (= 10 (long (:age ea))) "pending concern accumulates waiting age")
+    (is (> (double (:score ea)) (double (get-in a1 [:entries :ammo :score])))
+        "aging lift is active for recurring pending concerns")
+    (is (= 0.4 (double (:score eh)))
+        "active incumbent receives no aging lift")
+    (is (= 11 (long (:age-base-tick eh)))
+        "active age baseline tracks current tick/reset on activation")))
 
 
 (deftest agenda-field-change-does-not-reset-waiting-age
   (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
                             :decay-rate 0.0 :aging-rate 0.1 :aging-cap 2.0})
-        a1 (ag/update-agenda a0 {:health {:drive 0.4 :kind :need}})
+        a1 (ag/update-agenda a0 {:ammo {:drive 0.8 :kind :need}
+                                 :health {:drive 0.4 :kind :need}})
         a2 (reduce (fn [a i]
                      (ag/update-agenda
-                      a {:health {:drive (+ 0.35 (* 0.01 (mod i 2)))
+                      a {:ammo {:drive 0.8 :kind :need}
+                         :health {:drive (+ 0.35 (* 0.01 (mod i 2)))
                                   :kind :need}}))
                    a1 (range 4))
         eh (get-in a2 [:entries :health])]
@@ -160,3 +170,59 @@
         "changing drive/magnitude values do not reset waiting-since")
     (is (= 4 (long (:age eh))))
     (is (> (double (:score eh)) 0.35))))
+
+
+(deftest agenda-active-does-not-age-and-challenger-preempts
+  (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
+                            :decay-rate 0.0 :aging-rate 0.2 :aging-cap 2.0
+                            :hysteresis 0.2})
+        a1 (ag/update-agenda a0 {:incumbent {:drive 0.5 :kind :need}
+                                 :challenger {:drive 0.45 :kind :need}})
+        chain (vec (reductions
+                    (fn [a _]
+                      (ag/update-agenda
+                       a {:incumbent {:drive 0.5 :kind :need}
+                          :challenger {:drive 0.45 :kind :need}}))
+                    a1 (range 10)))
+        switched-idx (first (keep-indexed
+                             (fn [i a]
+                               (when (= :challenger (:active a)) i))
+                             chain))
+        switched (when switched-idx (nth chain switched-idx))
+        pre-chain (if switched-idx (subvec chain 0 switched-idx) chain)
+        incumbent-scores (vec (for [a pre-chain]
+                                (get-in a [:entries :incumbent :score])))
+        before (when switched-idx (nth chain (dec switched-idx)))]
+    (is (= :incumbent (:active a1)))
+    (is (every? #(approx= 0.5 (double %)) incumbent-scores)
+        "active incumbent score never gains aging across refreshed ticks")
+    (is (some? switched)
+        "urgent challenger preempts active incumbent after hysteresis")
+    (is (= :challenger (:active switched)))
+    (is (= 3 (:tick switched))
+        "pending challenger preempts on the tick its aged score clears active+hysteresis")
+    (is (approx= 0.65 (double (get-in before [:entries :challenger :score])))
+        "challenger accrued waiting age while incumbent stayed fixed at 0.5")
+    (let [inc (get-in switched [:entries :incumbent])]
+      (is (= (:tick switched) (long (:age-base-tick inc)))
+          "active -> pending resets waiting age baseline")
+      (is (zero? (long (:age inc)))))))
+
+(deftest agenda-pending-waiter-ages-and-resets-on-active-transition
+  (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
+                            :decay-rate 0.0 :aging-rate 0.2 :aging-cap 2.0
+                            :hysteresis 0.5})
+        step (fn [a]
+               (ag/update-agenda
+                a {:incumbent {:drive 0.5 :kind :need}
+                   :challenger {:drive 0.45 :kind :need}}))
+        a1 (step a0)
+        a2 (step a1)
+        a4 (reduce (fn [a _] (step a)) a2 (range 2))]
+    (is (= :incumbent (:active a1)))
+    (is (> (double (get-in a2 [:entries :challenger :score])) 0.45)
+        "pending waiter gains aging while incumbent is active")
+    (is (= :challenger (:active a4)))
+    (is (= (:tick a4)
+           (long (get-in a4 [:entries :incumbent :age-base-tick])))
+        "preempted incumbent starts waiting fresh")))

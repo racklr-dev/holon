@@ -883,8 +883,11 @@
     (is (> (double (:score ea5)) (double (:score ea1)))
         "recurring pending ammo receives aging lift across ticks")
     (is (= :ammo (:agenda-active (:telemetry r6)))
-        "healthy health resolves and ammo promotes with accumulated age")
-    (is (> (long (get-in r6 [:agenda :entries :ammo :age])) 0))))
+        "healthy health resolves and ammo promotes")
+    (let [ea6 (get-in r6 [:agenda :entries :ammo])]
+      (is (zero? (long (:age ea6)))
+          "promoted active concern resets waiting age for its active tenure")
+      (is (= (long (get-in r6 [:agenda :tick])) (long (:age-base-tick ea6)))))))
 
 
 (deftest runtime-focus-gating-maps-agenda-need-ids-to-drive-blocks
