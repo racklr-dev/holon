@@ -56,6 +56,8 @@
             [holon.agent.agenda-test]
             [holon.agent.curiosity-test]
             [holon.agent.grounding-test]
+            [holon.agent.graph-test]
+            [holon.agent.metastable-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -133,6 +135,8 @@
     holon.agent.agenda-test
     holon.agent.curiosity-test
     holon.agent.grounding-test
+    holon.agent.graph-test
+    holon.agent.metastable-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test
