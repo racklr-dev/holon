@@ -534,3 +534,37 @@
                                          (assoc (f env action) :reward -0.2))))))]
     (is (= 2 (:step (rt/advance (rt/make-runtime opts) 2)))
         "negative env rewards are clamped for non-negative scope observations")))
+
+
+(deftest runtime-tm-activation-precedes-decision-and-depolarize-follows-action
+  (let [order (atom [])
+        opts (synthetic-opts)
+        as (:action-space opts)
+        cfg (:config opts)
+        std (rt/standard-collaborators {:action-space as
+                                        :descriptor (:descriptor opts)
+                                        :config cfg})
+        wrapped (assoc std
+                       :temporal-memory
+                       (fn [tm ctx]
+                         (swap! order conj [:tm (:step ctx) (:prev-action ctx)])
+                         ((:temporal-memory std) tm ctx))
+                       :decision
+                       (fn [ctx]
+                         (swap! order conj [:decision (:step ctx)])
+                         ((:decision std) ctx))
+                       :efference-copy
+                       (fn [tm ctx]
+                         (swap! order conj [:efference (:step ctx)
+                                            (:action-vector ctx)])
+                         ((:efference-copy std) tm ctx)))
+        r0 (rt/make-runtime (assoc opts :collaborators wrapped))
+        r1 (rt/step r0)
+        av (get-in r1 [:decision :action-vector])
+        chosen (sm/encode-action-sdr as av)]
+    (is (= [[:tm 0 nil] [:decision 0] [:efference 0 av]] @order)
+        "TM activates/learns before decision and depolarizes after action selection")
+    (is (= (vec chosen) (vec (get-in r1 [:htm :prev-action-input])))
+        "TM efference copy stores the action chosen this tick")
+    (is (some? (get-in r1 [:htm :predicted-cells]))
+        "post-decision prediction updates TM predicted cells for next tick")))

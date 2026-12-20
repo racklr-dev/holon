@@ -1022,34 +1022,68 @@
                     (or apical-growth apical-in) learn?)
       (compute-pair tm active-columns basal apical-in nil nil learn?))))
 
-(defn- sequence-basal-pair [tm]
-  (let [prev-action (normalize-sorted-unique (:prev-action-input tm))]
-    [(merge-basal-context tm (:active-cells tm) prev-action)
-     (merge-basal-context tm (:winner-cells tm) prev-action)]))
+(defn- basal-context-pair [tm action-bits]
+  [(merge-basal-context tm (:active-cells tm) action-bits)
+   (merge-basal-context tm (:winner-cells tm) action-bits)])
 
-(defn- sequence-step [tm {:keys [active-columns apical-input apical-growth
-                                action-sdr learn?]
-                          :or {apical-input [] learn? true}}]
+(defn activate-step
+  "Activate/learn sequence step for observation o_t. `action-sdr` is the
+  explicit previous action a_{t-1} that caused the transition into o_t (nil
+  when no previous action exists). Builds basal reinforce/growth context from
+  the previous active/winner cells plus a_{t-1}, activates `active-columns`
+  against the prior predictions, and updates active/winner cells. Does not
+  depolarize; call `depolarize-step` after the next action is selected."
+  [tm {:keys [active-columns action-sdr learn?] :or {learn? true}}]
   (check-gen! tm)
   (let [active-cols (as-arr active-columns)
-        apical-in (as-arr apical-input)
-        apical-growth (if (nil? apical-growth) apical-in (as-arr apical-growth))
         action-in (normalize-action-input tm action-sdr)
-        [basal-rein basal-growth] (sequence-basal-pair tm)
-        tm (assoc tm :prev-predicted-cells (:predicted-cells tm))
-        tm (activate-cells tm active-cols basal-rein (:prev-apical-input tm)
-                            basal-growth (:prev-apical-growth-candidates tm)
-                            learn?)
+        [basal-rein basal-growth] (basal-context-pair tm action-in)
+        tm (assoc tm :prev-predicted-cells (:predicted-cells tm)
+                     :prev-action-input action-in)]
+    (activate-cells tm active-cols basal-rein (:prev-apical-input tm)
+                    basal-growth (:prev-apical-growth-candidates tm)
+                    learn?)))
+
+(defn depolarize-step
+  "Depolarize/predict sequence step after action a_t is selected: build basal
+  context from the current active cells plus `action-sdr` a_t and predict the
+  next observation, storing prior apical/action context for the next
+  activate-step."
+  [tm {:keys [apical-input apical-growth action-sdr learn?]
+       :or {apical-input [] learn? true}}]
+  (check-gen! tm)
+  (let [apical-in (as-arr apical-input)
+        apical-growth (if (nil? apical-growth)
+                        apical-in
+                        (as-arr apical-growth))
+        action-in (normalize-action-input tm action-sdr)
         current-basal (merge-basal-context tm (:active-cells tm) action-in)
         tm (depolarize-cells tm current-basal apical-in learn?)]
     (assoc tm :prev-action-input action-in
            :prev-apical-input apical-in
            :prev-apical-growth-candidates apical-growth)))
 
+(defn- sequence-step [tm {:keys [active-columns apical-input apical-growth
+                                action-sdr learn?]
+                          :or {apical-input [] learn? true}}]
+  (check-gen! tm)
+  (let [stored-prev (normalize-sorted-unique (:prev-action-input tm))
+        tm (activate-step tm {:active-columns active-columns
+                              :action-sdr stored-prev
+                              :learn? learn?})]
+    (depolarize-step tm {:apical-input apical-input
+                         :apical-growth apical-growth
+                         :action-sdr action-sdr
+                         :learn? learn?})))
+
 (defn compute-action
   "Action-conditioned sequence-memory step. `args` map keys: :active-columns,
   :apical-input (optional), :apical-growth (optional), :action-sdr (bits in
-  the configured :action-input-size range), :learn? (default true)."
+  the configured :action-input-size range), :learn? (default true). This
+  combined convenience keeps the original semantics (activate with stored
+  previous action, then depolarize with the passed action); closed-loop
+  runtime stages use `activate-step` before decision and `depolarize-step`
+  after action selection."
   [tm args]
   (sequence-step tm args))
 

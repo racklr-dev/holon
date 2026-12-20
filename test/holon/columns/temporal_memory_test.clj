@@ -1097,6 +1097,49 @@
       (is (= (vec (tm/get-active-cells m1)) (vec (sort pred1)))
           "C is fully predicted under action 1"))))
 
+(deftest split-activate-depolarize-action-timing
+  (let [params {:column-count 9 :cells-per-column 1 :min-threshold 4
+                :activation-threshold 4 :reduced-basal-threshold 4
+                :sample-size 4 :initial-permanence 0.5 :connected-permanence 0.4
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.05 :apical-input-size 0
+                :action-input-size 2 :seed 42}
+        A [0 1 2] B [3 4 5] C [6 7 8]
+        train (fn [m]
+                (let [m (tm/reset m)
+                      m (tm/activate-step m {:active-columns A :action-sdr nil :learn? true})
+                      m (tm/depolarize-step m {:action-sdr [0] :learn? true})
+                      ;; previous depolarize stored action [0]; explicit activate action
+                      ;; [1] must learn (A, action 1) -> B, not (A, action 0) -> B
+                      m (tm/activate-step m {:active-columns B :action-sdr [1] :learn? true})
+                      m (tm/depolarize-step m {:action-sdr [0] :learn? true})
+                      m (tm/activate-step m {:active-columns C :action-sdr [0] :learn? true})
+                      m (tm/depolarize-step m {:action-sdr [1] :learn? true})]
+                  m))
+        trained (reduce (fn [m _] (train m)) (tm/sequence-memory params) (range 12))
+        pred-after (fn [action]
+                     (let [m (tm/reset trained)
+                           m (tm/activate-step m {:active-columns A :action-sdr nil :learn? false})
+                           m (tm/depolarize-step m {:action-sdr [action] :learn? false})]
+                       (set (tm/get-next-predicted-cells m))))
+        pred-a0 (pred-after 0)
+        pred-a1 (pred-after 1)
+        chain (let [m (tm/reset trained)
+                    m (tm/activate-step m {:active-columns A :action-sdr nil :learn? false})
+                    m (tm/depolarize-step m {:action-sdr [1] :learn? false})
+                    m (tm/activate-step m {:active-columns B :action-sdr [1] :learn? false})
+                    m (tm/depolarize-step m {:action-sdr [0] :learn? false})]
+                {:predicted (set (tm/get-next-predicted-cells m))
+                 :active (set (tm/get-active-cells m))})]
+    (is (= #{3 4 5} pred-a1)
+        "learning uses the explicit a_{t-1} on activate-step, not stored prior action")
+    (is (not (contains? pred-a0 3))
+        "action 0 must not predict the action-1 branch")
+    (is (seq chain))
+    (is (seq (:active chain)))
+    (is (= #{6 7 8} (:predicted chain))
+        "depolarize-step predicts o_{t+1} from current active o_t and selected a_t")))
+
 (deftest bwo-action-conditioned-pair-memory
   (let [params {:column-count 6 :cells-per-column 2 :basal-input-size 4
                 :apical-input-size 0 :min-threshold 3 :activation-threshold 3

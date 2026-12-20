@@ -412,10 +412,9 @@
       (active? :temporal-memory)
       (assoc :temporal-memory
              (fn [tm-state ctx]
-               (tm/compute-action
+               (tm/activate-step
                 tm-state
                 {:active-columns (or (:spatial-columns ctx) (:features ctx))
-                 :apical-input (long-array 0)
                  :action-sdr (when-let [pa (:prev-action ctx)]
                                (sm/encode-action-sdr action-space pa))
                  :learn? learn?})))
@@ -439,7 +438,16 @@
              (fn [ctx]
                (standard-decision action-space descriptor config ctx)))
       (active? :learn)
-      (assoc :learn (fn [ctx] (standard-learn config ctx))))))
+      (assoc :learn (fn [ctx] (standard-learn config ctx)))
+      (active? :efference-copy)
+      (assoc :efference-copy
+             (fn [tm-state ctx]
+               (tm/depolarize-step
+                tm-state
+                {:action-sdr (when-let [av (:action-vector ctx)]
+                               (sm/encode-action-sdr action-space av))
+                 :apical-input (long-array 0)
+                 :learn? learn?}))))))
 
 ;; --- telemetry --------------------------------------------------------------
 
@@ -904,6 +912,8 @@
         learn-res (learn-fn ctx5)
         _ (when-not (map? learn-res)
             (fail! "learn collaborator must return a map" {:result learn-res}))
+        eff-fn (require-collab collab :efference-copy)
+        [htm'' eff-info] (stage-result (eff-fn tm' ctx5))
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     (if (contains? dec-res :habitual-state)
@@ -934,7 +944,7 @@
                       :observation sm-obs
                       :pipeline pipe'
                       :spatial-pooler sp'
-                      :htm tm'
+                      :htm htm''
                       :scope scope'
                       :regions regions'
                       :beliefs (if (contains? dec-res :beliefs)
@@ -954,7 +964,8 @@
                       :terminal? terminal?
                       :stage-info (assoc (:stage-info ctx3)
                                          :decision (select-keys dec-res [:phi])
-                                         :learn (select-keys learn-res [:credit-reward])))]
+                                         :learn (select-keys learn-res [:credit-reward])
+                                         :efference-copy eff-info))]
     (sm/validate-state (dissoc state1 ::config ::collaborators))
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)
