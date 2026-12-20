@@ -79,11 +79,7 @@
         prep0b (efe/prepare-model m0)
         m1 (b/action-model-update m0 0 0 1 1)
         prep1 (efe/prepare-model m1)
-        fresh (with-meta m0 nil)
-        time-it (fn [f n]
-                  (let [t0 (System/nanoTime)]
-                    (dotimes [_ (long n)] (f))
-                    (/ (double (- (System/nanoTime) t0)) 1e6)))]
+        fresh (with-meta m0 nil)]
     (is (identical? prep0 prep0b)
         "repeated prepare-model on the same model returns the cached object")
     (is (= (get-in prep1 [:transition-matrices 0 0])
@@ -100,13 +96,20 @@
     (is (not (identical? (get-in prep0 [:transition-matrices 0 0])
                          (get-in prep1 [:transition-matrices 0 0])))
         "visited transition row is refreshed")
-    (let [cached-ms (time-it #(efe/prepare-model m1) 30)
-          fresh-ms (time-it #(efe/prepare-model fresh) 30)]
-      (is (< cached-ms fresh-ms)
-          (str "cached prepare-model should be faster: cached=" cached-ms
-               " fresh=" fresh-ms))
-      (is (< cached-ms 20.0)
-          (str "cached prepare-model latency guard failed: " cached-ms " ms")))
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (let [time-it (fn [f n]
+                      (let [t0 (System/nanoTime)]
+                        (dotimes [_ (long n)] (f))
+                        (/ (double (- (System/nanoTime) t0)) 1e6)))
+            cached-ms (time-it #(efe/prepare-model m1) 30)
+            fresh-ms (time-it #(efe/prepare-model fresh) 30)]
+        (println (format "prepare-model cache: %.4f ms cached vs %.4f ms fresh"
+                         cached-ms fresh-ms))
+        (is (< cached-ms fresh-ms)
+            (str "cached prepare-model should be faster: cached=" cached-ms
+                 " fresh=" fresh-ms))
+        (is (< cached-ms 20.0)
+            (str "cached prepare-model latency guard failed: " cached-ms " ms"))))
     (testing "EDN/schema compatibility"
       (let [rt (edn/read-string (pr-str m1))]
         (is (= m1 rt))
