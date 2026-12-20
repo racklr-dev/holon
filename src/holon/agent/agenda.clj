@@ -27,25 +27,36 @@
      (assoc cfg :schema-version schema-version :weights w :tick 0 :active nil :active-since 0
             :cooldowns {} :entries {} :log [] :overflow 0))))
 
-(defn- concern-score [weights e tick]
-  (let [age (max 0 (- (long tick) (long (:created-tick e 0))))
-        decay (* (double (:decay-rate weights 0.0)) (double age))
-        base (+ (* (double (get-in weights [:weights :drive] 1.0)) (double (:drive e 0.0)))
-                (* (double (get-in weights [:weights :magnitude] 1.0)) (double (:magnitude e 0.0)))
-                (* (double (get-in weights [:weights :surprise] 0.5)) (double (:surprise e 0.0)))
-                (* (double (get-in weights [:weights :assoc] 0.25)) (double (:assoc e 0.0)))
-                (* (double (get-in weights [:weights :curiosity] 0.5)) (double (:curiosity e 0.0)))
-                (- (* (double (get-in weights [:weights :cost] 1.0)) (double (:cost e 0.0))))
-                (- (min (double (:aging-cap weights 2.0))
-                        (* (double (:aging-rate weights 0.01)) (double age))))
-                (- decay))]
-    (max 0.0 base)))
+(defn- waiting-age [e tick]
+  (max 0 (- (long tick)
+            (long (:age-base-tick e (:created-tick e 0))))))
+
+(defn- stale-age [e tick]
+  (max 0 (- (long tick)
+            (long (:updated-tick e (:age-base-tick e (:created-tick e 0)))))))
+
+(defn- concern-score [agenda e tick]
+  (let [age (waiting-age e tick)
+        stale (stale-age e tick)
+        aging (min (double (:aging-cap agenda 2.0))
+                   (* (double (:aging-rate agenda 0.01)) (double age)))
+        decay (* (double (:decay-rate agenda 0.0)) (double stale))
+        w (:weights agenda)
+        base (+ (* (double (get-in w [:drive] 1.0)) (double (:drive e 0.0)))
+                (* (double (get-in w [:magnitude] 1.0)) (double (:magnitude e 0.0)))
+                (* (double (get-in w [:surprise] 0.5)) (double (:surprise e 0.0)))
+                (* (double (get-in w [:assoc] 0.25)) (double (:assoc e 0.0)))
+                (* (double (get-in w [:curiosity] 0.5)) (double (:curiosity e 0.0)))
+                (- (* (double (get-in w [:cost] 1.0)) (double (:cost e 0.0)))))]
+    (max 0.0 (+ base aging (- decay)))))
 
 (defn- ranked-entries [agenda]
   (let [tick (:tick agenda)
         entries (for [[id e] (:entries agenda)
-                      :when (contains? #{:pending :active :deferred :blocked} (:status e))]
-                  (assoc e :id id :score (concern-score agenda e tick)))]
+                      :when (contains? #{:pending :active :deferred :blocked}
+                                       (:status e))]
+                  (assoc e :id id :score (concern-score agenda e tick)
+                         :age (waiting-age e tick)))]
     (vec (sort-by (fn [e] [(- (double (:score e))) (str (:id e))]) entries))))
 
 (defn ranking
@@ -56,28 +67,53 @@
 (defn top-concern [agenda] (first (ranking agenda)))
 (defn focus [agenda k] (vec (take (long k) (map :id (ranking agenda)))))
 
+(defn- cooling? [cooldowns tick id]
+  (<= (long tick) (long (get cooldowns id 0))))
+
+(defn- eviction-key [[id e]]
+  [(case (:status e)
+     :expired 0
+     :resolved 1
+     2)
+   (double (:score e 0.0))
+   (str id)])
+
 (defn update-agenda
   "Advance agenda one tick with candidate updates map id -> fields (stable id
-  required in fields when new). Candidates upsert status :pending; active
-  concern stays unless resolved/expired/blocked or challenger score >= active
-  + :hysteresis (respecting :cooldown); entries below floor or TTL expire with
-  recorded reason; capacity evicts only lowest below-floor/expired entries.
+  required in fields when new). Candidates upsert status :pending (reopening
+  resolved/expired entries); active concern stays unless resolved/expired/
+  blocked or challenger score >= active + :hysteresis (respecting per-id
+  :cooldown); entries below floor or TTL expire with recorded reason; capacity
+  keeps total entries <= :max-entries (prefer expired/resolved/lowest score,
+  never the active concern); log keeps the latest 128 transition events.
   Returns agenda'."
   [agenda candidates]
   (let [tick (inc (long (:tick agenda 0)))
-        max-e (long (:max-entries agenda 64))
+        max-e (max 1 (long (:max-entries agenda 64)))
         floor (double (:floor agenda 0.05))
         ttl (long (:ttl agenda 200))
         entry0 (reduce
                 (fn [m [id c]]
                   (let [old (get m id)
-                        e (merge old c)
-                        e (if old
-                            (assoc e :updated-tick tick :age (max 0 (- tick (long (:created-tick old tick))))
-                                   :status (if (= :resolved (:status old)) :pending (:status old)))
-                            (assoc e :created-tick tick :updated-tick tick :age 0
-                                   :status (or (:status c) :pending)))]
-                    (assoc m id e)))
+                        e (merge old c)]
+                    (if old
+                      (let [old-status (:status old)
+                            reopened? (contains? #{:resolved :expired} old-status)
+                            status (cond
+                                     reopened? :pending
+                                     (contains? #{:resolved :expired} (:status c)) (:status c)
+                                     :else old-status)]
+                        (assoc m id (assoc e
+                                           :updated-tick tick
+                                           :age-base-tick tick
+                                           :age 0
+                                           :status status)))
+                      (assoc m id (assoc e
+                                         :created-tick tick
+                                         :updated-tick tick
+                                         :age-base-tick tick
+                                         :age 0
+                                         :status (or (:status c) :pending))))))
                 (:entries agenda) candidates)
         ticked (assoc agenda :tick tick :entries entry0)
         scored (into {}
@@ -91,72 +127,98 @@
                                                (< s floor)) :expired
                                           (< s floor) (:status e)
                                           :else (:status e))
-                                 e' (assoc e :id id :score s :status status
-                                           :resolution-reason (when (= :expired status)
-                                                                (if expired? :ttl :below-floor)))]]
-                       [id e']))
+                                 reason (cond
+                                          (= :resolved status) (:resolution-reason e)
+                                          (= :expired status)
+                                          (if expired? :ttl :below-floor))]]
+                       [id (assoc e :id id :score s :status status
+                                  :age (waiting-age e tick)
+                                  :resolution-reason reason)]))
         cooldowns (:cooldowns agenda)
         ranked (vec (sort-by (fn [e] [(- (double (:score e))) (str (:id e))])
-                             (filter #(contains? #{:pending :active :deferred :blocked} (:status %))
+                             (filter #(contains? #{:pending :active :deferred :blocked}
+                                                 (:status %))
                                      (vals scored))))
         active-id (:active ticked)
         active (when active-id (get scored active-id))
-        active-ok? (and active (contains? #{:pending :active} (:status active)))
-        challenger (first ranked)
-        cd? (<= (long tick) (long (get cooldowns active-id 0)))
+        active-ok? (and active
+                        (contains? #{:pending :active} (:status active))
+                        (not (cooling? cooldowns tick active-id)))
+        challengers (filterv #(not (cooling? cooldowns tick (:id %))) ranked)
+        challenger (first (if (and active-ok? (= (:id (first challengers)) active-id))
+                            (rest challengers)
+                            challengers))
         challenger-wins? (and challenger
                                (not= (:id challenger) active-id)
-                               (not cd?)
                                (or (not active-ok?)
                                    (>= (double (:score challenger))
                                        (+ (double (:score (or active {:score 0.0})))
                                           (double (:hysteresis agenda 0.15))))))
         chosen (cond
-                 (not active-ok?) (or (:id challenger) nil)
-                 challenger-wins? (:id challenger)
-                 :else active-id)
-        entries' (cond-> scored
-                   (and active-id (not= chosen active-id))
-                   (assoc active-id (assoc (get scored active-id) :status :pending)))
-        entries' (if (and chosen (= chosen (:id challenger)))
-                   (assoc entries' chosen (assoc (get entries' chosen) :status :active))
-                   entries')
-        entries' (if (and chosen (contains? entries' chosen))
-                   (assoc entries' chosen
-                          (assoc (get entries' chosen) :status :active
-                                 :score (concern-score ticked (get entries' chosen) tick)))
-                   entries')
-        ;; capacity: evict only expired/floor entries, lowest score first
-        live-count (count entries')
-        entries' (if (<= live-count max-e)
-                   entries'
-                   (let [evictable (sort-by (fn [[_ e]] [(:score e) (str (:id e))])
-                                            (filter (fn [[_ e]] (contains? #{:expired} (:status e)))
-                                                    entries'))
-                         need (- live-count max-e)
-                         victims (set (map first (take need evictable)))]
-                     (into {} (remove (fn [[id _]] (contains? victims id)) entries'))))
-        overflow (+ (long (:overflow agenda 0))
-                    (max 0 (- live-count max-e)))
-        log (vec (take 128
-                       (concat (:log agenda)
-                               (for [[id e] entries'
-                                     :when (= :expired (:status e))]
-                                 {:tick tick :id id :kind :expired
-                                  :reason (:resolution-reason e)}))))]
+                 (and active-ok? (not challenger-wins?)) active-id
+                 challenger (:id challenger)
+                 active-ok? active-id
+                 :else nil)
+        entries1 (cond-> scored
+                   (and active-id (not= chosen active-id)
+                        (contains? #{:pending :active}
+                                   (:status (get scored active-id))))
+                   (assoc active-id (assoc (get scored active-id) :status :pending))
+                   (and chosen (contains? scored chosen))
+                   (assoc chosen (assoc (get scored chosen)
+                                        :status :active
+                                        :score (concern-score ticked
+                                                              (get scored chosen)
+                                                              tick))))
+        ;; capacity: evict expired/resolved first, then lowest score; never active
+        [entries' evicted]
+        (if (<= (count entries1) max-e)
+          [entries1 0]
+          (let [need (- (count entries1) max-e)
+                evictable (sort-by eviction-key
+                                   (remove (fn [[id _]] (= id chosen)) entries1))
+                victims (set (map first (take need evictable)))]
+            [(into {} (remove (fn [[id _]] (contains? victims id)) entries1))
+             (count victims)]))
+        old-status (fn [id] (get-in agenda [:entries id :status]))
+        transition-events
+        (concat
+         (for [[id e] scored
+               :let [old (old-status id)
+                     st (:status e)]
+               :when (and (contains? #{:resolved :expired} old)
+                          (= :pending (:status (get entry0 id))))]
+           {:tick tick :id id :kind :reopened :reason :reopened})
+         (for [[id e] scored
+               :let [old (old-status id)]
+               :when (and (= :expired (:status e))
+                          (not= :expired old))]
+           {:tick tick :id id :kind :expired
+            :reason (:resolution-reason e)}))
+        log (vec (take-last 128 (concat (:log agenda) transition-events)))]
     (assoc ticked :entries entries' :active chosen
            :active-since (if (= chosen active-id) (long (:active-since ticked 0)) tick)
-           :log log :overflow overflow)))
+           :log log :overflow (+ (long (:overflow agenda 0)) (long evicted)))))
 
 (defn resolve-concern
   "Mark concern resolved with evidence; clears active if matching and sets
-  cooldown until tick + :cooldown."
+  cooldown until tick + :cooldown for the resolved id."
   [agenda id evidence]
   (let [tick (:tick agenda)
-        entries (update (:entries agenda) id
-                        (fn [e] (when e (assoc e :status :resolved :evidence evidence
-                                               :resolution-reason :resolved))))]
-    (cond-> (assoc agenda :entries (or entries {}))
-      (= id (:active agenda))
-      (assoc :active nil
-             :cooldowns (assoc (:cooldowns agenda) id (+ tick (long (:cooldown agenda 2))))))))
+        entries (:entries agenda)]
+    (if-let [e (get entries id)]
+      (let [newly? (not= :resolved (:status e))]
+        (cond-> (assoc-in agenda [:entries id]
+                          (assoc e :status :resolved :evidence evidence
+                                 :resolution-reason :resolved))
+          (= id (:active agenda)) (assoc :active nil)
+          true (assoc-in [:cooldowns id]
+                         (+ tick (long (:cooldown agenda 2))))
+          newly?
+          (update :log (fn [log]
+                         (vec (take-last
+                               128
+                               (conj (vec log)
+                                     {:tick tick :id id :kind :resolved
+                                      :reason :resolved})))))))
+      agenda)))

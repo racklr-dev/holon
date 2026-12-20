@@ -42,3 +42,83 @@
     (is (= (ag/ranking a1) (ag/ranking a1)))
     (is (= a1 (edn/read-string (pr-str a1))))
     (is (= :a (:active a1)) "ties break deterministically by id")))
+
+
+(deftest agenda-aging-lifts-and-recurring-concerns-survive
+  (let [a0 (ag/make-agenda {:max-entries 8 :floor 0.01 :decay-rate 0.0
+                            :aging-rate 0.05 :aging-cap 1.0 :ttl 100
+                            :hysteresis 0.0})
+        a1 (ag/update-agenda a0 {:health {:drive 0.4}})
+        s1 (get-in (ag/ranking a1) [0 :score])
+        a2 (ag/update-agenda a1 {})
+        s2 (get-in (ag/ranking a2) [0 :score])
+        d0 (ag/make-agenda {:max-entries 8 :floor 0.01 :decay-rate 0.05
+                            :aging-rate 0.0 :ttl 100})
+        d1 (ag/update-agenda d0 {:health {:drive 0.4}})
+        d2 (ag/update-agenda d1 {})
+        ds1 (get-in (ag/ranking d1) [0 :score])
+        ds2 (get-in (ag/ranking d2) [0 :score])
+        recurring (reduce (fn [a i]
+                            (ag/update-agenda
+                             a {:health {:drive (+ 0.5 (* 0.2 (mod i 2)))}
+                                :ammo {:drive 0.45}}))
+                          (ag/make-agenda {:max-entries 8 :floor 0.05
+                                           :decay-rate 0.02 :aging-rate 0.01
+                                           :ttl 50 :hysteresis 0.05})
+                          (range 220))
+        eh (get-in recurring [:entries :health])
+        ea (get-in recurring [:entries :ammo])]
+    (is (> (double s2) (double s1))
+        "aging lifts a waiting concern instead of lowering its score")
+    (is (< (double ds2) (double ds1))
+        "decay lowers unattended stale concerns")
+    (is (some? eh) "recurring health concern survives 220 ticks")
+    (is (some? ea) "recurring ammo concern survives 220 ticks")
+    (is (not= :expired (:status eh)))
+    (is (not= :expired (:status ea)))
+    (is (> (double (or (:score eh) 0.0)) 0.0))))
+
+(deftest agenda-resolution-cooldown-and-reopen
+  (let [a0 (ag/make-agenda {:hysteresis 0.0 :cooldown 3 :floor 0.01
+                            :decay-rate 0.0 :ttl 100})
+        a1 (ag/update-agenda a0 {:health {:drive 0.8} :ammo {:drive 0.4}})
+        a2 (ag/resolve-concern a1 :health {:healthy true})
+        a3 (ag/update-agenda a2 {:health {:drive 0.9} :ammo {:drive 0.4}})
+        a4 (ag/update-agenda a3 {:health {:drive 0.9} :ammo {:drive 0.4}})
+        a5 (ag/update-agenda a4 {:health {:drive 0.9} :ammo {:drive 0.4}})
+        a6 (ag/update-agenda a5 {:health {:drive 0.9} :ammo {:drive 0.4}})]
+    (is (= :health (:active a1)))
+    (is (nil? (:active a2)))
+    (is (= :ammo (:active a3))
+        "resolved id stays cooled while another concern promotes")
+    (is (= :ammo (:active a5))
+        "resolved concern remains cooled through the cooldown window")
+    (is (= :health (:active a6))
+        "resolved concern can reopen after cooldown expires")))
+
+(deftest agenda-capacity-bounds-and-log-once
+  (let [base (ag/make-agenda {:max-entries 3 :floor 0.01 :ttl 3
+                              :decay-rate 0.0 :aging-rate 0.0
+                              :hysteresis 0.0 :cooldown 0})
+        a1 (ag/update-agenda base {:a {:drive 0.9} :b {:drive 0.5}
+                                   :c {:drive 0.4} :d {:drive 0.3}
+                                   :e {:drive 0.2}})
+        active (:active a1)
+        a2 (ag/resolve-concern a1 :b {:done true})
+        a3 (ag/update-agenda a2 {:a {:drive 0.9} :c {:drive 0.4}
+                                 :d {:drive 0.3} :e {:drive 0.2}})
+        log-agenda (ag/make-agenda {:max-entries 10 :floor 0.01 :ttl 1
+                                    :decay-rate 0.0 :aging-rate 0.0})
+        l1 (ag/update-agenda log-agenda {:x {:drive 0.5}})
+        l2 (reduce (fn [a _] (ag/update-agenda a {})) l1 (range 8))
+        events (filter #(= :x (:id %)) (:log l2))]
+    (is (<= (count (:entries a1)) 3))
+    (is (= active (:active a1)))
+    (is (<= (count (:entries a3)) 3)
+        "capacity includes resolved and pending entries")
+    (is (= active (:active a3)) "active concern is never evicted")
+    (is (contains? (:entries a3) active))
+    (is (= 1 (count events))
+        "expiry is logged once without re-appending a lingering expired entry")
+    (is (= :expired (:status (get-in l2 [:entries :x]))))
+    (is (<= (count (:log l2)) 128))))
