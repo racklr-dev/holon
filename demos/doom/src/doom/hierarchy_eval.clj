@@ -29,13 +29,16 @@
 (defn make-runtime
   "Construct the pre-registered hierarchy runtime for a scenario/session.
   Optional :hierarchy and :episode-reset? options default to true for the
-  original hierarchy protocol."
+  original hierarchy protocol; optional :model/:apical-input-size pass
+  through to the generic adapter for model-size evaluations."
   ([scenario session] (make-runtime scenario session {}))
-  ([scenario session {:keys [seed hierarchy episode-reset?]
+  ([scenario session {:keys [seed hierarchy episode-reset?] :as opts
                       :or {seed 1 hierarchy true episode-reset? true}}]
    (hier/make-runtime scenario session
-                      {:seed seed :hierarchy hierarchy
-                       :episode-reset? episode-reset?})))
+                      (-> opts
+                          (select-keys [:model :apical-input-size])
+                          (assoc :seed seed :hierarchy hierarchy
+                                 :episode-reset? episode-reset?)))))
 
 (defn- inc-map [m k]
   (update m k (fnil inc 0)))

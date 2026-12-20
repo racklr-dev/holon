@@ -354,14 +354,11 @@
 
 (defn- emit-artifacts [out-dir {:keys [summary diagnostics protocol provenance
                                       rows]}]
-  (common/write-edn! (str out-dir "/summary.edn") summary)
-  (common/write-edn! (str out-dir "/diagnostics.edn") diagnostics)
-  (common/write-edn! (str out-dir "/protocol.edn") protocol)
-  (common/write-edn! (str out-dir "/provenance.edn") provenance)
-  (shared/write-jsonl! (str out-dir "/episodes.jsonl") rows)
-  (io/make-parents (str out-dir "/report.md"))
-  (spit (str out-dir "/report.md")
-        (report/report-md summary diagnostics (:source-commit provenance))))
+  (common/write-eval-artifacts!
+   out-dir
+   {:summary summary :diagnostics diagnostics :protocol protocol
+    :provenance provenance :rows rows
+    :report (report/report-md summary diagnostics (:source-commit provenance))}))
 
 (defn aggregate
   [shards-dir out-dir & {:keys [commit shard-commit]}]

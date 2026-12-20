@@ -57,14 +57,13 @@
   "Build runtime options for one Doom scenario/session, applying the opt-in
   hierarchy config, goal-block TM apical width and optional cross-episode
   continuation env wrapper."
-  [scenario session {:keys [seed hierarchy episode-reset?]
-                     :or {seed 1}}]
-  (let [ro (sm/runtime-opts scenario session {:seed seed})
-        hcfg (active-config (opt-in-config hierarchy))]
+  [scenario session {:keys [seed hierarchy episode-reset? model] :as opts}]
+  (let [ro (sm/runtime-opts scenario session {:seed seed :model model})
+        hcfg (active-config (opt-in-config hierarchy))
+        apical (or (:apical-input-size opts) apical-input-size)]
     (cond-> ro
       (some? hcfg) (assoc-in [:config :hierarchy] hcfg)
-      (some? hcfg) (update-in [:initial :htm] reinit-tm-apical
-                              apical-input-size)
+      (some? hcfg) (update-in [:initial :htm] reinit-tm-apical apical)
       episode-reset? (update :env wrap-episode-env))))
 
 (defn make-runtime

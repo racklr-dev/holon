@@ -175,3 +175,19 @@
     (is (= 0.5 (:gap hab)))
     (is (= 0.4 (:confidence hab)))
     (is (true? (:agreed? hab)))))
+
+
+(deftest hierarchy-profile-passes-model-and-apical-override
+  (let [{:keys [scenario session]} (small-runtime)
+        profile {:grid [1 1] :buckets 4 :active-bits 2 :columns 32
+                 :cells-per-column 2}
+        ro (hier/runtime-opts scenario session
+                              {:seed 1 :hierarchy true :model profile
+                               :apical-input-size 8})
+        space (sm/space profile)]
+    (is (= 32 (get-in ro [:initial :htm :params :column-count])))
+    (is (= 2 (get-in ro [:initial :htm :params :cells-per-column])))
+    (is (= 8 (get-in ro [:initial :htm :params :apical-input-size])))
+    (is (= (:n space) (get-in ro [:feature-space :n])))
+    (is (= 64 (get-in ro [:descriptor :blocks :htm :width])))
+    (is (= 32 (get-in ro [:initial :spatial-pooler :n-columns])))))

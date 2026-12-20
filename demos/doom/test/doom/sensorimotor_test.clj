@@ -109,6 +109,48 @@
       (is (= 1.0 (double (get-in reset1 [:env :episode-raw-reward])))))))
 
 
+(deftest model-profile-sizing-and-defaults
+  (let [scenario (sc/load-scenario :basic)
+        needs (:needs scenario)
+        profile {:grid [1 1] :buckets 4 :active-bits 2 :columns 32
+                 :cells-per-column 2 :sp-activation-level 0.4
+                 :efe-opts {:horizon 3 :beam-width 6
+                            :planning-temperature 0.8}
+                 :habitual-opts {:alpha 0.1 :epsilon 0.1}}
+        default-space (sm/space)
+        small-space (sm/space profile)
+        large-space (sm/space {:grid [4 4]})
+        session (toy-session scenario)
+        default-ro (sm/runtime-opts scenario session {:seed 1})
+        ro (sm/runtime-opts scenario session {:seed 1 :model profile})]
+    (is (= 16 (get-in (sm/descriptor needs) [:blocks :htm :width])))
+    (is (= 64 (get-in (sm/descriptor needs profile) [:blocks :htm :width])))
+    (is (< (:n small-space) (:n default-space)))
+    (is (< (:n default-space) (:n large-space)))
+    (is (= 16 (get-in default-ro [:initial :htm :params :column-count])))
+    (is (= 16 (get-in default-ro [:initial :spatial-pooler :n-columns])))
+    (is (= 0.25 (get-in default-ro [:initial :spatial-pooler :params
+                                    :activation-level])))
+    (is (= 0.2 (get-in default-ro [:initial :habitual :alpha])))
+    (is (= 0.05 (get-in default-ro [:initial :habitual :epsilon])))
+    (is (= 2 (get-in default-ro [:config :efe-opts :horizon])))
+    (is (= 32 (get-in ro [:initial :htm :params :column-count])))
+    (is (= 2 (get-in ro [:initial :htm :params :cells-per-column])))
+    (is (= 32 (get-in ro [:initial :spatial-pooler :n-columns])))
+    (is (= (:n small-space) (get-in ro [:initial :spatial-pooler :n-inputs])))
+    (is (= 0.4 (get-in ro [:initial :spatial-pooler :params
+                           :activation-level])))
+    (is (= 64 (get-in ro [:descriptor :blocks :htm :width])))
+    (is (= (:n (:descriptor ro))
+           (get-in ro [:initial :habitual :n-inputs])))
+    (is (= (:n (:descriptor ro))
+           (get-in ro [:initial :arbiter :feature-width])))
+    (is (= 0.1 (get-in ro [:initial :habitual :alpha])))
+    (is (= 0.1 (get-in ro [:initial :habitual :epsilon])))
+    (is (= 3 (get-in ro [:config :efe-opts :horizon])))
+    (is (= 6 (get-in ro [:config :efe-opts :beam-width])))
+    (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))))
+
 (deftest rfn-summary-and-frozen-comparison
   (let [rows [{:scenario :basic :seed 1 :episode 0 :reward 10.0 :steps 5
                :reached? true :block 0 :diagnostics {:steps 5 :mean-total-drive 1.0}}

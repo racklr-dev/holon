@@ -1,0 +1,107 @@
+(ns doom.model-sweep-test
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [doom.model-sweep-aggregate :as agg]
+            [doom.model-sweep-common :as sc]
+            [doom.model-sweep-eval :as eval]))
+
+(deftest variants-and-arm-options-cover-bounded-sizes
+  (is (= [:small :medium :large :xlarge] sc/variant-order))
+  (is (= {} (get-in sc/variants [:medium :model])))
+  (let [flat (sc/eval-opts :medium :flat)
+        hier (sc/eval-opts :medium :hierarchy)
+        large (sc/eval-opts :large :flat)]
+    (is (= "medium-flat" (:arm flat)))
+    (is (false? (:hierarchy flat)))
+    (is (false? (:include-hierarchy? flat)))
+    (is (true? (:track-activity? flat)))
+    (is (= "medium-hierarchy" (:arm hier)))
+    (is (= {} (:hierarchy hier)))
+    (is (true? (:goal-blocks? hier)))
+    (is (= 16 (:apical-input-size hier)))
+    (is (= [4 4] (get-in large [:model :grid])))
+    (is (= 32 (get-in large [:model :columns]))))
+  (is (thrown? clojure.lang.ExceptionInfo (sc/eval-opts :bogus :flat)))
+  (is (thrown? clojure.lang.ExceptionInfo (sc/eval-opts :medium :bogus))))
+
+(defn- sweep-rows
+  ([] (sweep-rows [1 2]))
+  ([seeds]
+   (vec (for [{:keys [variant label kind]} (sc/arm-specs)
+              seed seeds
+              ep [0 1]]
+         (let [hier? (= :hierarchy kind)
+               base ({:small 0.5 :medium 1.0 :large 2.0 :xlarge 3.0} variant)
+               reward (+ base (if hier? 1.0 0.0))]
+           {:scenario :basic :arm label :seed seed :episode ep :steps 10
+            :reward reward :shaped-reward reward
+            :reached? true :block 0
+            :diagnostics (cond-> {:indicators {}
+                                  :mean-total-drive 1.0
+                                  :mean-curiosity-bonus 0.1
+                                  :mean-credit-reward 0.2
+                                  :agenda-active-counts {:threat 10}
+                                  :planning-mode-counts {:deliberative 10}
+                                  :efe-fallback-rate 0.0
+                                  :skill-proposal-rate 0.0}
+                           hier? (assoc :hierarchy
+                                        {:goal-blocks
+                                         {:active-ids 2 :archived-ids 0
+                                          :goal-levels 0 :sdr-bits-total 0
+                                          :peak-goal-levels 2 :peak-sdr-bits 8
+                                          :mean-goal-levels-step 1.0
+                                          :mean-sdr-bits-step 4.0
+                                          :goal-level-steps 20 :steps 20}}))})))))
+
+(deftest sweep-aggregate-compares-variants-and-arms
+  (let [rows (sweep-rows)
+        res (agg/aggregate-rows [{:rows rows :scenario :basic :config-hash "cfg"}]
+                                {:commit "c1" :shard-commit "c1"
+                                 :seeds [1 2] :episodes 2})
+        summary (:summary res)
+        diags (:diagnostics res)]
+    (is (= 32 (count (:rows res))))
+    (is (= 8 (count (:arms summary))))
+    (is (= 4 (get-in summary [:arms "small-flat" :basic :n])))
+    (is (= 0.5 (get-in summary [:arms "small-flat" :basic :mean-reward])))
+    (is (= 1.5 (get-in summary [:arms "small-hierarchy" :basic :mean-reward])))
+    (is (= 1.0 (get-in summary [:baseline-comparisons "large-flat" :basic :diff])))
+    (is (= 1.0 (get-in summary [:arm-comparisons :medium :basic :diff])))
+    (is (= 2.0 (get-in summary [:arm-comparisons :medium :basic :hierarchy-mean])))
+    (is (= 1.0 (get-in summary [:arm-comparisons :medium :basic :flat-mean])))
+    (is (contains? (get-in summary [:frozen-comparisons "small-flat" :basic])
+                   :agent))
+    (is (= 4 (get-in diags ["small-hierarchy" :basic :goal-blocks :episodes])))
+    (is (contains? (get-in diags ["small-hierarchy" :basic]) :hierarchy))
+    (is (not (contains? (get-in diags ["small-flat" :basic]) :hierarchy)))
+    (is (= :model-size-sweep (get-in res [:protocol :protocol])))
+    (is (= [1 2] (get-in res [:protocol :seeds])))
+    (is (false? (get-in summary [:adoption :adopted?])))
+    (let [md (doom.model-sweep-report/report-md summary diags "c1")]
+      (is (str/includes? md "model-size-sweep"))
+      (is (str/includes? md "small-flat"))
+      (is (str/includes? md "hierarchy - flat"))
+      (is (str/includes? md "adoption is not automatic")))))
+
+(deftest sweep-aggregate-supports-validation-subset
+  (let [rows (filterv #(or (clojure.string/starts-with? (:arm %) "medium-")
+                           (clojure.string/starts-with? (:arm %) "large-"))
+                      (sweep-rows [4 5]))
+        res (agg/aggregate-rows [{:rows rows :scenario :basic :config-hash "cfg"}]
+                                {:commit "c2" :shard-commit "c2"
+                                 :seeds [4 5] :episodes 60 :phase :validation})
+        summary (:summary res)
+        diags (:diagnostics res)
+        labels (set (keys (:arms summary)))]
+    (is (= #{"medium-flat" "medium-hierarchy"
+             "large-flat" "large-hierarchy"} labels))
+    (is (= :validation (:phase summary)))
+    (is (= #{"large-flat" "large-hierarchy"}
+           (set (keys (:baseline-comparisons summary)))))
+    (is (= 1.0 (get-in summary [:baseline-comparisons "large-flat" :basic :diff])))
+    (is (= #{:medium :large}
+           (set (keys (:arm-comparisons summary)))))
+    (is (= 4 (count (keys (:arms summary)))))
+    (is (= 4 (count (keys diags))))
+    (is (str/includes? (doom.model-sweep-report/report-md summary diags "c2")
+                       "validation"))))

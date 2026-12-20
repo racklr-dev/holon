@@ -22,6 +22,7 @@
             [doom.hierarchy-test]
             [doom.hierarchy-eval-test]
             [doom.learning-eval-test]
+            [doom.model-sweep-test]
             [doom.telemetry-test]))
 
 (def unit-namespaces
@@ -44,6 +45,7 @@
     doom.hierarchy-test
     doom.hierarchy-eval-test
     doom.learning-eval-test
+    doom.model-sweep-test
     doom.telemetry-test])
 
 (defn sidecar-configured? []

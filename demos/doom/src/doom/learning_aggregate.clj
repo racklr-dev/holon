@@ -92,7 +92,7 @@
                                       (map #(long (:peak-sdr-bits % 0)) gs)))
      :goal-level-step-fraction (if (pos? steps) (/ (double gls) (double steps)) 0.0)}))
 
-(defn- goal-block-stats [srows]
+(defn goal-block-stats [srows]
   (let [gs (vec (keep #(get-in % [:diagnostics :hierarchy :goal-blocks])
                       srows))]
     (when (seq gs)

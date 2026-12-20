@@ -77,20 +77,38 @@
     :col:1
     :col:0))
 
-(defn adapter-opts []
-  {:width frame-width :height frame-height :grid [2 2] :buckets 4
-   :active-bits 2 :event-threshold 1.0})
+(defn- model-tm-columns [model]
+  (long (or (:tm-columns model) (:columns model) tm-columns)))
 
-(defn adapters []
-  [{:id :frame :adapter (visual/adapter (adapter-opts))}])
+(defn- model-sp-columns [model]
+  (long (or (:sp-columns model) (:columns model) tm-columns)))
 
-(defn probe-observation []
-  (second (sensory/pipeline-observe
-           (sensory/make-pipeline (adapters))
-           {:frame (vec (repeat frame-length 0.0))})))
+(defn- model-cells [model]
+  (long (or (:cells-per-column model) tm-cells-per-column)))
 
-(defn space []
-  (features/make-space (sensory/observation->feature-blocks (probe-observation))))
+(defn adapter-opts
+  "Tiled visual adapter options; optional model :grid/:buckets/:active-bits
+  default to the pre-registered 4x4 frame tiling."
+  ([] (adapter-opts {}))
+  ([{:keys [grid buckets active-bits]}]
+   {:width frame-width :height frame-height
+    :grid (or grid [2 2]) :buckets (or buckets 4)
+    :active-bits (or active-bits 2) :event-threshold 1.0}))
+
+(defn adapters
+  ([] (adapters {}))
+  ([model] [{:id :frame :adapter (visual/adapter (adapter-opts model))}]))
+
+(defn probe-observation
+  ([] (probe-observation {}))
+  ([model] (second (sensory/pipeline-observe
+                    (sensory/make-pipeline (adapters model))
+                    {:frame (vec (repeat frame-length 0.0))}))))
+
+(defn space
+  ([] (space {}))
+  ([model] (features/make-space
+            (sensory/observation->feature-blocks (probe-observation model)))))
 
 (defn action-groups [scenario]
   (actions/make-groups (:action-groups scenario)))
@@ -99,11 +117,14 @@
   (sm/action-space (mapv (fn [g] {:id (:id g) :actions (:actions g)})
                         (action-groups scenario))))
 
-(defn descriptor [needs]
-  (sm/feature-space-descriptor
-   (vec (concat [{:id :htm :width tm-columns :modality :htm}
-                 {:id :region :width 8 :modality :region}]
-                (goals/drive-block-descriptors needs)))))
+(defn descriptor
+  ([needs] (descriptor needs {}))
+  ([needs model]
+   (let [width (* (model-tm-columns model) (model-cells model))]
+     (sm/feature-space-descriptor
+      (vec (concat [{:id :htm :width width :modality :htm}
+                    {:id :region :width 8 :modality :region}]
+                   (goals/drive-block-descriptors needs)))))))
 
 (defn outcome-schema [needs]
   (grounding/make-outcome-schema (vec needs) outcome-events {:threshold 0.05}))
@@ -224,22 +245,22 @@
           :transition {:action action :state-id (state-id-for before-obs)
                        :next-state-id state-id :reward reward}}))}))
 
-(defn- probe-features [space frame]
+(defn- probe-features [space frame model]
   (let [[_ obs] (sensory/pipeline-observe
-                 (sensory/make-pipeline (adapters))
+                 (sensory/make-pipeline (adapters model))
                  {:frame frame})
         sm-obs (sm/encode-observation obs {:attention {:focus []}})]
     (vec (sensory/observation->features (:sensory sm-obs) space))))
 
-(defn- initial-regions [scenario space as needs outcomes]
+(defn- initial-regions [{:keys [scenario space as needs outcomes model]}]
   (let [groups (action-groups scenario)
         a-count (long (sm/joint-action-count as))
         frame-a (vec (for [i (range frame-length)]
                        (if (even? i) 0.15 0.85)))
         frame-b (vec (for [i (range frame-length)]
                        (if (even? i) 0.75 0.25)))
-        cols-a (probe-features space frame-a)
-        cols-b (probe-features space frame-b)
+        cols-a (probe-features space frame-a model)
+        cols-b (probe-features space frame-b model)
         cnt {:channel-id :reward :type :count :K 1
              :prior {:alpha 1.0 :beta 1.0}
              :support-bins [{:lo 0 :hi :inf}]}
@@ -259,8 +280,31 @@
                       :outcomes (long (:size outcomes))
                       :prior 1.0 :forget 0.99}})}))
 
-(defn- initial-states [scenario seed space as desc needs outcomes]
-  (let [{:keys [regions]} (initial-regions scenario space as needs outcomes)
+(defn- initial-htm [model as seed]
+  (tm/sequence-memory
+   {:column-count (model-tm-columns model)
+    :cells-per-column (model-cells model)
+    :min-threshold 4 :activation-threshold 4
+    :reduced-basal-threshold 4 :sample-size 4
+    :initial-permanence 0.5 :connected-permanence 0.6
+    :permanence-increment 0.1 :permanence-decrement 0.02
+    :basal-predicted-segment-decrement 0.05
+    :apical-input-size 0 :action-input-size (:n as)
+    :seed (+ 42 (long seed))}))
+
+(defn- initial-sp [model space]
+  (sp/make-sp
+   (merge {:column-dimensions [(model-sp-columns model)]
+           :input-size (:n space)
+           :activation-level (double (or (:sp-activation-level model) 0.25))
+           :ff-potential-radius 1.0 :ff-init-frac 0.5
+           :proximal {:stimulus-threshold 2 :learn-threshold 2}}
+          (:sp-opts model))))
+
+(defn- initial-states [{:keys [scenario seed space as desc needs outcomes model]}]
+  (let [{:keys [regions]} (initial-regions
+                           {:scenario scenario :space space :as as
+                            :needs needs :outcomes outcomes :model model})
         groups (action-groups scenario)
         a-count (long (sm/joint-action-count as))
         attn-opts (merge {:budget 8 :fund 12.0 :sti 0.2
@@ -277,32 +321,21 @@
                          :parent-same 0.05 :parent-cross 0.002
                          :neighbor-same 0.08 :neighbor-cross 0.001}
                  :scale-split [0.6 0.4] :max-branching 0.95
-                 :action-count a-count :action-forget 0.9 :action-prior-weight 1.0}]
+                 :action-count a-count :action-forget 0.9 :action-prior-weight 1.0}
+        habitual-opts (merge {:actions a-count :n-inputs (:n desc)
+                              :alpha 0.2 :eta 0.2 :gamma 0.9 :lambda 0.9
+                              :epsilon 0.05}
+                             (:habitual-opts model))]
     {:groups groups
      :initial
-     {:htm (tm/sequence-memory
-            {:column-count tm-columns :cells-per-column tm-cells-per-column
-             :min-threshold 4 :activation-threshold 4
-             :reduced-basal-threshold 4 :sample-size 4
-             :initial-permanence 0.5 :connected-permanence 0.6
-             :permanence-increment 0.1 :permanence-decrement 0.02
-             :basal-predicted-segment-decrement 0.05
-             :apical-input-size 0 :action-input-size (:n as)
-             :seed (+ 42 (long seed))})
-      :spatial-pooler
-      (sp/make-sp {:column-dimensions [tm-columns]
-                   :input-size (:n space)
-                   :activation-level 0.25
-                   :ff-potential-radius 1.0 :ff-init-frac 0.5
-                   :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+     {:htm (initial-htm model as seed)
+      :spatial-pooler (initial-sp model space)
       :scope (srt/make-runtime scope-opts lat-cfg)
       :regions regions
       :decision {:head (region-decision/make-head
                         {:option-values (vec (repeat a-count 0.0))})
                  :selection nil :efe nil :action nil}
-      :habitual (habitual/make-habitual
-                 {:actions a-count :n-inputs (:n desc)
-                  :alpha 0.2 :eta 0.2 :gamma 0.9 :lambda 0.9 :epsilon 0.05})
+      :habitual (habitual/make-habitual habitual-opts)
       :attention (attention/make-attention
                   [:htm :region :action :drive :reward] attn-opts)
       :credit (credit/make-credit credit-opts)
@@ -342,17 +375,29 @@
                           :value 1.0}]
           :channels {:reward (max 0.0 r) :seen (if (>= r 0.0) 1 0)}}))}))
 
+(defn- apply-model-config [cfg model]
+  (cond-> cfg
+    (:efe-opts model) (update :efe-opts merge (:efe-opts model))
+    (:combine model) (update :combine merge (:combine model))))
+
 (defn runtime-opts
-  "Build runtime options for one Doom scenario and session."
-  [scenario session {:keys [seed] :or {seed 1}}]
-  (let [needs (vec (:needs scenario))
+  "Build runtime options for one Doom scenario and session. Optional :model
+  overrides bounded model-size knobs (visual grid/buckets/active-bits, SP/TM
+  columns and cells, SP activation, EFE/combine and habitual opts); absent
+  keys keep the pre-registered defaults."
+  [scenario session {:keys [seed model] :or {seed 1}}]
+  (let [model (or model {})
+        needs (vec (:needs scenario))
         as (action-space scenario)
-        space (space)
-        desc (descriptor needs)
+        space (space model)
+        desc (descriptor needs model)
         outcomes (outcome-schema needs)
-        {:keys [initial]} (initial-states scenario seed space as desc needs outcomes)
-        cfg (runtime-config scenario as needs)]
-    {:adapters (adapters)
+        {:keys [initial]} (initial-states
+                           {:scenario scenario :seed seed :space space
+                            :as as :desc desc :needs needs
+                            :outcomes outcomes :model model})
+        cfg (apply-model-config (runtime-config scenario as needs) model)]
+    {:adapters (adapters model)
      :env (env-spec scenario session)
      :action-space as
      :feature-space space

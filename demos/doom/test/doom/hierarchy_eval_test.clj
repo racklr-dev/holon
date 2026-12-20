@@ -109,6 +109,29 @@
     (is (= 64 (get-in hd [:goal-blocks :width])))
     (is (contains? hd :precision))))
 
+(deftest hierarchy-eval-passes-model-profile-and-tracks-step-activity
+  (let [scenario (assoc (sc/load-scenario :basic) :max-steps 3 :seed 1)
+        profile {:grid [1 1] :buckets 4 :active-bits 2 :columns 32
+                 :cells-per-column 2}
+        opts {:arm "sensorimotor-hierarchy"
+              :policy :sensorimotor-hierarchy :include-hierarchy? true
+              :goal-blocks? true :track-activity? true :hierarchy true
+              :episode-reset? true :model profile :apical-input-size 8}
+        r0 (heval/make-runtime scenario (fake-session) opts)
+        {:keys [row]} (heval/run-episode-opts
+                       {:scenario scenario :r0 r0 :seed 1 :episode 0
+                        :opts opts})
+        d (:diagnostics row)]
+    (is (= 32 (get-in r0 [:htm :params :column-count])))
+    (is (= 2 (get-in r0 [:htm :params :cells-per-column])))
+    (is (= 8 (get-in r0 [:htm :params :apical-input-size])))
+    (is (= 64 (get-in r0 [:holon.sensorimotor.runtime/config
+                          :descriptor :blocks :htm :width])))
+    (is (= 2 (get-in d [:tm-activity :tm-steps])))
+    (is (number? (get-in d [:tm-prediction-accuracy])))
+    (is (contains? (get-in d [:hierarchy :goal-blocks]) :peak-goal-levels))
+    (is (= 2 (get-in d [:hierarchy :goal-blocks :steps])))))
+
 (defn- sample-hrow []
   {:steps 10 :level-count-sum 15 :max-level-count 2
    :relational-steps 5 :level2-steps 0
