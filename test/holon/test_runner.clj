@@ -41,6 +41,7 @@
             [holon.architecture-eow2-test]
             [holon.architecture-eow3-test]
             [holon.architecture-eow4-test]
+            [holon.architecture-eow5-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -135,6 +136,7 @@
     holon.architecture-eow2-test
     holon.architecture-eow3-test
     holon.architecture-eow4-test
+    holon.architecture-eow5-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
