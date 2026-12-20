@@ -19,19 +19,19 @@ and makes no changes to existing learning paths.
 ```clojure
 (require '[holon.agent.skill :as skill])
 
-(def health (skill/make-skill 3 2 {:mode :event :horizon 1}))
-(def ammo   (skill/make-skill 3 2 {:mode :event :horizon 1}))
+(def skill-a (skill/make-skill 3 2 {:mode :event :horizon 1}))
+(def skill-b (skill/make-skill 3 2 {:mode :event :horizon 1}))
 
 ;; One cue, two observed actions, separate outcome measurements.
 ;; observe! is pure: it returns the updated learner (caller rebinds).
-(def health (skill/observe! health [0] 0 1))
-(def ammo   (skill/observe! ammo   [0] 0 0))
-(def health (skill/observe! health [0] 1 0))
-(def ammo   (skill/observe! ammo   [0] 1 1))
+(def skill-a (skill/observe! skill-a [0] 0 1))
+(def skill-b (skill/observe! skill-b [0] 0 0))
+(def skill-a (skill/observe! skill-a [0] 1 0))
+(def skill-b (skill/observe! skill-b [0] 1 1))
 
 ;; Changing priorities reweight existing tables without retraining.
-(skill/arbitrate [[health 10.0] [ammo 0.1]] [0] 0.0) ; [1.0 0.0]
-(skill/arbitrate [[health 0.1] [ammo 10.0]] [0] 0.0) ; [0.0 1.0]
+(skill/arbitrate [[skill-a 10.0] [skill-b 0.1]] [0] 0.0) ; [1.0 0.0]
+(skill/arbitrate [[skill-a 0.1] [skill-b 10.0]] [0] 0.0) ; [0.0 1.0]
 ```
 
 - `(make-skill width actions opts)` builds a table for integer cue IDs in
@@ -103,8 +103,9 @@ and makes no changes to existing learning paths.
 
 - Terminal env steps still flush skill event windows via `end-episode!`; the
   runtime terminal soft reset now clears `:prev-need-values` to `{}` so the
-  spawn frame has zero urgency instead of comparing spawn and death-frame
-  values, while later non-terminal steps compute urgency normally.
+  episode-start frame has zero urgency instead of comparing episode-start and
+  terminal-frame values, while later non-terminal steps compute urgency
+  normally.
 - Agenda/curiosity lifecycle fixes (`holon-sf8.3`) apply when skill proposals
   share the runtime agenda/decision loop: active below-floor concerns expire
   promptly with `:below-floor`, survival-gated curiosity is resolved with

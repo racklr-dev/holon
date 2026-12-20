@@ -22,7 +22,7 @@
           r15360 (spatial/choose-resolution 15360)]
       (is (= 3 (:L r100)))
       (is (= 960 (:M r100)))
-      (is (= 4 (:L r627)) "Doom width 627 -> L=4 (3840 >= 1254, 960 < 1254)")
+      (is (= 4 (:L r627)) "width 627 -> L=4 (3840 >= 1254, 960 < 1254)")
       (is (= 3840 (:M r627)))
       (is (approx? (/ 627.0 3840.0) (:occupancy r627)))
       (is (false? (:occupancy-exception? r627)))

@@ -229,7 +229,7 @@ glue fixes:
 `holon-o0r` adds `holon.agent.agenda`: deterministic ranked priority agenda
 with decay, aging, TTL/floor expiry reasons, bounded capacity, hysteresis/
 cooldown preemption, resolution evidence and EDN-safe snapshot/replay; tests
-cover health->ammo promotion, critical preemption, aging/expiry and strong
+cover multi-need promotion, critical preemption, aging/expiry and strong
 curiosity competing after resolution. `holon-lt7` adds explicit homeostatic
 `goals/drive-features`/`drive-block-descriptors` (normalized value, deficit,
 drive, urgency, bounded smooth zero-inside floor proximity; total drive and
@@ -309,8 +309,8 @@ options. `holon.sensorimotor.runtime-test` exercises the wrapper with a
 synthetic non-Doom environment: step/advance determinism, stage state changes,
 collaborator and telemetry overrides, whole-loop snapshot/restore equality,
 reset isolation, invalid configuration errors, and the unified integration
-loop (critical health overrides curiosity while novelty remains visible in
-attention and gated out of EFE, ammo/curiosity promotion after resolution,
+loop (critical need concern overrides curiosity while novelty remains visible in
+attention and gated out of EFE, need/curiosity promotion after resolution,
 grounded room binding and outcome prefs, skill proposals in decision, and
 noisy-TV decay/resistance with logged credit channels).
 
@@ -449,8 +449,8 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
 - **Focus gating safety** (`770.3`): focus gating is opt-in (default
   pass-through unless `:focus-gating? true` or a custom `:focus-gate-fn`);
   explicit opt-in gating matches only full block ids or namespace prefixes,
-  while agenda need concerns such as `:health` never filter unrelated visual,
-  HUD or drive blocks. Custom focus-gate hooks are honored and default
+  while agenda need concerns never filter unrelated sensory or drive blocks.
+  Custom focus-gate hooks are honored and default
   attention focus does not black out sensory features.
 - **Curiosity activation timing** (`770.4`): runtime computes the TM burst
   fallback at activation time from `htm` after `activate-step` (prior
@@ -466,7 +466,8 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   prev-focus/observed salience while keeping learned salience/associations),
   clear `:prev-action`, `:habitual-pending` and `:curiosity-context`, and
   clear `:prev-need-values` to `{}` at terminal boundaries (review-4) so the
-  fresh spawn frame never computes urgency against death-frame need values.
+  episode-start frame never computes urgency against terminal-frame need
+  values.
   Learned TM connections, habitual weights, attention associations,
   regions/beliefs and grounding persist; full `runtime/reset` still rebuilds
   fresh state.
@@ -515,9 +516,9 @@ defaults, domain-generic layout or accepted Doom artifacts.
   (e.g. survival-gated to zero) so challengers promote immediately and
   curiosity reopens after cooldown when the bonus returns.
 - **Terminal urgency** (`sf8.4`): terminal soft reset stores
-  `:prev-need-values {}` instead of death-frame/spawn values; the spawn frame
-  has zero urgency and later non-terminal ticks store observed values and
-  compute urgency normally.
+  `:prev-need-values {}` instead of terminal/episode-start values; the
+  episode-start frame has zero urgency and later non-terminal ticks store
+  observed values and compute urgency normally.
 - **EFE continuation bonus** (`sf8.5`): `beam-best-continuation` strips
   `:intrinsic-bonus` from continuation options so root action-keyed curiosity
   bonus applies only at depth zero; deeper steps use model state-dependent

@@ -1,7 +1,7 @@
 (ns holon.agent.toys
   "Small in-process seek/avoid environments for the agent layers: contextual
   delayed seek/avoid (T1), delayed-credit T-maze (T2), contingency flip (T4),
-  teacher feedback (T7) and TM cue-dependent context (T8). No Doom code."
+  teacher feedback (T7) and TM cue-dependent context (T8). Domain-generic tests."
   (:require [holon.agent.credit :as credit]
             [holon.agent.env :as env]
             [holon.agent.loop :as loop]

@@ -393,8 +393,8 @@
         direct (filter #(focus-direct-block-match? fs (:id %))
                        (vals (:blocks space)))]
     ;; Focus gating is opt-in and only explicit block/namespace focus keys
-    ;; perform subset gating; agenda need ids such as :health never filter
-    ;; unrelated sensory modalities/tiles (they still bias drive blocks via
+    ;; perform subset gating; agenda need ids never filter unrelated sensory
+    ;; modalities/tiles (they still bias drive blocks via
     ;; the shared descriptor/drive-features path).
     (if (empty? direct)
       features

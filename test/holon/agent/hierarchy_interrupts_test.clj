@@ -92,7 +92,7 @@
 
 (defn- coord []
   (let [schema (grounding/make-outcome-schema
-                [{:id :health :setpoint 1.0 :range [0.5 1.0]
+                [{:id :energy :setpoint 1.0 :range [0.5 1.0]
                   :weight 1.0 :exponent 1.0 :floor 0.1}] [])]
     (-> (h/make-coordinator
          {:config {:max-levels 2 :min-basin-size 1 :min-clusters 2

@@ -64,15 +64,17 @@ parallel state stack.
    queue, log and memory are bounded by config. Updates are deterministic with
    stable tie-breaks and no hidden atoms: snapshot/restore/reset and replays
    are bit-identical; no RNG drift is introduced into default runs.
-6. **Domain-generic.** `src/holon` contains no Doom, room, medkit, ammo,
-   combat, enemy or layout tokens. Doom wiring/evaluation stays deferred in
-   `holon-e7h.9` under `demos/doom`. Accepted v5/v5-post-remediation/tuning-r1
-   artifacts and parked S1b-2 files remain untouched; no defaults change.
+6. **Domain-generic.** `src/holon` contains no adapter/use-case tokens or
+   environment-state keywords; `spawn` refers only to generic hierarchy
+   abstraction-level spawning, never an environment state. Adapter mapping
+   and evaluation stay outside the engine under `demos/`. Accepted
+   v5/v5-post-remediation/tuning-r1 artifacts and parked S1b-2 files remain
+   untouched; no defaults change.
 
-**Non-goals:** fixed tick-rate sub-controllers, hand-authored room/landmark
-concepts in the engine, hard hierarchical policies that call primitive actions
-directly, replacing the existing grounding/region action model or habitual
-actor, or Doom tuning/adoption in this epic.
+**Non-goals:** fixed tick-rate sub-controllers, hand-authored environment
+geometry concepts in the engine, hard hierarchical policies that call
+primitive actions directly, replacing the existing grounding/region action
+model or habitual actor, or adapter-specific tuning/adoption in this epic.
 
 ## 2. Research validation, caveats and chosen defaults
 

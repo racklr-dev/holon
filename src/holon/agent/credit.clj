@@ -15,8 +15,8 @@
   state added).
 
   R2 caveat: centering drives a constant task reward to zero after warm start
-  (e.g. a constant health-survival bonus or basic's constant negative living
-  cost). Because subtracting a constant c shifts the objective to
+  (e.g. a constant per-step reward offset such as a fixed survival bonus or
+  a fixed negative per-step cost). Because subtracting a constant c shifts the objective to
   G' = G + c * sum_t gamma^t, R2 changes the task whenever actions affect
   episode length. It is diagnostic-only and not a general fix."
   ([] (make-credit {}))

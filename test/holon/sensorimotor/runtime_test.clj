@@ -1451,7 +1451,7 @@
         r3 (rt/step (rt/restore (rt/snapshot r2)))]
     (is (true? (:terminal? r1)))
     (is (= {} (:prev-need-values r1))
-        "terminal soft reset clears prior needs instead of storing death-frame values")
+        "terminal soft reset clears prior needs instead of storing terminal-frame values")
     (is (= {:health 0.0 :ammo 0.0} (:need-values r1)))
     (is (sm/validate-state (dissoc r1 :holon.sensorimotor.runtime/config
                                    :holon.sensorimotor.runtime/collaborators)))
@@ -1459,10 +1459,10 @@
                                    :holon.sensorimotor.runtime/collaborators)))
     (is (zero? (double (get-in r2 [:observation :drive-features :needs
                                    :health :urgency])))
-        "spawn frame has zero health urgency after terminal reset")
+        "episode-start frame has zero need urgency after terminal reset")
     (is (zero? (double (get-in r2 [:observation :drive-features :needs
                                    :ammo :urgency])))
-        "spawn frame has zero ammo urgency after terminal reset")
+        "episode-start frame has zero secondary need urgency after terminal reset")
     (is (= {:health 1.0 :ammo 1.0} (:prev-need-values r2))
         "non-terminal step stores observed need values as before")
     (is (pos? (double (get-in r3 [:observation :drive-features :needs

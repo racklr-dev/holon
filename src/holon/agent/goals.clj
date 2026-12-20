@@ -197,8 +197,8 @@
 
 (defn drive-lane-bits
   "Graded threshold-bit code for a drive lane value in [0,1] with block
-  `width` bits: bit j is active when value >= (j+1)/width. Distinct magnitudes
-  (e.g. 1% vs 99% health) produce distinct SDRs."
+  `width` bits: bit j is active when value >= (j+1)/width. Distinct scalar
+  magnitudes (e.g. small vs large normalized values) produce distinct SDRs."
   [v width]
   (let [v (max 0.0 (min 1.0 (double v)))
         w (max 1 (long width))]

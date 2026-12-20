@@ -73,9 +73,10 @@
                               (str/replace #":region(?![A-Za-z0-9_-])" "")
                               (str/replace #":region-" ":"))
                           text)]
-          (when-let [m (re-find
-                        #"(?i)holon\.bench|\bbnm\b|\bdoom\b|\bnewsroom\b|bayesian-news-model|:verbal-coop|:material-coop|:verbal-conflict|:protest|:coercion|:violence|:gdelt|:newsroom|:dyad|:subregion|:actor\b|:province\b|:country\b|:region\b|:world\b"
-                        scan-text)]
+          (doseq [m (distinct
+                     (re-seq
+                      #"(?i)holon\.bench|\bbnm\b|\bdoom\b|\bnewsroom\b|bayesian-news-model|:verbal-coop|:material-coop|:verbal-conflict|:protest|:coercion|:violence|:gdelt|:newsroom|:dyad|:subregion|:actor\b|:province\b|:country\b|:region\b|:world\b|\b(?:vizdoom|medkit|pickup|player|enemy|combat|hud|weapon|fireball)\b|death[-_ ]frame|spawn[-_ ]frame|:(?:player|enemy|medkit|ammo|health)(?![A-Za-z0-9_-])"
+                      scan-text))]
             (swap! violations conj {:file rel :match m :kind :forbidden-mention})))))
     @violations))
 
@@ -94,6 +95,49 @@
         (is (contains? kinds :forbidden-mention))
         (is (contains? kinds :missing-src-ns))
         (is (>= (count vs) 2)))
+      (finally
+        (doseq [file (reverse (file-seq (io/file tmp)))]
+          (.delete ^java.io.File file))))))
+
+
+
+(deftest use-case-token-scan-and-generic-lifecycle-allowlist
+  (let [tokens ["vizdoom" "medkit" "pickup" "player" "enemy" "combat"
+                "hud" "weapon" "fireball" "death-frame" "spawn-frame"
+                ":player" ":enemy" ":medkit" ":ammo" ":health"]
+        tmp (str (str/replace (System/getProperty "java.io.tmpdir") #"/+$" "")
+                 "/holon-layout-usecase-test-" (System/nanoTime))
+        good-file (io/file tmp "src/holon/good_generic.clj")]
+    (.mkdirs (.getParentFile good-file))
+    (doseq [[i tok] (map-indexed vector tokens)]
+      (let [f (io/file tmp (str "src/holon/bad_usecase_" i ".clj"))]
+        (spit f (str "(ns holon.bad-usecase" i ")\n(def token "
+                     (if (str/starts-with? tok ":")
+                       tok
+                       (str "\"" tok "\""))
+                     ")\n"))))
+    (spit good-file
+          "(ns holon.good-generic)\n(def lifecycle :death)\n(def level-kind :spawn)\n(def assessment :health-assessment)\n(defn spawn-level [] :spawn)\n")
+    (let [combined (io/file tmp "src/holon/bad_usecase_all.clj")]
+      (spit combined
+            (str "(ns holon.bad-usecase-all)\n(def all ["
+                 (str/join " " (map #(if (str/starts-with? % ":") % (str "\"" % "\"")) tokens))
+                 "])\n")))
+    (try
+      (let [vs (layout-violations tmp)
+            by-file (into {} (map (juxt :file identity)) vs)
+            combined-matches (set (map (comp str/lower-case :match)
+                                       (filter #(= "src/holon/bad_usecase_all.clj" (:file %)) vs)))
+            good-vs (filter #(= "src/holon/good_generic.clj" (:file %)) vs)]
+        (is (empty? good-vs)
+            "generic region :death, hierarchy :spawn, spawn-level and health-assessment stay allowed")
+        (doseq [[i tok] (map-indexed vector tokens)]
+          (let [v (get by-file (str "src/holon/bad_usecase_" i ".clj"))]
+            (is (some? v) (str "token not caught: " tok))
+            (is (= tok (str/lower-case (str (:match v))))
+                (str "wrong match for " tok ": " v))))
+        (is (= (set (map str/lower-case tokens)) combined-matches)
+            (str "combined scan missed tokens: " combined-matches)))
       (finally
         (doseq [file (reverse (file-seq (io/file tmp)))]
           (.delete ^java.io.File file))))))
