@@ -63,21 +63,30 @@
     (println "aggregated" (:rows res) "rows to" out)
     (print-summary res)))
 
-(defn- latency-result [{:keys [scenario seed decisions]}]
+(defn- latency-specs [opts]
+  (if-let [vs (:variants opts)]
+    (let [kinds (if-let [ks (:arms opts)]
+                  (mapv keyword (str/split ks #","))
+                  [:flat])]
+      (vec (for [v (mapv keyword (str/split vs #",")) k kinds]
+             {:variant v :kind k :label (sc/arm-label v k)})))
+    (sc/arm-specs)))
+
+(defn- latency-result [{:keys [scenario seed decisions]} specs]
   {:schema-version 1 :protocol :model-size-sweep
    :scenario scenario :seed seed :decisions decisions
    :arms (into {}
                (map (fn [{:keys [variant kind label]}]
                       [label (heval/measure-latency scenario seed decisions
                                                     (sc/eval-opts variant kind))])
-                    (sc/arm-specs)))})
+                    specs))})
 
 (defn- latency-cmd [opts]
   (let [args {:scenario (keyword (or (:scenario opts) "defend_the_center"))
               :seed (long (parse-long (str (or (:seed opts) 1))))
               :decisions (long (parse-long (str (or (:decisions opts) 200))))}
         target (or (:out opts) (str sc/out-dir "/latency.edn"))]
-    (write-edn! target (latency-result args))
+    (write-edn! target (latency-result args (latency-specs opts)))
     (println "wrote latency" target)))
 
 (defn- dispatch [cmd opts]

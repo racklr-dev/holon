@@ -18,9 +18,12 @@
   (filterv #(and (= label (:arm %)) (= sid (:scenario %))) rows))
 
 (defn- present-specs [rows]
-  (filterv (fn [spec]
-             (some #(= (:label spec) (:arm %)) rows))
-           (sc/arm-specs)))
+  (let [labels (set (map :arm rows))]
+    (vec (for [variant sc/all-variant-order
+               kind sc/arm-kinds
+               :let [label (sc/arm-label variant kind)]
+               :when (contains? labels label)]
+           {:variant variant :kind kind :label label}))))
 
 (defn- summary-for [rows spec sids]
   (let [label (:label spec)]
@@ -86,7 +89,8 @@
               :let [flat-label (sc/arm-label variant :flat)
                     hier-label (sc/arm-label variant :hierarchy)
                     variant-map (get summaries hier-label)
-                    flat-map (get summaries flat-label)]]
+                    flat-map (get summaries flat-label)]
+              :when (and variant-map flat-map)]
           [variant (into {}
                          (for [sid sids]
                            [sid (paired-delta
@@ -118,9 +122,10 @@
                                (subset rows label sid) spec)]))])))
 
 (defn- protocol-map [shards specs opts]
-  {:schema-version 1
-   :protocol :model-size-sweep
-   :phase (:phase opts)
+  (cond->
+   {:schema-version 1
+    :protocol :model-size-sweep
+    :phase (:phase opts)
    :variants (into {} (for [v (distinct (map :variant specs))]
                         [v (get sc/variants v)]))
    :arms (mapv :label specs)
@@ -131,9 +136,10 @@
    :runtime-mode
    "persistent per scenario/seed; terminal soft reset, sidecar reset on fresh episode"
    :learning-diagnostics-opts sc/diag-opts
-   :scenario-hashes (into {} (for [s shards]
-                               [(:scenario s) (:config-hash s)]))
-   :adoption adoption-map})
+    :scenario-hashes (into {} (for [s shards]
+                                [(:scenario s) (:config-hash s)]))
+    :adoption adoption-map}
+   (:title opts) (assoc :title (:title opts))))
 
 (defn- provenance-map [commit shard-commit opts]
   {:schema-version 1
@@ -148,9 +154,10 @@
    :note "Run in a clean committed working tree; latency/run timings are informational."})
 
 (defn- summary-map [{:keys [summaries frozen baseline arm-cmp opts specs]}]
-  {:schema-version 1
-   :protocol :model-size-sweep
-   :phase (:phase opts)
+  (cond->
+   {:schema-version 1
+    :protocol :model-size-sweep
+    :phase (:phase opts)
    :variants (into {} (for [v (distinct (map :variant specs))]
                         [v (get sc/variants v)]))
    :seeds (:seeds opts)
@@ -159,9 +166,10 @@
    :arms summaries
    :frozen-v5-path sc/frozen-path
    :frozen-comparisons frozen
-   :baseline-comparisons baseline
-   :arm-comparisons arm-cmp
-   :adoption adoption-map})
+    :baseline-comparisons baseline
+    :arm-comparisons arm-cmp
+    :adoption adoption-map}
+   (:title opts) (assoc :title (:title opts))))
 
 (defn- build-sweep [{:keys [rows specs sids frozen opts]}]
   (let [seeds (:seeds opts)

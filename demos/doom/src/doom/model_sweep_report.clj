@@ -9,11 +9,15 @@
   {:arms {lc/hierarchy-arm (get-in summary [:arms label])}
    :frozen-comparisons (get-in summary [:frozen-comparisons label])})
 
-(defn- present-specs [summary]
-  (filterv #(contains? (:arms summary) (:label %)) (sc/arm-specs)))
+(defn- ordered-labels [summary]
+  (let [present (set (keys (:arms summary)))]
+    (filterv present
+             (mapcat (fn [variant]
+                       (map #(sc/arm-label variant %) sc/arm-kinds))
+                     sc/all-variant-order))))
 
 (defn- result-rows [summary sids]
-  (for [{:keys [label]} (present-specs summary)
+  (for [label (ordered-labels summary)
         sid sids
         :let [line (first (hreport/result-lines (excerpt summary label) [sid]))]]
     (str/replace-first line #"^\| " (str "| " label " | "))))
@@ -55,7 +59,7 @@
   (mapcat (fn [label]
             (concat [(str "### " label)]
                     (hreport/frozen-lines (excerpt summary label) sids)))
-          (map :label (present-specs summary))))
+          (ordered-labels summary)))
 
 (defn- diagnostics-section [summary diagnostics sids]
   (mapcat (fn [label]
@@ -64,7 +68,7 @@
                     (for [sid sids]
                       (block-line label sid
                                   (get-in summary [:arms label sid :block-means] {})))))
-          (map :label (present-specs summary))))
+          (ordered-labels summary)))
 
 (defn- hierarchy-line [label sid d]
   (let [h (:hierarchy d)
@@ -81,7 +85,7 @@
     (hierarchy-line label sid (get-in diagnostics [label sid] {}))))
 
 (defn- report-prefix [summary commit]
-  ["# Doom model-size sweep (model-size-sweep)" ""
+  [(or (:title summary) "# Doom model-size sweep (model-size-sweep)") ""
    (str "- Phase: " (pr-str (:phase summary :screening))
         "; variants: " (pr-str (keys (:variants summary)))
         "; arms: " (pr-str (sort (keys (:arms summary)))))
@@ -110,7 +114,7 @@
                     (hierarchy-section diagnostics sids)))))
 
 (defn report-md [summary diagnostics commit]
-  (let [label (-> (present-specs summary) first :label)
+  (let [label (first (ordered-labels summary))
         sids (vec (sort-by name (keys (get-in summary [:arms label]))))
         lines (concat (report-prefix summary commit)
                       (report-mid summary diagnostics sids)

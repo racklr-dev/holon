@@ -105,3 +105,44 @@
     (is (= 4 (count (keys diags))))
     (is (str/includes? (doom.model-sweep-report/report-md summary diags "c2")
                        "validation"))))
+
+(deftest diagnosis-variants-and-flat-only-aggregation
+  (is (= [:medium :noskill :habit-major] sc/diagnosis-variant-order))
+  (let [n (sc/eval-opts :noskill :flat)
+        h (sc/eval-opts :habit-major :flat)]
+    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}
+           (get-in n [:model :combine :weights-high])))
+    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}
+           (get-in n [:model :combine :weights-low])))
+    (is (= (get-in h [:model :combine :weights-high])
+           (get-in h [:model :combine :weights-low]))))
+  (let [rows (vec (for [variant [:medium :noskill :habit-major]
+                        seed [1 2] ep [0 1]
+                        :let [label (sc/arm-label variant :flat)]]
+                    {:scenario :basic :arm label :seed seed :episode ep
+                     :steps 10
+                     :reward (+ (if (= variant :medium) 1.0 2.0)
+                                (if (= variant :habit-major) 1.0 0.0))
+                     :shaped-reward 1.0 :reached? true :block 0
+                     :diagnostics {:indicators {}
+                                   :mean-total-drive 1.0
+                                   :mean-curiosity-bonus 0.1
+                                   :mean-credit-reward 0.2}}))
+        res (agg/aggregate-rows [{:rows rows :scenario :basic :config-hash "cfg"}]
+                                {:commit "c3" :shard-commit "c3"
+                                 :seeds [1 2] :episodes 2
+                                 :phase :diagnosis :title "# Diagnosis r1"})
+        summary (:summary res)
+        diags (:diagnostics res)]
+    (is (= #{"medium-flat" "noskill-flat" "habit-major-flat"}
+           (set (keys (:arms summary)))))
+    (is (empty? (:arm-comparisons summary)))
+    (is (= 1.0 (get-in summary [:baseline-comparisons "noskill-flat" :basic :diff])))
+    (is (= 2.0 (get-in summary [:baseline-comparisons "habit-major-flat" :basic :diff])))
+    (is (= "# Diagnosis r1" (:title summary)))
+    (is (= :diagnosis (:phase summary)))
+    (is (= 3 (count (keys diags))))
+    (let [md (doom.model-sweep-report/report-md summary diags "c3")]
+      (is (str/includes? md "# Diagnosis r1"))
+      (is (str/includes? md "noskill-flat"))
+      (is (not (str/includes? md "Hierarchy diagnostics"))))))

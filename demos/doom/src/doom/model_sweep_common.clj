@@ -18,8 +18,20 @@
    :xlarge
    {:model {:grid [4 4] :buckets 8 :active-bits 2
             :columns 64 :cells-per-column 2
-            :sp-activation-level 0.1875}}})
+            :sp-activation-level 0.1875}}
+   :noskill
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}}}}
+   :habit-major
+   {:model {:combine {:weights-high {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}}}}})
 (def variant-order [:small :medium :large :xlarge])
+(def diagnosis-variant-order [:medium :noskill :habit-major])
+(def all-variant-order (vec (distinct (concat variant-order diagnosis-variant-order))))
 (def arm-kinds [:flat :hierarchy])
 (def screening-seeds [1 2 3])
 (def screening-episodes 24)
