@@ -245,16 +245,12 @@
       (consolidate c (or evidence {:counts (:counts c)}))
       c)))
 
-(defn- registry-capacity [cfg]
-  (long (or (:max-basin-ids cfg)
-            (max 4096 (* 64 (long (:max-basins cfg 8)))))))
-
 (defn- new-partitioner-state [cfg]
   {:schema-version schema-version :type :metastable-partitioner :config cfg
    :tick 0 :next-due-tick (long (:consolidation-interval cfg 64))
    :evidence-count 0 :counts {} :partition nil
    :registry (grounding/make-state-registry
-              {:max-active (registry-capacity cfg)})
+              {:max-active (grounding/registry-capacity cfg)})
    :pending-candidate nil :pending-count 0
    :history [] :transfers [] :last-transfer nil :last-result nil})
 

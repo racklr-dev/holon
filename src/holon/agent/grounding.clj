@@ -14,6 +14,16 @@
 (set! *unchecked-math* true)
 (def schema-version 1)
 
+(defn registry-capacity
+  "Capacity for a monotonic, never-reusing state registry: explicit
+  :max-basin-ids if configured, else generous headroom (64x active basin cap,
+  at least 4096) so cumulative splits/relabels do not exhaust a registry sized
+  only for currently active basins."
+  [cfg]
+  (let [cfg (or cfg {})]
+    (long (or (:max-basin-ids cfg)
+              (max 4096 (* 64 (long (:max-basins cfg 8))))))))
+
 (defn make-state-registry
   ([] (make-state-registry {}))
   ([{:keys [max-active embeddings]}]

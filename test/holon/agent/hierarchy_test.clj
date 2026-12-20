@@ -4,6 +4,7 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as hg]
+            [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
@@ -441,3 +442,25 @@
           "Level1 replan uses fresh Level2 top-down precision"))
     (is (= r6 (h/restore (h/snapshot r6))))
     (is (h/validate-coordinator r6))))
+
+
+(deftest hierarchy-relational-level-registry-cumulative-capacity
+  (let [cfg (h/merge-config {:max-basins 8})
+        lvl (levels/make-relational-level
+             1 (room-partition)
+             {:config cfg :outcome-schema (outcome-schema)})
+        reg (reduce (fn [r i]
+                      (first (grounding/ensure-state r (keyword (str "b" i)))))
+                    (:registry lvl) (range 12))
+        bounded-cfg (h/merge-config {:max-basins 8 :max-basin-ids 2})
+        lvl2 (levels/make-relational-level
+              1 (room-partition)
+              {:config bounded-cfg :outcome-schema (outcome-schema)})]
+    (is (>= (long (get-in lvl [:registry :max-active])) 4096)
+        "default relational level registry has cumulative ID headroom")
+    (is (= 14 (long (:next-index reg)))
+        "more than max-basins cumulative basin IDs can be registered")
+    (is (= 2 (long (get-in lvl2 [:registry :max-active])))
+        "explicit :max-basin-ids remains a hard cumulative bound")
+    (is (thrown? Exception
+                 (grounding/ensure-state (:registry lvl2) :basin-c)))))

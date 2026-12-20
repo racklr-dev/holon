@@ -90,7 +90,7 @@
 (defn- registry-for-basins [partition opts cfg]
   (let [reg0 (or (:registry opts)
                  (grounding/make-state-registry
-                  {:max-active (long (:max-basins cfg 8))}))]
+                  {:max-active (grounding/registry-capacity cfg)}))]
     (reduce (fn [r b]
               (if (contains? (:id->state r) b)
                 r
