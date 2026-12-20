@@ -1603,3 +1603,17 @@ and further tuning (Section 6 of the diagnosis). Artifacts were reproduced
 byte-identically from clean archives: aggregate outputs for both screening
 and validation matched; all 27 screening + 18 validation shards re-ran
 byte-identically (timing/latency informational, varies).
+
+## Post-review-6 Doom evaluation verification summary
+
+Clean-archive verification at source `baaf575` with refreshed quality
+baseline `c28552ba...`: engine **848 tests / 203,186 assertions**, bench
+**42 / 2,832**, Doom unit **105 / 3,933**, Doom full+sidecar **115 / 3,975**,
+quality selftest **15 / 76**, quality gate PASS zero deltas, C0 PASS 20/20
+with C0 `summary.edn`/`rows.edn`/`calibration.edn` byte-identical. All 171
+evaluation shards across learning-r2 (30), model-size sweep (72 screening +
+24 validation) and diagnosis-r1 (27 screening + 18 validation) re-ran
+byte-identically from their clean archives; aggregate artifacts matched
+byte-identically. Engine `src/holon` was unchanged since review-6; accepted
+v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and parked S1b-2
+files are untouched. No defaults or adoption changed (`:adopted? false`).

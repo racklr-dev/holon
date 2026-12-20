@@ -1,6 +1,62 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `d0a7adc` (2026-12-20)
+## Current baseline: refreshed from clean commit `baaf575` (2026-12-20)
+
+Refreshed from a clean archive of commit `baaf575` (post-review-6 Doom
+learning evaluation, pre-registered model-size sweep, diagnosis-r1
+proposal-weight evaluation and documentation; added Doom evaluation
+namespaces under `demos/doom` only, no `src/holon` changes since review-6)
+using `jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated in the clean archive (`git archive baaf575` extracted outside
+the working tree) and copied back unchanged; no dirty or uncommitted files
+were involved and no source code was changed for the baseline refresh. The
+refreshed `quality/metrics-baseline.edn` SHA-256 is
+`c28552ba034e75ff96d28ea8de3797d62ea99598c5f8b613129cf19c8bad9e1e`.
+
+- Clean analysis at `baaf575`: files=342, unreadable=0, functions=5803,
+  loc=115978, maintainability-avg=56.338, queue=939 (334 critical / 605
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`7eef30f`, source `d0a7adc`): fixed=0,
+  improved=2, worse=176, new=0, unchanged=761, not-analyzed=0. The two
+  improved entries are `demos/doom/src/doom/sensorimotor.clj`
+  `initial-states` (6.40 -> 1.71) and `initial-regions` (3.23 -> 1.72),
+  refactored to map arguments for the optional model-size profile. The 176
+  worse entries are existing engine/telemetry/eval functions whose
+  reach/fan-in factor in the metric graph rose from the new Doom-only
+  evaluation entry points (learning-r2, model-size sweep, diagnosis-r1) and
+  the configurable model-profile adapter calls; per-function complexity,
+  cyclomatic, cognitive and line metrics are otherwise unchanged for them.
+  No new queue entries, lints or duplicate families were baselined; temporary
+  duplicate eval helpers and warnings were removed before refresh.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+- Behavior reviewed: all changes after review-6 are Doom-side evaluation,
+  model-profile config plumbing, diagnostics/protocols/artifacts and docs;
+  engine `src/holon` is unchanged from `d0a7adc` and stays domain-generic.
+  New evaluation arms/config variants are opt-in and default-off; Doom
+  runtime defaults, accepted v5/v5-post-remediation/tuning-r1/rfn/hierarchy
+  artifacts and parked S1b-2 files are untouched. Evaluation-only telemetry
+  fixes (episode-step normalization, per-step TM/goal-block tracking) are
+  documented in `LEARNING-R2-PREREGISTRATION.md` and `DOOM-RESULTS.md`;
+  new results are in separate `learning-r2`, `model-size-sweep` and
+  `diagnosis-r1` directories with `:adopted? false`.
+- Verification at source `baaf575` with refreshed baseline: engine
+  **848 tests / 203,186 assertions**, bench **42 / 2,832**, Doom unit
+  **105 / 3,933**, Doom full+sidecar **115 / 3,975**, quality selftest
+  **15 / 76**, quality gate PASS with zero deltas against the refreshed
+  baseline, C0 PASS 20/20 with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b2...`, `57600413...`, `f496e54e...`); only timing
+  fields vary. Reproducibility: all 171 evaluation shards (learning-r2 30,
+  model-size screening 72 + validation 24, diagnosis-r1 screening 27 +
+  validation 18) re-ran byte-identically from their clean archive commits,
+  and aggregate artifacts matched byte-identically. Accepted artifacts and
+  parked S1b-2 paths are untouched; engine layout/domain-neutral guard
+  passes.
+
+## Previous baseline: refreshed from clean commit `d0a7adc` (2026-12-20)
 
 Refreshed from a clean archive of commit `d0a7adc` (review-6 batch
 `holon-9vq`: transfer/sync model preservation and single portal remap,
