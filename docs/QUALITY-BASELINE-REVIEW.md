@@ -1,6 +1,96 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `1489579` (2026-12-19)
+## Current baseline: refreshed from clean commit `c4406ca` (2026-12-19)
+
+Refreshed from a clean archive of commit `c4406ca` (unified sensorimotor
+integration: short-term skill learner from `ad5417f` plus runtime/decision/
+credit integration) using `jolt -M:quality baseline` with pinned
+jolt-metrics v0.9.0 and the deterministic static profile (`:git false
+:abstractions false`). No dirty/uncommitted files were involved and no
+source code was changed for the baseline refresh.
+
+- Clean analysis at `c4406ca`: files=290, unreadable=0, functions=4512,
+  loc=98699, maintainability-avg=55.277, queue=922 (332 critical / 590
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=130, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`f1ead8d`): fixed=0, improved=1, worse=7,
+  new=4, unchanged=910, not-analyzed=0. The 4 new entries are warning-level
+  helpers extracted during integration refactors (`next-agenda`,
+  `update-grounding`, `compose-channel-normalized`,
+  `resolve-proposal-weights`). The 7 worse entries are existing functions
+  affected by new integration call edges/added logic: critical
+  `standard-decision` 1.30->5.20 and `update-agenda` 10.0->13.00 (reach),
+  warning `make-credit` 1.86->3.72, `decide` 1.35->2.70, `drive-features`
+  2.00->2.48, `encode-outcome` 1.00->1.30 and `drive` 1.94->1.96. No
+  new/worse warning/error lints, no new info lints, no new duplicate families
+  (130 unchanged), no duplicate top-level defs.
+- New behavior reviewed: `holon.agent.skill` pure persistent short-term
+  outcome tables (cue/action/horizon/delay, calibration, arbitration,
+  validated EDN snapshots) from PR #2, with PR #1 research wrappers/scripts/
+  results kept out of main. Optional runtime config blocks wire
+  `goals/drive-features`, `holon.agent.agenda`, `holon.agent.curiosity`,
+  `holon.agent.grounding` and skill tables into one sensorimotor state/loop
+  (validated optional schema keys, snapshot/restore/reset, derived telemetry).
+  Curiosity novelty/learning-progress enters EFE as a bounded intrinsic term
+  before selection and credit as a logged channel gated by critical total
+  drive; env reward, drive reduction, feedback and curiosity channels compose
+  once through `credit/compose` before habitual value learning. Decision
+  proposal combination accepts a skill proposal with temperature-scaled
+  softmax weights. Synthetic full-loop tests cover critical-health gating,
+  ammo/curiosity promotion, noisy-TV decay/non-hijack, single snapshot/replay
+  equality and skill proposal arbitration. Default-off when not configured;
+  `src/holon` remains domain-generic; accepted Doom/tuning artifacts
+  untouched. All non-helper changes were split into small helpers to avoid
+  new critical queue entries and rebased/validated tests.
+- Clean-archive verification at `c4406ca` (with refreshed baseline): engine
+  **720 tests / 201,868 assertions**, bench **42 / 2,832**, Doom unit
+  **85 / 3,633**, Doom+sidecar **94 / 3,669**, quality selftest **15 / 76**,
+  clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical and only
+  `perf.edn` timing varying.
+
+## Previous baseline: refreshed from clean commit `f1ead8d` (2026-12-19)
+
+Refreshed from a clean archive of commit `f1ead8d` (architecture follow-up
+batch: multi-bit action SDRs, visual channel blocks/overlapping tile codes,
+belief row-wise forgetting/shock scoping, decision option-value separation,
+Dirichlet parameter novelty/beam EFE, temperature proposal combination,
+normalized Q(lambda) habitual, agenda/drive/curiosity/grounding modules and
+test registration) using `jolt -M:quality baseline` with pinned
+jolt-metrics v0.9.0 and the deterministic static profile (`:git false
+:abstractions false`). No dirty/uncommitted files were involved and no
+source code was changed for the baseline refresh.
+
+- Clean analysis at `f1ead8d`: files=288, unreadable=0, functions=4446,
+  loc=97621, maintainability-avg=55.232, queue=918 (delta +15: 17 new, 2
+  removed), lints=77 (19 aggregated baseline rule groups, new-or-worse
+  warning/error=0, new-info=0), duplicate families=130 (+1), duplicate
+  top-level defs=0.
+- New queue entries: `visual/adapter`, `visual/observe-frame`,
+  `visual/visual-blocks`, `visual/decode-tile-block`, `visual/validate-opts`,
+  `sensorimotor/decode-action-sdr`, `efe/step-efe-prepared`,
+  `efe/beam-best-continuation`, `efe/dirichlet-row-novelty`,
+  `region.decision/observe-channel-values`, `region.decision/observe-option-value`,
+  `region.belief/shock-discount-action-model-row`, `habitual/propose`,
+  `goals/drive-features`, `grounding/encode-outcome`, `grounding/merge-states`,
+  `agenda/update-agenda`; removed `efe/best-continuation` and
+  `efe/select-action`. One new duplicate family was recorded:
+  `region.decision/head-confidence` vs `channel-head-confidence`.
+- New behavior reviewed: shared multi-bit action SDR blocks (default 12
+  bits/action), generic channel `mean/contrast/change` visual blocks with
+  sliding-window tile codes, per-row belief forgetting/shock discounting,
+  separated channel/option decision values, Dirichlet parameter novelty and
+  bounded beam search, temperature-scaled proposal softmax, normalized sparse
+  Q(lambda) habitual learner with bounded traces/epsilon exploration and
+  mixed-radix multi-group joint actions, deterministic ranked priority agenda,
+  explicit homeostatic drive features, bounded count/learning-progress
+  curiosity with critical-drive gating, and dynamic grounding registry/
+  outcome schema/preference bridge. Clean-archive verification at this
+  batch's source: engine **717 tests / 201,819 assertions**, bench
+  **42 / 2,832**, Doom unit **85 / 3,633**, Doom+sidecar **94 / 3,669**,
+  quality selftest **15 / 76**; accepted Doom/tuning artifacts untouched.
+
+## Previous baseline: refreshed from clean commit `1489579` (2026-12-19)
 
 Refreshed from a clean archive of commit `1489579` (`holon-xlq` generic
 sensorimotor loop runtime wrapper batch) using `jolt -M:quality baseline` with
