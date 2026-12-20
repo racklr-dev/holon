@@ -31,17 +31,19 @@
 
 (defn ensure-state
   "Return [registry' idx]. Existing active IDs keep their index; unseen IDs
-  allocate the next index (birth), bounded active count; archived IDs are
-  not reused. Throws when bounded active capacity is exhausted."
+  allocate the next index (birth), bounded by :max-active / model state
+  capacity on :next-index (archived IDs keep their indices and are never
+  reused). Throws explicitly when bounded capacity is exhausted."
   [reg id]
   (check-space reg)
   (if-let [i (get-in reg [:id->state id])]
     [reg (long i)]
     (let [n (long (:next-index reg))
           max-e (long (:max-active reg))]
-      (when (>= (count (:active reg)) max-e)
-        (throw (ex-info "state registry active capacity exhausted"
-                        {:max-active max-e :id id})))
+      (when (>= n max-e)
+        (throw (ex-info "state registry active state capacity exhausted"
+                        {:max-active max-e :next-index n
+                         :active (count (:active reg)) :id id})))
       (let [reg' (-> reg
                      (assoc-in [:id->state id] n)
                      (assoc-in [:state->id n] id)
@@ -83,38 +85,44 @@
       [reg nil :prior])))
 
 (defn merge-states
-  "Merge retired state into survivor: combine action-model Dirichlet rows
-  additively for both states and archive retired ID without index reuse.
-  Returns [model registry']."
+  "Merge retired state into survivor: collapse outgoing rows and incoming
+  columns of the retired latent state into the survivor for both transition
+  and outcome Dirichlet counts (retired row/columns become zero), then
+  archive the retired external ID without index reuse. Returns
+  [model registry']."
   [model reg survivor retired]
   (let [si (state-index reg survivor)
         ri (state-index reg retired)
         model' (if (and si ri)
-                 (let [A (long (:actions model)) S (long (:states model))
+                 (let [si (long si) ri (long ri)
+                       A (long (:actions model)) S (long (:states model))
                        O (long (:outcomes model))
-                       trow (fn [m a s]
-                              (let [base (* (+ (* a S) s) S)]
-                                (subvec (vec (:transition-counts m)) base (+ base S))))
-                       orow (fn [m a s]
-                              (let [base (* (+ (* a S) s) O)]
-                                (subvec (vec (:outcome-counts m)) base (+ base O))))]
+                       tidx (fn ^long [^long a ^long s ^long t]
+                              (+ (* (+ (* a S) s) S) t))
+                       oidx (fn ^long [^long a ^long s ^long o]
+                              (+ (* (+ (* a S) s) O) o))
+                       tc0 (vec (:transition-counts model))
+                       oc0 (vec (:outcome-counts model))
+                       tc (double-array (* A S S))
+                       oc (double-array (* A S O))]
+                   (doseq [a (range A) s (range S) t (range S)
+                           :let [v (double (nth tc0 (tidx a s t)))]
+                           :when (not= 0.0 v)]
+                     (let [src (if (= s ri) si s)
+                           tgt (if (= t ri) si t)]
+                       (aset tc (tidx a src tgt)
+                             (+ (aget tc (tidx a src tgt)) v))))
+                   (doseq [a (range A) s (range S) o (range O)
+                           :let [v (double (nth oc0 (oidx a s o)))]
+                           :when (not= 0.0 v)]
+                     (let [src (if (= s ri) si s)]
+                       (aset oc (oidx a src o)
+                             (+ (aget oc (oidx a src o)) v))))
                    (assoc model
-                          :transition-counts
-                          (reduce (fn [tc [a s' v]]
-                                    (let [idx (+ (* (+ (* a S) si) S) s')]
-                                      (assoc tc idx (+ (double (nth tc idx))
-                                                       (double v)))))
-                                  (:transition-counts model)
-                                  (for [a (range A) [s' v] (map-indexed vector (trow model a ri))] [a s' v]))
-                          :outcome-counts
-                          (reduce (fn [oc [a o v]]
-                                    (let [idx (+ (* (+ (* a S) si) O) o)]
-                                      (assoc oc idx (+ (double (nth oc idx))
-                                                       (double v)))))
-                                  (:outcome-counts model)
-                                  (for [a (range A) [o v] (map-indexed vector (orow model a ri))] [a o v]))))
+                          :transition-counts (vec tc)
+                          :outcome-counts (vec oc)))
                  model)
-        reg' (if ri (archive-state reg retired) reg)]
+        reg' (if (some? ri) (archive-state reg retired) reg)]
     [model' reg']))
 
 (defn merge-region-maps
@@ -156,20 +164,46 @@
       :threshold th :entries entries :size (count entries)})))
 
 (defn encode-outcome
-  "Encode per-need delta map + event set to an outcome index using schema."
+  "Encode per-need delta map + event set to a deterministic outcome index.
+
+  Mapping: (1) among needs present in `deltas`, a changed bin (loss/gain
+  beyond threshold) wins; the largest |delta| is chosen, ties by schema need
+  order. This makes every need's loss/gain bin and non-first need changes
+  reachable even when every need has a delta entry. (2) Otherwise a matching
+  event category is chosen in schema event order, so each event category is
+  reachable and takes precedence over stable need bins. (3) Otherwise the
+  stable bin of the first need present in `deltas` (schema order) is used;
+  sparse deltas can therefore address any need's stable bin. Defaults to 0."
   [schema deltas events]
-  (let [th (double (:threshold schema 0.05))]
-    (or (some (fn [e]
-                (when (and (:need e) (contains? deltas (:need e))
-                           (= (:bin e) (let [d (double (get deltas (:need e)))]
-                                         (cond (> d th) 1 (< d (- th)) -1 :else 0))))
-                  (:index e)))
-              (:entries schema))
-        (some (fn [e]
-                (when (and (:event e) (some #{ (:event e) } events))
-                  (:index e)))
-              (:entries schema))
-        (some (fn [e] (when (= 0 (:bin e)) (:index e))) (:entries schema))
+  (let [th (double (:threshold schema 0.05))
+        entries (:entries schema)
+        changed (vec (for [e entries
+                           :when (and (:need e) (contains? deltas (:need e)))
+                           :let [d (double (get deltas (:need e) 0.0))
+                                 b (cond (> d th) 1 (< d (- th)) -1 :else 0)]
+                           :when (and (= (long (:bin e)) (long b))
+                                      (not (zero? (long b))))]
+                       {:index (:index e) :need (:need e) :bin (long b)
+                        :magnitude (Math/abs d)}))
+        best-changed (when (seq changed)
+                       (first (sort-by (fn [c]
+                                         [(- (double (:magnitude c)))
+                                          (pr-str (:need c))])
+                                       changed)))
+        event-set (set events)
+        event-index (some (fn [e]
+                            (when (and (:event e)
+                                       (contains? event-set (:event e)))
+                              (:index e)))
+                          entries)
+        stable-index (some (fn [e]
+                             (when (and (:need e) (= 0 (:bin e))
+                                        (contains? deltas (:need e)))
+                               (:index e)))
+                           entries)]
+    (or (:index best-changed)
+        event-index
+        stable-index
         0)))
 
 (defn outcome-utilities

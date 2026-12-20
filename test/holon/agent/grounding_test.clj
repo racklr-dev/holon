@@ -50,3 +50,94 @@
             [m4 _] (gr/merge-states m3 reg2 :scope/b :scope/a)]
         (is (= m4 (edn/read-string (pr-str m4)))))
       (is (thrown? Exception (gr/ensure-state (reduce gr/ensure-state reg0 [:a :b :c :d]) :e))))))
+
+
+(deftest grounding-outcome-encoding-all-bins-and-events-reachable
+  (let [needs [{:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1}
+               {:id :ammo :setpoint 1.0 :range [0.3 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.0}]
+        schema (gr/make-outcome-schema needs [:hit :kill] {:threshold 0.05})
+        idx (fn [need bin]
+              (:index (first (filter #(and (= need (:need %))
+                                           (= bin (:bin %)))
+                                     (:entries schema)))))]
+    (is (= 8 (:size schema)))
+    (is (= (idx :health -1) (gr/encode-outcome schema {:health -0.2} #{})))
+    (is (= (idx :health 0) (gr/encode-outcome schema {:health 0.0} #{})))
+    (is (= (idx :health 1) (gr/encode-outcome schema {:health 0.2} #{})))
+    (is (= (idx :ammo -1) (gr/encode-outcome schema {:ammo -0.2} #{})))
+    (is (= (idx :ammo 0) (gr/encode-outcome schema {:ammo 0.0} #{})))
+    (is (= (idx :ammo 1) (gr/encode-outcome schema {:ammo 0.2} #{})))
+    (is (= (idx :ammo 1)
+           (gr/encode-outcome schema {:health 0.0 :ammo 0.2} #{}))
+        "non-first need changes are encoded despite stable first need")
+    (is (= (idx :ammo -1)
+           (gr/encode-outcome schema {:health 0.2 :ammo -0.3} #{}))
+        "largest delta chooses the changed need deterministically")
+    (is (= (:index (first (filter #(= :hit (:event %)) (:entries schema))))
+           (gr/encode-outcome schema {:health 0.0 :ammo 0.0} #{:hit})))
+    (is (= (:index (first (filter #(= :kill (:event %)) (:entries schema))))
+           (gr/encode-outcome schema {} #{:kill})))
+    (is (not= (gr/encode-outcome schema {} #{:hit})
+              (gr/encode-outcome schema {} #{:kill})))))
+
+(deftest grounding-registry-bounds-after-archive
+  (let [reg0 (gr/make-state-registry {:max-active 2})
+        [reg1 _] (gr/ensure-state reg0 :a)
+        [reg2 _] (gr/ensure-state reg1 :b)
+        reg3 (gr/archive-state reg2 :a)]
+    (is (= 2 (:next-index reg3)))
+    (is (= 1 (count (:active reg3))))
+    (is (thrown? Exception (gr/ensure-state reg3 :c))
+        "archived states do not free index capacity past model state count")
+    (let [[reg4 i] (gr/ensure-state reg3 :b)]
+      (is (= 1 i))
+      (is (= reg3 reg4)))))
+
+(deftest grounding-merge-folds-incoming-columns-and-outcomes
+  (let [reg0 (gr/make-state-registry {:max-active 3})
+        [reg1 _] (gr/ensure-state reg0 :survivor)
+        [reg2 _] (gr/ensure-state reg1 :retired)
+        [reg3 _] (gr/ensure-state reg2 :other)
+        S 3 A 2 O 2
+        tidx (fn [a s t] (+ (* (+ (* a S) s) S) t))
+        oidx (fn [a s o] (+ (* (+ (* a S) s) O) o))
+        tc0 (reduce (fn [tc [a s t v]]
+                      (assoc tc (tidx a s t) (double v)))
+                    (vec (repeat (* A S S) 0.0))
+                    [[0 1 2 2.0] [0 1 0 1.0] [0 0 2 3.0]
+                     [0 2 1 4.0] [0 2 0 1.0] [0 0 1 5.0]
+                     [0 1 1 6.0] [1 0 2 7.0]])
+        oc0 (reduce (fn [oc [a s o v]]
+                      (assoc oc (oidx a s o) (double v)))
+                    (vec (repeat (* A S O) 0.0))
+                    [[0 1 0 2.0] [0 0 0 3.0] [0 0 1 1.0]
+                     [0 2 1 4.0] [1 1 1 5.0]])
+        m0 (assoc (gr/grounded-action-model reg3 {:actions A :outcomes O})
+                  :transition-counts tc0 :outcome-counts oc0)
+        [m1 reg4] (gr/merge-states m0 reg3 :survivor :retired)
+        tc (:transition-counts m1)
+        oc (:outcome-counts m1)]
+    (is (= 12.0 (double (nth tc (tidx 0 0 0))))
+        "outgoing rows and outgoing-to-retired cells collapse into survivor")
+    (is (= 5.0 (double (nth tc (tidx 0 0 2)))))
+    (is (= 5.0 (double (nth tc (tidx 0 2 0))))
+        "incoming column from other states folds into survivor")
+    (is (every? #(zero? (double %))
+                (for [a (range A) s [1] t (range S)] (nth tc (tidx a s t)))))
+    (is (every? #(zero? (double %))
+                (for [a (range A) s (range S) t [1]] (nth tc (tidx a s t)))))
+    (is (= 7.0 (double (nth tc (tidx 1 0 2)))))
+    (is (= 5.0 (double (nth oc (oidx 0 0 0)))))
+    (is (= 1.0 (double (nth oc (oidx 0 0 1)))))
+    (is (= 4.0 (double (nth oc (oidx 0 2 1)))))
+    (is (= 5.0 (double (nth oc (oidx 1 0 1))))
+        "retired outcome rows fold coherently into survivor")
+    (is (every? #(zero? (double %))
+                (for [a (range A) o (range O)] (nth oc (oidx a 1 o)))))
+    (is (nil? (gr/state-index reg4 :retired)))
+    (is (contains? (:archived reg4) :retired))
+    (is (= 0 (gr/state-index reg4 :survivor)))
+    (is (= 3 (:next-index reg4)))
+    (is (= reg4 (edn/read-string (pr-str reg4))))))

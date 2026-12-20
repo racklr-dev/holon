@@ -408,6 +408,8 @@
       (is (pos? (double (get-in r3 [:decision :efe :candidate-scores 0 :terms
                                     :intrinsic-bonus])))
           "once survival resolves, novelty enters EFE as a bounded intrinsic term")
+      (is (= [0.0 1.0] (get-in r3 [:decision :efe :state-belief]))
+          "EFE uses the grounded current state index rather than a fixed state 0")
       (is (= key-r1 (runtime-key reset1))
           "reset rebuilds all integrated component state deterministically")
       (is (thrown? Exception

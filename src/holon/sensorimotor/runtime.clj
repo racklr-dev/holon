@@ -313,9 +313,13 @@
                   (:preferences-fn config) ((:preferences-fn config) ctx)
                   grounded-prefs grounded-prefs
                   :else (:preferences config))
-          state (if-let [f (:decision-state-fn config)]
-                  (f ctx)
-                  (or (:decision-state (:env-observation ctx)) 0))
+          ground-state (when-let [g (:grounding ctx)]
+                         (when-let [cid (:current-id g)]
+                           (get-in g [:registry :id->state cid])))
+          state (cond
+                  (:decision-state-fn config) ((:decision-state-fn config) ctx)
+                  (some? ground-state) (long ground-state)
+                  :else (or (:decision-state (:env-observation ctx)) 0))
           curiosity-state (:curiosity ctx)
           total-drive (double (or (:total-drive ctx) 0.0))
           base-key (:curiosity-key ctx)
@@ -879,6 +883,7 @@
               :attention (:attention runtime)
               :credit (:credit runtime)
               :arbiter (:arbiter runtime)
+              :grounding (:grounding runtime)
               :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
