@@ -93,14 +93,13 @@
 
 (def ^:private region-modality (keyword "region"))
 
-(defn- drive-feature-block-bit [df bid]
+(defn- drive-feature-block-bits [df bid]
   (let [nm (name bid)
-        needs (get df :needs {})]
+        needs (get (or df {}) :needs {})]
     (some (fn [[id lanes]]
             (some (fn [[lane v]]
-                    (when (and (= nm (str "drive-" (name id) "-" (name lane)))
-                               (> (double v) 0.0))
-                      [0]))
+                    (when (= nm (str "drive-" (name id) "-" (name lane)))
+                      (if (> (double v) 0.0) [0] [])))
                   lanes))
           needs)))
 
@@ -113,15 +112,17 @@
   (let [block-fns (:joint-block-fns config)
         blocks (into {}
                      (for [[bid b] (:blocks descriptor)
-                           :let [mod (:modality b) width (long (:width b))]
+                           :let [mod (:modality b) width (long (:width b))
+                                 df-bits (drive-feature-block-bits (:drive-features ctx) bid)]
                            :let [bits (cond
                                         (contains? block-fns bid) ((get block-fns bid) ctx)
+                                        (some? df-bits) df-bits
                                         (= :htm mod) (default-htm-bits (:htm ctx) width)
                                         (or (= region-modality mod) (= :regions mod))
                                         (default-region-bits (:regions ctx) width)
                                         (= :drive mod) (default-drive-bits (:drives ctx) width)
                                         (= :sensory mod) (vec (take width (:features ctx)))
-                                        :else (or (drive-feature-block-bit (:drive-features ctx) bid) []))]]
+                                        :else [])]]
                        [bid bits]))]
     (habitual/joint-sdr descriptor blocks)))
 

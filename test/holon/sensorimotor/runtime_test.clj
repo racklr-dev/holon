@@ -493,3 +493,32 @@
     (is (= {0 -5.0 1 5.0} (:skill (:proposal-scores res))))
     (is (= {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
            (:weights res)))))
+
+
+(deftest joint-sdr-encodes-drive-feature-block-lanes
+  (let [needs [{:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1 :floor-penalty 1.0}
+               {:id :ammo :setpoint 1.0 :range [0.8 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1 :floor-penalty 1.0}]
+        df (goals/drive-features needs {:health 0.3 :ammo 1.0})
+        blocks (vec (concat [{:id :htm :width 4 :modality :htm}
+                             {:id :region :width 2 :modality :region}]
+                            (goals/drive-block-descriptors needs)))
+        desc (sm/feature-space-descriptor blocks)
+        bits (vec (rt/standard-joint-sdr desc {} {:drive-features df
+                                                  :htm {} :regions {}}))
+        off-norm (get-in desc [:blocks :drive-health-normalized :offset])
+        off-deficit (get-in desc [:blocks :drive-health-deficit :offset])
+        healthy (vec (rt/standard-joint-sdr
+                      desc {}
+                      {:drive-features (goals/drive-features
+                                        needs {:health 1.0 :ammo 1.0})
+                       :htm {} :regions {}}))
+        off-drive (get-in desc [:blocks :drive-health-drive :offset])]
+    (is (some #{off-deficit} bits)
+        "positive deficit lane activates its own feature-block bit")
+    (is (not-any? #{off-norm} bits)
+        "zero normalized lane stays inactive")
+    (is (some #{off-norm} healthy) "healthy value activates normalized lane")
+    (is (not-any? #{off-deficit off-drive} healthy)
+        "healthy drive produces no active deficit/drive lanes")))
