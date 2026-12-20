@@ -289,9 +289,28 @@
                     {:error :invalid-efe-input :beam-width w})))
   (long w))
 
+(defn- best-beam-result [beam evaluated]
+  (let [best (reduce (fn [bp p]
+                       (if (< (double (:total p)) (double (:total bp)))
+                         p bp))
+                     (first beam) (rest beam))]
+    {:total (double (:total best))
+     :sequence (:sequence best)
+     :steps (:steps best)
+     :evaluated evaluated}))
+
+(defn- ordered-beam [nodes ^long beam-width]
+  (let [ordered (sort-by (fn [p]
+                           [(:total p)
+                            (mapv #(long (:action %)) (:steps p))])
+                         nodes)]
+    (vec (take beam-width ordered))))
+
 (defn- beam-best-continuation
   "Beam search for the minimum cumulative total-EFE continuation sequence
-  over `remaining` steps. With :beam-width >= branching width this is exact."
+  over `remaining` steps. With :beam-width >= branching width this is exact.
+  Continuation steps strip the root :intrinsic-bonus so it applies only at
+  depth zero; deeper steps rely on model information gain/parameter novelty."
   [prep b remaining cont-actions prefs opts gamma ^long beam-width]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
@@ -300,18 +319,12 @@
            gamma-pow 1.0
            evaluated 0]
       (if (= (long depth) (long remaining))
-        (let [best (reduce (fn [bp p]
-                             (if (< (double (:total p)) (double (:total bp)))
-                               p bp))
-                           (first beam) (rest beam))]
-          {:total (double (:total best))
-           :sequence (:sequence best)
-           :steps (:steps best)
-           :evaluated evaluated})
+        (best-beam-result beam evaluated)
         (let [nodes (vec
                      (for [path beam
                            a cont-actions
-                           :let [step (step-efe-prepared prep a (:state path) prefs opts)
+                           :let [step (step-efe-prepared prep a (:state path) prefs
+                                                         (dissoc opts :intrinsic-bonus))
                                  terms (:terms step)
                                  total (+ (double (:total path))
                                           (* gamma-pow (double (:total-efe terms))))]]
@@ -319,11 +332,7 @@
                         :total total
                         :sequence (conj (:sequence path) a)
                         :steps (conj (:steps path) step)}))
-              ordered (vec (sort-by (fn [p]
-                                      [(:total p)
-                                       (mapv #(long (:action %)) (:steps p))])
-                                    nodes))
-              beam' (vec (take beam-width ordered))]
+              beam' (ordered-beam nodes beam-width)]
           (recur (inc (long depth)) beam' (* gamma-pow gamma)
                  (+ (long evaluated) (count nodes))))))))
 

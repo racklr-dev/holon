@@ -224,3 +224,37 @@
                  (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
                                (assoc base :intrinsic-bonus 0.5
                                       :intrinsic-weight -1.0))))))
+
+
+(deftest efe-continuation-strips-root-intrinsic-bonus
+  (let [m (informative-model)
+        base {:state-belief [0.5 0.5] :preferences [0.0 0.0]
+              :horizon 2 :gamma 0.95 :costs [0.0 0.0]}
+        no-bonus (efe/rollout m base)
+        with-bonus (efe/rollout m (assoc base :intrinsic-bonus {0 10.0}))
+        c0-no (get-in no-bonus [:candidate-scores 0])
+        c0-bonus (get-in with-bonus [:candidate-scores 0])
+        c1-no (get-in no-bonus [:candidate-scores 1])
+        c1-bonus (get-in with-bonus [:candidate-scores 1])]
+    (is (= 1 (:chosen no-bonus)))
+    (is (= 0 (:chosen with-bonus))
+        "large root bonus selects the bonus action at depth zero")
+    (is (approx= 10.0 (get-in c0-bonus [:trace 0 :terms :intrinsic-bonus])))
+    (is (every? #(approx= 0.0 (get-in % [:terms :intrinsic-bonus]))
+                (rest (:trace c0-bonus)))
+        "continuation steps do not receive the root intrinsic bonus")
+    (is (every? #(approx= 0.0 (get-in % [:terms :intrinsic-bonus]))
+                (rest (:trace c1-bonus))))
+    (is (approx= (- (double (:efe c0-no)) 10.0) (double (:efe c0-bonus)))
+        "root bonus affects only depth-zero total")
+    (is (= (:continuation c0-no) (:continuation c0-bonus))
+        "continuation choices for root action 0 are unchanged by root bonus")
+    (is (= (:continuation c1-no) (:continuation c1-bonus))
+        "continuation choices for root action 1 are unchanged by root bonus")
+    (is (= (mapv #(get-in % [:terms :total-efe]) (rest (:trace c0-no)))
+           (mapv #(get-in % [:terms :total-efe]) (rest (:trace c0-bonus)))))
+    (is (some #(pos? (double (get-in % [:terms :info-gain])))
+              (rest (:trace c0-no)))
+        "state-dependent info-gain still contributes at continuation depth")
+    (is (thrown? Exception
+                 (efe/rollout m (assoc base :intrinsic-bonus -1.0))))))
