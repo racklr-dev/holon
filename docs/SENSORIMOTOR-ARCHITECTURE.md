@@ -404,3 +404,67 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   new arrays round-trip through TM/SP checkpoints and snapshot/restore, with
   legacy decode rebuilding them. Wall-clock assertions remain opt-in under
   `HOLON_PERF_ASSERT=1`.
+
+
+## Review-3 batch (`holon-770`): aging, sparse habitual, safety and reset fixes
+
+This batch fixes the third review findings and edge cases without changing
+engine defaults, domain-generic layout or accepted Doom artifacts.
+
+- **Agenda aging** (`770.1`): only `:pending` waiting concerns accrue aging
+  lift; active concerns contribute zero aging and keep/reset their waiting
+  age at the current tick while active, and active -> pending demotion starts
+  a fresh waiting baseline. Urgent pending challengers can preempt past
+  hysteresis instead of active-incumbent lock-in; pending recurring concerns
+  preserve waiting age across candidate refresh and expire/cooldown semantics
+  remain intact.
+- **Sparse habitual learner** (`770.2`): `habitual/learn` updates EDN-safe
+  sparse weight/trace maps directly with Watkins Q(lambda) semantics (decay,
+  strict suboptimal cut, ties preserved, terminal trace clear, trace
+  cap/prune, normalized eta) instead of allocating and scanning dense
+  `actions*n-inputs` buffers and converting through `q` tables each call.
+  `max-sparse-action-value` starts from action 0 so all-negative Q scores
+  retain their true maximum for cut checks and TD next-max targets. Public
+  propose/action-values remain read-only; snapshot/restore stays EDN-safe;
+  an opt-in perf hook is available under `HOLON_PERF_ASSERT=1`.
+- **Focus gating safety** (`770.3`): focus gating is opt-in (default
+  pass-through unless `:focus-gating? true` or a custom `:focus-gate-fn`);
+  explicit opt-in gating matches only full block ids or namespace prefixes,
+  while agenda need concerns such as `:health` never filter unrelated visual,
+  HUD or drive blocks. Custom focus-gate hooks are honored and default
+  attention focus does not black out sensory features.
+- **Curiosity activation timing** (`770.4`): runtime computes the TM burst
+  fallback at activation time from `htm` after `activate-step` (prior
+  prediction vs active cells for the current observation), stores pending
+  `:curiosity-context` key/action, and attributes the fallback error for o_t
+  once to the previous step's state-action pair. First tick and post-reset
+  ticks skip fallback attribution; explicit env `:prediction-error` keeps
+  current-tick key semantics and `:credit-channels :prediction-error` matches
+  the resolved error.
+- **Soft episode reset** (`770.5`): terminal env steps call `tm/reset`
+  (clears active/winner/predicted/prev-action/prev-apical activity while
+  preserving learned connections/RNG), `attention/reset-episode!` (clears
+  prev-focus/observed salience while keeping learned salience/associations),
+  clear `:prev-action`, `:habitual-pending` and `:curiosity-context`, and sync
+  `:prev-need-values` to post-terminal spawn need values to avoid urgency
+  spikes at episode boundaries. Learned TM connections, habitual weights,
+  attention associations, regions/beliefs and grounding persist; full
+  `runtime/reset` still rebuilds fresh state.
+- **Grounded state resolution** (`770.6`): `standard-decision` resolves the
+  current grounded state index before planning from current observation/ctx
+  via grounding `:state-fn` (with env-observation `:state-id` and prior
+  `:current-id` fallbacks), passes it to EFE `:state`, and returns the
+  resolved registry/current-id into `update-grounding` so step 0, changing
+  states and post-soft-reset episodes plan from the current state. Grounding
+  disabled behavior keeps the env decision-state fallback.
+- **Edge fixes** (`770.7`): grounding `merge-states` short-circuits self-merge
+  (same survivor/retired index) without archiving; curiosity `touch-and-bound`
+  uses a no-rebuild fast path while within `:max-keys` with LRU ordering and
+  bounded eviction when over capacity; `spatial-pooler/decode-sp` validates a
+  present `:seg-last-used` array length while still defaulting missing legacy
+  arrays.
+
+Hierarchy work is paused after the `holon-e7h.1` design doc and `holon-e7h.2`
+semi-Markov module commits landed before the review-3 sequencing gate; no
+further hierarchy steps run until explicit user sign-off after review-3 is
+clean-verified.

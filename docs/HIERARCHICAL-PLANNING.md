@@ -3,7 +3,9 @@
 Status: design contract for review before implementation. Baseline: review-2
 (`holon-7cl`, clean-verified at `9759437`). No engine behavior changes in
 `holon-e7h.1`; this document is the contract the subsequent children implement
-and test.
+and test. `holon-e7h.2` sparse semi-Markov module landed before the review-3
+sequencing gate; remaining hierarchy children are paused pending explicit user
+sign-off after `holon-770` is clean-verified.
 
 ## 1. Goals, non-goals and integration invariants
 
