@@ -27,6 +27,13 @@ stays domain-free.
   used by unit tests (no ViZDoom required).
 - `src/doom/run.clj`: trial/baseline/ablation/trace runner, latency
   breakdown measurement, async smoke CLI.
+- `src/doom/hierarchy.clj`: opt-in hierarchy adapter (fixed pre-registered
+  config, goal-block apical TM width, persistent episode-reset wrapper) and
+  read-only hierarchy/habitual diagnostics extraction.
+- `src/doom/hierarchy_eval*.clj`, `src/doom/hierarchy_aggregate.clj`,
+  `src/doom/hierarchy_report.clj`: separate pre-registered hierarchy arm
+  shard/aggregate/latency runner and pooled diagnostics/report; protocol in
+  `HIERARCHY-PREREGISTRATION.md`, artifacts in `results/hierarchy/`.
 - `src/doom/scenarios.clj`: scenario loader, content-hash, defaults.
 - `scenarios/*.edn`: pre-registered scenarios and thresholds
   (`PREREGISTRATION.md`).

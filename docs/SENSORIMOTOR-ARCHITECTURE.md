@@ -4,9 +4,10 @@ Status: design guardrail for `holon-d50` (sensory layer), `holon-bwo`
 (action-conditioned TM/HTM safety), `holon-hmf` (lattice/scope/unified/region
 glue), `holon-tu2` (action-conditioned beliefs + recursive EFE), `holon-rfn`
 (unified integration), and `holon-xlq` (contract + synthetic vertical slice).
-Default-off: no existing engine defaults change. Doom tuning/evaluation is
-deferred; `tuning-r1` remains a pre-fix baseline only and Doom mapping/wiring
-stays under `demos/doom` in `holon-rfn`.
+Default-off: no existing engine defaults change. Doom tuning remains out of
+scope; `tuning-r1` remains a pre-fix baseline only and Doom mapping/wiring
+stays under `demos/doom` (`holon-rfn` and the opt-in hierarchy adapter/
+evaluation in `holon-e7h.9`).
 
 ## 1. One shared representation
 
@@ -635,3 +636,26 @@ v5/v5-post-remediation/tuning-r1/S1b-2 artifacts:
   deltas, C0 PASS 20/20 byte-identical (`e13be9b2...`, `57600413...`,
   `f496e54e...`). See `QUALITY-BASELINE-REVIEW.md` and
   `HIERARCHICAL-PLANNING.md` §7 for provenance.
+
+## `holon-e7h.9` opt-in hierarchy Doom adapter and separate evaluation
+
+All Doom mapping/config stays under `demos/doom`; engine defaults and
+domain-generic layout are unchanged. `doom.hierarchy` (adapter `0e8702c`)
+opts the unified runtime into the hierarchy stage with the pre-registered
+config `{:enabled? true :min-basin-size 1}`, rebuilds TM with apical width 16
+for goal-block SDR context and, when `:episode-reset? true`, wraps the Doom
+env so one persistent runtime runs across episodes with terminal soft reset
+and sidecar reset on the next episode's first step; default-off
+`doom.sensorimotor` runs are unchanged. `doom.hierarchy-eval`/aggregate/
+report (`c4cc21d`, report fix `dc51df4`) implement the separate protocol in
+`demos/doom/HIERARCHY-PREREGISTRATION.md` and committed artifacts under
+`demos/doom/results/hierarchy/` (`ee3f22a`) with shards, summary,
+diagnostics, episode JSONL, provenance, latency and report. Honest outcome:
+level-1 basins/options emerged in 5/5 health and defend seeds and 1/5 basic
+seeds, no level-2 spawn (criteria rejected), interrupts/timeouts occurred,
+relabels 0, precision/habitual confidence/selectivity reported; the arm
+trails all frozen v5 controls on all scenarios, no tuning/adoption/default
+changes, accepted v5/v5-post-remediation/tuning-r1/rfn and S1b-2 untouched.
+Quality baseline refreshed from clean archive `ee3f22a` with provenance in
+`QUALITY-BASELINE-REVIEW.md`; aggregate reproduction is byte-identical and
+all 15 committed shards re-ran byte-identically in the clean archive.

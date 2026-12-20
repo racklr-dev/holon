@@ -1,1 +1,1 @@
-{:scenario :defend_the_center, :seed 1, :decisions 200, :episodes 3, :runtime-init-ms 267.534, :runtime-step {:decisions 200, :mean-ms 8.827324999999995, :median-ms 7.905, :p99-ms 29.506}, :episode-boundary {:decisions 3, :mean-ms 34.63666666666666, :median-ms 8.901, :p99-ms 8.901}}
+{:scenario :defend_the_center, :seed 1, :decisions 200, :episodes 3, :runtime-init-ms 243.615, :runtime-step {:decisions 200, :mean-ms 8.756164999999996, :median-ms 8.232, :p99-ms 23.52}, :episode-boundary {:decisions 3, :mean-ms 37.11333333333334, :median-ms 9.382, :p99-ms 9.382}}

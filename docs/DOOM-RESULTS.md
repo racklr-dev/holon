@@ -1271,3 +1271,95 @@ critical drive in basic. Runtime step wall time on defend seed 1 was mean
 3.68 ms / median 2.91 ms / p99 4.01 ms for 200 non-reset decisions
 (informational, load-sensitive). No tuning or adoption is claimed; any
 follow-up representation/parameter work must use a new reviewed amendment.
+
+## Opt-in hierarchy Doom arm (hier, separate protocol, 2026-12-20)
+
+Separate from the official v5, tuning-r1 and rfn protocols; pre-registered
+in `demos/doom/HIERARCHY-PREREGISTRATION.md` before the controlled run. Arm
+`sensorimotor-hierarchy` enables the generic hierarchy stage through the
+Doom-side adapter `doom.hierarchy` (`0e8702c` adapter/tests, `c4cc21d`
+preregistration + shard/aggregate/latency runner, `dc51df4` report duration
+fix; artifacts `ee3f22a`). All Doom mapping/config/diagnostics remain under
+`demos/doom`; engine code is unchanged and default sensorimotor runs stay
+default-off. The fixed hierarchy config is engine defaults plus
+`:min-basin-size 1` (Doom's adapter-grounded state map has at most three phase
+states), TM apical width 16 for goal-block SDRs, and one persistent runtime
+per scenario/seed with episode-reset continuation across all 60 episodes
+(unlike rfn's fresh runtime per episode; frozen v5 controls also learn across
+episodes within a seed). Same scenarios/seeds/episodes as frozen v5 controls
+(raw simulator reward; paired seed bootstrap reference). Artifacts:
+`demos/doom/results/hierarchy/` (`report.md`, `summary.edn`,
+`diagnostics.edn`, `episodes.jsonl`, `latency.edn`, `protocol.edn`,
+`provenance.edn`, `shards/`).
+
+| Scenario | Arm mean reward | Frozen v5 best control | Diff vs strongest [95% CI] | Reached/300 (arm vs best) |
+|---|---:|---:|---|---:|
+| basic | -212.13 | scripted 57.03 | -269.15 [-313.42, -231.81] | 106 vs 287 |
+| health_gathering | 358.04 | linear-q 516.27 | -158.23 [-213.19, -107.31] | 44 vs 194 |
+| defend_the_center | -0.98 | linear-q 5.87 | -6.86 [-7.19, -6.55] | 0 vs 251 |
+
+Honest result: the untuned opt-in hierarchy arm does not match any frozen v5
+control/baseline (trails all controls on all three scenarios; health vs random
+CI upper bound just crosses zero). Learning diagnostics report basic
+`peaked-declining`/capacity `pressure`/`reduce-or-regularize`, defend
+`plateaued`/`pressure`/`increase-capacity`, health `improving`/`pressure`/
+`increase-capacity`. No tuning, default or adoption change is claimed.
+
+Hierarchy diagnostics (pooled over 300 episodes/scenario, plus per-episode
+and final per-seed state in `diagnostics.edn`/`episodes.jsonl`):
+
+- Emergent structure: maximum level count 2 (level 0 + one relational level)
+  in all scenarios; level 1 emerged in 1/5 basic seeds (seed 2) because the
+  other basic seeds stayed entirely in one grounded `:combat` phase state
+  (single-state partitioner graph), and in 5/5 health and defend seeds,
+  always with 2 basins and 4 relational options (2 stay + 2 reach). Basic
+  relational-step fraction 0.159, health 0.991, defend 0.973; spawns 1/5/5,
+  splits/merges 0, consolidations evaluated 230/528/330. Level-2+ step
+  fraction 0 everywhere: level-1 basin graphs had diameter within the level
+  horizon, so spawn criteria rejected level-2 candidates (`:diameter-within-horizon`
+  37/528/322, plus `:no-relational-level` 193 basic, `:flat` 376 and
+  `:no-sustained-residual` 243 health, `:no-sustained-residual` 145 and
+  `:insufficient-evidence` 66/142/37, `:low-timescale-separation` 375 health,
+  `:no-spectral-gap` 5/1). Active-option-kind fractions (basic/health/defend):
+  stay 0.155/0.980/0.693, reach 0.0004/0.0018/0.266; selected option events
+  reach/stay 1/60, 10/652, 446/414.
+- Interrupts, relabels, failures: interrupts 2/15/314 (causes timeout 1/10/140,
+  shock 1/5/174; mean elapsed 8.50/8.33/26.33), relabels 0/0/0 (no
+  unexpected-basin exits produced relabel events; reach options ended in
+  timeout/shock interrupts or stayed), failures 2.00/14.72/225.16, damage
+  0.00 all scenarios. Observed option terminations 0/347/251 with mean
+  duration 0.00/66.95/35.21 and max 0/151/93.
+- Sojourn/duration/precision: relational sojourn n/mean/max
+  2316/34.64/73 basic, 33313/33.28/158 health, 20431/20.92/92 defend; final
+  Gamma-Poisson duration posterior nodes 0.4/4.0/4.0, mean predictive duration
+  1.05/22.20/12.83, max upper bound 13/92/55. Top-down precision raw/effective/
+  gate and positive-effective fraction: basic 0.017/0.000/0.000/0.000, health
+  0.311/0.146/0.433/0.554, defend 0.294/0.111/0.349/0.403; attenuation means
+  (total-drive/floor/urgency/surprise) basic 0.764/0/0.001/0, health
+  0.497/0/1.067/0, defend 1.091/0/1.260/0; relational EFE confidence margin/
+  efe-confidence/planning-uncertainty basic 0.273/0.107/0.961, health
+  1.673/0.314/0.611, defend 1.604/0.302/0.621.
+- Habitual confidence/selectivity: confidence/selectivity/top-gap/agreement
+  basic 0.160/0.274/0.077/0.113, health 0.160/0.815/0.743/0.832, defend
+  0.160/0.253/0.066/0.385; planning-mode and EFE fallback/runtime aggregates
+  are in `diagnostics.edn` (fallback rates 0.002/0.000/0.000).
+
+Latency probe (defend seed 1, persistent runtime, 200 runtime steps excluding
+fresh-episode boundary steps): runtime step mean 8.76 ms / median 8.23 ms /
+p99 23.52 ms; 3 episode-boundary steps mean 37.11 ms / median 9.38 ms / p99
+9.38 ms; runtime init 243.6 ms (informational, load-sensitive). No tuning or
+adoption is claimed; accepted v5/v5-post-remediation/tuning-r1/rfn and parked
+S1b-2 artifacts are untouched. Limits: phase-grounded state map is coarse
+(single-state basic runs cannot partition), persistent-runtime protocol
+differs from rfn, and the hierarchy stage adds overhead relative to rfn;
+further tuning/adoption requires a new reviewed amendment.
+
+Reproduction: re-running `doom.hierarchy-eval aggregate` from a clean archive
+of commit `ee3f22a` on the committed shards reproduced `summary.edn`,
+`diagnostics.edn`, `protocol.edn`, `provenance.edn`, `episodes.jsonl` and
+`report.md` byte-identically (SHA-256 `e4c39ee1...`, `cda3b23f...`,
+`9ae3aff3...`, `cbeff57d...`, `0dc29a23...`, `efd3a19b...`).
+All 15 committed shards (3 scenarios x 5 seeds) were also re-run from the
+clean archive with `doom.hierarchy-eval shard` and matched their committed
+EDN files byte-identically (shards contain no timing fields; the latency probe
+is informational and not part of shard determinism).

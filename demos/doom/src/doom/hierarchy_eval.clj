@@ -331,16 +331,17 @@
     {:decisions 0 :mean-ms 0.0 :median-ms 0.0 :p99-ms 0.0}))
 
 (defn- collect-latency [r0 max-steps target]
-  (loop [r r0 n-ep 0 left target times [] bnd []]
-    (if (<= left 0)
+  (loop [r r0 n-ep 0 times [] bnd []]
+    (if (>= (count times) target)
       {:times times :bnd bnd}
       (if (or (>= n-ep max-steps) (and (pos? n-ep) (:terminal? r)))
-        (recur r 0 left times bnd)
+        (recur r 0 times bnd)
         (let [boundary? (boolean (get-in r [:env :episode-start?]))
               t (System/nanoTime)
               r' (rt/step r)
               dt (/ (double (- (System/nanoTime) t)) 1.0e6)]
-          (recur r' (inc n-ep) (dec left) (conj times dt)
+          (recur r' (inc n-ep)
+                 (if boundary? times (conj times dt))
                  (if boundary? (conj bnd dt) bnd)))))))
 
 (defn measure-latency

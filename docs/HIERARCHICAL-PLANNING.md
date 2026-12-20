@@ -1,6 +1,6 @@
 # Hierarchical planning contract (holon-e7h)
 
-Status: implemented and clean-verified for `holon-e7h.1`–`e7h.8`
+Status: implemented and clean-verified for `holon-e7h.1`–`e7h.9`
 (2026-12-20). `e7h.1` design contract `9c5b362`; `e7h.2` sparse semi-Markov
 `02535d6`/`5c3e2f0` plus review-4 `sf8.1`/`sf8.2` fixes `8d3ce37`/`99bacf3`;
 `e7h.3` metastable partitioner `915f60b`; `e7h.4` duration-aware EFE + top-down
@@ -8,15 +8,16 @@ state prior `c32ec7c`; `e7h.5` coordinator/event clock/opt-in runtime stage
 `e6a64b8`; `e7h.6` spawning/consolidation transfer/interrupts/hindsight
 `e4f900b`; `e7h.7` goal SDR blocks/TM apical/habitual/agenda/attention
 `87a1347`; `e7h.8` final docs/baseline refresh immediately following
-`87a1347`. `holon-e7h.9` (opt-in Doom adapter and separate preregistered
-controlled evaluation) remains deferred. Hierarchy is opt-in/default-off at
-the runtime `:hierarchy` config flag; when absent/false/disabled there are no
-extra state keys, descriptor blocks, stages or telemetry, and C0 artifacts stay
-byte-identical. Clean-archive verification at `87a1347` with the refreshed
-baseline passed engine **817 tests / 202,806 assertions**, bench **42 / 2,832**,
-Doom unit **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
-**15 / 76**, quality gate PASS with zero queue/lint/duplicate deltas, and C0
-PASS 20/20 with `summary.edn`/`rows.edn`/`calibration.edn` byte-identical.
+`87a1347`; `e7h.9` opt-in Doom adapter (`0e8702c`), pre-registered separate
+evaluation (`c4cc21d`, report fix `dc51df4`, artifacts `ee3f22a`, see §8).
+Hierarchy is opt-in/default-off at the runtime `:hierarchy` config flag; when
+absent/false/disabled there are no extra state keys, descriptor blocks, stages
+or telemetry, and C0 artifacts stay byte-identical. Clean-archive verification
+at `87a1347` with the refreshed baseline passed engine **817 tests / 202,806
+assertions**, bench **42 / 2,832**, Doom unit **88 / 3,672**, Doom
+full+sidecar **98 / 3,714**, quality selftest **15 / 76**, quality gate PASS
+with zero queue/lint/duplicate deltas, and C0 PASS 20/20 with
+`summary.edn`/`rows.edn`/`calibration.edn` byte-identical.
 
 Review-5 (`holon-907`) hardening landed on top of the e7h contract at
 `5f2ba10` (`907.1`), `db5cbcb` (`907.2`), `a426d25` (`907.3`),
@@ -1117,10 +1118,44 @@ artifacts. Hierarchy remains opt-in/default-off.
   quality selftest **15 / 76**, clean quality gate PASS zero deltas, C0 PASS
   20/20 with `summary.edn`/`rows.edn`/`calibration.edn` byte-identical
   (`e13be9b2...`, `57600413...`, `f496e54e...`); provenance in
-  `QUALITY-BASELINE-REVIEW.md`. `holon-e7h.9` remains deferred pending user
-  confirmation.
+  `QUALITY-BASELINE-REVIEW.md`.
 
-## 8. Research references (URLs)
+## 8. Opt-in Doom adapter and separate evaluation (`holon-e7h.9`)
+
+`e7h.9` stays entirely under `demos/doom`; engine code remains domain-generic
+and default-off parity is unchanged.
+
+- **Adapter (`0e8702c`):** `doom.hierarchy` wraps `doom.sensorimotor` runtime
+  options with the fixed pre-registered config `{:enabled? true
+  :min-basin-size 1}` merged over engine defaults, rebuilds TM with apical
+  width 16 (goal block active bits 4 x max-levels 4) so goal SDRs enter TM
+  apical context, and adds an opt-in episode-reset wrapper for a persistent
+  runtime per scenario/seed (terminal soft reset preserves learned state;
+  sidecar resets on the next episode first step). Default sensorimotor
+  runtime/descriptor/telemetry and C0 parity are unchanged. Optional
+  `:episode-reset?` and hierarchy config are adapter options only.
+- **Evaluation protocol/runner (`c4cc21d`, report fix `dc51df4`):**
+  `HIERARCHY-PREREGISTRATION.md` fixed before the controlled run; separate
+  `:hierarchy` CLI (`doom.hierarchy-eval`/aggregate/report namespaces) runs
+  shards/aggregate/latency, pools hierarchy diagnostics (levels, basins,
+  options, spawn criteria/reasons, interrupts/causes, relabels, failures/
+  damage, sojourn/durations/precision/confidence, habitual confidence/
+  selectivity/agreement), compares paired seeds against frozen v5 controls
+  and never modifies accepted artifacts. Committed artifacts are under
+  `demos/doom/results/hierarchy/` (`ee3f22a`): 900 episodes (seeds 1-5 x 60 x
+  basic/health_gathering/defend_the_center), source/shard commit `c4cc21d`.
+- **Honest outcome:** level 1 emerged with 2 basins/4 relational options in
+  5/5 health and defend seeds and 1/5 basic seeds (other basic seeds stayed
+  single-state `:combat`); maximum level count 2 (no level-2 spawn; criteria
+  rejected on diameter-within-horizon/evidence/residual); interrupts and
+  timeouts occurred, relabels 0 (no unexpected-basin exits), precision and
+  habitual confidence/selectivity reported; arm trails all frozen v5 controls
+  on all scenarios, latency recorded, no tuning/adoption/default changes.
+  Aggregate reproduction from clean archive `ee3f22a` is byte-identical; all
+  15 committed shards also re-ran byte-identically in the clean archive.
+  Details in `docs/DOOM-RESULTS.md` and `QUALITY-BASELINE-REVIEW.md`.
+
+## 9. Research references (URLs)
 
 1. Sutton, Precup, Singh (1999). *Between MDPs and semi-MDPs: A Framework for
    Temporal Abstraction in Reinforcement Learning*. Artificial Intelligence
