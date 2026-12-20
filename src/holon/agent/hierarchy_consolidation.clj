@@ -266,6 +266,18 @@
   (update coord :goal-ids goals/archive-retired
           (map :id (:options old-level)) (map :id (:options lvl))))
 
+(defn- sync-level-goal-sdr
+  "Refresh the goal SDR block for repartitioned level `idx` from its current
+  option, or clear the block when no current option exists, so retired option
+  bits are never broadcast to TM apical/features after option archiving."
+  [coord idx lvl]
+  (if-let [oid (get-in lvl [:current :option])]
+    (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
+      (-> coord
+          (assoc :goal-ids gids)
+          (assoc-in [:goal-sdrs (long idx)] bits)))
+    (update coord :goal-sdrs dissoc (long idx))))
+
 (defn- accept-repartition [coord {:keys [idx top]} candidate tick]
   (let [cfg (:config coord)
         lvl (transfer/transfer-level top candidate {:config cfg})
@@ -275,6 +287,7 @@
         merges (long (get stats :merge 0))]
     (-> coord
         (archive-option-goals top lvl)
+        (sync-level-goal-sdr idx lvl)
         (assoc-in [:levels idx] lvl)
         (assoc-in [:levels idx :consolidation :pending-transfer] nil)
         (update-in [:stats :splits] (fnil + 0) splits)
@@ -386,6 +399,7 @@
   (let [tick (long (get-in coord [:clock :tick] 0))]
     (-> coord
         (archive-option-goals old-level lvl)
+        (sync-level-goal-sdr 1 lvl)
         (assoc-in [:levels 1] lvl)
         (assoc-in [:levels 1 :consolidation :evidence-count]
                   (long (:evidence-count part 0)))
