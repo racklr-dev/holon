@@ -97,3 +97,24 @@ and makes no changes to existing learning paths.
   `:default-outcome-weight` 0.0) alongside drive, curiosity and agenda score
   contributions. Tables live in the runtime state schema and participate in
   snapshot/restore/reset and telemetry (`:skill-proposal`).
+
+
+## Review-4 runtime alignment notes
+
+- Terminal env steps still flush skill event windows via `end-episode!`; the
+  runtime terminal soft reset now clears `:prev-need-values` to `{}` so the
+  spawn frame has zero urgency instead of comparing spawn and death-frame
+  values, while later non-terminal steps compute urgency normally.
+- Agenda/curiosity lifecycle fixes (`holon-sf8.3`) apply when skill proposals
+  share the runtime agenda/decision loop: active below-floor concerns expire
+  promptly with `:below-floor`, survival-gated curiosity is resolved with
+  cooldown, and challengers can promote without waiting for TTL.
+- EFE continuation steps strip the root `:intrinsic-bonus`, so skill
+  arbitration alongside EFE/habitual sees depth-zero curiosity preference
+  only; deeper planning uses model info-gain/parameter novelty.
+- Habitual sparse weights update incrementally at trace cost with validation
+  at `habitual/validate`/`snapshot`/`restore` boundaries; skill tables remain
+  unchanged EDN-safe snapshots.
+- Semi-Markov foundation fixes (`observe-option` decaying failure/damage rows
+  and deterministic capped/reindexed `merge-models`) are recorded in
+  `HIERARCHICAL-PLANNING.md` for the hierarchy consumer.

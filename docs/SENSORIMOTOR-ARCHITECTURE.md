@@ -445,11 +445,12 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   (clears active/winner/predicted/prev-action/prev-apical activity while
   preserving learned connections/RNG), `attention/reset-episode!` (clears
   prev-focus/observed salience while keeping learned salience/associations),
-  clear `:prev-action`, `:habitual-pending` and `:curiosity-context`, and sync
-  `:prev-need-values` to post-terminal spawn need values to avoid urgency
-  spikes at episode boundaries. Learned TM connections, habitual weights,
-  attention associations, regions/beliefs and grounding persist; full
-  `runtime/reset` still rebuilds fresh state.
+  clear `:prev-action`, `:habitual-pending` and `:curiosity-context`, and
+  clear `:prev-need-values` to `{}` at terminal boundaries (review-4) so the
+  fresh spawn frame never computes urgency against death-frame need values.
+  Learned TM connections, habitual weights, attention associations,
+  regions/beliefs and grounding persist; full `runtime/reset` still rebuilds
+  fresh state.
 - **Grounded state resolution** (`770.6`): `standard-decision` resolves the
   current grounded state index before planning from current observation/ctx
   via grounding `:state-fn` (with env-observation `:state-id` and prior
@@ -472,7 +473,45 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   coercion. The quality baseline was refreshed from the clean archive and the
   full clean-archive verification suite passed.
 
-Hierarchy work is paused after the `holon-e7h.1` design doc and `holon-e7h.2`
-semi-Markov module commits landed before the review-3 sequencing gate; no
-further hierarchy steps run until explicit user sign-off after review-3 is
-clean-verified.
+## Review-4 batch (`holon-sf8`): semimarkov, lifecycle, EFE and sparse fixes
+
+This batch closes the fourth review findings without changing engine
+defaults, domain-generic layout or accepted Doom artifacts.
+
+- **Semi-Markov observe decay** (`sf8.1`): `semimarkov/observe-option` decays
+  existing `:failure-counts` (drop at/below zero) and `:damage-totals` (drop at
+  zero) for the observed `(state, option)` with `:forget` alongside
+  transitions/outcomes/durations; `record-failure` remains the only incrementer
+  and `forget-row`/shock/`forget-model` decay paths stay consistent.
+- **Semi-Markov merge normalization** (`sf8.2`): `merge-models` unions each
+  state's options deterministically (stay first, canonical reach targets),
+  caps to `:max-degree`, reindexes `:local-index` 0..n-1, and prunes removed
+  option records/rows plus portals for removed reach targets; retained counts,
+  durations and observations merge additively/conjugately, result validates,
+  and snapshots stay EDN-safe/commutative for compatible models.
+- **Agenda/curiosity lifecycle** (`sf8.3`): agenda floor expiry applies to
+  both `:pending` and `:active` entries below floor with `:below-floor`
+  reason while `:deferred`/`:blocked` stay protected; runtime `next-agenda`
+  resolves active/pending `:curiosity` when its bonus becomes non-positive
+  (e.g. survival-gated to zero) so challengers promote immediately and
+  curiosity reopens after cooldown when the bonus returns.
+- **Terminal urgency** (`sf8.4`): terminal soft reset stores
+  `:prev-need-values {}` instead of death-frame/spawn values; the spawn frame
+  has zero urgency and later non-terminal ticks store observed values and
+  compute urgency normally.
+- **EFE continuation bonus** (`sf8.5`): `beam-best-continuation` strips
+  `:intrinsic-bonus` from continuation options so root action-keyed curiosity
+  bonus applies only at depth zero; deeper steps use model state-dependent
+  info-gain/parameter novelty, with beam result/ordering helpers kept under
+  quality thresholds.
+- **Incremental habitual weights** (`sf8.6`): `habitual/learn` updates only
+  traced action/feature weight entries in O(|traces|) with inline `1e-15`
+  zero-pruning and shared untouched action rows instead of normalizing/pruning
+  the entire sparse maps each tick. Full sparse-map validation/coercion moves
+  to public `habitual/validate`/`snapshot`/`restore` boundaries; Watkins/TD,
+  all-negative max, tie/cut, trace cap/prune and EDN snapshots are preserved.
+  Wall-clock/no-full-scan checks remain opt-in under `HOLON_PERF_ASSERT=1`.
+
+Hierarchy work was paused after the `holon-e7h.1` design doc and `holon-e7h.2`
+semi-Markov module commits landed before the review-3 sequencing gate; the
+updated review-4 gate resumes `holon-e7h` after `holon-sf8` is clean-verified.

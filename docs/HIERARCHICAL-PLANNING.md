@@ -333,6 +333,17 @@ concept; `DecisionLevel` carries the shared schema map).
   Validation rejects unknown basin/option IDs, out-of-range outcome indices,
   non-finite counts/durations, `tau < 1`, negative precision/weights, and
   malformed schemas.
+- **Row failure/damage decay (`sf8.1`):** `observe-option` decays existing
+  `:failure-counts`/`:damage-totals` for the observed `(state, option)` row by
+  `:forget` alongside transition/outcome/duration rows (zero-factor drops
+  rows; `record-failure` decays then increments), so an early failure does not
+  stay frozen across many successes.
+- **Deterministic merge (`sf8.2`):** `merge-models` unions each state's local
+  options (stay first, canonical reach targets), caps total degree to
+  `:max-degree`, reindexes `:local-index` contiguously 0..n-1, and prunes
+  removed option records, all row maps and portals for removed reach targets;
+  retained rows merge additively/conjugately and the result validates,
+  round-trips EDN and is commutative for compatible models.
 - **Dirichlet math:** share conjugate semantics/helpers with
   `holon.region.belief` (extract/reuse generic Dirichlet prior/forget/merge
   math rather than copy-pasting). Predictive
@@ -785,6 +796,9 @@ integration tests for the user integration requirements. No unconditional
 wall-clock assertions; any perf probes stay opt-in (`HOLON_PERF_ASSERT=1`).
 
 ### `e7h.2` semimarkov model
+Status: module landed at `02535d6` (design doc `9c5b362`), quality-cleaned in
+`5c3e2f0`, and hardened by review-4 `sf8.1`/`sf8.2` (`8d3ce37`, `99bacf3`);
+verified in the review-4 clean archive before resuming `e7h.3`.
 - construction/validation: schema, indices, outcome O, prior/forget bounds,
   invalid option/state/outcome/tau/precision rejected deterministically.
 - sparse bounded storage: only visited `(state, option)` rows/portal keys;
@@ -798,6 +812,21 @@ wall-clock assertions; any perf probes stay opt-in (`HOLON_PERF_ASSERT=1`).
   `E[gamma^tau]` vs mean approximation.
 - snapshot/restore EDN roundtrip, schema validation, invalid roundtrip errors;
   no wall-clock assertions.
+
+
+### Review-4 foundation notes (`holon-sf8`)
+
+- Semi-Markov row failure/damage decay and capped/reindexed/pruned merge
+  semantics above are now part of the model contract consumed by `e7h.3+`.
+- EFE continuation beam strips root `:intrinsic-bonus` so depth>0 relies on
+  model information gain/parameter novelty; hierarchy duration/top-down EFE
+  extensions must preserve that root-only intrinsic anchoring.
+- Habitual sparse weights update only traced entries in O(|traces|) with
+  untouched rows shared and validation at `habitual/validate`/`snapshot`/
+  `restore`; hierarchy goal-conditioned Q usage persists validated snapshots.
+- Runtime terminal soft reset clears `:prev-need-values {}`; agenda floor
+  expiry covers active/pending and stale survival-gated curiosity resolves
+  with cooldown, so hierarchy concerns cannot park active at zero score.
 
 ### `e7h.3` metastable partitioner / graph helper
 - synthetic two-room/doorway bottleneck -> 2+ stable basins with clear

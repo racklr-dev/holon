@@ -1,6 +1,56 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `5c3e2f0` (2026-12-19)
+## Current baseline: refreshed from clean commit `cc16eda` (2026-12-19)
+
+Refreshed from a clean archive of commit `cc16eda` (review-4 batch:
+semi-Markov failure/damage observe decay and capped/reindexed/pruned merge,
+active/pending below-floor agenda expiry with stale curiosity lifecycle,
+terminal `:prev-need-values {}`, EFE continuation bonus stripping, and
+incremental sparse habitual weight updates with boundary validation) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated in the clean archive (`git archive cc16eda` extracted outside
+the working tree) and copied back unchanged; no dirty or uncommitted files
+were involved and no source code was changed for the baseline refresh. The
+refreshed `quality/metrics-baseline.edn` SHA-256 is
+`23e1cadc578604d29169a4cb70bb89934dd10db50921a4ce40cf47a4f2739d57`.
+
+- Clean analysis at `cc16eda`: files=297, unreadable=0, functions=4840,
+  loc=104332, maintainability-avg=55.402, queue=944 (338 critical / 606
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`5c3e2f0`): fixed=1, improved=0, worse=0,
+  new=0, unchanged=944, not-analyzed=0. The fixed entry is
+  `sensorimotor.runtime/next-agenda` after extracting its concern/resolution
+  helpers. Review-4 refactors stayed under thresholds: no new critical or
+  warning entries, no worsened existing scores.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0. New helpers for semi-Markov merge/lookup,
+  habitual incremental weight rows and boundary validation, agenda floor
+  expiry/curiosity lifecycle, and EFE beam result/order were kept small with
+  no duplicate families; habitual perf/no-full-scan checks remain opt-in under
+  `HOLON_PERF_ASSERT=1`.
+- New behavior reviewed: `semimarkov/observe-option` decays existing
+  failure/damage rows with `:forget` (`sf8.1`); `merge-models` deterministically
+  unions/caps/reindexes/prunes state options and rows/portals while merging
+  retained counts (`sf8.2`); agenda below-floor expiry covers pending and
+  active while deferred/blocked stay protected and runtime resolves stale
+  curiosity (`sf8.3`); terminal soft reset clears `:prev-need-values {}`
+  (`sf8.4`); EFE continuation strips root intrinsic bonus (`sf8.5`); habitual
+  learn updates only traced weight entries inline with validate/snapshot/
+  restore boundaries (`sf8.6`). Engine defaults and Doom tuning/adoption
+  artifacts are unchanged; accepted v5/v5-post-remediation/tuning-r1 and
+  parked S1b-2 results are untouched.
+- Clean-archive verification at `cc16eda` with refreshed baseline: engine
+  **781 tests / 202,303 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom+sidecar **98 / 3,714**, quality selftest **15 / 76**,
+  clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (SHA-256
+  `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing
+  varies.
+
+## Previous baseline: refreshed from clean commit `5c3e2f0` (2026-12-19)
 
 Refreshed from a clean archive of commit `5c3e2f0` (review-3 batch: agenda
 aging, sparse habitual TD updates, opt-in focus gating, TM-burst curiosity
