@@ -126,7 +126,7 @@
                       (range 3))
             mx (reduce max raw)
             z (reduce + (map #(Math/exp (- (double %) mx)) raw))
-            expected (mapv (fn [v] (+ (- (double v) mx) (Math/log z))) raw)]
+            expected (mapv (fn [v] (- (double v) mx (Math/log z))) raw)]
         (is (some? unselected))
         (is (not= before after) "pool log-weights change after learning")
         (doseq [i (range 3)]

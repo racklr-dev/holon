@@ -18,7 +18,11 @@
   - optional `:controller`: active-set routing; each step experts are scored
     by pool weight, predictive uncertainty and cost, and only the selected
     experts contribute to the issued mixture (mean active experts is
-    reported), while the pool still tracks all experts' evidence.
+    reported), while the pool still tracks all experts' evidence. With
+    controller `:routing-mode :shared-top1`, expert 0 (or :shared-id) is the
+    always-active shared expert and one top-1 specialist is routed alongside
+    it; hybrid info and run/evaluate metrics report shared/specialist
+    activity.
 
   This is the hybrid sequence-model vertical slice: no global backprop through
   the whole system, each expert learns locally and the pool decides how much
@@ -375,11 +379,16 @@
                    (gla/next-probs gla ctx)))
          expert-probs (if p-gla [p-tm p-delta p-gla] [p-tm p-delta])
          w (blend/weights (:pool h))
+         shared-top1? (= :shared-top1 (or (:routing-mode controller) :symmetric))
+         sel-res (when controller
+                   (let [shared-id (long (or (:shared-id controller) 0))
+                         cands (vec (for [i (range n-exp)]
+                                      {:id i :weight (aget w i)
+                                       :shared? (= i shared-id)
+                                       :uncertainty (norm-entropy ^doubles (nth expert-probs i))}))]
+                     (ctl/select-experts controller cands nil)))
          selected (if controller
-                    (let [cands (vec (for [i (range n-exp)]
-                                       {:id i :weight (aget w i)
-                                        :uncertainty (norm-entropy ^doubles (nth expert-probs i))}))
-                          sel (:selected (ctl/select-experts controller cands nil))]
+                    (let [sel (:selected sel-res)]
                       (if (seq sel) sel (vec (range n-exp))))
                     (vec (range n-exp)))
          mix-raw (if (and controller (< (count selected) n-exp))
@@ -448,6 +457,12 @@
                     :loss loss-h :tm-loss loss-tm :delta-loss loss-d :gla-loss loss-g
                     :correct correct :selected selected :surprise loss-h
                     :uncertainty uncertainty :sweeps sweeps}
+               info (if controller
+                      (cond-> (assoc info :active-count (count selected))
+                        shared-top1? (assoc :routing-mode :shared-top1
+                                            :shared-expert (:shared sel-res)
+                                            :specialist (:specialist sel-res)))
+                      info)
                info (if sp-pair (assoc info :spatial-columns sym) info)]
           (if (pos? apo) (assoc info :apical-input (vec apical)) info))])))
 
@@ -464,7 +479,12 @@
          (fn [[prev h ctx acc] t]
            (let [x (long t)
                  [h info] (step-token h prev ctx x learn?)
-                 n-sel (count (:selected info))]
+                 n-sel (count (:selected info))
+                 shared-id (:shared-expert info)
+                 [shared-on spec-on]
+                 [(if (and (some? shared-id)
+                           (some #{shared-id} (:selected info))) 1 0)
+                  (if (some? (:specialist info)) 1 0)]]
              [x h (conj ctx x)
               (-> acc
                   (update :hybrid-loss + (:loss info))
@@ -473,9 +493,12 @@
                   (update :gla-loss + (:gla-loss info))
                   (update :correct + (:correct info))
                   (update :active + n-sel)
+                  (update :shared-active + shared-on)
+                  (update :specialist-active + spec-on)
                   (update :n inc))]))
          [nil h0 [] {:hybrid-loss 0.0 :tm-loss 0.0 :delta-loss 0.0 :gla-loss 0.0
-                     :correct 0 :active 0 :n 0}]
+                     :correct 0 :active 0 :shared-active 0
+                     :specialist-active 0 :n 0}]
          (mapv long tokens))
         n (max 1 (long (:n acc)))]
     [h (-> acc
@@ -484,7 +507,10 @@
            (assoc :delta-loss (/ (:delta-loss acc) (double n)))
            (assoc :gla-loss (/ (:gla-loss acc) (double n)))
            (assoc :accuracy (/ (double (:correct acc)) (double n)))
-           (assoc :mean-active (/ (double (:active acc)) (double n))))]))
+           (assoc :mean-active (/ (double (:active acc)) (double n)))
+           (assoc :mean-shared-active (/ (double (:shared-active acc)) (double n)))
+           (assoc :mean-specialist-active
+                  (/ (double (:specialist-active acc)) (double n))))]))
 
 (defn evaluate
   "Run sequences without learning; returns mean hybrid/tm/delta/(gla) log
@@ -498,7 +524,9 @@
      :delta-loss (w :delta-loss)
      :gla-loss (w :gla-loss)
      :accuracy (w :accuracy)
-     :mean-active (w :mean-active)}))
+     :mean-active (w :mean-active)
+     :mean-shared-active (w :mean-shared-active)
+     :mean-specialist-active (w :mean-specialist-active)}))
 
 (defn train
   "Train online for `epochs` passes over `sequences`. TM resets at each

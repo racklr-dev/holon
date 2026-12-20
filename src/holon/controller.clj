@@ -34,11 +34,17 @@
    :growth-streak 3
    :growth-budget 1})
 
+(def ^:private routing-modes #{:symmetric :shared-top1})
+
 (defn make-controller
   ([] (make-controller {}))
   ([overrides]
-   (merge defaults overrides
-          {:surprise-streak 0 :growths 0 :steps 0})))
+   (let [c (merge defaults overrides
+                  {:surprise-streak 0 :growths 0 :steps 0})]
+     (when-not (contains? routing-modes (or (:routing-mode c) :symmetric))
+       (throw (ex-info "routing-mode must be :symmetric or :shared-top1"
+                       {:routing-mode (:routing-mode c)})))
+     c)))
 
 (defn- relevance ^double [candidate context]
   (if (and context (:code candidate))
@@ -55,20 +61,66 @@
      (* (double uncertainty-weight) (double (or (:uncertainty candidate) 0.0)))
      (- (* (double cost-weight) (double (or (:cost candidate) 0.0))))))
 
+(defn- shared-candidate [controller candidates available]
+  (let [flagged (sort-by :id (filter :shared? candidates))
+        flagged-avail (sort-by :id (filter :shared? available))
+        wanted (:shared-id controller)
+        ordered (sort-by :id available)]
+    (cond
+      (seq flagged-avail) (first flagged-avail)
+      (seq flagged) nil
+      (some? wanted) (first (filter #(= wanted (:id %)) ordered))
+      :else (first ordered))))
+
+(defn- rank-utilities [scored]
+  (sort (fn [[id1 u1] [id2 u2]]
+          (let [c (compare (double u2) (double u1))]
+            (if (zero? c) (compare id1 id2) c)))
+        scored))
+
+(defn- select-shared-top1 [controller candidates context]
+  (let [min-u (double (or (:min-utility controller) -1e9))
+        available (vec (filter #(not= false (:available? %)) candidates))
+        scored (mapv (fn [c] [(:id c) (utility controller c context)]) available)
+        shared (shared-candidate controller candidates available)
+        shared-id (when shared (:id shared))
+        ranked (rank-utilities
+                (filter (fn [[id u]] (and (not= id shared-id)
+                                           (>= (double u) min-u)))
+                        scored))
+        specialist-id (when (seq ranked) (first (first ranked)))
+        selected (cond-> (if (some? shared-id) [shared-id] [])
+                   (some? specialist-id) (conj specialist-id))]
+    {:selected selected
+     :utilities (into {} scored)
+     :routing-mode :shared-top1
+     :shared shared-id
+     :specialist specialist-id
+     :active-count (count selected)}))
+
 (defn select-experts
   "Choose up to :max-experts candidates by utility, skipping unavailable
   candidates (`:available? false`) and those below :min-utility. Returns
-  {:selected [ids...] :utilities {id utility}}."
+  {:selected [ids...] :utilities {id utility}}.
+
+  With :routing-mode :shared-top1, the active set is one shared/generalist
+  expert (candidate with :shared? true, else controller :shared-id, else the
+  lowest-id available candidate) plus the single highest-utility available
+  specialist above :min-utility. Ties are broken by ascending id. The shared
+  candidate runs even below :min-utility, :max-experts is ignored, and the
+  result also carries :routing-mode, :shared, :specialist and :active-count."
   [{:keys [max-experts min-utility] :as controller} candidates context]
-  (let [scored (->> candidates
-                    (filter #(not= false (:available? %)))
-                    (map (fn [c] [(:id c) (utility controller c context)]))
-                    (filter (fn [[_ u]] (>= (double u) (double min-utility))))
-                    (sort-by (fn [[_ u]] (- (double u))))
-                    vec)
-        selected (vec (take (long max-experts) (map first scored)))]
-    {:selected selected
-     :utilities (into {} scored)}))
+  (if (= :shared-top1 (or (:routing-mode controller) :symmetric))
+    (select-shared-top1 controller candidates context)
+    (let [scored (->> candidates
+                      (filter #(not= false (:available? %)))
+                      (map (fn [c] [(:id c) (utility controller c context)]))
+                      (filter (fn [[_ u]] (>= (double u) (double min-utility))))
+                      (sort-by (fn [[_ u]] (- (double u))))
+                      vec)
+          selected (vec (take (long max-experts) (map first scored)))]
+      {:selected selected
+       :utilities (into {} scored)})))
 
 (defn allocate-sweeps
   "Number of internal sweeps for a token: 1 when uncertainty is at or below
