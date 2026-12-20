@@ -21,6 +21,18 @@
      (assoc cfg :schema-version schema-version :visits {} :total-visits 0
             :errors {} :progress {} :key-order [] :ema-error 0.0 :step 0))))
 
+(defn- reorder-key [order cur-key]
+  (if (some #(= cur-key %) order)
+    (conj (vec (remove #{cur-key} order)) cur-key)
+    (conj (vec order) cur-key)))
+
+(defn- evict-maps [curiosity keep?]
+  (let [trim (fn [m] (into {} (filter (comp keep? key) m)))]
+    (assoc curiosity
+           :visits (trim (:visits curiosity))
+           :errors (trim (:errors curiosity))
+           :progress (trim (:progress curiosity)))))
+
 (defn- touch-and-bound
   "Move key to the most-recent end of :key-order and deterministically evict
   oldest keys beyond :max-keys from visits/errors/progress memory. Fast path
@@ -30,27 +42,17 @@
   (let [max-k (max 1 (long (:max-keys curiosity 1024)))
         order (vec (or (:key-order curiosity) []))
         n (count order)
-        known? (some #(= cur-key %) order)
-        last? (and (pos? n) (= cur-key (peek order)))]
+        known? (some #(= cur-key %) order)]
     (cond
       (and known? (<= n max-k))
-      (if last?
+      (if (= cur-key (peek order))
         curiosity
-        (assoc curiosity :key-order
-               (conj (vec (remove #{cur-key} order)) cur-key)))
+        (assoc curiosity :key-order (reorder-key order cur-key)))
       (and (not known?) (< n max-k))
       (assoc curiosity :key-order (conj order cur-key))
       :else
-      (let [order' (vec (distinct (concat (remove #{cur-key} order) [cur-key])))
-            order' (if (> (count order') max-k)
-                     (vec (take-last max-k order'))
-                     order')
-            keep? (set order')]
-        (assoc curiosity
-               :key-order order'
-               :visits (into {} (filter (comp keep? key) (:visits curiosity)))
-               :errors (into {} (filter (comp keep? key) (:errors curiosity)))
-               :progress (into {} (filter (comp keep? key) (:progress curiosity))))))))
+      (let [order' (vec (take-last max-k (reorder-key order cur-key)))]
+        (evict-maps (assoc curiosity :key-order order') (set order'))))))
 
 (defn count-novelty
   "UCB/count novelty for key: beta*sqrt(log(1+N_total)/(1+N_key)), untried

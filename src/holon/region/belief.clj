@@ -2,7 +2,7 @@
   "Per-region Bayesian belief channel nodes with frozen v1 conjugate
   likelihoods/priors, O(1) updates, predictive statistics, schema-safe combine,
   transfer/archive, and forecast-ledger hooks."
-  (:require [holon.agent.conjugate :as conj]
+  (:require [holon.canonical :as canon]
             [holon.region.schema :as schema]
             [holon.region.input :as input]
             [holon.region.calibration :as cal]
@@ -398,7 +398,7 @@
      :combined]))
 
 (defn- dirichlet-probs [counts prior offset n]
-  (conj/dirichlet-vector counts (double prior) (long offset) (long n)))
+  (canon/dirichlet-vector counts (double prior) (long offset) (long n)))
 
 (defn- action-predictive-probs
   "Posterior predictive vector for :transition (P(s'|s,a)) or :outcome

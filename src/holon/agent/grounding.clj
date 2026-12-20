@@ -90,6 +90,31 @@
       (let [[r i] (ensure-state reg near)] [r i :nearest])
       [reg nil :prior])))
 
+(defn- merge-state-sources [si ri s]
+  (cond
+    (= s ri) []
+    (= s si) (if (= ri si) [si] [si ri])
+    :else [s]))
+
+(defn- merge-state-count-vector [model si ri merge-last?]
+  (let [A (long (:actions model))
+        S (long (:states model))
+        D (if merge-last? S (long (:outcomes model)))
+        counts (vec (get model (if merge-last?
+                                 :transition-counts
+                                 :outcome-counts)))]
+    (vec (for [a (range A) s (range S) d (range D)
+               :let [ss (merge-state-sources si ri s)
+                     ds (if merge-last? (merge-state-sources si ri d) [d])]]
+           (reduce + 0.0
+                   (for [s0 ss d0 ds]
+                     (double (nth counts (+ (* (+ (* a S) s0) D) d0)))))))))
+
+(defn- merge-model-states [model si ri]
+  (assoc model
+         :transition-counts (merge-state-count-vector model si ri true)
+         :outcome-counts (merge-state-count-vector model si ri false)))
+
 (defn merge-states
   "Merge retired state into survivor: collapse outgoing rows and incoming
   columns of the retired latent state into the survivor for both transition
@@ -98,40 +123,13 @@
   [model registry']."
   [model reg survivor retired]
   (let [si (state-index reg survivor)
-        ri (state-index reg retired)]
-    (if (and (some? si) (some? ri) (= (long si) (long ri)))
-      [model reg]
-      (let [model' (if (and si ri)
-                 (let [si (long si) ri (long ri)
-                       A (long (:actions model)) S (long (:states model))
-                       O (long (:outcomes model))
-                       tidx (fn ^long [^long a ^long s ^long t]
-                              (+ (* (+ (* a S) s) S) t))
-                       oidx (fn ^long [^long a ^long s ^long o]
-                              (+ (* (+ (* a S) s) O) o))
-                       tc0 (vec (:transition-counts model))
-                       oc0 (vec (:outcome-counts model))
-                       tc (double-array (* A S S))
-                       oc (double-array (* A S O))]
-                   (doseq [a (range A) s (range S) t (range S)
-                           :let [v (double (nth tc0 (tidx a s t)))]
-                           :when (not= 0.0 v)]
-                     (let [src (if (= s ri) si s)
-                           tgt (if (= t ri) si t)]
-                       (aset tc (tidx a src tgt)
-                             (+ (aget tc (tidx a src tgt)) v))))
-                   (doseq [a (range A) s (range S) o (range O)
-                           :let [v (double (nth oc0 (oidx a s o)))]
-                           :when (not= 0.0 v)]
-                     (let [src (if (= s ri) si s)]
-                       (aset oc (oidx a src o)
-                             (+ (aget oc (oidx a src o)) v))))
-                   (assoc model
-                          :transition-counts (vec tc)
-                          :outcome-counts (vec oc)))
-                 model)
-        reg' (if (some? ri) (archive-state reg retired) reg)]
-        [model' reg']))))
+        ri (state-index reg retired)
+        both? (and (some? si) (some? ri))]
+    (cond
+      (and both? (= (long si) (long ri))) [model reg]
+      both? [(merge-model-states model (long si) (long ri))
+             (archive-state reg retired)]
+      :else [model (if (some? ri) (archive-state reg retired) reg)])))
 
 (defn merge-region-maps
   "Update registry for region map lifecycle: new regions bind, retired regions

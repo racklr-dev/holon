@@ -148,38 +148,45 @@
         :values (vec (map double vals))
         :phi (vec phi)}))))
 
-(defn- normalize-sparse-map [m ^long actions ^long n-inputs kind]
-  (when (some? m)
-    (when-not (map? m)
-      (throw (ex-info (str "habitual " kind " map must be a map")
-                      {:error :invalid-habitual :kind kind :value m}))))
+(defn- sparse-map [m kind]
+  (cond
+    (nil? m) {}
+    (map? m) m
+    :else (throw (ex-info (str "habitual " kind " map must be a map")
+                          {:error :invalid-habitual :kind kind :value m}))))
+
+(defn- check-sparse-index! [[idx limit] kind what data]
+  (when-not (and (integer? idx) (>= (long idx) 0) (< (long idx) limit))
+    (throw (ex-info (str "habitual " kind " " what " out of range") data)))
+  (long idx))
+
+(defn- normalize-sparse-row [row n-inputs kind action]
+  (when-not (map? row)
+    (throw (ex-info (str "habitual " kind " row must be a map")
+                    {:error :invalid-habitual :action action :value row})))
+  (reduce
+   (fn [r [f v]]
+     (let [f (check-sparse-index!
+              [f n-inputs] kind "feature"
+              {:error :invalid-habitual :action action
+               :feature f :n-inputs n-inputs})]
+       (when-not (finite-number? v)
+         (throw (ex-info (str "habitual " kind " entry invalid")
+                         {:error :invalid-habitual :action action
+                          :feature f :value v})))
+       (if (not= 0.0 (double v))
+         (assoc r f (double v))
+         r)))
+   {} row))
+
+(defn- normalize-sparse-map [m actions n-inputs kind]
   (reduce
    (fn [out [a row]]
-     (let [a (long a)]
-       (when-not (and (integer? a) (>= a 0) (< a actions))
-         (throw (ex-info (str "habitual " kind " action out of range")
-                         {:error :invalid-habitual :action a
-                          :actions actions})))
-       (when-not (map? row)
-         (throw (ex-info (str "habitual " kind " row must be a map")
-                         {:error :invalid-habitual :action a :value row})))
-       (assoc out a
-              (reduce
-               (fn [r [f v]]
-                 (let [f (long f)]
-                   (when-not (and (integer? f) (>= f 0) (< f n-inputs))
-                     (throw (ex-info (str "habitual " kind " feature out of range")
-                                     {:error :invalid-habitual :action a
-                                      :feature f :n-inputs n-inputs})))
-                   (when-not (finite-number? v)
-                     (throw (ex-info (str "habitual " kind " entry invalid")
-                                     {:error :invalid-habitual :action a
-                                      :feature f :value v})))
-                   (if (not= 0.0 (double v))
-                     (assoc r f (double v))
-                     r)))
-               {} row))))
-   {} (or m {})))
+     (let [a (check-sparse-index!
+              [a actions] kind "action"
+              {:error :invalid-habitual :action a :actions actions})]
+       (assoc out a (normalize-sparse-row row n-inputs kind a))))
+   {} (sparse-map m kind)))
 (defn- max-sparse-action-value [weights phi ^long actions]
   (loop [a 1 best (double (sparse-action-value weights phi 0))]
     (if (< a actions)

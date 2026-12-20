@@ -50,6 +50,15 @@
     (is (thrown? Exception (habitual/learn h0 [0] 2 1.0 [] true)))
     (is (thrown? Exception (habitual/learn h0 [0] 0 Double/NaN [] true)))))
 
+(deftest habitual-sparse-state-rejects-non-integer-indices
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 4})]
+    (is (thrown? Exception
+                 (habitual/learn (assoc h0 :weights {0.5 {0 1.0}})
+                                 [0] 0 1.0 [] true)))
+    (is (thrown? Exception
+                 (habitual/learn (assoc h0 :weights {0 {0.5 1.0}})
+                                 [0] 0 1.0 [] true)))))
+
 (deftest joint-sdr-composes-block-descriptors
   (let [desc (sm/feature-space-descriptor
               [{:id :htm :width 4 :modality :htm}
