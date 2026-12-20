@@ -106,16 +106,19 @@
                     (:target opt)))))
         removed-ids))
 
-(defn- drop-local-rows [model state removed-ids]
-  (let [drop-key? (fn [[[s oid] _]]
-                    (and (= s state) (contains? removed-ids oid)))
-        clean (fn [m] (into {} (remove drop-key?) m))]
+(defn- drop-rows-where [model dropped-key?]
+  (let [clean (fn [m] (into {} (remove dropped-key?) m))]
     (-> model
         (update :transition-counts clean)
         (update :outcome-counts clean)
         (update :failure-counts clean)
         (update :damage-totals clean)
         (update :durations clean))))
+
+(defn- drop-local-rows [model state removed-ids]
+  (drop-rows-where model
+                   (fn [[[s oid] _]]
+                     (and (= s state) (contains? removed-ids oid)))))
 
 (defn- prune-portal-rows [portals state remove-targets keep-targets]
   (into {}
@@ -488,19 +491,66 @@
         ub (:state-universe b)]
     (when (or ua ub) (canon/sort-canonical (concat ua ub)))))
 
-(defn- option-order-key [a b oid]
-  (let [opt (or (get-in a [:options oid]) (get-in b [:options oid]))]
-    [(long (:local-index opt 0)) (canon/canonical-key oid)]))
+(defn- options-for-state [model state]
+  (filter #(= state (:source %)) (vals (:options model))))
 
-(defn- merge-state-options [a b]
+(defn- state-option-union [a b state]
+  (let [opts (concat (options-for-state a state) (options-for-state b state))
+        targets (canon/sort-canonical
+                 (keep #(when (= :reach (:kind %)) (:target %)) opts))]
+    {:stay? (boolean (some #(= :stay (:kind %)) opts))
+     :targets targets}))
+
+(defn- capped-targets [md stay? targets]
+  (let [slots (max 0 (- (long md) (if stay? 1 0)))]
+    (vec (take slots targets))))
+
+(defn- state-option-ids [state stay? targets]
+  (let [reach (mapv #(val/reach-option-id state %) targets)]
+    (if stay? (into [(val/stay-option-id state)] reach) reach)))
+
+(defn- option-record-lookup [a b oid]
+  (or (get-in a [:options oid]) (get-in b [:options oid])))
+
+(defn- reindexed-local-options [a b ids]
   (into {}
-        (for [state (distinct (concat (keys (:state-options a))
-                                      (keys (:state-options b))))]
-          (let [opts (distinct (concat (get-in a [:state-options state] [])
-                                       (get-in b [:state-options state] [])))]
-            [state (vec (sort-by (partial option-order-key a b) opts))]))))
+        (map-indexed
+         (fn [i oid]
+           [oid (assoc (option-record-lookup a b oid)
+                       :local-index (long i))])
+         ids)))
 
-(defn- merged-header [a b]
+(defn- merged-state-spec [a b state]
+  (let [md (long (:max-degree a))
+        {:keys [stay? targets]} (state-option-union a b state)
+        kept (capped-targets md stay? targets)
+        ids (state-option-ids state stay? kept)
+        removed (remove (set kept) targets)]
+    {:ids ids
+     :records (reindexed-local-options a b ids)
+     :removed-targets (into #{} (map (fn [t] [state t])) removed)}))
+
+(defn- merged-option-specs [a b]
+  (let [states (distinct (concat (keys (:state-options a))
+                                 (keys (:state-options b))
+                                 (map :source (vals (:options a)))
+                                 (map :source (vals (:options b)))))]
+    (into {} (map (fn [state] [state (merged-state-spec a b state)])) states)))
+
+(defn- merged-option-tables [specs]
+  (let [state-options (into {}
+                            (map (fn [[state spec]] [state (:ids spec)]))
+                            specs)
+        options (into {}
+                      (mapcat (fn [[_ spec]] (:records spec)))
+                      specs)
+        removed-targets (into #{} (mapcat :removed-targets (vals specs)))]
+    {:options options
+     :state-options state-options
+     :removed-targets removed-targets
+     :kept-oids (set (mapcat :ids (vals specs)))}))
+
+(defn- merged-header [a b tables]
   {:schema-version schema-version
    :type :semi-markov-model
    :max-degree (:max-degree a)
@@ -509,27 +559,45 @@
    :outcomes (:outcomes a)
    :state-universe (merged-universe a b)
    :duration-prior (:duration-prior a)
-   :options (merge (:options a) (:options b))
-   :state-options (merge-state-options a b)})
+   :options (:options tables)
+   :state-options (:state-options tables)})
+
+(defn- merged-count-tables [a b]
+  {:transition-counts (merge-row-maps (:transition-counts a)
+                                      (:transition-counts b))
+   :outcome-counts (merge-row-maps (:outcome-counts a)
+                                   (:outcome-counts b))
+   :failure-counts (merge-sum-map (:failure-counts a) (:failure-counts b))
+   :damage-totals (merge-sum-map (:damage-totals a) (:damage-totals b))
+   :portals (merge-row-maps (:portals a) (:portals b))
+   :durations (merge-with merge-durations (:durations a) (:durations b))
+   :observations (+ (long (:observations a 0)) (long (:observations b 0)))})
+
+(defn- prune-merged-option-rows [model kept-oids]
+  (drop-rows-where model
+                   (fn [[[_ oid] _]] (not (contains? kept-oids oid)))))
+
+(defn- prune-merged-portals [portals removed-targets]
+  (into {} (remove (fn [[k _]] (contains? removed-targets k))) portals))
 
 (defn merge-models
   "Combine two compatible sparse Semi-Markov models additively: counts/
-  portals/failures/durations combine, durations via conjugate merge sharing
-  prior. Throws on incompatible model constants."
+  portals/failures/durations combine and durations merge conjugately sharing
+  prior. Per-state local options are unioned deterministically (stay first,
+  canonically sorted reach targets), capped to :max-degree and reindexed
+  0..n-1; option rows and portals for pruned options/targets are dropped.
+  Throws on incompatible model constants."
   [a b]
   (val/validate-model a)
   (val/validate-model b)
   (check-merge-compatible a b)
-  (merge (merged-header a b)
-         {:transition-counts (merge-row-maps (:transition-counts a)
-                                             (:transition-counts b))
-          :outcome-counts (merge-row-maps (:outcome-counts a)
-                                          (:outcome-counts b))
-          :failure-counts (merge-sum-map (:failure-counts a) (:failure-counts b))
-          :damage-totals (merge-sum-map (:damage-totals a) (:damage-totals b))
-          :portals (merge-row-maps (:portals a) (:portals b))
-          :durations (merge-with merge-durations (:durations a) (:durations b))
-          :observations (+ (long (:observations a 0)) (long (:observations b 0)))}))
+  (let [tables (merged-option-tables (merged-option-specs a b))
+        model (merge (merged-header a b tables)
+                     (merged-count-tables a b))
+        merged (-> model
+                   (prune-merged-option-rows (:kept-oids tables))
+                   (update :portals prune-merged-portals (:removed-targets tables)))]
+    (val/validate-model merged)))
 
 (defn snapshot
   "Validated EDN-safe deep snapshot of a model."

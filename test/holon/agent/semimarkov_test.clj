@@ -313,3 +313,80 @@
     (is (= successes (edn/read-string (pr-str successes)))
         "model with decayed failure/damage rows remains EDN-safe")
     (is (= successes (sm/restore (sm/snapshot successes))))))
+
+
+(deftest merge-models-reindexes-overlapping-local-options
+  (let [opts {:outcomes 2 :states [:a :b :c :d] :max-degree 4 :forget 1.0}
+        base (sm/make-model opts)
+        stay (sm/stay-option-id :a)
+        reach (fn [t] (sm/reach-option-id :a t))
+        ma0 (sm/set-local-options base :a [:b :d])
+        mb0 (sm/set-local-options base :a [:c :d])
+        ma (-> ma0
+               (sm/observe-option :a stay :a 0 1)
+               (sm/observe-option :a (reach :b) :b 1 1))
+        mb (-> mb0
+               (sm/observe-option :a stay :a 0 1)
+               (sm/observe-option :a (reach :d) :d 0 1)
+               (sm/record-failure :a (reach :d) 2.0))
+        merged (sm/merge-models ma mb)
+        ids (sm/available-options merged :a)]
+    (is (= merged (sm/validate-model merged)))
+    (is (= [stay (reach :b) (reach :c) (reach :d)] ids)
+        "union is stay first then canonically sorted reach targets")
+    (is (= [0 1 2 3]
+           (mapv #(get-in merged [:options % :local-index]) ids))
+        "local-index values are contiguous and collision-free")
+    (is (= 4 (count (set (map #(get-in merged [:options % :local-index]) ids)))))
+    (is (= 2.0 (get-in merged [:transition-counts [:a stay] :a]))
+        "shared retained option rows merge additively")
+    (is (= 2.0 (get-in merged [:outcome-counts [:a stay] 0])))
+    (is (= 1.0 (get-in merged [:failure-counts [:a (reach :d)]])))
+    (is (= 2.0 (get-in merged [:damage-totals [:a (reach :d)]])))
+    (is (= (sm/merge-models ma mb) (sm/merge-models mb ma)))
+    (is (= merged (sm/restore (sm/snapshot merged))))))
+
+(deftest merge-models-caps-overflow-and-prunes-rows-portals
+  (let [opts {:outcomes 2 :states [:a :b :c :d] :max-degree 3 :forget 1.0}
+        base (sm/make-model opts)
+        stay (sm/stay-option-id :a)
+        reach-b (sm/reach-option-id :a :b)
+        reach-c (sm/reach-option-id :a :c)
+        reach-d (sm/reach-option-id :a :d)
+        ma (-> (sm/set-local-options base :a [:b :c])
+               (sm/observe-option :a reach-b :b 0 1)
+               (sm/observe-option :a reach-c :c 1 1)
+               (sm/update-portal :a :c :e1))
+        mb (-> (sm/set-local-options base :a [:d])
+               (sm/observe-option :a reach-d :d 0 1)
+               (sm/record-failure :a reach-d 2.0)
+               (sm/update-portal :a :d :e2))
+        merged (sm/merge-models ma mb)]
+    (is (= merged (sm/validate-model merged)))
+    (is (= [stay reach-b reach-c] (sm/available-options merged :a))
+        "overflow beyond max-degree keeps stay and canonical reach targets")
+    (is (= [0 1 2]
+           (mapv #(get-in merged [:options % :local-index])
+                 (sm/available-options merged :a))))
+    (is (not (contains? (:options merged) reach-d)))
+    (is (not (contains? (:transition-counts merged) [:a reach-d])))
+    (is (not (contains? (:outcome-counts merged) [:a reach-d])))
+    (is (not (contains? (:failure-counts merged) [:a reach-d])))
+    (is (not (contains? (:damage-totals merged) [:a reach-d])))
+    (is (not (contains? (:durations merged) [:a reach-d])))
+    (is (= 1.0 (get-in merged [:transition-counts [:a reach-b] :b])))
+    (is (= 1.0 (get-in merged [:outcome-counts [:a reach-c] 1])))
+    (is (not (contains? (:portals merged) [:a :d]))
+        "portal rows for pruned reach targets are dropped")
+    (is (contains? (:portals merged) [:a :c]))
+    (is (= merged (edn/read-string (pr-str merged))))
+    (is (= merged (sm/restore (sm/snapshot merged))))
+    (is (= merged (sm/merge-models mb ma))
+        "capped merge is commutative for compatible models")))
+
+(deftest merge-models-self-dedupes-empty-model
+  (let [m (base-model)
+        merged (sm/merge-models m m)]
+    (is (= m merged)
+        "merging an option-only model with itself is structure-idempotent")
+    (is (= (sm/available-options m :a) (sm/available-options merged :a)))))
