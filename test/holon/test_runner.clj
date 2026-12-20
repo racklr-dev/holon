@@ -18,6 +18,7 @@
             [holon.memory.gla-test]
             [holon.memory.gla-csr1-test]
             [holon.memory.gla-csr2-test]
+            [holon.memory.gla-csr3-test]
             [holon.experts.blend-test]
             [holon.model.hybrid-test]
             [holon.lattice.ledger-test]
@@ -103,6 +104,7 @@
     holon.memory.gla-test
     holon.memory.gla-csr1-test
     holon.memory.gla-csr2-test
+    holon.memory.gla-csr3-test
     holon.experts.blend-test
     holon.model.hybrid-test
     holon.lattice.ledger-test
