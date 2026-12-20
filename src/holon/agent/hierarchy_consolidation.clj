@@ -5,6 +5,7 @@
   (:require [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-sync :as hsync]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as metastable]
             [holon.agent.semimarkov :as sm]))
@@ -283,7 +284,8 @@
                    :splits splits :merges merges})
         (levels/record-event
          {:tick tick :level idx :kind :level-repartitioned
-          :cause :consolidation :splits splits :merges merges}))))
+          :cause :consolidation :splits splits :merges merges})
+        hsync/refresh-active)))
 
 (defn- pending-repartition [coord {:keys [idx top]} candidate tick]
   (let [pending (get-in top [:consolidation :pending-transfer])
@@ -374,15 +376,14 @@
     (-> (consolidate-scan coord1 data)
         (assoc-in [:consolidation :next-due-tick] (+ tick interval)))))
 
-(defn- level1-transfer-accept [coord part lvl]
-  (let [cfg (:config coord)
-        old-level (get-in coord [:levels 1])
-        old-part (:basin-map old-level)
-        stats (transfer-stats
-               (transfer-descriptors-for old-part (:partition part) cfg))
-        splits (long (get stats :split 0))
-        merges (long (get stats :merge 0))
-        tick (long (get-in coord [:clock :tick] 0))]
+(defn- level1-transfer-stats [old-part new-part cfg]
+  (let [stats (transfer-stats
+               (transfer-descriptors-for old-part new-part cfg))]
+    {:splits (long (get stats :split 0))
+     :merges (long (get stats :merge 0))}))
+
+(defn- apply-level1-transfer [coord old-level lvl {:keys [part splits merges]}]
+  (let [tick (long (get-in coord [:clock :tick] 0))]
     (-> coord
         (archive-option-goals old-level lvl)
         (assoc-in [:levels 1] lvl)
@@ -394,14 +395,28 @@
          {:tick tick :level 1 :kind :level-repartitioned
           :cause :consolidation :splits splits :merges merges}))))
 
+(defn- level1-transfer-accept [coord part lvl]
+  (let [cfg (:config coord)
+        old-level (get-in coord [:levels 1])
+        old-part (:basin-map old-level)
+        new-part (:partition part)
+        dstats (merge {:part part}
+                      (level1-transfer-stats old-part new-part cfg))
+        coord1 (apply-level1-transfer coord old-level lvl dstats)]
+    (hsync/sync-higher-levels coord1 old-part new-part cfg)))
+
 (defn sync-level1-partition [coord part]
   (let [old (get-in coord [:levels 1])
         new-part (:partition part)]
     (if (= (:micro->basin (:basin-map old)) (:micro->basin new-part))
-      (-> coord
-          (assoc-in [:levels 1 :registry] (:registry part))
-          (assoc-in [:levels 1 :consolidation :evidence-count]
-                    (long (:evidence-count part 0))))
+      (let [part-reg (:registry part)]
+        (-> coord
+            (assoc-in [:levels 1 :registry]
+                      (if (seq (:id->state part-reg))
+                        part-reg
+                        (get-in coord [:levels 1 :registry])))
+            (assoc-in [:levels 1 :consolidation :evidence-count]
+                      (long (:evidence-count part 0)))))
       (let [lvl (transfer/transfer-level
                  old new-part
                  {:config (:config coord) :registry (:registry part)})]

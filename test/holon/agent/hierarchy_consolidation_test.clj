@@ -545,3 +545,172 @@
              (long (get-in c5 [:levels 1 :stats :boundary-crossings]))))
       (is (pos? (double (get-in c5 [:levels 1 :semimarkov :portals [C A] :c] 0.0))))
       (is (not= part-fresh (get-in c5 [:consolidation :partitioner]))))))
+
+
+(defn- partition-from [basin->micros adjacency]
+  (let [b2m (into {} (for [[b ms] basin->micros]
+                       [b (canon/sort-canonical ms)]))
+        m2b (into {} (for [[b ms] b2m m ms] [m b]))
+        basins (into {} (for [[b ms] b2m]
+                          [b {:id b :members ms :size (count ms)
+                              :confidence 1.0}]))
+        ids (canon/sort-canonical (keys b2m))
+        micros (canon/sort-canonical (keys m2b))]
+    {:schema-version 1 :type :partition
+     :micro->basin m2b :basin->micros b2m :basins basins
+     :adjacency (into {} (for [b ids] [b (set (get adjacency b #{}))]))
+     :portals {}
+     :metrics {:n-micro (count micros) :n-basins (count ids)
+               :micro-diameter (max 0 (dec (count micros)))
+               :basin-diameter (max 0 (dec (count ids)))
+               :internal-dwell-ratio 0.9 :boundary-flux 0.1
+               :spectral-gap 0.2 :timescale-separation 2.0}
+     :status :partition :canonical-order micros}))
+
+(defn- sync-cfg []
+  {:max-levels 3 :min-basin-size 1 :min-clusters 2 :max-clusters 2
+   :min-timescale-separation 1.2 :min-dwell-ratio 0.3
+   :max-boundary-flux 0.7 :min-edge-count 1.0 :forget 1.0
+   :consolidation-interval 100
+   :partition-hysteresis {:cadences 1 :min-overlap 0.5}})
+
+(defn- stale-topdown [source option target v]
+  {:source-level source :target-level (dec source) :option option
+   :target-basin target :kind :reach :V v :portal {}
+   :precision-raw 1.0 :precision-effective 1.0
+   :attenuation {:total-drive 0.0 :floor-proximity 0.0 :urgency 0.0
+                 :surprise 0.0 :gate 1.0}
+   :updated-tick 3})
+
+(deftest hierarchy-level1-split-resyncs-level2-and-clears-caches
+  (let [AB [:basin :ab] C [:basin :c] D [:basin :d]
+        A [:basin :a] B [:basin :b]
+        SA [:basin :super-a] SB [:basin :super-b]
+        old-l1 (partition-from {AB [:a :b] C [:c] D [:d]}
+                               {AB #{C} C #{AB D} D #{C}})
+        new-l1 (partition-from {A [:a] B [:b] C [:c] D [:d]}
+                               {A #{B C} B #{A} C #{A B D} D #{C}})
+        l2-part (partition-from {SA [AB C] SB [D]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 old-l1 {:current-micro :a})
+        c2 (h/attach-partition c1 l2-part {:current-micro AB})
+        reach (sm/reach-option-id SA SB)
+        stay-sa (sm/stay-option-id SA)
+        stay-sb (sm/stay-option-id SB)
+        l2-model (-> (get-in c2 [:levels 2 :semimarkov])
+                     (observe-n SA stay-sa SA 0 3)
+                     (observe-n SA reach SB 1 2)
+                     (observe-n SB stay-sb SB 2 4)
+                     (assoc-in [:failure-counts [SA reach]] 1.0)
+                     (assoc-in [:damage-totals [SA reach]] 2.0)
+                     (assoc-in [:portals [SA SB]] {AB 2.0 C 1.0}))
+        td2 (stale-topdown 2 reach SB {AB 1.0 D 0.5})
+        td1 (stale-topdown 1 (sm/reach-option-id C AB) AB {:a 1.0})
+        c2 (-> c2
+               (assoc-in [:levels 2 :semimarkov]
+                         (sm/validate-model l2-model))
+               (assoc-in [:levels 2 :cache]
+                         {:efe {:chosen 1} :topdown td2})
+               (assoc-in [:levels 1 :cache]
+                         {:efe {:chosen 0} :topdown td1})
+               (assoc :top-down td2)
+               (assoc :active {:top-level 2 :level 2 :basin SA
+                               :option reach :target SB}))
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        part {:partition new-l1 :evidence-count 11 :registry reg}
+        c3 (cons/sync-level1-partition c2 part)
+        c4 (cons/sync-level1-partition c3 part)
+        l1 (get-in c3 [:levels 1])
+        l2 (get-in c3 [:levels 2])
+        bm2 (:basin-map l2)
+        m2 (:semimarkov l2)
+        l2-td-keys (set (keys (get-in l2 [:cache :topdown :V])))
+        retire #{AB}]
+    (is (= new-l1 (:basin-map l1)))
+    (is (= 1 (long (get-in c3 [:stats :splits]))))
+    (is (nil? (get-in l1 [:cache :efe])))
+    (is (nil? (get-in l1 [:cache :topdown])))
+    (is (nil? (get-in l2 [:cache :efe])))
+    (is (nil? (get-in l2 [:cache :topdown])))
+    (is (empty? (get-in c3 [:top-down :V])))
+    (is (not (contains? l2-td-keys AB)))
+    (is (= {A SA B SA C SA D SB} (:micro->basin bm2))
+        "new split Level1 basins map into existing Level2 basin")
+    (is (= [A B C] (get-in bm2 [:basin->micros SA])))
+    (is (= [D] (get-in bm2 [:basin->micros SB])))
+    (is (not (contains? (:basins bm2) AB)))
+    (is (not (contains? (:options m2) (sm/reach-option-id AB C))))
+    (is (= 3.0 (get-in m2 [:transition-counts [SA stay-sa] SA])))
+    (is (= 2.0 (get-in m2 [:transition-counts [SA reach] SB])))
+    (is (= 4.0 (get-in m2 [:transition-counts [SB stay-sb] SB])))
+    (is (= 1.0 (get-in m2 [:failure-counts [SA reach]])))
+    (is (approx= 2.0 (get-in m2 [:damage-totals [SA reach]])))
+    (is (pos? (long (get-in m2 [:durations [SA reach] :observations]))))
+    (let [portals (get-in m2 [:portals [SA SB]])]
+      (is (not (contains? portals AB)))
+      (is (= #{A B C} (set (keys portals))))
+      (is (approx= 3.0 (reduce + 0.0 (vals portals)))))
+    (is (contains? (:micro->basin bm2) (get-in l2 [:current :micro])))
+    (is (= SA (get-in l2 [:current :basin])))
+    (is (contains? (:options m2) (get-in l2 [:current :option])))
+    (is (= (get-in l2 [:current :option]) (:option (:active c3))))
+    (is (= 2 (long (:top-level (:active c3)))))
+    (is (= 2 (:active-level (h/telemetry-summary c3))))
+    (is (empty? (filter (fn [[k _]] (contains? retire k))
+                        (:micro->basin bm2))))
+    (is (h/validate-coordinator c3))
+    (is (= c3 (h/restore (h/snapshot c3))))
+    (is (= c3 c4) "repeated identical sync is idempotent")))
+
+(deftest hierarchy-level1-merge-resyncs-level2-and-remaps-portals
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        AB [:basin :a]
+        SA [:basin :super-a] SB [:basin :super-b]
+        old-l1 (partition-from {A [:a] B [:b] C [:c]}
+                               {A #{B} B #{A C} C #{B}})
+        new-l1 (partition-from {AB [:a :b] C [:c]}
+                               {AB #{C} C #{AB}})
+        l2-part (partition-from {SA [A B] SB [C]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 old-l1 {:current-micro :a})
+        c2 (h/attach-partition c1 l2-part {:current-micro B})
+        stay-sa (sm/stay-option-id SA)
+        reach (sm/reach-option-id SA SB)
+        stay-sb (sm/stay-option-id SB)
+        l2-model (-> (get-in c2 [:levels 2 :semimarkov])
+                     (observe-n SA stay-sa SA 0 5)
+                     (observe-n SA reach SB 1 2)
+                     (observe-n SB stay-sb SB 2 3)
+                     (assoc-in [:portals [SA SB]] {A 2.0 B 1.0})
+                     (assoc-in [:portals [SB SA]] {C 1.0}))
+        td2 (stale-topdown 2 reach SB {A 1.0 B 1.0})
+        c2 (-> c2
+               (assoc-in [:levels 2 :semimarkov]
+                         (sm/validate-model l2-model))
+               (assoc-in [:levels 2 :cache]
+                         {:efe {:chosen 1} :topdown td2})
+               (assoc :top-down td2))
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        part {:partition new-l1 :evidence-count 7 :registry reg}
+        c3 (cons/sync-level1-partition c2 part)
+        l2 (get-in c3 [:levels 2])
+        bm2 (:basin-map l2)
+        m2 (:semimarkov l2)]
+    (is (= 1 (long (get-in c3 [:stats :merges]))))
+    (is (nil? (get-in l2 [:cache :topdown])))
+    (is (empty? (get-in c3 [:top-down :V])))
+    (is (= {AB SA C SB} (:micro->basin bm2)))
+    (is (= [AB] (get-in bm2 [:basin->micros SA])))
+    (is (= [C] (get-in bm2 [:basin->micros SB])))
+    (is (= 5.0 (get-in m2 [:transition-counts [SA stay-sa] SA])))
+    (is (= 2.0 (get-in m2 [:transition-counts [SA reach] SB])))
+    (is (= 3.0 (get-in m2 [:transition-counts [SB stay-sb] SB])))
+    (is (= {AB 3.0} (get-in m2 [:portals [SA SB]])))
+    (is (= {C 1.0} (get-in m2 [:portals [SB SA]])))
+    (is (= AB (get-in l2 [:current :micro])))
+    (is (= SA (get-in l2 [:current :basin])))
+    (is (contains? (:options m2) (get-in l2 [:current :option])))
+    (is (h/validate-coordinator c3))
+    (is (= c3 (h/restore (h/snapshot c3))))))

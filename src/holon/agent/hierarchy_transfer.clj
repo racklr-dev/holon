@@ -179,9 +179,10 @@
 
 (defn transfer-model
   "Transfer sparse model rows from old-model into base-model according to
-  old/new partitions and transfer descriptors."
-  [old-model base-model {:keys [old-part new-part opts]}]
-  (let [transfer (partition-transfer-map old-part new-part opts)
+  old/new partitions and transfer descriptors (or an explicit transfer map)."
+  [old-model base-model {:keys [old-part new-part opts transfer-map]}]
+  (let [transfer (or transfer-map
+                     (partition-transfer-map old-part new-part opts))
         acc0 (empty-transfer-acc base-model)
         acc1 (transfer-all-rows acc0 old-model transfer)
         acc2 (transfer-portal-rows acc1 old-model transfer)]
@@ -191,7 +192,8 @@
   (levels/make-relational-level
    (long (:level old-level)) new-partition
    (merge opts {:outcome-schema (:outcome-schema old-level)
-                :current-micro (get-in old-level [:current :micro])})))
+                :current-micro (or (:current-micro opts)
+                                   (get-in old-level [:current :micro]))})))
 
 (defn- transferred-level-model [old-level base-level new-partition opts]
   (let [old-part (:basin-map old-level)
@@ -202,6 +204,7 @@
       (transfer-model
        old-model base-model
        {:old-part old-part :new-part new-partition
+        :transfer-map (:transfer-map opts)
         :opts {:partition-hysteresis
                (get-in opts [:config :partition-hysteresis])}}))))
 
@@ -213,7 +216,7 @@
          :confidence (:confidence old-level)
          :stats (:stats old-level)
          :consolidation (:consolidation old-level)
-         :cache (select-keys (:cache old-level) [:top-down])))
+         :cache {:efe nil}))
 
 (defn transfer-level
   "Build a repartitioned level transferring learned model data from old-level;
