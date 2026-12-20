@@ -389,8 +389,9 @@
     (write-edn! (str out-dir "/diagnostics.edn") diagnostics)
     (write-edn! (str out-dir "/protocol.edn") protocol)
     (write-edn! (str out-dir "/provenance.edn") provenance)
-    (write-edn! (str out-dir "/episodes.jsonl")
-                (str (str/join "\n" (map json/write-str rows)) "\n"))
+    (io/make-parents (str out-dir "/episodes.jsonl"))
+    (spit (str out-dir "/episodes.jsonl")
+          (str (str/join "\n" (map json/write-str rows)) "\n"))
     (io/make-parents (str out-dir "/report.md"))
     (spit (str out-dir "/report.md")
           (str (str/join "\n" (report-md
