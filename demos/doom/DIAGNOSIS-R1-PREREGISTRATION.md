@@ -61,3 +61,17 @@ existing Doom model-profile plumbing.
   byte-identically. Adoption is explicitly out of scope (`:adopted? false`);
   all variants are reported and any larger adoption/tuning decision remains
   for joint review.
+
+## Amendment (before held-out validation): validate both non-medium candidates
+
+The pre-registered standardized ranking score selected `habit-major` as the
+top non-medium variant (21.03 vs `noskill` 19.56) because defend's small
+episode SD makes its standardized delta dominate the average. Screening
+showed `noskill` was positive on all three scenarios (basic +200.58,
+defend +6.78, health +24.00 vs `medium`), while `habit-major` was positive
+on basic/defend but negative on health (-39.17). Before observing or
+retaining any held-out validation output (an initial validation launch was
+stopped before any shard completed), this amendment pre-registers validation
+of `medium`, `noskill` and `habit-major` on held-out seeds 4-5 x60 episodes
+for all three scenarios (flat arm; 1,080 episodes), reporting all paired
+deltas vs `medium` and screening consistency without cherry-picking.
