@@ -67,7 +67,8 @@
 (defn- dynamics-line [sid h]
   (let [inter (:interrupts h {}) rel (:relabels h {})
         fail (:failures h {}) soj (:sojourn h {})
-        dur (:durations h {}) ev (:events h {}) hb (:habitual h {})]
+        dur (get-in h [:levels :final :durations] {})
+        ev (:events h {}) hb (:habitual h {})]
     (format "- %s dynamics: interrupts %d causes %s mean-elapsed %.2f, relabels %d (events %d), failures %.2f damage %.2f; sojourn n %d mean %.2f max %d; observed terminations %d mean-duration %.2f max %.2f, final duration posterior mean %.2f max-upper %d; habitual confidence %.3f selectivity %.3f gap %.3f agreement %.3f"
             (name sid) (long (:count inter 0)) (pr-str (:causes inter {}))
             (double (:mean-elapsed inter 0.0))
