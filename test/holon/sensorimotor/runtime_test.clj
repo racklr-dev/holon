@@ -760,3 +760,17 @@
                                 (:feature-space base)))]
         (is (every? gated-set full-features)
             "gated features are a subset of the full sensory features"))))))
+
+
+(deftest runtime-default-reward-skill-weight-is-active
+  (let [base (synthetic-opts)
+        cfg (assoc (:config base)
+                   :skill {:width 16 :actions 2 :mode :event :horizon 1
+                           :outcomes [:reward] :epsilon 0.0})
+        r1 (rt/step (rt/make-runtime (assoc base :config cfg)))
+        w (get-in r1 [:decision :skill-proposal :weights :reward] 0.0)]
+    (is (> (double w) 0.0)
+        "default :reward skill proposal gets nonzero weight without outcome-weights")
+    (is (some? (get-in r1 [:decision :selection :proposal-scores :skill]))
+        "reward skill participates in decision combination")
+    (is (contains? (get-in r1 [:decision :selection :proposal-distributions]) :skill))))

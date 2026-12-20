@@ -88,3 +88,37 @@
                #(s/arbitrate [[m -1]] [0] 0)
                #(s/restore {:schema-version 99})]]
       (is (thrown? Exception (f))))))
+
+
+(deftest event-mode-end-episode-flushes-terminal-windows
+  (let [m0 (s/make-skill 2 2 {:mode :event :horizon 3})
+        ;; horizon 3: t1,t2 pending; t3 records t1 window; t4 terminal signal
+        m1 (s/observe! m0 [0] 0 0.0)
+        m2 (s/observe! m1 [1] 1 0.0)
+        m3 (s/observe! m2 [0] 0 0.0)
+        m4 (s/observe! m3 [1] 1 0.0)
+        m5 (s/observe! m4 [1] 1 1.0)
+        flushed (s/end-episode! m5)
+        row-count (fn [m bit act]
+                    (long (nth (:counts m)
+                               (+ (* (+ (* bit 2) act) 1) 0))))]
+    (is (= 2 (count (:pending m5))) "horizon-1 pending steps remain before end")
+    (is (= 1 (row-count m5 1 1)) "terminal observe itself is recorded in order")
+    (is (empty? (:pending flushed)))
+    (is (= (+ (row-count m5 1 1) 2) (row-count flushed 1 1))
+        "both pending suffix windows are flushed with terminal signal")
+    (is (= (row-count m5 0 0) (row-count flushed 0 0)))
+    (let [h1 (s/make-skill 2 2 {:mode :event :horizon 1})
+          h1o (s/observe! h1 [0] 1 1.0)
+          h1e (s/end-episode! h1o)]
+      (is (= h1o h1e) "horizon 1 records immediately and end is a no-op"))
+    (let [lg (s/make-skill 2 2 {:mode :lags :horizon 3})
+          lo (-> lg (s/observe! [0] 0 1.0) (s/observe! [1] 1 0.0))
+          le (s/end-episode! lo)]
+      (is (= (:counts lo) (:counts le))
+          "lags mode does not fabricate future outcomes at episode end")
+      (is (empty? (:pending le))))
+    (let [snap (s/snapshot m5)
+          restored (s/restore (edn/read-string (pr-str snap)))]
+      (is (= snap (s/snapshot restored)))
+      (is (= (s/snapshot flushed) (s/snapshot (s/end-episode! restored)))))))

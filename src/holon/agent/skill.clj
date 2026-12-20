@@ -52,8 +52,6 @@
       (throw (ex-info "Cue outside skill table" {:cues bits})))
     bits))
 
-(defn end-episode! [skill] (assoc skill :pending []))
-
 (defn- add-row [counts means {:keys [actions lags memory bit action lag value]}]
   (let [i (+ (* (+ (* (long bit) (long actions)) (long action)) (long lags)) (long lag))
         n (inc (long (nth counts i)))
@@ -74,6 +72,27 @@
   (let [[bits move] (first recent)
         [counts means] (add! skill [bits move 0 (if (some #(pos? (double (nth % 2))) recent) 1.0 0.0)])]
     (assoc skill :counts counts :means means)))
+
+(defn end-episode!
+  "Flush pending event-mode windows at an episode boundary (each remaining
+  pending step gets a truncated window whose signal is any positive signal in
+  its remaining suffix), then clear :pending. In :lags mode there are no
+  future outcomes to attribute, so pending is simply cleared."
+  [skill]
+  (if (and (= :event (:mode skill)) (seq (:pending skill)))
+    (let [pending (vec (:pending skill))
+          n (count pending)
+          skill' (reduce
+                  (fn [sk i]
+                    (let [window (subvec pending i)
+                          [bits move] (first window)
+                          sig (if (some #(pos? (double (nth % 2))) window)
+                                1.0 0.0)
+                          [counts means] (add! sk [bits move 0 sig])]
+                      (assoc sk :counts counts :means means)))
+                  skill (range n))]
+      (assoc skill' :pending []))
+    (assoc skill :pending [])))
 
 (defn observe!
   "Pure observe: call once per decision with cues before the move, actual

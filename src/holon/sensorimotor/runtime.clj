@@ -205,16 +205,24 @@
       (let [w (long (:width skill-cfg 8))]
         (vec (distinct (for [b features] (mod (long b) w))))))))
 
+(defn- skill-outcome-weight [{:keys [skill-cfg drives curiosity-bonus oid]}]
+  (let [wmap (:outcome-weights skill-cfg)]
+    (cond
+      (contains? wmap oid) (double (get wmap oid 0.0))
+      (contains? drives oid) (double (get drives oid 0.0))
+      (= oid :curiosity) (double curiosity-bonus)
+      (= oid :reward) (double (or (:default-reward-weight skill-cfg) 1.0))
+      :else (double (or (:default-outcome-weight skill-cfg) 0.0)))))
+
 (defn- skill-proposal-for [{:keys [skill-cfg skill-tables skill-cues drives
                                    agenda curiosity-bonus]}]
   (when (and skill-cfg (seq skill-tables))
     (let [tables (vals skill-tables)
           oids (keys skill-tables)
-          wmap (or (:outcome-weights skill-cfg) {})
           weights (mapv (fn [oid]
-                          (double (+ (or (get wmap oid)
-                                         (get drives oid)
-                                         (if (= oid :curiosity) curiosity-bonus 0.0))
+                          (double (+ (skill-outcome-weight
+                                      {:skill-cfg skill-cfg :drives drives
+                                       :curiosity-bonus curiosity-bonus :oid oid})
                                      (* 0.5 (double (get-in agenda [:entries oid :score] 0.0))))))
                         oids)
           eps (double (or (:epsilon skill-cfg) 0.0))
