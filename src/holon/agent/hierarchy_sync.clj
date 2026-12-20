@@ -226,15 +226,23 @@
           (assoc :goal-ids gids)
           (assoc-in [:goal-sdrs (long idx)] bits)))))
 
-(defn- validated-higher-model [base lower-transfer]
-  (let [model0 (:semimarkov base)]
+(defn- validated-higher-model [base old-lvl lower-transfer]
+  (let [model0 (:semimarkov base)
+        old-portals (:portals (:semimarkov old-lvl))]
+    ;; When old-model has portal rows, transfer-model transferred those rows
+    ;; with source/target basin mapping only, so exits still need one
+    ;; lower-transfer remap. If old-model had no portals, base-model's
+    ;; portals already came from the projected higher partition (already
+    ;; remapped by lower-transfer); remapping again would double-map them.
     (sm/validate-model
      (assoc model0 :portals
-            (remap-model-portals (:portals model0) lower-transfer)))))
+            (if (seq old-portals)
+              (remap-model-portals (:portals model0) lower-transfer)
+              (:portals model0))))))
 
 (defn- resynced-level
   [{:keys [old-lvl new-part micro lower-transfer base]}]
-  (let [model (validated-higher-model base lower-transfer)
+  (let [model (validated-higher-model base old-lvl lower-transfer)
         lvl0 (assoc base :semimarkov model
                     :options (vec (sort-by (comp canon/canonical-key :id)
                                            (vals (:options model))))

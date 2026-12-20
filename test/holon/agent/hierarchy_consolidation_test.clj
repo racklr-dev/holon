@@ -750,3 +750,69 @@
     (is (= 4 (get-in c4 [:levels 2 :basin-map :metrics :n-basins])))
     (is (h/validate-coordinator c4))
     (is (= c4 (h/restore (h/snapshot c4))))))
+
+(deftest hierarchy-level1-membership-shift-preserves-level2-model
+  (let [A [:basin :a] B [:basin :b] C [:basin :c] D [:basin :d]
+        SA [:basin :super-a] SB [:basin :super-b]
+        old-l1 (partition-from {A [:a1 :a2] B [:b1 :b2]
+                                C [:c1] D [:d1]}
+                               {A #{B} B #{A} C #{D} D #{C}})
+        new-l1 (partition-from {A [:a1 :b2] B [:b1 :a2]
+                                C [:c1] D [:d1]}
+                               {A #{B} B #{A} C #{D} D #{C}})
+        l2-part (partition-from {SA [A B] SB [C D]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 old-l1 {:current-micro :a1})
+        c2 (h/attach-partition c1 l2-part {:current-micro A})
+        stay-sa (sm/stay-option-id SA)
+        reach (sm/reach-option-id SA SB)
+        stay-sb (sm/stay-option-id SB)
+        l2-model (-> (get-in c2 [:levels 2 :semimarkov])
+                     (observe-n SA stay-sa SA 0 3)
+                     (observe-n SA reach SB 1 2)
+                     (observe-n SB stay-sb SB 2 4)
+                     (assoc-in [:failure-counts [SA reach]] 1.5)
+                     (assoc-in [:damage-totals [SA reach]] 2.25))
+        c2 (assoc-in c2 [:levels 2 :semimarkov]
+                     (sm/validate-model l2-model))
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        c3 (cons/sync-level1-partition
+            c2 {:partition new-l1 :evidence-count 9 :registry reg})
+        l2 (get-in c3 [:levels 2])
+        m2 (:semimarkov l2)]
+    (is (= new-l1 (:basin-map (get-in c3 [:levels 1])))
+        "Level1 micro assignment shifted between existing basin IDs")
+    (is (= (:micro->basin (:basin-map l2))
+           (get-in c2 [:levels 2 :basin-map :micro->basin]))
+        "Level2 projection micro->basin stayed identical")
+    (is (= 3.0 (get-in m2 [:transition-counts [SA stay-sa] SA])))
+    (is (= 2.0 (get-in m2 [:transition-counts [SA reach] SB])))
+    (is (= 4.0 (get-in m2 [:transition-counts [SB stay-sb] SB])))
+    (is (= 1.5 (get-in m2 [:failure-counts [SA reach]])))
+    (is (approx= 2.25 (get-in m2 [:damage-totals [SA reach]])))
+    (is (h/validate-coordinator c3))))
+
+(deftest hierarchy-level1-split-with-empty-old-model-portals-remaps-once
+  (let [A [:basin :a] B [:basin :b] A2 [:basin :a2]
+        SA [:basin :super-a] SB [:basin :super-b]
+        old-l1 (partition-from {A [:a1 :a2] B [:b1]}
+                               {A #{B} B #{A}})
+        new-l1 (partition-from {A [:a1] A2 [:a2] B [:b1]}
+                               {A #{A2 B} A2 #{A} B #{A}})
+        l2-part (partition-from {SA [A] SB [B]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 old-l1 {:current-micro :a1})
+        c2 (h/attach-partition c1 l2-part {:current-micro A})
+        c2 (-> c2
+               (assoc-in [:levels 2 :basin-map :portals]
+                         {[SA SB] {A 2.0}})
+               (assoc-in [:levels 2 :semimarkov :portals] {}))
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        c3 (cons/sync-level1-partition
+            c2 {:partition new-l1 :evidence-count 5 :registry reg})
+        portals (get-in c3 [:levels 2 :semimarkov :portals [SA SB]])]
+    (is (= {A 1.0 A2 1.0} portals)
+        "projected portals from old partition are remapped with lower-transfer once, not twice")
+    (is (h/validate-coordinator c3))))

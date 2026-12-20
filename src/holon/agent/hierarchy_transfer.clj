@@ -199,8 +199,9 @@
   (let [old-part (:basin-map old-level)
         old-model (:semimarkov old-level)
         base-model (:semimarkov base-level)]
-    (if (= (:micro->basin old-part) (:micro->basin new-partition))
-      base-model
+    (if (and (= (:micro->basin old-part) (:micro->basin new-partition))
+             (= (:adjacency old-part) (:adjacency new-partition)))
+      old-model
       (transfer-model
        old-model base-model
        {:old-part old-part :new-part new-partition
