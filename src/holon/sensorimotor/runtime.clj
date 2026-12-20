@@ -344,24 +344,10 @@
       (if (seq acols) (/ (double burst) (double (count acols))) 0.0))
     0.0))
 
-(defn- focus-need-matches-block? [focus bid]
-  (when (keyword? focus)
-    (let [need (name focus)
-          drive-prefix (str "drive-" need)
-          bid-ns (namespace bid)
-          bid-name (name bid)]
-      (or (= bid-name drive-prefix)
-          (.startsWith ^String bid-name (str drive-prefix "-"))
-          (= bid-ns drive-prefix)
-          (and bid-ns (.startsWith ^String bid-ns (str drive-prefix "-")))))))
-
-(defn- focus-block-match? [focus-set bid]
-  (let [ns-kw (when-let [n (namespace bid)] (keyword n))
-        local-kw (keyword (name bid))]
+(defn- focus-direct-block-match? [focus-set bid]
+  (let [ns-kw (when-let [n (namespace bid)] (keyword n))]
     (or (contains? focus-set bid)
-        (contains? focus-set local-kw)
-        (and ns-kw (contains? focus-set ns-kw))
-        (some #(focus-need-matches-block? % bid) focus-set))))
+        (and ns-kw (contains? focus-set ns-kw)))))
 
 (defn- bit-in-block? [b blk]
   (let [lo (long (:offset blk))]
@@ -370,18 +356,21 @@
 
 (defn- focused-block-features [space features focus]
   (let [fs (set focus)
-        matched (filter #(focus-block-match? fs (:id %))
-                        (vals (:blocks space)))]
-    (if (empty? matched)
+        direct (filter #(focus-direct-block-match? fs (:id %))
+                       (vals (:blocks space)))]
+    ;; Agenda need ids (e.g. :health) map to related drive blocks for context
+    ;; but never hard-filter unrelated sensory modalities/tiles. Only explicit
+    ;; block/namespace focus keys perform opt-in subset gating.
+    (if (empty? direct)
       features
-      (filter (fn [bit] (some #(bit-in-block? bit %) matched)) features))))
+      (filter (fn [bit] (some #(bit-in-block? bit %) direct)) features))))
 
 (defn- gate-features [space features focus config]
   (let [raw (cond
               (:focus-gate-fn config)
               ((:focus-gate-fn config) {:features (vec features) :focus (vec focus)
                                         :space space :config config})
-              (or (false? (:focus-gating? config)) (empty? focus))
+              (or (not (:focus-gating? config)) (empty? focus))
               features
               :else (focused-block-features space features focus))
         xs (mapv long raw)

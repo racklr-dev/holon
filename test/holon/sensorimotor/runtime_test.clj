@@ -725,41 +725,55 @@
       (is (pos? (double (get-in r2 [:observation :drive-features :needs :health
                                     :urgency])))
           "decision-time drive features show nonzero urgency after a need change")))
-  (testing "focus gates sensory features"
+  (testing "focus gating is opt-in and preserves sensory by default"
     (let [base (synthetic-opts)
           env (:env base)
           env' (update env :observe
                        (fn [f]
                          (fn [e]
                            (assoc (f e) :attention {:focus [:cam/tile-mean]}))))
-          std (rt/standard-collaborators
-               {:action-space (:action-space base)
-                :descriptor (:descriptor base)
-                :config (:config base)})
-          seen (atom nil)
-          collab (assoc std :spatial-pooler
-                        (fn [sp-state ctx]
-                          (reset! seen (vec (:features ctx)))
-                          ((:spatial-pooler std) sp-state ctx)))
-          opts (-> base
-                   (assoc :env env')
-                   (assoc :collaborators collab))
-          _r (rt/step (rt/make-runtime opts))
+          capture-features
+          (fn [opts]
+            (let [std (rt/standard-collaborators
+                       {:action-space (:action-space opts)
+                        :descriptor (:descriptor opts)
+                        :config (:config opts)})
+                  seen (atom nil)
+                  collab (assoc std :spatial-pooler
+                                (fn [sp-state ctx]
+                                  (reset! seen (vec (:features ctx)))
+                                  ((:spatial-pooler std) sp-state ctx)))]
+              (rt/step (rt/make-runtime
+                        (assoc opts :collaborators collab)))
+              @seen))
+          default-fs (capture-features (assoc base :env env'))
+          optin-fs (capture-features
+                    (assoc base :env env'
+                           :config (assoc (:config base) :focus-gating? true)))
+          custom-fs (capture-features
+                     (assoc base :env env'
+                            :config (assoc (:config base)
+                                           :focus-gate-fn
+                                           (fn [{:keys [features]}]
+                                             (vec (take 1 features))))))
           block (get-in base [:feature-space :blocks :cam/tile-mean])
           lo (long (:offset block))
           hi (+ lo (long (:width block)))
-          fs @seen]
-      (is (seq fs))
-      (is (every? #(and (>= (long %) lo) (< (long %) hi)) fs)
-          "focused block retains only matching sensory feature bits")
-      ;; ungated baseline includes other blocks
-      (let [gated-set (set fs)
-            r-full (rt/step (rt/make-runtime base))
-            full-features (vec (sensory/observation->features
-                                (:sensory (:observation r-full))
-                                (:feature-space base)))]
-        (is (every? (set full-features) fs)
-            "gated features are a subset of the full sensory features")))))
+          r-full (rt/step (rt/make-runtime (assoc base :env env')))
+          full-features (vec (sensory/observation->features
+                              (:sensory (:observation r-full))
+                              (:feature-space base)))]
+      (is (seq default-fs))
+      (is (= (set full-features) (set default-fs))
+          "default attention focus never zeroes sensory features")
+      (is (seq optin-fs))
+      (is (every? #(and (>= (long %) lo) (< (long %) hi)) optin-fs)
+          "explicit :focus-gating? true gates within the focused block")
+      (is (every? (set full-features) optin-fs)
+          "opt-in gated features are a subset of full features")
+      (is (not= (set default-fs) (set optin-fs)))
+      (is (= [(first full-features)] custom-fs)
+          "custom :focus-gate-fn hook is honored"))))
 
 
 (deftest runtime-default-reward-skill-weight-is-active
@@ -892,16 +906,24 @@
 
 (deftest runtime-focus-gating-maps-agenda-need-ids-to-drive-blocks
   (let [base (synthetic-opts)
-        health-spec {:id :aux
-                     :observe (fn [state _]
-                                [state {:blocks
-                                        {:drive-health-normalized
-                                         {:modality :drive :width 4 :sdr [1 2]}}
-                                        :scalars {}}])}
-        adapters (conj (:adapters base) {:id :aux :adapter health-spec})
+        aux-spec {:id :aux
+                  :observe (fn [state _]
+                             [state {:blocks
+                                     {:drive-health-normalized
+                                      {:modality :drive :width 4 :sdr [1 2]}}
+                                     :scalars {}}])}
+        hud-spec {:id :hud
+                  :observe (fn [state _]
+                             [state {:blocks
+                                     {:health {:modality :hud :width 4
+                                               :sdr [0 2 3]}}
+                                     :scalars {}}])}
+        adapters (into (:adapters base)
+                       [{:id :aux :adapter aux-spec}
+                        {:id :hud :adapter hud-spec}])
         [pipe obs] (sensory/pipeline-observe
                     (sensory/make-pipeline adapters)
-                    {:cam (slice-frame :a) :aux {}})
+                    {:cam (slice-frame :a) :aux {} :hud {}})
         space (holon.agent.features/make-space
                (sensory/observation->feature-blocks obs))
         need {:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
@@ -912,7 +934,8 @@
         env' (assoc env
                     :observe (fn [e]
                                (assoc (orig-observe e)
-                                      :inputs {:cam (slice-frame :a) :aux {}}
+                                      :inputs {:cam (slice-frame :a)
+                                               :aux {} :hud {}}
                                       :need-values {:health 0.2}))
                     :step (fn [e a]
                             (let [r (orig-step e a)]
@@ -922,29 +945,49 @@
                    :needs [need]
                    :agenda {:max-entries 4 :floor 0.001 :decay-rate 0.0
                             :hysteresis 0.0 :weights {:drive 1.0}})
-        std (rt/standard-collaborators
-             {:action-space (:action-space base)
-              :descriptor (:descriptor base)
-              :config cfg})
-        seen (atom nil)
-        collab (assoc std :spatial-pooler
-                      (fn [sp-state ctx]
-                        (reset! seen (vec (:features ctx)))
-                        ((:spatial-pooler std) sp-state ctx)))
-        opts (-> base
-                 (assoc :adapters adapters :feature-space space :env env' :config cfg)
-                 (assoc :collaborators collab))
-        r (rt/step (rt/make-runtime opts))
-        block (get-in space [:blocks :aux/drive-health-normalized])
-        lo (long (:offset block))
-        hi (+ lo (long (:width block)))
-        fs @seen]
+        run-with (fn [config]
+                   (let [std (rt/standard-collaborators
+                              {:action-space (:action-space base)
+                               :descriptor (:descriptor base)
+                               :config config})
+                         seen (atom nil)
+                         collab (assoc std :spatial-pooler
+                                       (fn [sp-state ctx]
+                                         (reset! seen (vec (:features ctx)))
+                                         ((:spatial-pooler std) sp-state ctx)))
+                         opts (-> base
+                                  (assoc :adapters adapters
+                                         :feature-space space
+                                         :env env' :config config)
+                                  (assoc :collaborators collab))
+                         r (rt/step (rt/make-runtime opts))]
+                     {:r r :fs @seen}))
+        default-run (run-with cfg)
+        optin-run (run-with (assoc cfg :focus-gating? true))
+        r (:r default-run)
+        fs (:fs default-run)
+        optin-fs (:fs optin-run)
+        full-features (vec (sensory/observation->features
+                            (:sensory (:observation r)) space))
+        cam-block (get-in space [:blocks :cam/tile-mean])
+        cam-lo (long (:offset cam-block))
+        cam-hi (+ cam-lo (long (:width cam-block)))
+        aux-block (get-in space [:blocks :aux/drive-health-normalized])
+        aux-lo (long (:offset aux-block))
+        aux-hi (+ aux-lo (long (:width aux-block)))
+        hud-block (get-in space [:blocks :hud/health])
+        hud-lo (long (:offset hud-block))
+        hud-hi (+ hud-lo (long (:width hud-block)))]
     (is (= [:health] (vec (:agenda-focus (:telemetry r))))
         "agenda produces health focus without env attention block ids")
-    (is (seq fs))
-    (is (every? #(and (>= (long %) lo) (< (long %) hi)) fs)
-        "agenda need focus keeps only the related drive-health block features")))
-
+    (is (= (set full-features) (set fs))
+        "agenda health focus retains visual, HUD and drive features by default")
+    (is (some #(and (>= (long %) cam-lo) (< (long %) cam-hi)) fs)
+        "visual tile features remain active under health focus")
+    (is (some #(and (>= (long %) aux-lo) (< (long %) aux-hi)) fs))
+    (is (some #(and (>= (long %) hud-lo) (< (long %) hud-hi)) fs))
+    (is (= (set full-features) (set optin-fs))
+        "even opt-in need focus does not black out unrelated sensory modalities")))
 
 (deftest runtime-validation-flag-gates-state-validation
   (let [base (synthetic-opts)
