@@ -169,48 +169,47 @@
      {:schema-version schema-version :needs needs :events event-ids
       :threshold th :entries entries :size (count entries)})))
 
-(defn encode-outcome
-  "Encode per-need delta map + event set to a deterministic outcome index.
+(defn- changed-outcome-candidates [entries deltas th]
+  (vec (for [e entries
+             :when (and (:need e) (contains? deltas (:need e)))
+             :let [d (double (get deltas (:need e) 0.0))
+                   b (cond (> d th) 1 (< d (- th)) -1 :else 0)]
+             :when (and (= (long (:bin e)) (long b))
+                        (not (zero? (long b))))]
+         {:index (:index e) :need (:need e) :bin (long b)
+          :magnitude (Math/abs d)})))
 
-  Mapping: (1) among needs present in `deltas`, a changed bin (loss/gain
-  beyond threshold) wins; the largest |delta| is chosen, ties by schema need
-  order. This makes every need's loss/gain bin and non-first need changes
-  reachable even when every need has a delta entry. (2) Otherwise a matching
-  event category is chosen in schema event order, so each event category is
-  reachable and takes precedence over stable need bins. (3) Otherwise the
-  stable bin of the first need present in `deltas` (schema order) is used;
-  sparse deltas can therefore address any need's stable bin. Defaults to 0."
+(defn- best-changed-outcome [changed]
+  (when (seq changed)
+    (first (sort-by (fn [c]
+                      [(- (double (:magnitude c))) (long (:index c))])
+                    changed))))
+
+(defn- event-outcome-index [entries event-set]
+  (some (fn [e]
+          (when (and (:event e) (contains? event-set (:event e)))
+            (:index e)))
+        entries))
+
+(defn- stable-outcome-index [entries deltas]
+  (some (fn [e]
+          (when (and (:need e) (= 0 (:bin e))
+                     (contains? deltas (:need e)))
+            (:index e)))
+        entries))
+
+(defn encode-outcome
+  "Encode per-need deltas + event set to a deterministic outcome index:
+  changed need bin (largest |delta|, ties by schema order) wins, else a
+  matching event category, else the first present need's stable bin, else 0."
   [schema deltas events]
   (let [th (double (:threshold schema 0.05))
         entries (:entries schema)
-        changed (vec (for [e entries
-                           :when (and (:need e) (contains? deltas (:need e)))
-                           :let [d (double (get deltas (:need e) 0.0))
-                                 b (cond (> d th) 1 (< d (- th)) -1 :else 0)]
-                           :when (and (= (long (:bin e)) (long b))
-                                      (not (zero? (long b))))]
-                       {:index (:index e) :need (:need e) :bin (long b)
-                        :magnitude (Math/abs d)}))
-        best-changed (when (seq changed)
-                       (first (sort-by (fn [c]
-                                         [(- (double (:magnitude c)))
-                                          (long (:index c))])
-                                       changed)))
-        event-set (set events)
-        event-index (some (fn [e]
-                            (when (and (:event e)
-                                       (contains? event-set (:event e)))
-                              (:index e)))
-                          entries)
-        stable-index (some (fn [e]
-                             (when (and (:need e) (= 0 (:bin e))
-                                        (contains? deltas (:need e)))
-                               (:index e)))
-                           entries)]
-    (or (:index best-changed)
-        event-index
-        stable-index
-        0)))
+        changed (changed-outcome-candidates entries deltas th)
+        best (best-changed-outcome changed)
+        event-index (event-outcome-index entries (set events))
+        stable-index (stable-outcome-index entries deltas)]
+    (or (:index best) event-index stable-index 0)))
 
 (defn outcome-utilities
   "Utility per outcome = expected drive reduction from current needs/values

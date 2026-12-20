@@ -58,6 +58,7 @@
             [holon.agent.grounding-test]
             [holon.agent.graph-test]
             [holon.agent.metastable-test]
+            [holon.agent.hierarchy-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -137,6 +138,7 @@
     holon.agent.grounding-test
     holon.agent.graph-test
     holon.agent.metastable-test
+    holon.agent.hierarchy-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test

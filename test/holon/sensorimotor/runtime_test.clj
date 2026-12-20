@@ -1467,3 +1467,158 @@
         "later ticks still compute urgency against prior needs")
     (is (= (runtime-key r2) (runtime-key r2-restored))
         "snapshot/restore preserves terminal soft-reset state")))
+
+
+(defn- hierarchy-runtime-opts []
+  (let [base (synthetic-opts)
+        env {:initial {:micro 0 :tick 0}
+             :observe (fn [{:keys [micro]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :state-id micro :decision-state micro
+                         :needs {:energy 0.5} :drives {:drive 0.8}
+                         :attention {:focus []}})
+             :step (fn [env _]
+                     (let [t (inc (long (:tick env 0)))
+                           next-micro (case (mod t 4) 1 0 2 1 3 1 0 0)
+                           m (long (:micro env 0))]
+                       {:env (assoc env :micro next-micro :tick t)
+                        :reward 0.0 :terminal? false
+                        :outcome 0
+                        :transition {:action 0 :state m :next-state next-micro
+                                     :outcome 0 :reward 0.0
+                                     :state-id m :next-state-id next-micro}}))}
+        ground {:max-active 4 :threshold 0.05
+                :outcome-schema (grounding/make-outcome-schema [] [:e1 :e2])
+                :state-fn (fn [ctx] (get-in ctx [:env-observation :state-id]))}
+        hcfg {:enabled? true :max-levels 2 :max-basins 4
+              :min-basin-size 1 :min-clusters 2 :max-clusters 2
+              :min-timescale-separation 1.2 :min-dwell-ratio 0.4
+              :max-boundary-flux 0.65 :min-edge-count 1.0
+              :consolidation-interval 4 :min-evidence-observations 4
+              :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+              :level-horizon 2 :option-exploration-weight 1.0}]
+    (-> base
+        (assoc :env env)
+        (assoc-in [:config :grounding] ground)
+        (assoc-in [:config :hierarchy] hcfg))))
+
+(deftest runtime-default-off-has-no-hierarchy-state
+  (let [r (rt/advance (rt/make-runtime (synthetic-opts)) 2)]
+    (is (not (contains? r :hierarchy)))
+    (is (not (contains? (:telemetry r) :hierarchy)))
+    (is (not (contains? (:observation r) :hierarchy)))))
+
+(deftest runtime-opt-in-hierarchy-discovers-level-and-persists
+  (let [opts (hierarchy-runtime-opts)
+        r0 (rt/make-runtime opts)
+        r4 (rt/advance r0 4)
+        h4 (:hierarchy r4)
+        l1 (get-in h4 [:levels 1])]
+    (is (some? h4))
+    (is (= 1 (count (:levels (:hierarchy r0))))
+        "starts with primitive level 0 only")
+    (is (= 2 (count (:levels h4)))
+        "consolidation cadence attaches level 1 after observed transitions")
+    (is (= :relational (:kind l1)))
+    (is (= 1 (:source-level (:top-down h4))))
+    (is (> (double (get-in h4 [:top-down :precision-raw])) 0.0))
+    (is (sm/validate-state (dissoc r4 :holon.sensorimotor.runtime/config
+                                   :holon.sensorimotor.runtime/collaborators)))
+    (is (contains? (:telemetry r4) :hierarchy))
+    (is (= 2 (:level-count (:hierarchy (:telemetry r4)))))
+    (is (= (:active-option (:hierarchy (:telemetry r4)))
+           (get-in h4 [:levels 1 :current :option])))
+    (let [r6 (rt/advance r4 2)
+          effe-cands (vals (get-in r6 [:decision :efe :candidate-scores]))]
+      (is (some #(contains? (:terms %) :top-down) effe-cands)
+          "lower-level EFE receives the projected top-down state-prior term")
+      (is (some #(not (zero? (double (:top-down (:terms %))))) effe-cands))
+      (is (> (long (get-in r6 [:hierarchy :clock :event-clock])) 0)
+          "hierarchy event clock advances on boundary crossings")
+      (testing "snapshot/restore/reset include hierarchy deterministically"
+        (let [snap (rt/snapshot r6)
+              restored (rt/restore snap)
+              reset (rt/reset r6)]
+          (is (= (runtime-key r6) (runtime-key restored)))
+          (is (= (:hierarchy r6) (:hierarchy restored)))
+          (is (= 1 (count (:levels (:hierarchy reset))))
+              "full runtime reset rebuilds hierarchy from config")
+          (is (= (:hierarchy (rt/make-runtime opts)) (:hierarchy reset)))))
+      (testing "malformed hierarchy state is rejected by validation"
+        (is (thrown? Exception
+                     (sm/validate-state
+                      (dissoc (assoc-in r6 [:hierarchy :levels] [])
+                              :holon.sensorimotor.runtime/config
+                              :holon.sensorimotor.runtime/collaborators))))))))
+
+
+(defn- hierarchy-threat-opts [health]
+  (let [base (hierarchy-runtime-opts)
+        base-observe (:observe (:env base))]
+    (-> base
+        (assoc-in [:config :needs]
+                  [{:id :health :setpoint 1.0 :range [0.5 1.0]
+                    :weight 1.0 :exponent 1.0 :floor 0.1}])
+        (update :env
+                (fn [env]
+                  (assoc env
+                         :observe
+                         (fn [e]
+                           (assoc (base-observe e)
+                                  :need-values {:health (double @health)}
+                                  :needs {:health (double @health)}))))))))
+
+(deftest runtime-opt-in-hierarchy-validate-flag-and-config-validation
+  (testing "invalid or disabled hierarchy configs are handled deterministically"
+    (doseq [h ["bad" {:max-levels 0} {:level-gamma 2.0}
+               {:duration-discount-mode :bad}]]
+      (let [err (try (rt/make-runtime
+                      (assoc-in (synthetic-opts) [:config :hierarchy] h))
+                     nil (catch Exception e (ex-data e)))]
+        (is (= :invalid-hierarchy (:error err)) (pr-str h))))
+    (let [r (rt/advance
+             (rt/make-runtime
+              (assoc-in (synthetic-opts) [:config :hierarchy] false)) 1)]
+      (is (not (contains? r :hierarchy)))
+      (is (not (contains? (:telemetry r) :hierarchy)))))
+  (testing ":validate? gates full state validation while hierarchy is active"
+    (let [opts (assoc-in (hierarchy-runtime-opts) [:config :validate?] true)
+          r4 (rt/advance (rt/make-runtime opts) 4)
+          restored (rt/restore (rt/snapshot r4))]
+      (is (= 2 (count (:levels (:hierarchy r4)))))
+      (is (sm/validate-state
+           (dissoc r4 :holon.sensorimotor.runtime/config
+                   :holon.sensorimotor.runtime/collaborators)))
+      (is (= (:hierarchy r4) (:hierarchy restored)))
+      (is (= (:telemetry r4) (:telemetry restored))))))
+
+(deftest runtime-hierarchy-top-down-threat-attenuation-and-recovery
+  (let [health (atom 0.5)
+        opts (hierarchy-threat-opts health)
+        r4 (rt/advance (rt/make-runtime opts) 4)
+        raw4 (double (get-in r4 [:hierarchy :top-down :precision-raw]))
+        eff4 (double (get-in r4 [:hierarchy :top-down :precision-effective]))]
+    (is (= 2 (count (:levels (:hierarchy r4)))))
+    (is (pos? raw4))
+    (is (< (Math/abs (- raw4 eff4)) 1.0e-8))
+    (reset! health 0.0)
+    (let [r5 (rt/advance r4 1)
+          h5 (:hierarchy r5)
+          cands5 (vals (get-in r5 [:decision :efe :candidate-scores]))]
+      (is (= 0.0 (double (get-in h5 [:top-down :precision-effective])))
+          "floor/drive threat vetoes top-down precision smoothly")
+      (is (some #(contains? (:terms %) :top-down) cands5)
+          "state-prior term remains wired at zero precision")
+      (is (every? #(zero? (double (:top-down (:terms %)))) cands5)
+          "low-level threat removes top-down bias without mode switch")
+      (reset! health 0.5)
+      (let [r6 (rt/advance r5 2)
+            h6 (:hierarchy r6)
+            raw6 (double (get-in h6 [:top-down :precision-raw]))
+            eff6 (double (get-in h6 [:top-down :precision-effective]))]
+        (is (pos? raw6))
+        (is (< (Math/abs (- raw6 eff6)) 1.0e-8)
+            "top-down bias resumes when the local threat clears")
+        (is (sm/validate-state
+             (dissoc r6 :holon.sensorimotor.runtime/config
+                     :holon.sensorimotor.runtime/collaborators)))))))

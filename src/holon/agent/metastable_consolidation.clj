@@ -233,7 +233,7 @@
                  (long (:next-due-tick c (long (:consolidation-interval opts 64)))))
              (>= (long (:evidence-count c 0))
                  (long (:min-evidence-observations opts 20))))
-      (consolidate c evidence)
+      (consolidate c (or evidence {:counts (:counts c)}))
       c)))
 
 (defn- new-partitioner-state [cfg]

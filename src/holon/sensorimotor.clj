@@ -7,7 +7,8 @@
   adapters, SP/TM, regions/beliefs/EFE, policy/Q/arbiter and telemetry.
   Higher-level loops and checkpoint/restore live in the dedicated stage
   integrations and the synthetic vertical slice."
-  (:require [holon.arrays :as arrays]
+  (:require [holon.agent.hierarchy-validation :as hierarchy-validation]
+            [holon.arrays :as arrays]
             [holon.sdr :as sdr]
             [holon.sensory :as sensory]))
 
@@ -311,7 +312,7 @@
   grounded state/outcome bridge, short-term skill tables and logged reward
   channels. Present blocks are validated against their schema versions."
   [:need-values :drive-features :agenda :curiosity :curiosity-bonus
-   :grounding :skill :credit-channels :credit-reward])
+   :grounding :skill :credit-channels :credit-reward :hierarchy])
 
 (defn- finite-number? [x]
   (and (number? x)
@@ -392,12 +393,16 @@
     (when-not (finite-number? (:credit-reward state))
       (fail! "state :credit-reward must be finite" {:credit-reward (:credit-reward state)}))))
 
+(defn- check-hierarchy! [state]
+  (when (some? (:hierarchy state))
+    (hierarchy-validation/validate-coordinator (:hierarchy state))))
+
 (defn- validate-integrated-state [state]
   (check-need-values! state :need-values)
   (check-need-values! state :prev-need-values)
   (doseq [check [check-drive-features! check-agenda! check-curiosity!
                  check-grounding! check-skill! check-credit!
-                 check-habitual-pending!]]
+                 check-habitual-pending! check-hierarchy!]]
     (check state)))
 
 (defn validate-state
@@ -432,3 +437,9 @@
   [snapshot]
   (validate-state snapshot)
   (arrays/clone-value snapshot))
+
+
+(defn sorted-sdr
+  "Canonical sorted/deduplicated SDR long-array over shared bit indices."
+  ^longs [bits]
+  (sdr/sdr bits))

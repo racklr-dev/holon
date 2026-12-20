@@ -99,12 +99,7 @@
            (* (/ 1.0 120.0) iv2 iv2)
            (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
 
-(defn- dirichlet-row-novelty
-  "Expected parameter information gain about one outcome Dirichlet row from
-  one additional outcome draw: H(Q(o)) - E_theta[H(P(o|theta))] using the
-  closed-form Dirichlet expected entropy. Positive for uncertain/untried
-  rows, decaying with concentration."
-  ^double [model action state]
+(defn- dirichlet-row-alphas [model action state]
   (belief/validate-action-model model)
   (let [S (long (:states model))
         O (long (:outcomes model))
@@ -117,20 +112,27 @@
             (throw (ex-info "action model state out of range"
                             {:error :invalid-action-model :state state})))
         prior (double (:prior model))
-        base (* (+ (* a S) s) O)
-        alphas (vec (for [o (range O)]
-                      (+ prior (double (nth (:outcome-counts model) (+ base o))))))
-        total (reduce + 0.0 alphas)
+        base (* (+ (* a S) s) O)]
+    (vec (for [o (range O)]
+           (+ prior (double (nth (:outcome-counts model) (+ base o))))))))
+
+(defn- dirichlet-novelty-value [alphas]
+  (let [total (reduce + 0.0 alphas)
         q (mapv #(/ (double %) total) alphas)
         h (preference/entropy q)
         psi-total (digamma (+ total 1.0))
         e-term (reduce + 0.0
-                       (for [o (range O)
+                       (for [o (range (count q))
                              :let [qo (double (nth q o))
                                    ao (double (nth alphas o))]]
-                         (* qo (- (digamma (+ ao 1.0)) psi-total))))
-        v (+ h e-term)]
-    (max 0.0 v)))
+                         (* qo (- (digamma (+ ao 1.0)) psi-total))))]
+    (max 0.0 (+ h e-term))))
+
+(defn- dirichlet-row-novelty
+  "Expected parameter information gain about one outcome Dirichlet row from
+  one additional outcome draw (closed-form expected entropy difference)."
+  ^double [model action state]
+  (dirichlet-novelty-value (dirichlet-row-alphas model action state)))
 
 (defn dirichlet-parameter-novelty
   "Public helper: posterior Dirichlet parameter novelty for (action,state)."

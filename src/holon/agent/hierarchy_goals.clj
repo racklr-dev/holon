@@ -1,0 +1,71 @@
+(ns holon.agent.hierarchy-goals
+  "Bounded stable goal/option slot registry and sparse block SDR encoding for
+  hierarchy DecisionLevels (EDN-safe, deterministic, no RNG)."
+  (:require [holon.canonical :as canon]))
+
+(set! *unchecked-math* true)
+
+(defn empty-registry
+  [width active-bits]
+  {:id->slot {} :slot->id {} :next-slot 0 :archived {}
+   :width (long width) :active-bits (long active-bits)})
+
+(defn- stable-hash [id width]
+  (let [h (canon/sha256 (canon/canonical-edn id))
+        n (reduce (fn [acc ch]
+                    (mod (+ (* 31 (long acc)) (int ch)) 2147483647))
+                  0 h)]
+    (mod n (max 1 (long width)))))
+
+(defn- archive-slot? [reg id]
+  (contains? (:archived reg) id))
+
+(defn- allocate-slot [reg id]
+  (let [w (long (:width reg 64))
+        next-slot (long (:next-slot reg 0))]
+    (if (< next-slot w)
+      [(-> reg
+           (assoc-in [:id->slot id] next-slot)
+           (assoc-in [:slot->id next-slot] id)
+           (assoc :next-slot (inc next-slot)))
+       next-slot]
+      [reg (stable-hash id w)])))
+
+(defn ensure-slot
+  "Return [registry' slot] for stable goal ID `id`. Active and archived IDs
+  keep their slot; new IDs allocate the next slot until the block width is
+  full, then use the bounded stable-hash projection without growing state."
+  [reg id]
+  (cond
+    (contains? (:id->slot reg) id)
+    [reg (long (get-in reg [:id->slot id]))]
+    (archive-slot? reg id)
+    [reg (long (get-in reg [:archived id]))]
+    :else (allocate-slot reg id)))
+
+(defn archive-id
+  "Archive an active goal ID retaining its slot mapping (never reused by a
+  different ID since :next-slot stays monotonic)."
+  [reg id]
+  (if-let [slot (get-in reg [:id->slot id])]
+    (-> reg
+        (update :id->slot dissoc id)
+        (update :slot->id dissoc slot)
+        (assoc-in [:archived id] (long slot)))
+    reg))
+
+(defn encode-slot-bits
+  "Deterministic sparse active-bit vector inside the goal block width for a
+  slot: `:goal-active-bits` contiguous bits starting at the slot modulo
+  width."
+  [reg slot]
+  (let [w (max 1 (long (:width reg 64)))
+        k (min (long (:active-bits reg 4)) w)]
+    (vec (sort (distinct
+                (mapv #(mod (+ (long slot) (long %)) w) (range k)))))))
+
+(defn ensure-goal-sdr
+  "Ensure stable slot for `id` and return [registry' active-bit-vector]."
+  [reg id]
+  (let [[reg' slot] (ensure-slot reg id)]
+    [reg' (encode-slot-bits reg' slot)]))

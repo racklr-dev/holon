@@ -56,39 +56,50 @@
         (recur (inc i) (if (> x 0.0) (- acc (* x (Math/log x))) acc)))
       acc)))
 
-(defn info-gain
-  "Expected information gain (mutual information in nats) about hidden
-  states `qs` from observations whose likelihood rows are `likelihood`
-  (likelihood[s] is the observation distribution given state s).
-  Zero for a certain state belief or an uninformative observation model."
-  ^double [likelihood qs]
-  (let [rows (vec likelihood)
-        qs (vec qs)
-        ns (count qs)
-        _ (when (or (not= ns (count rows)) (zero? ns))
-            (throw (ex-info "likelihood and state belief shapes differ"
-                            {:rows (count rows) :states ns})))
-        no (count (first rows))
-        qo (double-array no)]
+(defn- check-info-gain-shapes! [rows qs]
+  (let [ns (count qs)
+        no (count (first rows))]
+    (when (or (not= ns (count rows)) (zero? ns))
+      (throw (ex-info "likelihood and state belief shapes differ"
+                      {:rows (count rows) :states ns})))
+    (doseq [row rows]
+      (when (not= no (count row))
+        (throw (ex-info "likelihood row lengths differ"
+                        {:expected no :actual (count row)}))))
+    no))
+
+(defn- outcome-mixture [rows qs no]
+  (let [qo (double-array no)
+        ns (count qs)]
     (dotimes [s ns]
       (let [ps (double (nth qs s))
             row (nth rows s)]
-        (when (not= no (count row))
-          (throw (ex-info "likelihood row lengths differ" {:state s})))
         (when (pos? ps)
           (dotimes [o no]
             (aset qo o (+ (aget qo o) (* ps (double (nth row o)))))))))
-    (let [ho (entropy (vec qo))
-          hcond (loop [s 0 acc 0.0]
-                  (if (< s ns)
-                    (let [ps (double (nth qs s))]
-                      (recur (inc s)
-                             (if (pos? ps)
-                               (+ acc (* ps (entropy (nth rows s))))
-                               acc)))
-                    acc))
-          mi (- ho hcond)]
-      (if (< mi 0.0) 0.0 mi))))
+    (vec qo)))
+
+(defn- conditional-entropy [rows qs]
+  (loop [s 0 acc 0.0]
+    (if (< s (count qs))
+      (let [ps (double (nth qs s))]
+        (recur (inc s)
+               (if (pos? ps)
+                 (+ acc (* ps (entropy (nth rows s))))
+                 acc)))
+      acc)))
+
+(defn info-gain
+  "Expected information gain in nats about hidden states `qs` from
+  likelihood rows (zero for certain/uninformative beliefs)."
+  ^double [likelihood qs]
+  (let [rows (vec likelihood)
+        qs (vec qs)
+        no (check-info-gain-shapes! rows qs)
+        ho (entropy (outcome-mixture rows qs no))
+        hcond (conditional-entropy rows qs)
+        mi (- ho hcond)]
+    (if (< mi 0.0) 0.0 mi)))
 
 (defn drive->log-preference
   "Map of need id -> -drive, the preference view of a drive map."

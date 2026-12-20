@@ -224,3 +224,23 @@
                  (m/restore (assoc (m/snapshot c3)
                                    :partition (assoc p2 :status :bad)))))
     (is (= c3 (m/restore (m/snapshot c3))))))
+
+
+(deftest metastable-observe-transition-cadence-consolidates-accumulated-counts
+  (let [opts {:consolidation-interval 4 :min-evidence-observations 4
+              :min-edge-count 1.0 :min-clusters 2 :max-clusters 2
+              :min-basin-size 1 :min-timescale-separation 1.2
+              :min-dwell-ratio 0.4 :max-boundary-flux 0.65
+              :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+              :max-basins 4}
+        c0 (m/make-partitioner opts)
+        c1 (reduce (fn [c [a b]] (m/observe-transition c a b))
+                   c0 [[0 0] [0 1] [1 1] [1 0]])
+        p (:partition c1)]
+    (is (= 4 (long (:tick c1))))
+    (is (= :partition (:status p))
+        "cadence trigger partitions the partitioner's accumulated transition counts")
+    (is (= 2 (count (:basin->micros p))))
+    (is (= (get-in p [:metrics :n-micro]) 2))
+    (is (= :accepted (get-in c1 [:last-result :status])))
+    (is (= c1 (m/restore (m/snapshot c1))))))

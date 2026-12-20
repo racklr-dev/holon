@@ -1,0 +1,129 @@
+(ns holon.agent.hierarchy-levels
+  "Uniform DecisionLevel construction from shared grounding schema/registry
+  and metastable partitions, plus level state helpers."
+  (:require [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-validation :as hv]
+            [holon.agent.metastable :as metastable]
+            [holon.agent.semimarkov :as sm]
+            [holon.canonical :as canon]))
+
+(set! *unchecked-math* true)
+
+(def schema-version hv/schema-version)
+
+(defn empty-accum []
+  {:reward 0.0 :need-deltas {} :events [] :damage 0.0})
+
+(defn primitive-options [action-count]
+  (vec (for [a (range (long action-count))]
+         {:id [:option :primitive a] :kind :primitive :action (long a)
+          :source :primitive :target :primitive :local-index (long a)})))
+
+(defn identity-basin-map []
+  {:schema-version schema-version :type :identity-basin-map :identity true
+   :micro->basin {} :basin->micros {} :basins {} :adjacency {}
+   :portals {} :metrics {:n-micro 0 :n-basins 0} :status :partition
+   :canonical-order []})
+
+(defn empty-confidence []
+  {:efe-margin 0.0 :planning-uncertainty 0.0 :visits 0 :efe-confidence 0.0})
+
+(defn empty-level-stats []
+  {:ticks 0 :boundary-crossings 0 :interrupts 0 :relabels 0
+   :spawn-events 0 :top-down-applied 0})
+
+(defn empty-current []
+  {:basin nil :micro nil :option nil :target nil :kind nil
+   :sojourn-start-tick 0 :sojourn 0 :start-micro nil :last-micro nil
+   :accum (empty-accum)})
+
+(defn level0 [opts cfg]
+  (let [schema (:outcome-schema opts)
+        O (max 1 (long (or (:size schema) 1)))
+        model (sm/make-model
+               {:outcomes O :states [] :prior (:prior cfg 1.0)
+                :forget (:forget cfg 0.99)
+                :duration-prior (:duration-prior cfg)
+                :max-degree (:max-degree cfg 8)})]
+    {:schema-version schema-version :level 0 :kind :primitive
+     :outcome-schema schema :registry (:registry opts)
+     :basin-map (identity-basin-map) :semimarkov model
+     :options (primitive-options (:actions opts 1))
+     :current (empty-current) :confidence (empty-confidence)
+     :consolidation {:last-tick 0 :next-due 0 :evidence-count 0
+                     :partition-history [] :pending-transfer nil}
+     :stats (empty-level-stats) :cache {:efe nil}}))
+
+(defn- partition-portals [partition]
+  (into {}
+        (for [[k row] (:portals partition)]
+          [k (into {} (for [[exit c] row] [exit (double c)]))])))
+
+(defn- partition-model [partition cfg schema]
+  (let [O (max 1 (long (or (:size schema) 1)))
+        basins (canon/sort-canonical (keys (:basin->micros partition)))
+        adj (:adjacency partition)
+        model0 (sm/make-model
+                {:outcomes O :states basins
+                 :max-degree (:max-degree cfg 8)
+                 :prior (:prior cfg 1.0) :forget (:forget cfg 0.99)
+                 :duration-prior (:duration-prior cfg)})
+        model1 (reduce (fn [m b]
+                         (sm/set-local-options m b (vec (get adj b #{}))))
+                       model0 basins)]
+    (assoc model1 :portals (partition-portals partition))))
+
+(defn- registry-for-basins [partition opts cfg]
+  (let [reg0 (or (:registry opts)
+                 (grounding/make-state-registry
+                  {:max-active (long (:max-basins cfg 8))}))]
+    (reduce (fn [r b]
+              (if (contains? (:id->state r) b)
+                r
+                (first (grounding/ensure-state r b))))
+            reg0 (canon/sort-canonical (keys (:basin->micros partition))))))
+
+(defn- relational-current [partition model micro]
+  (let [basin (when (some? micro) (get-in partition [:micro->basin micro]))
+        stay (when basin (sm/stay-option-id basin))]
+    (assoc (empty-current)
+           :basin basin :micro micro
+           :option (when (contains? (:options model) stay) stay)
+           :target (when stay basin) :kind (when stay :stay)
+           :start-micro micro :last-micro micro)))
+
+(defn make-relational-level
+  "Build a relational DecisionLevel from a validated metastable partition."
+  [level-index partition opts]
+  (metastable/validate-partition partition)
+  (let [cfg (or (:config opts) (hv/merge-config {}))
+        schema (:outcome-schema opts)
+        model (partition-model partition cfg schema)
+        registry (registry-for-basins partition opts cfg)
+        interval (long (:consolidation-interval cfg 64))]
+    {:schema-version schema-version :level (long level-index)
+     :kind :relational :outcome-schema schema :registry registry
+     :basin-map partition :semimarkov model
+     :options (planner/option-records model)
+     :current (relational-current partition model (:current-micro opts))
+     :confidence (empty-confidence)
+     :consolidation {:last-tick 0 :next-due interval :evidence-count 0
+                     :partition-history [] :pending-transfer nil}
+     :stats (empty-level-stats) :cache {:efe nil}}))
+
+(defn mapped-basin [level micro]
+  (when (some? micro)
+    (get-in level [:basin-map :micro->basin micro])))
+
+(defn set-current-basin [coord {:keys [level-index basin micro tick]}]
+  (let [level (get-in coord [:levels level-index])
+        model (:semimarkov level)
+        stay (when basin (sm/stay-option-id basin))]
+    (assoc-in coord [:levels level-index :current]
+              (assoc (empty-current)
+                     :basin basin :micro micro
+                     :option (when (contains? (:options model) stay) stay)
+                     :target (when stay basin) :kind (when stay :stay)
+                     :sojourn-start-tick (long tick)
+                     :start-micro micro :last-micro micro))))

@@ -20,6 +20,7 @@
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.skill :as skill]
             [holon.arrays :as arrays]
             [holon.columns.spatial-pooler :as sp]
@@ -27,7 +28,6 @@
             [holon.region.decision :as region-decision]
             [holon.region.state :as rst]
             [holon.scope.runtime :as srt]
-            [holon.sdr :as sdr]
             [holon.sensorimotor :as sm]
             [holon.sensory :as sensory]))
 
@@ -398,7 +398,7 @@
         n (long (or (:n space) 0))]
     (when-not (every? #(and (>= (long %) 0) (< (long %) n)) xs)
       (fail! "focus-gated features out of range" {:space-n n}))
-    (sdr/sdr xs)))
+    (sm/sorted-sdr xs)))
 
 (defn- resolve-current-ground-state
   "Resolve the current grounded state index before planning from the current
@@ -450,11 +450,10 @@
               (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
                                       :drive total-drive :uncertainty unc
                                       :candidates candidates}))
-          opts (merge (:efe-opts config)
-                      {:state state
-                       :preferences prefs
-                       :action-space action-space
-                       :intrinsic-bonus intrinsic-bonuses})
+          opts (hierarchy-runtime/merge-decision-opts
+                config ctx (:grounding ground-res)
+                {:state state :preferences prefs :action-space action-space
+                 :intrinsic-bonus intrinsic-bonuses})
           arb-features (into {} (map (fn [a] [(long a) phi]) candidates))
           res (decision/decide
                {:head (get-in ctx [:decision :head])
@@ -624,7 +623,7 @@
       (active? :scope)
       (assoc :scope
              (fn [rt ctx]
-               (let [bits (sdr/sdr (or (:spatial-columns ctx) (:features ctx)))
+               (let [bits (sm/sorted-sdr (or (:spatial-columns ctx) (:features ctx)))
                      y (if-let [f (:scope-observation-fn config)]
                          (f ctx)
                          (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
@@ -700,7 +699,7 @@
   optional :telemetry collaborator override (fn [state base] -> map)."
   [runtime]
   (let [collab (::collaborators runtime {})
-        base (derive-telemetry runtime)]
+        base (hierarchy-runtime/attach-telemetry (derive-telemetry runtime) runtime)]
     (if-let [f (:telemetry collab)]
       (f runtime base)
       base)))
@@ -757,7 +756,7 @@
                                       :preferences :preferences-fn :efe-opts :combine
                                       :regions-event-fn :regions-entity-fn
                                       :scope-observation-fn :joint-features :needs-config
-                                      :validate? :validate-state?]))
+                                      :hierarchy :validate? :validate-state?]))
         pipeline0 (make-pipeline-from opts)
         [pipeline obs0 obs-spec]
         (if-let [obs (:observation initial)]
@@ -780,7 +779,8 @@
         collab0 (standard-collaborators
                  {:action-space aspace :descriptor descriptor
                   :config cfg :include? (:include-collaborators opts)})
-        collab (merge collab0 (or (:collaborators opts) {}))
+        collab (merge (hierarchy-runtime/collab collab0 opts cfg)
+                      (or (:collaborators opts) {}))
         regions0 (clone-state (or (:regions initial)
                                   (fail! "runtime :initial needs :regions" {})))
         beliefs0 (clone-state (or (:beliefs initial)
@@ -814,6 +814,10 @@
                                            (vec (or (:events grounding-cfg) []))
                                            {:threshold (:threshold grounding-cfg)}))
                       :current-id nil})
+        hierarchy0 (hierarchy-runtime/make-coordinator
+                    {:opts opts :ecfg ecfg :grounding grounding0
+                     :regions regions0 :beliefs beliefs0 :aspace aspace
+                     :needs needs-spec})
         skill-tables0 (when (some? skill-cfg)
                         (let [w (long (:width skill-cfg 8))
                               a (long (:actions skill-cfg 2))
@@ -869,7 +873,7 @@
                  needs-spec (assoc :needs-config needs-spec)
                  agenda0 (assoc :agenda agenda0)
                  curiosity0 (assoc :curiosity curiosity0 :curiosity-context nil)
-                 grounding0 (assoc :grounding grounding0))
+                 grounding0 (assoc :grounding grounding0) hierarchy0 (assoc :hierarchy hierarchy0))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg) collab)]
     (sm/validate-state (dissoc rt ::config ::collaborators))
@@ -1003,7 +1007,7 @@
                                             :skill-cues skill-cues
                                             :drives drives :agenda agenda1
                                             :curiosity-bonus curiosity-bonus})
-        ctx0 {:step step-no :config ecfg :runtime runtime :env env0
+        ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
               :env-observation env-obs :observation sm-obs
               :sensory-observation (:sensory sm-obs)
               :features features :needs needs :drives drives
@@ -1026,6 +1030,8 @@
               :arbiter (:arbiter runtime)
               :grounding (:grounding runtime)
               :outcome-schema (get-in runtime [:grounding :outcome-schema])}
+        ctx0 (cond-> ctx0-base
+               (:hierarchy runtime) (assoc :hierarchy (:hierarchy runtime)))
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)
@@ -1141,15 +1147,21 @@
                     :reward reward
                     :outcome (:outcome env-result)
                     :terminal? terminal?
-                    :next-env env'
-                    :pipeline pipe'
+                    :next-env env' :pipeline pipe'
+                    :grounding grounding' :need-deltas deltas
                     :observation sm-obs)
         learn-fn (require-collab collab :learn)
         learn-res (learn-fn ctx5)
         _ (when-not (map? learn-res)
             (fail! "learn collaborator must return a map" {:result learn-res}))
+        drive-features' (when needs-spec
+                           (goals/drive-features needs-spec next-values need-values))
+        hierarchy' (hierarchy-runtime/run-stage
+                    runtime (assoc ctx5 :drive-features
+                                   (or drive-features' drive-features)) collab)
+        ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         eff-fn (require-collab collab :efference-copy)
-        [htm'' eff-info] (stage-result (eff-fn tm' ctx5))
+        [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
         ;; Terminal soft episode boundary: clear TM activity/predictions while
         ;; keeping learned connections, clear transient attention state while
         ;; keeping learned associations. Full runtime/reset remains separate.
@@ -1192,8 +1204,6 @@
                           attention')
         credit' (if (contains? learn-res :credit)
                   (:credit learn-res) (:credit runtime))
-        drive-features' (when needs-spec
-                           (goals/drive-features needs-spec next-values need-values))
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))
@@ -1243,10 +1253,9 @@
                                          :decision (select-keys dec-res [:phi])
                                          :learn (select-keys learn-res [:credit-reward])
                                          :efference-copy eff-info))
-                      curiosity-state
-                      (assoc :curiosity-context
-                             (when-not terminal?
-                               {:key curiosity-key :action action-id})))]
+                      curiosity-state (assoc :curiosity-context
+                                             (when-not terminal? {:key curiosity-key :action action-id}))
+                      hierarchy' (assoc :hierarchy hierarchy'))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

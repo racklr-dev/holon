@@ -46,30 +46,31 @@
       (* w (max 0.0 cap) s))
     0.0))
 
-(defn drive
-  "Drive of need `need` at homeostatic value `h`. Zero inside :range (and
-  at/above setpoint for a satiating supply need); otherwise
-  weight * dist(h, :range)^exponent, where dist is 0 inside [lo hi],
-  lo - h below the range, and h - hi above it, plus a bounded smooth floor
-  penalty of at most weight * :floor-penalty (default floor-penalty-cap)
-  when h approaches :floor from above and saturates at/below it."
-  ^double [need ^double h]
-  (let [{:keys [setpoint weight exponent satisfaction? satiation?]} need
+(defn- drive-distance ^double [^double h ^double lo ^double hi]
+  (cond (< h lo) (- lo h) (> h hi) (- h hi) :else 0.0))
+
+(defn- drive-base ^double [need ^double h range]
+  (let [lo (double (nth range 0))
+        hi (double (nth range 1))
+        {:keys [setpoint weight exponent satisfaction? satiation?]} need
         sp (double (or setpoint 0.0))
         w (double (or weight 1.0))
         n (double (or exponent 2.0))
-        [lo hi] (need-range need)
         inside? (and (>= h lo) (<= h hi))
-        satiated? (and (or satisfaction? satiation?)
-                       (>= h sp))
-        dev (cond
-              (< h lo) (- lo h)
-              (> h hi) (- h hi)
-              :else 0.0)
-        base (if (or inside? satiated?)
-               0.0
-               (* w (Math/pow dev n)))]
-    (+ base (floor-penalty need h lo hi))))
+        satiated? (and (or satisfaction? satiation?) (>= h sp))]
+    (if (or inside? satiated?)
+      0.0
+      (* w (Math/pow (drive-distance h lo hi) n)))))
+
+(defn drive
+  "Drive of need `need` at homeostatic value `h`: zero inside :range (and
+  at/above setpoint for a satiating need), else weight * distance^exponent
+  plus bounded smooth floor penalty near :floor."
+  ^double [need ^double h]
+  (let [range (need-range need)
+        lo (double (nth range 0))
+        hi (double (nth range 1))]
+    (+ (drive-base need h range) (floor-penalty need h lo hi))))
 
 (defn drives
   "Map need id -> drive at variable values map `values`."
