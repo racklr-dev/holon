@@ -66,10 +66,16 @@
   (let [emb (:embeddings reg)]
     (when (and (seq emb) (sequential? embedding))
       (let [dist2 (fn [a b] (reduce + 0.0 (map (fn [x y] (let [d (- (double x) (double y))] (* d d))) a b)))
-            best (reduce (fn [[bi bd] [id e]]
-                           (let [d (dist2 embedding e)]
-                             (if (or (nil? bi) (< d (double bd)) (and (= d (double bd)) (< (str id) (str bi))))
-                               [id d] [bi bd])))
+            best (reduce (fn [best [id e]]
+                           (let [d (dist2 embedding e)
+                                 bi (nth best 0)
+                                 bd (nth best 1)]
+                             (cond
+                               (nil? bi) [id d]
+                               (< d (double bd)) [id d]
+                               (and (= d (double bd))
+                                    (neg? (compare (str id) (str bi)))) [id d]
+                               :else best)))
                          [nil nil] emb)]
         (first best)))))
 
