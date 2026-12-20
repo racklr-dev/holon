@@ -1,0 +1,225 @@
+(ns holon.agent.hierarchy-transfer
+  "Deterministic partition-repartition transfer for relational DecisionLevels:
+  routes sparse Semi-Markov counts, outcomes, durations, failures/damage,
+  portals and options across grounding/metastable basin split/merge/birth
+  descriptors while preserving unaffected rows and stable basin/option IDs."
+  (:require [holon.agent.hierarchy-levels :as levels]
+            [holon.agent.metastable :as metastable]
+            [holon.agent.semimarkov :as sm]
+            [holon.canonical :as canon]))
+
+(set! *unchecked-math* true)
+
+(defn- explicit-transfers [descriptors]
+  (reduce (fn [m d]
+            (merge-with (fn [a b] (vec (distinct (concat a b))))
+                        m (:counts-transfer d)))
+          {} descriptors))
+
+(defn partition-transfer-map
+  "Map every old basin ID to sorted new basin IDs via metastable transfer
+  descriptors with membership fallback for unchanged basins."
+  [old-part new-part opts]
+  (let [descs (metastable/transfer-descriptors old-part new-part opts)
+        explicit (explicit-transfers descs)
+        new-ids (set (keys (:basin->micros new-part)))
+        m2b (:micro->basin new-part)]
+    (into {}
+          (for [[ob members] (:basin->micros old-part)]
+            (let [xs (concat (get explicit ob [])
+                             (when (contains? new-ids ob) [ob])
+                             (keep #(get m2b %) members))]
+              [ob (vec (sort-by canon/canonical-key
+                                (distinct (filter new-ids xs))))])))))
+
+(defn- option-id-for [model source target]
+  (let [oid (if (= source target)
+              (sm/stay-option-id source)
+              (sm/reach-option-id source target))]
+    (when (contains? (:options model) oid) oid)))
+
+(defn- option-pairs [model transfer old-opt]
+  (let [srcs (get transfer (:source old-opt) [(:source old-opt)])]
+    (if (= :stay (:kind old-opt))
+      (vec (distinct (keep (fn [s]
+                             (when-let [oid (option-id-for model s s)]
+                               [s oid]))
+                           srcs)))
+      (let [tgts (get transfer (:target old-opt)
+                      [(:target old-opt)])]
+        (vec (distinct (for [s srcs t tgts
+                             :let [oid (option-id-for model s t)]
+                             :when oid]
+                         [s oid])))))))
+
+(defn- next-distribution [transfer old-next share amount]
+  (let [nexts (get transfer old-next [old-next])
+        n (max 1 (count nexts))
+        part (* (double amount) (double share) (/ 1.0 (double n)))]
+    (for [nn nexts :when (> part 0.0)] [nn part])))
+
+(defn- add-transition [acc pair next-state value]
+  (update-in acc [:transition-counts pair next-state]
+             (fnil + 0.0) (double value)))
+
+(defn- add-outcome [acc pair outcome value]
+  (update-in acc [:outcome-counts pair outcome]
+             (fnil + 0.0) (double value)))
+
+(defn- add-scalar [acc field pair value]
+  (update-in acc [field pair] (fnil + 0.0) (double value)))
+
+(defn- transfer-transitions [acc transfer ctx]
+  (let [{:keys [old-row pair share]} ctx]
+    (reduce
+     (fn [a [old-next c]]
+       (reduce (fn [a2 [nn w]] (add-transition a2 pair nn w))
+               a (next-distribution transfer old-next share c)))
+     acc old-row)))
+
+(defn- transfer-outcomes [acc ctx]
+  (let [{:keys [old-out pair share]} ctx]
+    (reduce (fn [a [o c]]
+              (add-outcome a pair o (* (double c) (double share))))
+            acc old-out)))
+
+(defn- add-duration-row [acc pair node]
+  (update acc :durations
+          (fn [ds]
+            (if-let [old (get ds pair)]
+              (assoc ds pair (sm/merge-durations old node))
+              (assoc ds pair node)))))
+
+(defn- row-payload [old-model k]
+  {:old-row (get-in old-model [:transition-counts k] {})
+   :old-out (get-in old-model [:outcome-counts k] {})
+   :fail (double (get-in old-model [:failure-counts k] 0.0))
+   :dmg (double (get-in old-model [:damage-totals k] 0.0))
+   :node (get-in old-model [:durations k])})
+
+(defn- transfer-pair [acc transfer ctx]
+  (let [{:keys [payload pair share]} ctx
+        {:keys [old-row old-out fail dmg node]} payload
+        rctx {:old-row old-row :old-out old-out :pair pair :share share}
+        a1 (if (seq old-row) (transfer-transitions acc transfer rctx) acc)
+        a2 (if (seq old-out) (transfer-outcomes a1 rctx) a1)
+        a3 (if (pos? fail)
+             (add-scalar a2 :failure-counts pair (* fail share))
+             a2)
+        a4 (if (pos? dmg)
+             (add-scalar a3 :damage-totals pair (* dmg share))
+             a3)]
+    (if node (add-duration-row a4 pair node) a4)))
+
+(defn- transfer-row-components [acc old-model transfer k]
+  (let [old-opt (get-in old-model [:options (second k)])
+        pairs (option-pairs (:base-model acc) transfer old-opt)]
+    (if (empty? pairs)
+      acc
+      (let [payload (row-payload old-model k)
+            share (/ 1.0 (double (count pairs)))]
+        (reduce (fn [a pair]
+                  (transfer-pair a transfer
+                                 {:payload payload :pair pair :share share}))
+                acc pairs)))))
+
+(defn- old-row-keys [old-model]
+  (vec (sort-by canon/canonical-key
+                (distinct
+                 (concat (keys (:transition-counts old-model))
+                         (keys (:outcome-counts old-model))
+                         (keys (:failure-counts old-model))
+                         (keys (:damage-totals old-model))
+                         (keys (:durations old-model)))))))
+
+(defn- transfer-all-rows [acc old-model transfer]
+  (reduce (fn [a k] (transfer-row-components a old-model transfer k))
+          acc (old-row-keys old-model)))
+
+(defn- portal-pairs [transfer old-src old-tgt]
+  (let [srcs (get transfer old-src [old-src])
+        tgts (get transfer old-tgt [old-tgt])]
+    (vec (distinct (for [s srcs t tgts :when (not= s t)] [s t])))))
+
+(defn- add-portal-exits [acc pair exits share]
+  (reduce (fn [a [exit c]]
+            (update-in a [:portals pair exit]
+                       (fnil + 0.0) (* (double c) (double share))))
+          acc exits))
+
+(defn- transfer-portal-row [acc transfer [old-src old-tgt] exits]
+  (let [pairs (portal-pairs transfer old-src old-tgt)]
+    (if (empty? pairs)
+      acc
+      (let [share (/ 1.0 (double (count pairs)))]
+        (reduce (fn [a pair] (add-portal-exits a pair exits share))
+                acc pairs)))))
+
+(defn- transfer-portal-rows [acc old-model transfer]
+  (reduce-kv (fn [a k exits] (transfer-portal-row a transfer k exits))
+             acc (:portals old-model)))
+
+(defn- empty-transfer-acc [base-model]
+  {:base-model base-model :transition-counts {} :outcome-counts {}
+   :failure-counts {} :damage-totals {} :durations {} :portals {}})
+
+(defn- transferred-model [base-model acc old-model]
+  (let [portals (if (seq (:portals old-model))
+                  (:portals acc)
+                  (:portals base-model))
+        model (-> base-model
+                  (assoc :transition-counts (:transition-counts acc)
+                         :outcome-counts (:outcome-counts acc)
+                         :failure-counts (:failure-counts acc)
+                         :damage-totals (:damage-totals acc)
+                         :portals portals
+                         :durations (:durations acc)
+                         :observations (long (:observations old-model 0))))]
+    (sm/validate-model model)))
+
+(defn transfer-model
+  "Transfer sparse model rows from old-model into base-model according to
+  old/new partitions and transfer descriptors."
+  [old-model base-model {:keys [old-part new-part opts]}]
+  (let [transfer (partition-transfer-map old-part new-part opts)
+        acc0 (empty-transfer-acc base-model)
+        acc1 (transfer-all-rows acc0 old-model transfer)
+        acc2 (transfer-portal-rows acc1 old-model transfer)]
+    (transferred-model base-model acc2 old-model)))
+
+(defn- transfer-base-level [old-level new-partition opts]
+  (levels/make-relational-level
+   (long (:level old-level)) new-partition
+   (merge opts {:outcome-schema (:outcome-schema old-level)
+                :current-micro (get-in old-level [:current :micro])})))
+
+(defn- transferred-level-model [old-level base-level new-partition opts]
+  (let [old-part (:basin-map old-level)
+        old-model (:semimarkov old-level)
+        base-model (:semimarkov base-level)]
+    (if (= (:micro->basin old-part) (:micro->basin new-partition))
+      base-model
+      (transfer-model
+       old-model base-model
+       {:old-part old-part :new-part new-partition
+        :opts {:partition-hysteresis
+               (get-in opts [:config :partition-hysteresis])}}))))
+
+(defn- finalize-transferred-level [old-level base-level model]
+  (assoc base-level
+         :semimarkov model
+         :options (vec (sort-by (comp canon/canonical-key :id)
+                                (vals (:options model))))
+         :confidence (:confidence old-level)
+         :stats (:stats old-level)
+         :consolidation (:consolidation old-level)
+         :cache (select-keys (:cache old-level) [:top-down])))
+
+(defn transfer-level
+  "Build a repartitioned level transferring learned model data from old-level;
+  preserves stats/confidence/consolidation metadata and current microstate."
+  [old-level new-partition opts]
+  (metastable/validate-partition new-partition)
+  (let [base-level (transfer-base-level old-level new-partition opts)
+        model (transferred-level-model old-level base-level new-partition opts)]
+    (finalize-transferred-level old-level base-level model)))

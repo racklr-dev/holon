@@ -5,6 +5,7 @@
   bounded goal-ID SDR context."
   (:require [clojure.edn :as edn]
             [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchy-consolidation :as consolidation]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
@@ -29,13 +30,6 @@
 (defn invalid! [msg data]
   (throw (ex-info msg (merge {:error :invalid-hierarchy} data))))
 
-(defn- metastable-opts [cfg]
-  (select-keys cfg
-               [:max-basins :min-basin-size :min-clusters :max-clusters
-                :min-timescale-separation :min-dwell-ratio :max-boundary-flux
-                :min-edge-count :likelihood-tau :consolidation-interval
-                :min-evidence-observations :partition-hysteresis]))
-
 (defn- empty-clock []
   {:tick 0 :event-clock 0 :last-event-tick 0})
 
@@ -50,11 +44,13 @@
    :updated-tick nil})
 
 (defn- empty-shock []
-  {:cusum-state 0.0 :shock-count 0 :last-shock-tick nil})
+  {:cusum-state 0.0 :shock-count 0 :last-shock-tick nil
+   :detector {:cp 0.0 :cn 0.0 :n 0 :alarms [] :last-alarm nil}})
 
 (defn- empty-coordinator-stats []
   {:spawns 0 :splits 0 :merges 0 :interrupts 0 :relabels 0
-   :dormant-ticks {0 0} :events-processed 0 :boundary-crossings 0})
+   :consolidations 0 :dormant-ticks {0 0} :events-processed 0
+   :boundary-crossings 0})
 
 (defn- resolve-actions [opts]
   (let [am (:action-model opts)
@@ -70,8 +66,10 @@
                                    (:goal-active-bits cfg 4))
    :goal-sdrs {} :shock (empty-shock)
    :consolidation {:next-due-tick interval :interval interval
-                   :partitioner part :last-result nil}
-   :spawn {:evidence-window [] :candidates [] :rejected []}
+                   :partitioner part :last-result nil
+                   :last-consolidation nil}
+   :spawn {:evidence-window [] :candidates [] :rejected []
+           :pending-candidate nil :pending-count 0 :last-result nil}
    :stats (empty-coordinator-stats) :telemetry {}})
 
 (defn make-coordinator
@@ -89,7 +87,7 @@
         l0 (levels/level0 {:outcome-schema schema :registry registry
                            :actions (resolve-actions opts)} cfg)
         interval (long (:consolidation-interval cfg 64))
-        part (metastable/make-partitioner (metastable-opts cfg))]
+        part (metastable/make-partitioner (levels/metastable-opts cfg))]
     (validate-coordinator
      (coordinator-map cfg l0 interval part))))
 
@@ -127,6 +125,11 @@
           (assoc :levels (conj (:levels coord) lvl))
           (update-in [:stats :dormant-ticks] assoc idx 0)
           (update-in [:stats :spawns] (fnil inc 0)))))))
+
+(defn consolidate
+  "Explicit slow-cadence consolidation trigger (optionally with step-data)."
+  ([coord] (consolidation/consolidate-now coord {}))
+  ([coord step-data] (consolidation/consolidate-now coord step-data)))
 
 (defn snapshot
   "Validated EDN-safe snapshot of hierarchy coordinator state."

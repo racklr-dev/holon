@@ -36,6 +36,7 @@
   {:spawns (:spawns stats 0) :splits (:splits stats 0)
    :merges (:merges stats 0) :interrupts (:interrupts stats 0)
    :relabels (:relabels stats 0)
+   :consolidations (:consolidations stats 0)
    :boundary-crossings (:boundary-crossings stats 0)
    :events-processed (:events-processed stats 0)
    :top-down-applied (:top-down-applied stats 0)})
@@ -43,7 +44,17 @@
 (defn- consolidation-summary [coord]
   {:next-due-tick (get-in coord [:consolidation :next-due-tick])
    :interval (get-in coord [:consolidation :interval])
-   :last-result (get-in coord [:consolidation :last-result])})
+   :last-result (get-in coord [:consolidation :last-result])
+   :last-consolidation (get-in coord [:consolidation :last-consolidation])})
+
+(defn- failure-damage-summary [levels]
+  (reduce (fn [{:keys [failures damage]} level]
+            (let [m (:semimarkov level)]
+              {:failures (+ failures (reduce + 0.0
+                                             (vals (:failure-counts m {}))))
+               :damage (+ damage (reduce + 0.0
+                                         (vals (:damage-totals m {}))))}))
+          {:failures 0.0 :damage 0.0} levels))
 
 (defn- level-summaries [levels]
   (mapv (fn [[i l]] (summarize-level i l))
@@ -84,4 +95,5 @@
   [coord]
   (merge (core-summary coord)
          (active-summary coord)
+         (failure-damage-summary (:levels coord))
          {:consolidation (consolidation-summary coord)}))

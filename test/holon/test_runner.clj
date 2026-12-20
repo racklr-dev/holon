@@ -59,6 +59,7 @@
             [holon.agent.graph-test]
             [holon.agent.metastable-test]
             [holon.agent.hierarchy-test]
+            [holon.agent.hierarchy-consolidation-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -139,6 +140,7 @@
     holon.agent.graph-test
     holon.agent.metastable-test
     holon.agent.hierarchy-test
+    holon.agent.hierarchy-consolidation-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test

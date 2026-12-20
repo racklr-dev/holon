@@ -1,0 +1,433 @@
+(ns holon.agent.hierarchy-consolidation-test
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
+            [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchy :as h]
+            [holon.agent.hierarchy-consolidation :as cons]
+            [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-transfer :as transfer]
+            [holon.agent.metastable :as m]
+            [holon.agent.semimarkov :as sm]
+            [holon.canonical :as canon]))
+
+(defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1.0e-8))
+
+(defn- outcome-schema []
+  (grounding/make-outcome-schema
+   [{:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+     :exponent 1.0 :floor 0.1}] []))
+
+(defn- make-coord [cfg actions]
+  (h/make-coordinator
+   {:config cfg
+    :outcome-schema (outcome-schema)
+    :registry (grounding/make-state-registry {:max-active 16})
+    :actions actions}))
+
+(defn- zero-df [] {:needs {} :total-drive 0.0})
+
+(defn- step-data [prev next reward deltas events]
+  {:prev-state-id prev :next-state-id next :reward reward
+   :need-deltas deltas :events events :action 0
+   :drive-features (zero-df) :uncertainty 0.0 :damage 0.0
+   :preferences [0.0 0.0 0.0]})
+
+(defn- singleton-partition [micros basin-ids adjacency]
+  (let [m2b (zipmap micros basin-ids)
+        b2m (into {} (for [[m b] m2b] [b [m]]))
+        basins (into {} (for [b basin-ids]
+                          [b {:id b :members (get b2m b)
+                              :size 1 :confidence 1.0}]))
+        n (count micros)
+        adj (into {} (for [b basin-ids]
+                       [b (set (get adjacency b #{}))]))]
+    {:schema-version 1 :type :partition
+     :micro->basin m2b :basin->micros b2m :basins basins
+     :adjacency adj :portals {}
+     :metrics {:n-micro n :n-basins (count basin-ids)
+               :micro-diameter (dec n) :basin-diameter (dec n)
+               :internal-dwell-ratio 0.9 :boundary-flux 0.1
+               :spectral-gap 0.2 :timescale-separation 2.0}
+     :status :partition
+     :canonical-order (canon/sort-canonical micros)}))
+
+(defn- corridor-partition []
+  (singleton-partition
+   [:a :b :c :d]
+   [[:basin :a] [:basin :b] [:basin :c] [:basin :d]]
+   {[:basin :a] #{[:basin :b]}
+    [:basin :b] #{[:basin :a] [:basin :c]}
+    [:basin :c] #{[:basin :b] [:basin :d]}
+    [:basin :d] #{[:basin :c]}}))
+
+(defn- fork-partition []
+  (singleton-partition
+   [:a :b :c]
+   [[:basin :a] [:basin :b] [:basin :c]]
+   {[:basin :a] #{[:basin :b] [:basin :c]}
+    [:basin :b] #{[:basin :a]}
+    [:basin :c] #{[:basin :a]}}))
+
+(defn- spawn-coord
+  ([] (spawn-coord {}))
+  ([overrides]
+   (make-coord
+    (merge {:max-levels 3 :spawn-max-levels 3 :spawn-min-evidence 4
+            :min-evidence-observations 4 :consolidation-interval 100
+            :min-basin-size 2 :min-clusters 2 :max-clusters 2
+            :min-timescale-separation 1.2 :min-dwell-ratio 0.5
+            :max-boundary-flux 0.5 :min-edge-count 1.0
+            :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+            :level-horizon 2 :forget 1.0
+            :duration-prior {:shape 10.0 :rate 1.0}}
+           overrides)
+    2)))
+
+(defn- observe-n [model state oid next outcome n]
+  (reduce (fn [m _] (sm/observe-option m state oid next outcome 1))
+          model (range (long n))))
+
+(defn- seed-stay-row [model state next outcome n]
+  (observe-n model state (sm/stay-option-id state) next outcome n))
+
+(defn- seed-corridor-counts [model]
+  (let [A [:basin :a] B [:basin :b] C [:basin :c] D [:basin :d]]
+    (-> model
+        (seed-stay-row A A 0 2)
+        (seed-stay-row A B 0 10)
+        (seed-stay-row B A 0 10)
+        (seed-stay-row B B 0 2)
+        (seed-stay-row B C 0 1)
+        (seed-stay-row C B 0 1)
+        (seed-stay-row C C 0 2)
+        (seed-stay-row C D 0 10)
+        (seed-stay-row D C 0 10)
+        (seed-stay-row D D 0 2))))
+
+(defn- seed-complete-counts [model states]
+  (reduce (fn [m s]
+            (reduce (fn [m2 t] (seed-stay-row m2 s t 0 5))
+                    m states))
+          model states))
+
+(defn- with-level1-model [coord f]
+  (update-in coord [:levels 1 :semimarkov] f))
+
+(defn- fill-residual [coord n]
+  (reduce (fn [c i]
+            (h/step c (assoc (step-data :a :a 0.0 {} []) :drive-residual 1.0)))
+          coord (range (long n))))
+
+(defn- spawn-ready-coord [& [overrides]]
+  (let [c (spawn-coord overrides)
+        c1 (h/attach-partition c (corridor-partition) {:current-micro :a})
+        c2 (with-level1-model c1 seed-corridor-counts)]
+    (fill-residual c2 4)))
+
+(defn- spawn-ready-complete-coord []
+  (let [c (spawn-coord)
+        c1 (h/attach-partition c (corridor-partition) {:current-micro :a})
+        states (planner/basin-ids (get-in c1 [:levels 1]))
+        c2 (with-level1-model c1 #(seed-complete-counts % states))]
+    (fill-residual c2 4)))
+
+(deftest hierarchy-emergent-spawn-requires-all-criteria-and-hysteresis
+  (testing "all criteria met spawns a uniform relational level with portals"
+    (let [c (spawn-ready-coord)
+          c1 (h/consolidate c)
+          l2 (get-in c1 [:levels 2])]
+      (is (= 3 (count (:levels c1))))
+      (is (= :relational (:kind l2)))
+      (is (= 2 (long (:level l2))))
+      (is (= (get-in c1 [:levels 1 :outcome-schema])
+             (:outcome-schema l2)))
+      (is (sm/validate-model (:semimarkov l2)))
+      (is (seq (:portals (:semimarkov l2)))
+          "spawn transfers aggregated lower-level portal counts")
+      (is (seq (:transition-counts (:semimarkov l2)))
+          "spawn transfers aggregated lower-level transition counts")
+      (is (= :spawned (get-in c1 [:spawn :last-result :status])))
+      (is (= 2 (long (get-in c1 [:stats :spawns])))
+          "explicit level-1 attach plus emergent level-2 spawn")
+      (is (>= (long (get-in c1 [:stats :consolidations])) 1))
+      (is (some #(and (= :level-spawned (:kind %)) (= 2 (:level %)))
+                (:events c1)))
+      (is (h/validate-coordinator c1))
+      (is (= c1 (h/restore (h/snapshot c1))))))
+  (testing "flat complete/bandit graph never spawns even with sustained drive"
+    (let [c (spawn-ready-complete-coord)
+          c1 (h/consolidate c)]
+      (is (= 2 (count (:levels c1))))
+      (is (= :rejected (get-in c1 [:spawn :last-result :status])))
+      (is (some #{:flat :no-spectral-gap :diameter-within-horizon}
+                (get-in c1 [:spawn :last-result :reasons])))
+      (is (= 1 (count (get-in c1 [:spawn :rejected]))))))
+  (testing "no sustained residual blocks spawn"
+    (let [c (spawn-coord)
+          c1 (h/attach-partition c (corridor-partition)
+                                 {:current-micro :a})
+          c2 (with-level1-model c1 seed-corridor-counts)
+          c3 (h/consolidate c2)]
+      (is (= 2 (count (:levels c3))))
+      (is (some #{:no-sustained-residual}
+                (get-in c3 [:spawn :last-result :reasons])))))
+  (testing "hysteresis cadences debounce unstable spawn candidate"
+    (let [c (spawn-ready-coord {:partition-hysteresis
+                                {:cadences 2 :min-overlap 0.5}})
+          c1 (h/consolidate c)
+          c2 (h/consolidate c1)]
+      (is (= 2 (count (:levels c1))))
+      (is (= :pending (get-in c1 [:spawn :last-result :status])))
+      (is (= 1 (long (get-in c1 [:spawn :pending-count]))))
+      (is (= 3 (count (:levels c2))))
+      (is (= :spawned (get-in c2 [:spawn :last-result :status])))))
+  (testing "max-levels/spawn-max-levels cap rejects extra levels"
+    (doseq [overrides [{:max-levels 1 :spawn-max-levels 3}
+                       {:max-levels 3 :spawn-max-levels 1}]]
+      (let [c (spawn-ready-coord overrides)
+            c1 (h/consolidate c)
+            reasons (set (get-in c1 [:spawn :last-result :reasons]))]
+        (is (= 2 (count (:levels c1))))
+        (is (or (contains? reasons :max-levels)
+                (contains? reasons :spawn-max-levels)))))))
+
+(defn- fork-coord [overrides]
+  (let [cfg (merge {:max-levels 3 :spawn-min-evidence 20
+                    :consolidation-interval 1000
+                    :min-basin-size 1 :min-clusters 2 :max-clusters 2
+                    :min-timescale-separation 1.2 :min-dwell-ratio 0.3
+                    :max-boundary-flux 0.7 :min-edge-count 1.0
+                    :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+                    :level-horizon 2 :forget 1.0
+                    :interrupt-quantile 1.0
+                    :duration-prior {:shape 1.0 :rate 1.0}}
+                   overrides)
+        c (make-coord cfg 2)]
+    (h/attach-partition c (fork-partition))))
+
+(deftest hierarchy-timeout-interrupt-failure-damage-and-replan
+  (let [c0 (fork-coord nil)
+        ;; initialize basin A and deterministically select reach B first
+        c1 (h/step c0 (step-data :a :a 0.0 {} []))
+        opt-b (sm/reach-option-id [:basin :a] [:basin :b])
+        opt-c (sm/reach-option-id [:basin :a] [:basin :c])]
+    (is (= opt-b (get-in c1 [:levels 1 :current :option])))
+    (let [step-dmg (assoc (step-data :a :a 0.0 {} []) :damage 1.0)
+          c6 (reduce (fn [c _] (h/step c step-dmg))
+                     c1 (range 5))
+          l1 (get-in c6 [:levels 1])
+          intr (first (filter #(= :option-interrupted (:kind %))
+                              (:events c6)))
+          model (:semimarkov l1)]
+      (is (= 1 (long (get-in l1 [:stats :interrupts]))))
+      (is (= 1 (long (get-in c6 [:stats :interrupts]))))
+      (is (= :timeout (:cause intr)))
+      (is (= opt-b (:option intr)))
+      (is (= 5 (long (:duration intr))))
+      (is (approx= 5.0 (:damage intr)))
+      (is (pos? (double (get-in model [:failure-counts [[:basin :a] opt-b]] 0.0)))
+          "intended option failure count recorded")
+      (is (approx= 5.0 (get-in model [:damage-totals [[:basin :a] opt-b]]))
+          "accumulated damage recorded")
+      (is (pos? (double (get-in model [:transition-counts
+                                       [[:basin :a] opt-b] [:basin :a]] 0.0)))
+          "failed self-transition recorded")
+      (is (pos? (long (get-in model [:durations [[:basin :a] opt-b]
+                                     :observations] 0))))
+      (is (= opt-c (get-in l1 [:current :option]))
+          "replan explores the alternative reach option")
+      (is (= [:basin :c] (get-in l1 [:current :target])))
+      (is (= c6 (h/restore (h/snapshot c6))))
+      (is (h/validate-coordinator c6)))))
+
+(deftest hierarchy-cusum-shock-interrupt
+  (let [c0 (fork-coord nil)
+        c1 (h/step c0 (step-data :a :a 0.0 {} []))
+        opt-b (sm/reach-option-id [:basin :a] [:basin :b])
+        c2 (h/step c1 (assoc (step-data :a :a 0.0 {} []) :shock-residual 6.0))
+        l1 (get-in c2 [:levels 1])
+        model (:semimarkov l1)
+        intr (first (filter #(= :option-interrupted (:kind %))
+                            (:events c2)))]
+    (is (= 1 (long (get-in c2 [:shock :shock-count]))))
+    (is (= 2 (long (get-in c2 [:shock :last-shock-tick]))))
+    (is (= 1 (count (get-in c2 [:shock :detector :alarms]))))
+    (is (= :shock (:cause intr)))
+    (is (= opt-b (:option intr)))
+    (is (= 1 (long (get-in l1 [:stats :interrupts]))))
+    (is (pos? (double (get-in model [:failure-counts [[:basin :a] opt-b]] 0.0))))
+    (is (pos? (double (get-in model [:transition-counts
+                                     [[:basin :a] opt-b] [:basin :a]] 0.0))))
+    (is (= c2 (h/restore (h/snapshot c2))))
+    (testing "explicit shock flag also trips detector and interrupts"
+      (let [c3 (h/step c1 (assoc (step-data :a :a 0.0 {} []) :shock? true))]
+        (is (= 1 (long (get-in c3 [:shock :shock-count]))))
+        (is (some #(= :shock (:cause %)) (:events c3)))))))
+
+(deftest hierarchy-hindsight-relabel-on-unexpected-exit
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        c0 (fork-coord nil)
+        c1 (h/step c0 (step-data :a :a 0.0 {} []))
+        opt-b (sm/reach-option-id A B)
+        opt-c (sm/reach-option-id A C)]
+    (is (= opt-b (get-in c1 [:levels 1 :current :option])))
+    (let [c2 (h/step c1 (assoc (step-data :a :c 0.0 {:health 0.2} [])
+                               :damage 2.0))
+          l1 (get-in c2 [:levels 1])
+          model (:semimarkov l1)
+          term (first (filter #(= :option-terminated (:kind %))
+                              (:events c2)))]
+      (is (= C (get-in l1 [:current :basin])))
+      (is (:failure? term))
+      (is (:relabel? term))
+      (is (= opt-c (:relabel-option term)))
+      (is (approx= 2.0 (:damage term)))
+      (is (= 1 (long (get-in l1 [:stats :relabels]))))
+      (is (= 1 (long (get-in c2 [:stats :relabels]))))
+      (is (pos? (double (get-in model [:transition-counts [A opt-b] C] 0.0)))
+          "intended option records observed exit")
+      (is (zero? (double (get-in model [:transition-counts [A opt-b] B] 0.0))))
+      (is (= 1.0 (get-in model [:failure-counts [A opt-b]])))
+      (is (approx= 2.0 (get-in model [:damage-totals [A opt-b]])))
+      (is (pos? (double (get-in model [:transition-counts [A opt-c] C] 0.0)))
+          "relabeled achieved-basin option updated separately")
+      (is (pos? (double (get-in model [:outcome-counts [A opt-c] 2] 0.0)))
+          "relabeled row carries shared outcome bin")
+      (is (= 1 (long (get-in model [:durations [A opt-c] :observations]))))
+      (is (nil? (get-in model [:failure-counts [A opt-c]]))
+          "relabel row keeps intended failure semantics distinct")
+      (is (= 1.0 (get-in model [:portals [A C] :a]))
+          "portal exit-state recorded once for observed crossing")
+      (is (= c2 (h/restore (h/snapshot c2))))))
+  (testing "hindsight-weight 0 disables relabel while keeping failure stats"
+    (let [A [:basin :a] B [:basin :b] C [:basin :c]
+          c0 (fork-coord {:hindsight-weight 0.0})
+          c1 (h/step c0 (step-data :a :a 0.0 {} []))
+          opt-b (sm/reach-option-id A B)
+          opt-c (sm/reach-option-id A C)
+          c2 (h/step c1 (assoc (step-data :a :c 0.0 {} []) :damage 1.0))
+          l1 (get-in c2 [:levels 1])
+          model (:semimarkov l1)
+          term (first (filter #(= :option-terminated (:kind %))
+                              (:events c2)))]
+      (is (= opt-b (get-in c1 [:levels 1 :current :option])))
+      (is (not (:relabel? term)))
+      (is (= 0 (long (get-in l1 [:stats :relabels]))))
+      (is (= 1.0 (get-in model [:failure-counts [A opt-b]])))
+      (is (zero? (double (get-in model [:transition-counts [A opt-c] C] 0.0))))
+      (is (= C (get-in l1 [:current :basin]))))))
+
+(deftest hierarchy-transfer-split-merge-preserves-unaffected-and-merges
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        old-part (singleton-partition
+                  [:a :b :c] [A B C]
+                  {A #{B} B #{A C} C #{B}})
+        AB [:basin :a]
+        new-part {:schema-version 1 :type :partition
+                  :micro->basin {:a AB :b AB :c C}
+                  :basin->micros {AB [:a :b] C [:c]}
+                  :basins {AB {:id AB :members [:a :b]
+                               :size 2 :confidence 1.0}
+                           C {:id C :members [:c]
+                              :size 1 :confidence 1.0}}
+                  :adjacency {AB #{C} C #{AB}}
+                  :portals {}
+                  :metrics {:n-micro 3 :n-basins 2 :micro-diameter 2
+                            :basin-diameter 1 :internal-dwell-ratio 0.8
+                            :boundary-flux 0.2 :spectral-gap 0.2
+                            :timescale-separation 2.0}
+                  :status :partition
+                  :canonical-order [:a :b :c]}
+        cfg {:max-levels 3 :min-basin-size 1 :min-clusters 2 :max-clusters 2
+             :min-timescale-separation 1.2 :min-dwell-ratio 0.3
+             :max-boundary-flux 0.7 :min-edge-count 1.0 :forget 1.0
+             :consolidation-interval 100 :partition-hysteresis
+             {:cadences 1 :min-overlap 0.5}}
+        c0 (make-coord cfg 2)
+        c1 (h/attach-partition c0 old-part {:current-micro :a})
+        stayA (sm/stay-option-id A)
+        stayB (sm/stay-option-id B)
+        stayC (sm/stay-option-id C)
+        reachAB (sm/reach-option-id A B)
+        c2 (update-in c1 [:levels 1 :semimarkov]
+                      (fn [model]
+                        (-> model
+                            (observe-n A stayA A 0 1)
+                            (observe-n A stayA B 2 6)
+                            (observe-n A reachAB B 2 4)
+                            (observe-n B stayB B 1 2)
+                            (observe-n B stayB C 1 10)
+                            (observe-n C stayC C 2 7)
+                            (update-in [:failure-counts [A stayA]] (constantly 1.0))
+                            (update-in [:damage-totals [A stayA]] (constantly 3.0))
+                            (update-in [:portals [B C] :b] (constantly 4.0))
+                            (update-in [:portals [C B] :c] (constantly 5.0)))))
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        reg2 (reduce (fn [r id] (first (grounding/ensure-state r id)))
+                     reg [AB C])
+        part {:partition new-part :evidence-count 9 :registry reg2}
+        c3 (cons/sync-level1-partition c2 part)
+        l1 (get-in c3 [:levels 1])
+        model (:semimarkov l1)
+        stayAB (sm/stay-option-id AB)
+        stayC2 (sm/stay-option-id C)]
+    (is (= new-part (:basin-map l1)))
+    (is (= 1 (long (get-in c3 [:stats :merges]))))
+    (is (= 0 (long (get-in c3 [:stats :relabels]))))
+    (testing "unaffected basin C row is preserved"
+      (is (= 7.0 (get-in model [:transition-counts [C stayC] C])))
+      (is (= 7.0 (get-in model [:outcome-counts [C stayC] 2]))))
+    (testing "merged A/B rows transfer into merged basin AB"
+      (is (= 13.0 (get-in model [:transition-counts [AB stayAB] AB])))
+      (is (= 10.0 (get-in model [:transition-counts [AB stayAB] C])))
+      (is (= 1.0 (get-in model [:failure-counts [AB stayAB]])))
+      (is (approx= 3.0 (get-in model [:damage-totals [AB stayAB]])))
+      (is (pos? (long (get-in model [:durations [AB stayAB] :observations])))))
+    (testing "portals remap target basins and preserve exit counts"
+      (is (= 5.0 (get-in model [:portals [C AB] :c])))
+      (is (= 4.0 (get-in model [:portals [AB C] :b]))))
+    (is (= c3 (h/restore (h/snapshot c3))))
+    (is (h/validate-coordinator c3))
+    (testing "transfer descriptor map routes all old basins"
+      (let [tm (transfer/partition-transfer-map old-part new-part
+                                                {:partition-hysteresis
+                                                 {:min-overlap 0.5}})]
+        (is (= [AB] (get tm A)))
+        (is (= [AB] (get tm B)))
+        (is (= [C] (get tm C)))))))
+
+
+(deftest hierarchy-hindsight-weight-scales-relabel-update
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        c0 (fork-coord {:hindsight-weight 0.5})
+        c1 (h/step c0 (step-data :a :a 0.0 {} []))
+        opt-b (sm/reach-option-id A B)
+        opt-c (sm/reach-option-id A C)
+        c2 (h/step c1 (assoc (step-data :a :c 0.0 {} []) :damage 1.0))
+        model (get-in c2 [:levels 1 :semimarkov])]
+    (is (= opt-b (get-in c1 [:levels 1 :current :option])))
+    (is (approx= 1.0 (get-in model [:failure-counts [A opt-b]])))
+    (is (approx= 0.5 (get-in model [:transition-counts [A opt-c] C])))
+    (is (approx= 0.5 (get-in model [:outcome-counts [A opt-c] 0])))
+    (is (= 1 (long (get-in model [:durations [A opt-c] :observations]))))
+    (is (contains? (get-in c2 [:levels 1 :basin-map :adjacency A]) C))
+    (is (contains? (get-in c2 [:levels 1 :basin-map :adjacency C]) A))))
+
+
+(deftest hierarchy-spawn-runs-only-on-slow-consolidation-cadence
+  (let [c (spawn-coord {:consolidation-interval 4})
+        c1 (h/attach-partition c (corridor-partition) {:current-micro :a})
+        c2 (with-level1-model c1 seed-corridor-counts)
+        step (assoc (step-data :a :a 0.0 {} []) :drive-residual 1.0)
+        c3 (reduce (fn [x _] (h/step x step)) c2 (range 3))]
+    (is (= 2 (count (:levels c3)))
+        "no spawn before cadence due even with evidence")
+    (let [c4 (h/step c3 step)]
+      (is (= 3 (count (:levels c4)))
+          "spawn fires on the slow consolidation cadence")
+      (is (= :spawned (get-in c4 [:spawn :last-result :status])))
+      (is (= 1 (long (get-in c4 [:stats :consolidations]))))
+      (is (= 8 (long (get-in c4 [:consolidation :next-due-tick]))))
+      (let [c5 (h/step c4 step)]
+        (is (= 3 (count (:levels c5)))
+            "no per-frame respawn after level cap/empty top evidence")))))

@@ -390,12 +390,19 @@
   (doseq [k [:evidence-window :candidates :rejected]]
     (ensure! (sequential? (get spawn k)) (str k " must be sequential") {})
     (ensure! (<= (count (get spawn k)) 256)
-             (str k " is unbounded") {:key k})))
+             (str k " is unbounded") {:key k}))
+  (check-number! :pending-count (:pending-count spawn 0) :nonneg-int)
+  (when (some? (:pending-candidate spawn))
+    (ensure! (map? (:pending-candidate spawn))
+             "pending-candidate must be a map" {})
+    (mdisc/validate-partition (:pending-candidate spawn)))
+  (when (some? (:last-result spawn))
+    (ensure! (map? (:last-result spawn)) "spawn last-result must be a map" {})))
 
 (defn- check-stats! [c]
   (let [stats (:stats c)]
     (doseq [k [:spawns :splits :merges :interrupts :relabels
-               :events-processed :boundary-crossings]]
+               :consolidations :events-processed :boundary-crossings]]
       (check-number! k (get stats k 0) :nonneg-int))
     (ensure! (map? (:dormant-ticks stats))
              "dormant-ticks must be a map" {})
@@ -404,12 +411,23 @@
                "dormant-ticks level invalid" {:level k})
       (check-number! :dormant-ticks v :nonneg-int))))
 
+(defn- check-cusum-detector! [det]
+  (ensure! (map? det) "shock detector must be a map" {})
+  (check-fields det [[:cp :nonneg] [:cn :nonneg] [:n :nonneg-int]])
+  (ensure! (sequential? (:alarms det)) "detector alarms must be sequential" {})
+  (ensure! (<= (count (:alarms det)) 64) "detector alarms unbounded" {})
+  (when (some? (:last-alarm det))
+    (ensure! (keyword? (:last-alarm det))
+             "detector last-alarm must be keyword" {})))
+
 (defn- check-shock! [c]
   (let [s (:shock c)]
     (check-number! :cusum-state (:cusum-state s 0.0) :finite)
     (check-number! :shock-count (:shock-count s 0) :nonneg-int)
     (when (some? (:last-shock-tick s))
-      (check-number! :last-shock-tick (:last-shock-tick s) :nonneg-int))))
+      (check-number! :last-shock-tick (:last-shock-tick s) :nonneg-int))
+    (when (some? (:detector s))
+      (check-cusum-detector! (:detector s)))))
 
 (defn validate-header
   "Cheap structural coordinator check safe for per-step use."

@@ -1,0 +1,183 @@
+(ns holon.agent.hierarchy-interrupts
+  "Generic hierarchy interrupt and hindsight helpers: shared CUSUM shock
+  detector update, duration-bound timeout detection, failed-option model
+  updates and unexpected-exit hindsight relabeling."
+  (:require [holon.agent.semimarkov :as sm]
+            [holon.region.calibration :as calibration]))
+
+(set! *unchecked-math* true)
+
+(defn- shock-inputs [step-data]
+  (let [er (:env-result step-data)
+        flag? (or (true? (:shock? step-data))
+                  (true? (:shock step-data))
+                  (true? (:shock? er))
+                  (true? (:shock er)))]
+    {:flag? flag?
+     :residual (if flag?
+                 (+ (double calibration/cusum-h) 1.0)
+                 (double (or (:shock-residual step-data)
+                             (:residual step-data) 0.0)))}))
+
+(defn update-shock
+  "Advance shared two-sided CUSUM detector from explicit shock flag/residual;
+  returns coordinator with bounded detector state and shock counter."
+  [coord step-data]
+  (let [s (:shock coord)
+        detector (or (:detector s) (calibration/make-cusum))
+        {:keys [flag? residual]} (shock-inputs step-data)
+        det0 (calibration/cusum-step detector residual)
+        det (update det0 :alarms #(vec (take-last 32 (or % []))))
+        shock? (or flag? (some? (:last-alarm det)))
+        tick (long (or (:tick step-data)
+                       (get-in coord [:clock :tick] 0)))
+        s1 (assoc s :detector det
+                  :cusum-state (max (double (:cp det 0.0))
+                                    (double (:cn det 0.0))))]
+    (assoc coord :shock
+           (if shock?
+             (-> s1
+                 (assoc :last-shock-tick tick)
+                 (update :shock-count (fnil inc 0)))
+             s1))))
+
+(defn shock-this-tick? [coord tick]
+  (let [t (:last-shock-tick (:shock coord))]
+    (and (some? t) (= (long tick) (long t)))))
+
+(defn- duration-upper [level cfg]
+  (let [cur (:current level)
+        basin (:basin cur)
+        oid (:option cur)]
+    (when (and basin oid)
+      (sm/duration-upper-bound
+       (sm/duration-node (:semimarkov level) basin oid)
+       (double (:interrupt-quantile cfg 2.0))))))
+
+(defn timeout-info
+  "Return {:elapsed n :upper bound} when current option's elapsed sojourn
+  exceeds its Gamma-Poisson posterior upper bound; nil otherwise."
+  [coord level-index tick]
+  (let [level (get-in coord [:levels level-index])
+        cur (:current level)
+        upper (duration-upper level (:config coord))]
+    (when (and upper (:basin cur) (:option cur))
+      (let [start (long (:sojourn-start-tick cur 0))
+            elapsed (- (long tick) start)]
+        (when (> elapsed (long upper))
+          {:elapsed elapsed :upper (long upper)})))))
+
+(defn interrupt-damage [cur]
+  (max 0.0 (double (or (get-in cur [:accum :damage]) 0.0))))
+
+(defn- reach-targets [model source]
+  (vec (keep (fn [[_ opt]]
+               (when (and (= source (:source opt)) (= :reach (:kind opt)))
+                 (:target opt)))
+             (:options model))))
+
+(defn- ensure-reach-option [model source target]
+  (let [oid (sm/reach-option-id source target)]
+    (if (contains? (:options model) oid)
+      model
+      (sm/validate-model
+       (sm/set-local-options model source
+                             (conj (reach-targets model source) target))))))
+
+(defn apply-interrupt-model
+  "Record intended-option failed self-transition, outcome/duration and
+  failure/damage stats; returns updated semi-Markov model."
+  [level {:keys [basin oid outcome tau damage]}]
+  (let [model (:semimarkov level)]
+    (if (and basin oid (contains? (:options model) oid))
+      (let [m1 (sm/observe-option model basin oid basin outcome tau)
+            m2 (sm/record-failure m1 basin oid (double damage))]
+        (sm/validate-model m2))
+      model)))
+
+(defn- observe-boundary [model spec]
+  (let [{:keys [prev-basin oid next-basin outcome tau]} spec]
+    (sm/observe-option model prev-basin oid next-basin outcome tau)))
+
+(defn- failure-row [model spec failure?]
+  (if failure?
+    (sm/record-failure model (:prev-basin spec) (:oid spec)
+                       (double (:damage spec 0.0)))
+    model))
+
+(defn- relabel-option-id [source next-basin oid]
+  (let [rid (sm/reach-option-id source next-basin)]
+    (when (not= rid oid) rid)))
+
+(defn- weighted-duration [node tau weight]
+  (assoc node
+         :shape (+ (double (:shape node))
+                   (* (double weight) (- (double tau) 1.0)))
+         :rate (+ (double (:rate node)) (double weight))
+         :observations (inc (long (:observations node 0)))))
+
+(defn- weighted-observe [model spec]
+  (let [{:keys [state oid next-state outcome tau weight]} spec
+        m0 (sm/forget-row model state oid (:forget model))
+        node (sm/duration-node m0 state oid)
+        k [state oid]]
+    (-> m0
+        (assoc-in [:transition-counts k next-state]
+                  (+ (double (get-in m0 [:transition-counts k next-state] 0.0))
+                     (double weight)))
+        (assoc-in [:outcome-counts k outcome]
+                  (+ (double (get-in m0 [:outcome-counts k outcome] 0.0))
+                     (double weight)))
+        (assoc-in [:durations k] (weighted-duration node tau weight))
+        (update :observations #(inc (long (or % 0)))))))
+
+(defn- apply-relabel [model spec weight]
+  (let [rid (relabel-option-id (:prev-basin spec) (:next-basin spec)
+                               (:oid spec))]
+    (if (nil? rid)
+      [model nil]
+      (let [m1 (ensure-reach-option model (:prev-basin spec)
+                                    (:next-basin spec))]
+        (if (contains? (:options m1) rid)
+          [(weighted-observe
+            m1 {:state (:prev-basin spec) :oid rid
+                :next-state (:next-basin spec) :outcome (:outcome spec)
+                :tau (:tau spec) :weight weight})
+           rid]
+          [model nil])))))
+
+(defn- relabel-update [model spec failure?]
+  (let [weight (double (or (:hindsight-weight (:cfg spec)) 1.0))]
+    (if (and failure? (> weight 0.0))
+      (apply-relabel model spec weight)
+      [model nil])))
+
+(defn- apply-portal-update [model spec]
+  (if (and (:prev-micro spec) (:prev-basin spec)
+           (:next-basin spec)
+           (not= (:prev-basin spec) (:next-basin spec)))
+    (sm/update-portal model (:prev-basin spec) (:next-basin spec)
+                      (:prev-micro spec))
+    model))
+
+(defn apply-boundary-model
+  "Apply intended option update (decayed transition/outcome/duration), failure
+  stats on unexpected exit basin, and separate hindsight relabel update to
+  achieved-basin option reach(source->observed basin)."
+  [level spec]
+  (let [model (:semimarkov level)
+        oid (:oid spec)
+        opt (get-in model [:options oid])]
+    (if-not (and opt (contains? (:options model) oid))
+      {:model model :failure? false :relabel? false :damage 0.0}
+      (let [m0 (observe-boundary model spec)
+            failure? (and (= :reach (:kind opt)) (some? (:target opt))
+                          (not= (:target opt) (:next-basin spec)))
+            m1 (failure-row m0 spec failure?)
+            [m2 rid] (relabel-update m1 spec failure?)
+            m3 (apply-portal-update m2 spec)]
+        {:model (sm/validate-model m3)
+         :failure? failure?
+         :damage (double (or (:damage spec) 0.0))
+         :relabel? (some? rid)
+         :relabel-option rid}))))

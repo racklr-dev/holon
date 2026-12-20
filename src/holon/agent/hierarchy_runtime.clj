@@ -80,21 +80,44 @@
       (:need-deltas ctx)
       {}))
 
+(defn- region-shock-now? [ctx]
+  (let [now (set (:action-model-shock-regions (:regions ctx)))
+        prev (set (get-in ctx [:runtime :regions :action-model-shock-regions]))]
+    (boolean (seq (remove prev now)))))
+
+(defn- shock-flags [ctx]
+  (let [er (:env-result ctx)
+        eo (:env-observation ctx)]
+    {:shock? (boolean (or (true? (:shock? er)) (true? (:shock er))
+                          (true? (:shock? eo)) (region-shock-now? ctx)))
+     :shock-residual (or (:shock-residual er) (:shock-residual ctx)
+                         (:shock-residual eo))
+     :drive-residual (or (:drive-residual er) (:drive-residual ctx))
+     :critic-residual (or (:critic-residual er) (:critic-residual ctx))
+     :td-residual (or (:td-residual er) (:td-residual ctx))}))
+
+(defn- step-signals [ctx]
+  (merge
+   (select-keys ctx [:drive-residual :critic-residual :td-residual])
+   (shock-flags ctx)))
+
 (defn step-coordinator [state ctx]
-  (let [sd {:prev-state-id (prev-external-id ctx)
-            :next-state-id (next-external-id ctx)
-            :reward (double (:reward ctx 0.0))
-            :need-deltas (step-deltas ctx)
-            :events (:events (:env-result ctx))
-            :action (:action ctx)
-            :drive-features (:drive-features ctx)
-            :uncertainty
-            (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
-            :damage (double (or (:damage (:env-result ctx)) 0.0))
-            :terminal? (boolean (:terminal? ctx))
-            :preferences (prefs-for ctx)
-            :grounding (:grounding ctx)
-            :outcome-schema (get-in ctx [:grounding :outcome-schema])}]
+  (let [sd (merge
+            {:prev-state-id (prev-external-id ctx)
+             :next-state-id (next-external-id ctx)
+             :reward (double (:reward ctx 0.0))
+             :need-deltas (step-deltas ctx)
+             :events (:events (:env-result ctx))
+             :action (:action ctx)
+             :drive-features (:drive-features ctx)
+             :uncertainty
+             (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
+             :damage (double (or (:damage (:env-result ctx)) 0.0))
+             :terminal? (boolean (:terminal? ctx))
+             :preferences (prefs-for ctx)
+             :grounding (:grounding ctx)
+             :outcome-schema (get-in ctx [:grounding :outcome-schema])}
+            (step-signals ctx))]
     (h/step state sd)))
 
 (defn collab [collab0 opts ecfg]

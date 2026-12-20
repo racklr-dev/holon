@@ -1622,3 +1622,34 @@
         (is (sm/validate-state
              (dissoc r6 :holon.sensorimotor.runtime/config
                      :holon.sensorimotor.runtime/collaborators)))))))
+
+
+(defn- hierarchy-shock-opts [shock-atom]
+  (let [base (hierarchy-runtime-opts)
+        base-step (:step (:env base))]
+    (update base :env
+            (fn [env]
+              (assoc env
+                     :step
+                     (fn [e action-ctx]
+                       (cond-> (base-step e action-ctx)
+                         @shock-atom (assoc :shock? true))))))))
+
+(deftest runtime-hierarchy-shock-signal-interrupts-option
+  (let [shock? (atom false)
+        opts (hierarchy-shock-opts shock?)
+        r4 (rt/advance (rt/make-runtime opts) 4)]
+    (is (= 2 (count (:levels (:hierarchy r4)))))
+    (is (= 0 (long (get-in r4 [:hierarchy :shock :shock-count]))))
+    (reset! shock? true)
+    (let [r5 (rt/advance r4 1)
+          h5 (:hierarchy r5)
+          ev (first (filter #(= :option-interrupted (:kind %))
+                            (:events h5)))]
+      (is (= 1 (long (get-in h5 [:shock :shock-count]))))
+      (is (= :shock (:cause ev)))
+      (is (= 1 (long (get-in h5 [:stats :interrupts]))))
+      (is (sm/validate-state
+           (dissoc r5 :holon.sensorimotor.runtime/config
+                   :holon.sensorimotor.runtime/collaborators)))
+      (is (= (:hierarchy r5) (:hierarchy (rt/restore (rt/snapshot r5))))))))

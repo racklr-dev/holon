@@ -127,3 +127,24 @@
                      :target (when stay basin) :kind (when stay :stay)
                      :sojourn-start-tick (long tick)
                      :start-micro micro :last-micro micro))))
+
+
+(defn metastable-opts [cfg]
+  (select-keys cfg
+               [:max-basins :min-basin-size :min-clusters :max-clusters
+                :min-timescale-separation :min-dwell-ratio :max-boundary-flux
+                :min-edge-count :likelihood-tau :consolidation-interval
+                :min-evidence-observations :partition-hysteresis]))
+
+(defn record-event [coord event]
+  (let [max-e (long (get-in coord [:config :max-events] 128))
+        events (vec (take-last max-e (conj (:events coord) event)))]
+    (-> coord
+        (assoc :events events)
+        (assoc-in [:clock :event-clock]
+                  (inc (long (get-in coord [:clock :event-clock] 0))))
+        (assoc-in [:clock :last-event-tick] (long (:tick event)))
+        (update-in [:stats :events-processed] (fnil inc 0)))))
+
+(defn bump-stat [coord k n]
+  (update-in coord [:stats k] (fnil + 0) (long n)))
