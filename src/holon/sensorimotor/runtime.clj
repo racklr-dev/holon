@@ -272,13 +272,16 @@
              :last-grounded {:state si :next-state nsii
                              :outcome outcome :need-deltas deltas}))))
 
-(defn- observe-curiosity [curiosity-state key action-id prediction-error]
+(defn- observe-curiosity-visit [curiosity-state key action-id]
   (when curiosity-state
-    (let [k [key action-id]
-          c1 (curiosity/observe-count curiosity-state k)]
-      (if (number? prediction-error)
-        (curiosity/observe-prediction-error c1 k (double prediction-error))
-        c1))))
+    (curiosity/observe-count curiosity-state [key action-id])))
+
+(defn- observe-curiosity-error [curiosity-state key action-id prediction-error]
+  (if (and curiosity-state (some? key) (some? action-id)
+           (number? prediction-error))
+    (curiosity/observe-prediction-error curiosity-state [key action-id]
+                                       (double prediction-error))
+    curiosity-state))
 
 (defn- skill-signal [{:keys [skill-cfg env-result drive-features needs-spec
                               next-values need-values oid]}]
@@ -827,7 +830,7 @@
         state0 (cond-> state0
                  needs-spec (assoc :needs-config needs-spec)
                  agenda0 (assoc :agenda agenda0)
-                 curiosity0 (assoc :curiosity curiosity0)
+                 curiosity0 (assoc :curiosity curiosity0 :curiosity-context nil)
                  grounding0 (assoc :grounding grounding0))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg) collab)]
@@ -993,6 +996,11 @@
                     :stage-info {:spatial-pooler sp-info})
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
+        ;; Activation-time burst for the transition into o_t: compare the
+        ;; active/winner cells with the prior prediction for o_t (stored as
+        ;; :prev-predicted-cells by activate-step). Do not use the freshly
+        ;; depolarized next-step prediction to credit past error.
+        activation-burst (double (tm-burst-fraction tm'))
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
@@ -1104,12 +1112,27 @@
             (fail! "learn collaborator must return a map" {:result learn-res}))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5))
+        explicit-prediction-error? (number? (:prediction-error env-result))
         resolved-prediction-error (double
-                                   (if (number? (:prediction-error env-result))
+                                   (if explicit-prediction-error?
                                      (:prediction-error env-result)
-                                     (tm-burst-fraction htm'')))
-        curiosity' (observe-curiosity curiosity-state curiosity-key action-id
-                                      resolved-prediction-error)
+                                     activation-burst))
+        prev-curiosity-context (:curiosity-context runtime)
+        curiosity-visited (observe-curiosity-visit curiosity-state
+                                                   curiosity-key action-id)
+        curiosity' (cond
+                     (nil? curiosity-state) nil
+                     explicit-prediction-error?
+                     (observe-curiosity-error curiosity-visited curiosity-key
+                                              action-id resolved-prediction-error)
+                     (and prev-curiosity-context
+                          (some? (:key prev-curiosity-context))
+                          (some? (:action prev-curiosity-context)))
+                     (observe-curiosity-error curiosity-visited
+                                              (:key prev-curiosity-context)
+                                              (:action prev-curiosity-context)
+                                              resolved-prediction-error)
+                     :else curiosity-visited)
         credit-channels {:env-reward reward
                          :feedback (double (or (:feedback env-result) 0.0))
                          :drive-reduction drive-reduction
@@ -1129,16 +1152,16 @@
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))
-        state1 (assoc runtime
-                      :step (inc step-no)
-                      :need-values next-values
-                      :prev-need-values need-values
-                      :drive-features drive-features'
-                      :agenda agenda1
-                      :curiosity curiosity'
-                      :curiosity-bonus (double (or (when curiosity-bonuses
-                                                     (get curiosity-bonuses action-id))
-                                                   0.0))
+        state1 (cond-> (assoc runtime
+                             :step (inc step-no)
+                             :need-values next-values
+                             :prev-need-values need-values
+                             :drive-features drive-features'
+                             :agenda agenda1
+                             :curiosity curiosity'
+                             :curiosity-bonus (double (or (when curiosity-bonuses
+                                                            (get curiosity-bonuses action-id))
+                                                          0.0))
                       :grounding grounding'
                       :skill (if (some? skill') skill' skill-tables)
                       :credit-channels credit-channels
@@ -1172,7 +1195,11 @@
                       :stage-info (assoc (:stage-info ctx3)
                                          :decision (select-keys dec-res [:phi])
                                          :learn (select-keys learn-res [:credit-reward])
-                                         :efference-copy eff-info))]
+                                         :efference-copy eff-info))
+                      curiosity-state
+                      (assoc :curiosity-context
+                             (when-not terminal?
+                               {:key curiosity-key :action action-id})))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

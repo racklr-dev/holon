@@ -709,12 +709,18 @@
     (is (< (count (:visits (:curiosity r5))) 8))
     (is (< (double (:curiosity-bonus r5)) (double (:curiosity-bonus r1)))
         "repeated state/action visits decay novelty reward")
-    (is (contains? (:errors (:curiosity r1)) [:stable-state
-                                              (long (get-in r1 [:decision :action]))])
-        "missing env prediction-error defaults to TM burst-rate surprise")
-    (is (< (Math/abs (- (double (or (:ema-error (:curiosity r1)) 0.0))
-                        (* 0.1 (double tm-burst))))
-           1.0e-9))))
+    (let [ctx1 (:curiosity-context r1)]
+      (is (empty? (:errors (:curiosity r1)))
+          "first tick has no previous state-action to credit fallback burst error")
+      (is (= :stable-state (:key ctx1)))
+      (is (= (long (get-in r1 [:decision :action])) (long (:action ctx1)))
+          "pending curiosity context stores current key and selected action")
+      (is (contains? (:errors (:curiosity r2))
+                     [(:key ctx1) (:action ctx1)])
+          "next tick credits activation burst error to previous state-action")
+      (is (pos? (double (:ema-error (:curiosity r2))))
+          "fresh TM burst is attributed once to previous context")
+      (is (number? tm-burst)))))
 
 (deftest runtime-urgency-and-focus-gating
   (testing "urgency uses prior observed needs and changes across ticks"
@@ -1058,3 +1064,108 @@
           (str "unvalidated runtime step should stay under 50ms, was " unvalidated))
       (is (< validated 60.0)
           (str "validated runtime step should stay under 60ms, was " validated)))))
+
+
+(defn- fake-htm-state [active-cols pred-cols]
+  {:params {:cells-per-column 1 :mode :sequence}
+   :active-cells (long-array (vec active-cols))
+   :winner-cells (long-array (vec active-cols))
+   :predicted-cells (long-array (vec pred-cols))
+   :prev-predicted-cells (long-array (vec pred-cols))
+   :predicted-active-cells (long-array [])
+   :lru-step 0})
+
+(defn- curiosity-timing-opts
+  ([bursts] (curiosity-timing-opts bursts nil))
+  ([bursts explicit-error]
+   (let [base (synthetic-opts)
+         env (:env base)
+         env' (-> env
+                  (assoc :initial (assoc (:initial env) :tick 0))
+                  (update :observe
+                          (fn [f]
+                            (fn [e]
+                              (assoc (f e)
+                                     :curiosity-key (keyword (str "key-" (:tick e 0)))))))
+                  (update :step
+                          (fn [f]
+                            (fn [e a]
+                              (let [r (f e a)]
+                                (cond-> (assoc r :env (assoc (:env r)
+                                                             :tick (inc (long (:tick e 0)))))
+                                  (some? explicit-error)
+                                  (assoc :prediction-error explicit-error)))))))
+         cfg (assoc (:config base)
+                    :curiosity {:beta 0.5 :max-bonus 1.0 :critical-drive 0.75
+                                :uncertainty-weight 0.0 :progress-rate 1.0
+                                :max-keys 16})
+         std (rt/standard-collaborators
+              {:action-space (:action-space base)
+               :descriptor (:descriptor base)
+               :config cfg})
+         collab (assoc std
+                       :temporal-memory
+                       (fn [tm ctx]
+                         (fake-htm-state [0 1 2 3]
+                                         (nth bursts (long (:step ctx)) [])))
+                       :efference-copy
+                       (fn [tm ctx]
+                         [(fake-htm-state [0 1 2 3] []) nil]))]
+     (assoc base :env env' :config cfg :collaborators collab))))
+
+(deftest runtime-curiosity-fallback-attributed-to-previous-key-action
+  (let [opts (curiosity-timing-opts [[0 1 2 3] [0 1 2 3] [0 1] []])
+        r1 (rt/step (rt/make-runtime opts))
+        r1-snap (rt/snapshot r1)
+        r2 (rt/step (rt/restore r1-snap))
+        r2b (rt/step (rt/restore (rt/snapshot r1)))
+        r3 (rt/step (rt/restore (rt/snapshot r2)))
+        r4 (rt/step (rt/restore (rt/snapshot r3)))
+        ctx1 (:curiosity-context r1)
+        ctx2 (:curiosity-context r2)
+        ctx3 (:curiosity-context r3)
+        ctx4 (:curiosity-context r4)]
+    (is (= :key-0 (:key ctx1)))
+    (is (= :key-1 (:key ctx2)))
+    (is (= :key-2 (:key ctx3)))
+    (is (= :key-3 (:key ctx4)))
+    (is (empty? (:errors (:curiosity r1)))
+        "first tick does not attribute fallback error")
+    (is (not (contains? (:errors (:curiosity r2))
+                        [(:key ctx2) (:action ctx2)]))
+        "fallback burst is not credited to the current tick key/action")
+    (is (contains? (:errors (:curiosity r2))
+                   [(:key ctx1) (:action ctx1)])
+        "fallback burst for o_t credits previous key/action")
+    (is (= 0.0 (double (get-in r2 [:curiosity :errors
+                                   [(:key ctx1) (:action ctx1)]])))
+        "predictable transition yields zero activation burst error")
+    (is (= 0.5 (double (get-in r3 [:curiosity :errors
+                                   [(:key ctx2) (:action ctx2)]])))
+        "activation-time burst is credited once to previous context")
+    (is (= 1.0 (double (get-in r4 [:curiosity :errors
+                                   [(:key ctx3) (:action ctx3)]])))
+        "unpredictable activation yields full burst regardless of post-depolarize state")
+    (is (= 0.5 (double (get-in r3 [:credit-channels :prediction-error])))
+        "credit telemetry reports activation-time error")
+    (is (= (select-keys r2 [:curiosity :curiosity-context])
+           (select-keys r2b [:curiosity :curiosity-context]))
+        "snapshot/restore preserves pending curiosity context and error state")
+    (let [r1-reset (rt/step (rt/reset r1))]
+      (is (empty? (:errors (:curiosity r1-reset)))
+          "reset clears curiosity and pending context; no cross-episode credit")
+      (is (= :key-0 (get-in r1-reset [:curiosity-context :key]))))))
+
+(deftest runtime-explicit-prediction-error-keeps-current-key-semantics
+  (let [opts (curiosity-timing-opts
+              [[0 1 2 3] [0 1 2 3] [] [0 1]] 0.4)
+        r1 (rt/step (rt/make-runtime opts))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        ctx1 (:curiosity-context r1)
+        ctx2 (:curiosity-context r2)]
+    (is (= 0.4 (double (get-in r1 [:curiosity :errors
+                                   [(:key ctx1) (:action ctx1)]])))
+        "explicit env prediction-error credits current tick key/action")
+    (is (= 0.4 (double (get-in r2 [:curiosity :errors
+                                   [(:key ctx2) (:action ctx2)]]))))
+    (is (= 0.4 (double (get-in r2 [:credit-channels :prediction-error]))))))
