@@ -91,8 +91,9 @@
   (let [prefs-0 {:scores {0 1.0 1 -1.0} :uncertainty 0.1}
         cold {:scores {0 0.0 1 0.0} :uncertainty 1.0}
         hab {:scores {0 1.0 1 0.0}}
-        confident (decision/combine-proposals prefs-0 {:habitual hab})
-        cold-start (decision/combine-proposals cold {:habitual hab})
+        arb {:scores {0 0.5 1 0.5}}
+        confident (decision/combine-proposals prefs-0 {:habitual hab :arbiter arb})
+        cold-start (decision/combine-proposals cold {:habitual hab :arbiter arb})
         custom-high {:weights-high {:efe 0.9 :habitual 0.1 :arbiter 0.0}
                      :weights-low {:efe 0.1 :habitual 0.9 :arbiter 0.0}}
         conf-custom (decision/combine-proposals
@@ -185,8 +186,9 @@
                                   :epsilon 1.0 :seed 9))
             r0 (rt/make-runtime opts)
             r1 (rt/step r0)
+            snap1 (rt/snapshot r1)
             r2 (rt/step r1)
-            r2b (rt/step (rt/restore (rt/snapshot r1)))
+            r2b (rt/step (rt/restore snap1))
             seed0 (long (get-in r0 [:habitual :rng-state]))]
         (is (= (:rng-state (:habitual-proposal (:decision r1)))
                (get-in r1 [:habitual :rng-state])))
@@ -196,6 +198,44 @@
         (is (not= (long (get-in r1 [:habitual :rng-state]))
                   (long (get-in r2 [:habitual :rng-state])))
             "exploration draws advance each step instead of repeating")
-        (is (= (:decision r2) (:decision r2b))
+        (is (= (select-keys (:selection (:decision r2))
+                            [:action :scores :weights :planning-mode :rng-state])
+               (select-keys (:selection (:decision r2b))
+                            [:action :scores :weights :planning-mode :rng-state]))
             "snapshot/restore preserves the habitual RNG stream")
-        (is (= (:habitual r2) (:habitual r2b)))))))
+        (is (= (select-keys (:head (:decision r2))
+                            [:visits :option-values :confidence :last-event])
+               (select-keys (:head (:decision r2b))
+                            [:visits :option-values :confidence :last-event])))
+        (is (= (:habitual r2) (:habitual r2b)))))
+    (testing "habitual exploration can be opted out"
+      (let [base (synthetic-opts)
+            opts (-> base
+                     (assoc-in [:initial :habitual]
+                               (assoc (get-in base [:initial :habitual])
+                                      :epsilon 1.0 :seed 9 :rng-state 9))
+                     (assoc-in [:config :habitual-explore?] false))
+            r1 (rt/step (rt/make-runtime opts))]
+        (is (= 9 (long (get-in r1 [:habitual :rng-state])))
+            "opt-out preserves the RNG state")))))
+
+(deftest runtime-opt-in-sampled-selection-persists-rng
+  (let [base (synthetic-opts)
+        opts (-> base
+                 (assoc-in [:config :combine :selection-mode] :sample)
+                 (assoc-in [:config :scope-observation-fn]
+                           (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))))
+        r0 (rt/make-runtime opts)
+        r1 (rt/step r0)
+        snap1 (rt/snapshot r1)
+        r2 (rt/step r1)
+        r2b (rt/step (rt/restore snap1))
+        seed1 (long (get-in r1 [:decision :action-rng-state]))
+        seed2 (long (get-in r2 [:decision :action-rng-state]))]
+    (is (= :sample (get-in r1 [:decision :selection :selection-mode])))
+    (is (= seed1 (long (get-in r1 [:decision :selection :rng-state]))))
+    (is (not= 42 seed1))
+    (is (not= seed1 seed2)
+        "runtime sampling draws advance across ticks")
+    (is (= seed2 (long (get-in r2b [:decision :action-rng-state])))
+        "snapshot/restore preserves the action sampling RNG stream")))

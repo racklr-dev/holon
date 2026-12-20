@@ -5,6 +5,7 @@
   (:require [holon.agent.efe :as efe]
             [holon.agent.habitual :as habitual]
             [holon.numeric :as numeric]
+            [holon.rng :as rng]
             [holon.sensorimotor :as sm]))
 
 ;; --- Expected Free Energy decision integration ------------------------------
@@ -122,12 +123,19 @@
       (let [probs (if (pos? n) (vec (numeric/softmax-region n z)) [])]
         (into {} (map (fn [a p] [a (double p)]) actions probs))))))
 
+(defn score-probabilities
+  "Temperature-1 softmax distribution map over action indices for a raw score vector."
+  [scores]
+  (let [actions (vec (range (count scores)))
+        score-map (into {} (map-indexed (fn [a s] [(long a) (double s)]) scores))]
+    (temperature-distribution score-map actions 1.0)))
+
 (defn- resolve-proposal-weights [{:keys [weights-high weights-low low?
                                           scores-efe scores-hab scores-arb
                                           scores-skill skill-weight]}]
   (let [weights-high (or weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1})
         weights-low (or weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3})
-        weights0 (if low? weights-low weights-high)
+        weights0 (if low? weights-high weights-low)
         weights (if (and scores-skill (not (contains? weights0 :skill)))
                   (assoc weights0 :skill (double (or skill-weight 0.25)))
                   weights0)
@@ -170,19 +178,52 @@
                        (* (/ w-skill wsum) (double (get dist-skill a 0.0))))]
               [a s])))))
 
+(defn- selection-mode [props]
+  (let [mode (or (:selection-mode props)
+                 (:action-selection-mode props)
+                 (when (:sample-action? props) :sample)
+                 :argmax)]
+    (when-not (contains? #{:argmax :sample} mode)
+      (throw (ex-info "decision :selection-mode must be :argmax or :sample"
+                      {:error :invalid-decision-proposal
+                       :selection-mode mode})))
+    mode))
+
+(defn- sample-combined [actions combined props]
+  (let [rng (or (:rng props)
+                (rng/make-rng
+                 (long (or (:rng-state props) (:seed props) 42))))
+        probs (mapv #(max 0.0 (double (get combined % 0.0))) actions)
+        total (reduce + 0.0 probs)
+        probs (if (pos? total)
+                (mapv #(/ (double %) total) probs)
+                (vec (repeat (count actions) (/ 1.0 (double (count actions))))))
+        u (rng/next-double! rng)
+        n (count probs)]
+    (loop [i 0 acc 0.0]
+      (let [v (+ acc (double (nth probs i)))]
+        (if (or (< u v) (= i (dec n)))
+          [(long (nth actions i)) (long (rng/state rng))]
+          (recur (inc i) v))))))
+
 (defn combine-proposals
-  "Combine an EFE selection with optional habitual actor-critic and Bayesian
-  arbiter proposals over candidate action ids. Each proposal's sparse score
-  map is normalized to a distribution over all candidate actions, then mixed
-  with weights selected by planning uncertainty: when uncertainty is at or
-  below :planning-uncertainty-threshold, :weights-low (fast habitual/arbiter
-  emphasis) are used; otherwise :weights-high (deliberative EFE emphasis).
-  Every candidate action receives a combined score; ties choose lowest action.
-  With :action-space (single action group matching action count), returns the
-  one shared :action-vector and efference-copy :action-sdr."
+  "Combine an EFE selection with optional habitual actor-critic, Bayesian
+  arbiter and skill proposals over candidate action ids. Each proposal's
+  sparse score map is normalized to a distribution over all candidate actions
+  and mixed with weights gated by planning confidence: when planning
+  uncertainty is at or below :planning-uncertainty-threshold (confident
+  planning), :weights-high (deliberative EFE emphasis) are used; above the
+  threshold (cold-start/uncertain planning), :weights-low (fast habitual/arbiter
+  emphasis) are used. Every candidate action receives a combined score; default
+  :selection-mode :argmax chooses deterministically with lowest-action ties.
+  Opt-in :selection-mode :sample (or :sample-action? true) samples from the
+  combined distribution using :rng-state/:seed or an explicit :rng, returning
+  the advanced :rng-state. With :action-space (single action group matching
+  action count), returns the one shared :action-vector and efference-copy
+  :action-sdr."
   [efe-selection {:keys [habitual arbiter skill planning-uncertainty
                          planning-uncertainty-threshold weights-high weights-low
-                         action-space skill-weight]
+                         action-space skill-weight rng-state seed]
                   :as props}]
   (let [scores-efe (when efe-selection (proposal-score-map :efe (:scores efe-selection)))
         scores-hab (proposal-score-map :habitual habitual)
@@ -215,10 +256,10 @@
             (throw (ex-info "planning-uncertainty-threshold must be in [0,1]"
                             {:error :invalid-decision-proposal
                              :planning-uncertainty-threshold threshold})))
-        low? (<= pu threshold)
+        confident? (<= pu threshold)
         weights (resolve-proposal-weights
                  {:weights-high weights-high :weights-low weights-low
-                  :low? low? :scores-efe scores-efe :scores-hab scores-hab
+                  :low? confident? :scores-efe scores-efe :scores-hab scores-hab
                   :scores-arb scores-arb :scores-skill scores-skill
                   :skill-weight skill-weight})
         w-efe (:efe weights)
@@ -230,28 +271,36 @@
                    :distributions {:efe dist-efe :habitual dist-hab
                                    :arbiter dist-arb :skill dist-skill}
                    :weights weights})
-        chosen (reduce (fn [best-entry a]
-                         (let [s (double (get combined a 0.0))]
-                           (if (> s (double (second best-entry)))
-                             [a s] best-entry)))
-                       [(first actions) (double (get combined (first actions) 0.0))]
-                       (rest actions))
+        mode (selection-mode props)
+        use-rng? (= :sample mode)
+        chosen (if use-rng?
+                 (sample-combined actions combined props)
+                 (let [arg (reduce (fn [best-entry a]
+                                     (let [s (double (get combined a 0.0))]
+                                       (if (> s (double (second best-entry)))
+                                         [a s] best-entry)))
+                                   [(first actions) (double (get combined (first actions) 0.0))]
+                                   (rest actions))]
+                   [(long (first arg)) nil]))
         chosen-action (long (first chosen))
-        base {:method :efe-habitual-arbiter-combination
-              :action chosen-action
-              :chosen chosen-action
-              :scores combined
-              :proposal-scores (cond-> {:efe scores-efe :habitual scores-hab :arbiter scores-arb}
-                                 scores-skill (assoc :skill scores-skill))
-              :proposal-distributions (cond-> {:efe dist-efe :habitual dist-hab :arbiter dist-arb}
-                                        scores-skill (assoc :skill dist-skill))
-              :weights (cond-> {:efe w-efe :habitual w-hab :arbiter w-arb}
-                         scores-skill (assoc :skill w-skill))
-              :planning-uncertainty pu
-              :planning-threshold threshold
-              :planning-mode (if low? :habitual-fast :deliberative)
-              :proposal-temperature temps
-              :candidates actions}]
+        rng-state' (second chosen)
+        base (cond-> {:method :efe-habitual-arbiter-combination
+                      :action chosen-action
+                      :chosen chosen-action
+                      :selection-mode mode
+                      :scores combined
+                      :proposal-scores (cond-> {:efe scores-efe :habitual scores-hab :arbiter scores-arb}
+                                         scores-skill (assoc :skill scores-skill))
+                      :proposal-distributions (cond-> {:efe dist-efe :habitual dist-hab :arbiter dist-arb}
+                                                scores-skill (assoc :skill dist-skill))
+                      :weights (cond-> {:efe w-efe :habitual w-hab :arbiter w-arb}
+                                 scores-skill (assoc :skill w-skill))
+                      :planning-uncertainty pu
+                      :planning-threshold threshold
+                      :planning-mode (if confident? :deliberative :habitual-fast)
+                      :proposal-temperature temps
+                      :candidates actions}
+               (some? rng-state') (assoc :rng-state rng-state'))]
     (if (nil? action-space)
       base
       (let [expected (long (sm/joint-action-count action-space))]
@@ -266,6 +315,17 @@
                  :action-vector acts
                  :action-sdr (sm/encode-action-sdr action-space acts)))))))
 
+
+(defn- habitual-propose-opts [opts]
+  (merge {:explore? true}
+         (or (:habitual-opts opts) {})
+         (when (contains? opts :habitual-explore?)
+           {:explore? (boolean (:habitual-explore? opts))})))
+
+(defn- advance-habitual-state [habitual proposal]
+  (if (and habitual proposal (:rng-state proposal))
+    (assoc habitual :rng-state (long (:rng-state proposal)))
+    habitual))
 
 (defn decide
   "Closed-loop decision step over one shared action space. Runs recursive EFE
@@ -285,7 +345,10 @@
                     {:error :invalid-decision})))
   (let [t (long (or t 0))
         sel (efe/select-action action-model efe-opts)
-        hab-proposal (when habitual (habitual/propose habitual phi))
+        hab-proposal (when habitual
+                       (habitual/propose habitual phi
+                                         (habitual-propose-opts opts)))
+        hab-state (advance-habitual-state habitual hab-proposal)
         arb-result (when arbiter
                      (when-not arbiter-features
                        (throw (ex-info "decision/decide :arbiter requires :arbiter-features"
@@ -314,4 +377,5 @@
      :selection combined
      :action (:action combined)
      :action-vector (:action-vector combined)
-     :action-sdr (:action-sdr combined)}))
+     :action-sdr (:action-sdr combined)
+     :habitual-state hab-state}))

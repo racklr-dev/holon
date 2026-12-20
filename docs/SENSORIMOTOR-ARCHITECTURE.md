@@ -215,17 +215,34 @@ glue fixes:
   claiming info gain. Explicit `:action-space` returns one shared
   action-vector/efference-copy SDR.
 - `holon.agent.decision` exposes `select-action`, `counterfactual-scores`,
-  `plan`, `apply-efe`, `combine-proposals` and `decide`. Decision heads store
-  the full rollout under `:efe`, refresh confidence and option values from
-  real scored candidates (archived heads unchanged); `combine-proposals`
-  normalizes EFE, habitual and arbiter proposal scores over all candidate
-  actions and switches between fast habitual/arbiter weights and deliberate
-  EFE weights at the planning-uncertainty threshold, returning one shared
-  action-space action. No candidate list is ever always-empty.
+  `plan`, `apply-efe`, `combine-proposals`, `score-probabilities` and
+  `decide`. Decision heads store the full rollout under `:efe`, refresh
+  confidence and option values from real scored candidates (archived heads
+  unchanged); `combine-proposals` normalizes EFE, habitual, arbiter and skill
+  proposal scores over all candidate actions. Planning confidence gates the
+  mixture: at or below `:planning-uncertainty-threshold` (confident/low
+  uncertainty) `:weights-high` defaults to deliberative EFE emphasis
+  (`:efe 0.7 :habitual 0.2 :arbiter 0.1`, plus skill weight 0.25 when
+  present); above the threshold (uncertain/cold-start, including uniform
+  cold-start EFE) `:weights-low` defaults to fast habitual/arbiter emphasis
+  (`:efe 0.2 :habitual 0.5 :arbiter 0.3`). Both weight maps stay configurable;
+  EFE no longer dominates maximally uncertain plans. Combined selection
+  defaults to deterministic `:selection-mode :argmax` (lowest-action ties);
+  opt-in `:selection-mode :sample` (or `:sample-action? true`) samples from
+  the combined distribution using `:rng-state`/`:seed` or an explicit `:rng`
+  and returns the advanced `:rng-state`; the runtime persists it under
+  `:decision :action-rng-state` so snapshots/replay stay deterministic. With
+  `:action-space` returns one shared action-space action. No candidate list is
+  ever always-empty.
 - `holon.agent.habitual` adds an EDN-safe recursive actor-critic over sparse
   joint SDRs (`joint-sdr` over the shared feature-space descriptor blocks,
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
-  with EFE and the Bayesian arbiter when planning uncertainty is low.
+  with EFE and the Bayesian arbiter using the confidence-gated mix above.
+  `decide` calls `habitual/propose` with `:explore? true` by default (effective
+  only when the habitual `:epsilon` is positive), returns the advanced
+  `:habitual-state`, and the runtime writes that `:rng-state` back each step
+  so epsilon exploration advances deterministically instead of repeating
+  draws; pass `:habitual-explore? false` to opt out.
 
 `holon-o0r` adds `holon.agent.agenda`: deterministic ranked priority agenda
 with decay, aging, TTL/floor expiry reasons, bounded capacity, hysteresis/

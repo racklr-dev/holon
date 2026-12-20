@@ -489,12 +489,12 @@
              sel {:skill skill
                   :action-space as
                   :weights-high {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
-                  :planning-uncertainty 0.9})
+                  :planning-uncertainty 0.1})
         res-efe (decision/combine-proposals
                  sel {:skill skill
                       :action-space as
                       :weights-high {:efe 0.9 :habitual 0.0 :arbiter 0.0 :skill 0.1}
-                      :planning-uncertainty 0.9})]
+                      :planning-uncertainty 0.1})]
     (is (= 1 (:action res)) "strong skill weight can select its preferred action")
     (is (= [1] (:action-vector res)))
     (is (= 0 (:action res-efe)) "EFE dominates when its weight is higher")

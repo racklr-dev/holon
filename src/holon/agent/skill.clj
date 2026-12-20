@@ -177,10 +177,16 @@
     (when (and spread (pos? (double spread)))
       (first (keep-indexed #(when (= %2 (apply max scores)) %1) scores)))))
 
-(defn- distribution [scores epsilon]
+(defn check-epsilon
+  "Validate an exploration rate in [0,1] and return it as a double."
+  [epsilon]
   (when-not (and (finite? epsilon) (<= 0.0 (double epsilon) 1.0))
     (throw (ex-info "Invalid exploration rate" {:epsilon epsilon})))
-  (let [actions (count scores) high (apply max scores)
+  (double epsilon))
+
+(defn- distribution [scores epsilon]
+  (let [epsilon (check-epsilon epsilon)
+        actions (count scores) high (apply max scores)
         n (count (filter #(= % high) scores))]
     (mapv #(+ (/ (double epsilon) actions)
               (if (= high %) (/ (- 1.0 (double epsilon)) n) 0.0)) scores)))

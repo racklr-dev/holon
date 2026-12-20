@@ -213,22 +213,25 @@
                                                :planning-uncertainty 0.1})
         defaults-high (dec/combine-proposals sel {:habitual hab :arbiter arb
                                                 :planning-uncertainty 0.9})]
-    (is (= 0 (:action low)))
-    (is (= 1 (:action high)))
-    (is (= :habitual-fast (:planning-mode low)))
-    (is (= :deliberative (:planning-mode high)))
-    (is (= 0 (:action defaults-low)))
-    (is (= 1 (:action defaults-high)))
+    (is (= 1 (:action low))
+        "low uncertainty/confident planning uses high EFE weight")
+    (is (= 0 (:action high))
+        "high uncertainty/cold-start planning uses fast habitual weights")
+    (is (= :deliberative (:planning-mode low)))
+    (is (= :habitual-fast (:planning-mode high)))
+    (is (= 1 (:action defaults-low)))
+    (is (= 0 (:action defaults-high)))
     (is (= #{0 1} (set (keys (:scores low)))))
-    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3} (:weights low)))
-    (is (= [0] (:action-vector low)))
-    (is (= [0] (sm/decode-action-sdr as (:action-sdr low))))
-    (is (= [1] (sm/decode-action-sdr as (:action-sdr high))))
+    (is (= {:efe 0.8 :habitual 0.1 :arbiter 0.1} (:weights low)))
+    (is (= [1] (:action-vector low)))
+    (is (= [1] (sm/decode-action-sdr as (:action-sdr low))))
+    (is (= [0] (sm/decode-action-sdr as (:action-sdr high))))
     (testing "no proposals or bad proposal errors"
       (is (thrown? Exception (dec/combine-proposals nil {})))
       (is (thrown? Exception (dec/combine-proposals nil {:habitual {:scores {:a 1.0}}})))
-      (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
-                                                       :weights-high {:efe -1.0}})))
+      (is (thrown? Exception (dec/combine-proposals
+                              sel {:habitual hab :planning-uncertainty 0.1
+                                   :weights-high {:efe -1.0}})))
       (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
                                                        :planning-uncertainty 2.0}))))
     (testing "ties choose the lowest action deterministically"
@@ -263,7 +266,7 @@
                            :efe-opts {:state 0 :preferences [0.0 2.0]
                                       :horizon 2 :action-space as}
                            :habitual hab :phi [1 3]
-                           :combine {:planning-uncertainty 0.1
+                           :combine {:planning-uncertainty 0.9
                                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}}})]
     (is (= 1 (:action res)))
     (is (= 1 (:action (:selection res))))

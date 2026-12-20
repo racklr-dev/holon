@@ -257,24 +257,53 @@
       (= oid :reward) (double (or (:default-reward-weight skill-cfg) 1.0))
       :else (double (or (:default-outcome-weight skill-cfg) 0.0)))))
 
+(defn- finite-nonneg? [x]
+  (and (number? x)
+       (let [d (double x)]
+         (and (== d d) (< (Math/abs d) Double/POSITIVE_INFINITY) (>= d 0.0)))))
+
+(defn- skill-weighted-scores [entries weights cues]
+  (let [A (long (or (:actions (second (first entries))) 2))
+        weights (mapv double weights)]
+    (when-not (and (every? #(= A (long (:actions (second %)))) entries)
+                   (every? finite-nonneg? weights))
+      (throw (ex-info "Expected compatible skills and nonnegative priorities" {})))
+    (let [wsum (reduce + 0.0 weights)]
+      (if-not (pos? wsum)
+        (vec (repeat A 0.0))
+        (reduce (fn [acc [[_ table] w]]
+                  (if-let [{:keys [scores spread]} (skill/predict table cues)]
+                    (let [k (/ (* (double w) (double (or spread 0.0))) wsum)]
+                      (mapv #(+ (double %1) (* k (double %2))) acc scores))
+                    acc))
+                (vec (repeat A 0.0))
+                (map vector entries weights))))))
+
+(defn- skill-table-weights [{:keys [skill-cfg drives agenda curiosity-bonus oids]}]
+  (let [drives (or drives {})]
+    (mapv (fn [oid]
+            (double (+ (skill-outcome-weight
+                        {:skill-cfg skill-cfg :drives drives
+                         :curiosity-bonus curiosity-bonus :oid oid})
+                       (* 0.5 (double (get-in agenda [:entries oid :score] 0.0))))))
+          oids)))
+
 (defn- skill-proposal-for [{:keys [skill-cfg skill-tables skill-cues drives
                                    agenda curiosity-bonus]}]
   (when (and skill-cfg (seq skill-tables))
-    (let [tables (vals skill-tables)
-          oids (keys skill-tables)
-          weights (mapv (fn [oid]
-                          (double (+ (skill-outcome-weight
-                                      {:skill-cfg skill-cfg :drives drives
-                                       :curiosity-bonus curiosity-bonus :oid oid})
-                                     (* 0.5 (double (get-in agenda [:entries oid :score] 0.0))))))
-                        oids)
-          eps (double (or (:epsilon skill-cfg) 0.0))
-          probs (skill/arbitrate (mapv vector tables weights) skill-cues eps)]
-      {:scores (into {} (map-indexed
-                         (fn [a p] [a (Math/log (max 1.0e-12 (double p)))])
-                         probs))
-       :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
-       :cues (vec skill-cues) :weights (into {} (map vector oids weights))})))
+    (let [entries (vec skill-tables)
+          oids (mapv first entries)
+          tables (mapv second entries)
+          weights (skill-table-weights
+                   {:skill-cfg skill-cfg :drives drives :agenda agenda
+                    :curiosity-bonus curiosity-bonus :oids oids})
+          eps (skill/check-epsilon (:epsilon skill-cfg 0.0))
+          raw (skill-weighted-scores (mapv vector oids tables) weights skill-cues)
+          scores (mapv #(* (- 1.0 eps) (double %)) raw)]
+      {:scores (into {} (map-indexed (fn [a s] [a (double s)]) scores))
+       :probs (decision/score-probabilities scores)
+       :cues (vec skill-cues)
+       :weights (into {} (map vector oids weights))})))
 
 (defn- obs-state-id [ctx]
   (let [eo (:env-observation ctx)]
@@ -518,6 +547,52 @@
     (some? belief) (assoc :state-belief belief)
     (nil? belief) (assoc :state state)))
 
+(defn- sample-combine-mode? [combine-cfg]
+  (or (= :sample (:selection-mode combine-cfg))
+      (= :sample (:action-selection-mode combine-cfg))
+      (true? (:sample-action? combine-cfg))))
+
+(defn- decision-combine-config [config ctx]
+  (let [combine-cfg (:combine config)]
+    (if (sample-combine-mode? combine-cfg)
+      (assoc combine-cfg :rng-state
+             (long (or (get-in ctx [:decision :action-rng-state])
+                       (:rng-state combine-cfg)
+                       (:seed combine-cfg) 42)))
+      combine-cfg)))
+
+(defn- decision-call-opts [{:keys [ctx config model opts phi arb-features]}]
+  (cond-> {:head (get-in ctx [:decision :head])
+           :action-model model
+           :efe-opts opts
+           :t (:step ctx)
+           :habitual (:habitual ctx)
+           :phi phi
+           :arbiter (:arbiter ctx)
+           :arbiter-features arb-features
+           :skill-proposal (:skill-proposal ctx)
+           :combine (decision-combine-config config ctx)}
+    (contains? config :habitual-explore?)
+    (assoc :habitual-explore? (boolean (:habitual-explore? config)))))
+
+(defn- decision-result [{:keys [res phi ground-res]}]
+  (cond-> {:head (:head res)
+           :selection (:selection res)
+           :efe (:efe res)
+           :action (:action res)
+           :action-vector (:action-vector res)
+           :action-sdr (:action-sdr res)
+           :habitual-proposal (:habitual res)
+           :skill-proposal (:skill-proposal res)
+           :arbiter-proposal (:arbiter-proposal res)
+           :phi phi
+           :arbiter (:arbiter res)}
+    (some? (:habitual-state res))
+    (assoc :habitual-state (:habitual-state res))
+    (some? (get-in res [:selection :rng-state]))
+    (assoc :action-rng-state (long (get-in res [:selection :rng-state])))
+    (:grounding ground-res) (assoc :grounding (:grounding ground-res))))
+
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model (or (:action-model (:regions ctx))
                   (get-in ctx [:beliefs :action-model]))]
@@ -556,28 +631,10 @@
                   :action-space action-space :bonus intrinsic-bonuses}))
           arb-features (into {} (map (fn [a] [(long a) phi]) candidates))
           res (decision/decide
-               {:head (get-in ctx [:decision :head])
-                :action-model model
-                :efe-opts opts
-                :t (:step ctx)
-                :habitual (:habitual ctx)
-                :phi phi
-                :arbiter (:arbiter ctx)
-                :arbiter-features arb-features
-                :skill-proposal (:skill-proposal ctx)
-                :combine (:combine config)})]
-      (cond-> {:head (:head res)
-               :selection (:selection res)
-               :efe (:efe res)
-               :action (:action res)
-               :action-vector (:action-vector res)
-               :action-sdr (:action-sdr res)
-               :habitual-proposal (:habitual res)
-               :skill-proposal (:skill-proposal res)
-               :arbiter-proposal (:arbiter-proposal res)
-               :phi phi
-               :arbiter (:arbiter res)}
-        (:grounding ground-res) (assoc :grounding (:grounding ground-res))))))
+               (decision-call-opts {:ctx ctx :config config :model model
+                                    :opts opts :phi phi
+                                    :arb-features arb-features}))]
+      (decision-result {:res res :phi phi :ground-res ground-res}))))
 
 (defn- base-credit-signals [env-result reward]
   (or (:signals env-result)
@@ -880,7 +937,7 @@
                                        :scope-observation-fn :joint-features :needs-config
                                        :hierarchy :validate? :validate-state?
                                        :feature-providers :state-belief-mode
-                                       :state-belief-fn])))
+                                       :state-belief-fn :habitual-explore?])))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1240,11 +1297,14 @@
                       (let [gs (:groups aspace)]
                         (if (= 1 (count gs)) (long (first action-vector))
                             action)))
+        habitual-pre-learn (or (:habitual-state dec-res)
+                               (:habitual runtime))
         decision' (merge (:decision runtime)
                          (if-let [d (:decision dec-res)] d {})
                          (select-keys dec-res
                                       [:head :selection :efe :habitual-proposal
-                                       :arbiter-proposal :skill-proposal :phi])
+                                       :arbiter-proposal :skill-proposal :phi
+                                       :action-rng-state])
                          {:action action-id
                           :action-vector action-vector
                           :action-sdr action-sdr})
@@ -1305,6 +1365,7 @@
                     :action-sdr action-sdr
                     :phi (:phi decision')
                     :habitual-proposal (:habitual-proposal decision')
+                    :habitual habitual-pre-learn
                     :habitual-pending (:habitual-pending runtime)
                     :arbiter arbiter'
                     :drive-reduction drive-reduction
@@ -1361,9 +1422,7 @@
                          :prediction-error resolved-prediction-error}
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
-                    (if (contains? dec-res :habitual-state)
-                      (:habitual-state dec-res)
-                      (:habitual runtime)))
+                    habitual-pre-learn)
         attention' (if (contains? learn-res :attention)
                      (:attention learn-res) (:attention runtime))
         attention-final (if (and terminal? (some? attention'))

@@ -91,12 +91,25 @@ and makes no changes to existing learning paths.
   and grounded drive-reduction/`outcome-signals` or env reward, weights
   outcome tables by drive/agenda/curiosity priorities, and passes a skill
   proposal into `holon.agent.decision` alongside EFE/habitual/arbiter over the
-  shared action space. When configured, terminal env steps call
-  `end-episode!` on every table; default `:reward` outcome weight is `1.0`
-  (`:default-reward-weight`, with other outcome ids falling back to
-  `:default-outcome-weight` 0.0) alongside drive, curiosity and agenda score
-  contributions. Tables live in the runtime state schema and participate in
-  snapshot/restore/reset and telemetry (`:skill-proposal`).
+  shared action space. Skill proposals carry raw spread-scaled continuous
+  weighted scores (`w * spread / sum(weights)` times each table's predicted
+  action means) instead of `arbitrate`'s hard argmax log-probabilities.
+  Tables below `:minimum` samples or with zero/tiny spread contribute no
+  sharp preference, and `:epsilon` scales the spread toward a uniform
+  proposal, so a low skill weight cannot one-hot hijack EFE; the same raw
+  proposal is converted to `:probs` by softmax for telemetry. Combined
+  decision weights are confidence-gated (confident/low planning uncertainty
+  uses deliberative `:weights-high`, uncertain/cold-start high uncertainty
+  uses `:weights-low`; default `:skill` weight 0.25 when unspecified).
+  Combined selection defaults to deterministic argmax with optional
+  `:selection-mode :sample`; habitual exploration runs when its `:epsilon` is
+  positive and its RNG state is persisted through runtime snapshots. When
+  configured, terminal env steps call `end-episode!` on every table; default
+  `:reward` outcome weight is `1.0` (`:default-reward-weight`, with other
+  outcome ids falling back to `:default-outcome-weight` 0.0) alongside drive,
+  curiosity and agenda score contributions. Tables live in the runtime state
+  schema and participate in snapshot/restore/reset and telemetry
+  (`:skill-proposal`).
 
 
 ## Review-4 runtime alignment notes
