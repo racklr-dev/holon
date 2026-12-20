@@ -109,6 +109,11 @@ jolt -m doom.attention-eval --budget=6 results/traces.jsonl
 jolt -M:rfn shard --scenario basic --seed 1 --episodes 60 --out results/rfn/shards/basic-seed1.edn
 jolt -M:rfn aggregate --shards-dir results/rfn/shards --out-dir results/rfn
 jolt -M:rfn latency --scenario defend_the_center --seed 1 --decisions 200
+
+# separate opt-in hierarchy arm evaluation (HIERARCHY-PREREGISTRATION.md)
+jolt -M:hierarchy shard --scenario basic --seed 1 --episodes 60 --out results/hierarchy/shards/basic-seed1.edn
+jolt -M:hierarchy aggregate --shards-dir results/hierarchy/shards --out-dir results/hierarchy
+jolt -M:hierarchy latency --scenario defend_the_center --seed 1 --decisions 200
 ```
 
 ## Scenario summary

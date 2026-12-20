@@ -34,7 +34,7 @@
 (defn- inc-key [m k]
   (update m k (fnil inc 0)))
 
-(defn- empty-step-acc []
+(defn empty-step-acc []
   {:steps 0 :total-drive 0.0 :curiosity 0.0 :credit-reward 0.0
    :credit-channels {} :agenda {} :planning-modes {} :joint-actions {}
    :group-actions [] :fallbacks 0 :skill-proposals 0 :shaped-reward 0.0})
@@ -48,7 +48,7 @@
                                                 (count counts))) {})))
           (range (count action-vector))))
 
-(defn- accumulate-step [acc r]
+(defn accumulate-step [acc r]
   (let [tel (:telemetry r)
         dec (:decision r)
         av (get-in r [:decision :action-vector] [])
@@ -75,7 +75,7 @@
         (update :skill-proposals + (if (:skill-proposal tel) 1 0))
         (update :shaped-reward + (double (or (:last-reward tel) 0.0))))))
 
-(defn- episode-diagnostics [acc final-r]
+(defn episode-diagnostics [acc final-r]
   (let [n (max 1 (long (:steps acc)))
         tm-snap (telemetry/temporal-memory-snapshot (:htm final-r))
         sp-snap (telemetry/spatial-pooler-snapshot (:spatial-pooler final-r))
@@ -211,7 +211,7 @@
                 :ci-lo (:lo boot)
                 :ci-hi (:hi boot)}])))))
 
-(defn- aggregate-runtime-diagnostics [rows]
+(defn aggregate-runtime-diagnostics [rows]
   (let [steps (reduce + 0 (map #(get-in % [:diagnostics :steps] 0) rows))
         total (fn [k] (reduce + 0.0 (map #(get-in % [:diagnostics k] 0.0) rows)))
         sum-map (fn [k]

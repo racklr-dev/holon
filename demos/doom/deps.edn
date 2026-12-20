@@ -12,4 +12,6 @@
                   :main-opts ["-m" "doom.test-runner"]}
            :rfn {:extra-paths ["src"]
                  :main-opts ["-m" "doom.rfn-eval"]}
+           :hierarchy {:extra-paths ["src"]
+                       :main-opts ["-m" "doom.hierarchy-eval"]}
            :doom {:extra-paths ["src" "test"]}}}
