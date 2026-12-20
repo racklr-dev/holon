@@ -123,6 +123,7 @@
         (into {} (map (fn [a p] [a (double p)]) actions probs))))))
 
 (defn- resolve-proposal-weights [{:keys [weights-high weights-low low?
+                                          scores-efe scores-hab scores-arb
                                           scores-skill skill-weight]}]
   (let [weights-high (or weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1})
         weights-low (or weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3})
@@ -130,16 +131,26 @@
         weights (if (and scores-skill (not (contains? weights0 :skill)))
                   (assoc weights0 :skill (double (or skill-weight 0.25)))
                   weights0)
-        w-efe (double (or (:efe weights) 0.0))
-        w-hab (double (or (:habitual weights) 0.0))
-        w-arb (double (or (:arbiter weights) 0.0))
-        w-skill (if scores-skill (double (or (:skill weights) 0.0)) 0.0)]
-    (when-not (and (>= w-efe 0.0) (>= w-hab 0.0) (>= w-arb 0.0)
-                   (>= w-skill 0.0)
-                   (pos? (+ w-efe w-hab w-arb w-skill)))
-      (throw (ex-info "proposal weights must be non-negative with positive total"
-                      {:error :invalid-decision-proposal :weights weights})))
-    {:efe w-efe :habitual w-hab :arbiter w-arb :skill w-skill}))
+        raw-efe (double (or (:efe weights) 0.0))
+        raw-hab (double (or (:habitual weights) 0.0))
+        raw-arb (double (or (:arbiter weights) 0.0))
+        raw-skill (double (or (:skill weights) 0.0))
+        _ (when-not (and (>= raw-efe 0.0) (>= raw-hab 0.0)
+                         (>= raw-arb 0.0) (>= raw-skill 0.0))
+            (throw (ex-info "proposal weights must be non-negative"
+                            {:error :invalid-decision-proposal :weights weights})))
+        w-efe (if scores-efe raw-efe 0.0)
+        w-hab (if scores-hab raw-hab 0.0)
+        w-arb (if scores-arb raw-arb 0.0)
+        w-skill (if scores-skill raw-skill 0.0)
+        total (+ w-efe w-hab w-arb w-skill)]
+    (when-not (pos? total)
+      (throw (ex-info "proposal weights must have positive total"
+                      {:error :invalid-decision-proposal
+                       :weights {:efe w-efe :habitual w-hab
+                                 :arbiter w-arb :skill w-skill}})))
+    {:efe (/ w-efe total) :habitual (/ w-hab total)
+     :arbiter (/ w-arb total) :skill (/ w-skill total)}))
 
 (defn- combine-distributions [{:keys [actions distributions weights]}]
   (let [w-efe (double (:efe weights 0.0))
@@ -207,7 +218,8 @@
         low? (<= pu threshold)
         weights (resolve-proposal-weights
                  {:weights-high weights-high :weights-low weights-low
-                  :low? low? :scores-skill scores-skill
+                  :low? low? :scores-efe scores-efe :scores-hab scores-hab
+                  :scores-arb scores-arb :scores-skill scores-skill
                   :skill-weight skill-weight})
         w-efe (:efe weights)
         w-hab (:habitual weights)

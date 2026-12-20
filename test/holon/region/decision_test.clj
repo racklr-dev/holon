@@ -311,3 +311,40 @@
     (is (> (get-in strong-efe [:proposal-distributions :efe 1])
            (get-in small-noise [:proposal-distributions :efe 1]))
         "real score margins still produce sharp probabilities")))
+
+
+(deftest combine-proposals-zeros-absent-weights-and-sums-to-one
+  (let [efe {:scores {0 -1.0 1 -2.0}}
+        only-efe (dec/combine-proposals efe {:planning-uncertainty 0.9
+                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})
+        with-hab (dec/combine-proposals efe {:habitual {:scores {0 1.0 1 0.0}}
+                                             :planning-uncertainty 0.9
+                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})
+        only-hab (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 0.0}}
+                                             :planning-uncertainty 0.9
+                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})]
+    (is (approx= 1.0 (reduce + (vals (:scores only-efe)))))
+    (is (approx= 1.0 (reduce + (vals (:scores with-hab)))))
+    (is (approx= 1.0 (reduce + (vals (:scores only-hab)))))
+    (is (approx= 0.0 (:habitual (:weights only-efe))))
+    (is (approx= 0.0 (:arbiter (:weights only-efe))))
+    (is (approx= 1.0 (:efe (:weights only-efe))))
+    (is (approx= 0.0 (:efe (:weights only-hab))))
+    (is (approx= 1.0 (:habitual (:weights only-hab))))))
+
+(deftest multi-slot-head-confidence-and-combine-heads
+  (let [h-a (d/make-head {:option-values [0.0 0.0 2.0] :visits 10})
+        h-b (d/make-head {:option-values [4.0 4.0 0.0 4.0] :visits 30})
+        [merged status] (d/combine-heads h-a h-b)
+        h-one (d/observe-values h-a [1.0 2.0 3.0] 5)]
+    (is (> (double (:confidence h-a)) 0.0)
+        "confidence margin considers slots beyond the first two")
+    (is (= :combined status))
+    (is (= 4 (count (:option-values merged)))
+        "higher action option indices are not truncated during merge")
+    (is (approx= 3.0 (first (:option-values merged))))
+    (is (approx= 0.5 (nth (:option-values merged) 2)))
+    (is (approx= 3.0 (nth (:option-values merged) 3)))
+    (is (= 40 (:visits merged)))
+    (is (= 3 (count (:option-values h-one))))
+    (is (approx= 0.1 (first (:option-values h-one))))))

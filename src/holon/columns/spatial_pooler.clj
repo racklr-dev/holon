@@ -952,9 +952,20 @@
                          (>= (long (:inh-radius meta)) 0))
             (throw (ex-info "spatial pooler checkpoint invalid inh-radius" {:inh-radius (:inh-radius meta)})))
         conn (assoc (merge scalars
-                           (into {} (for [k conn-long-keys] [k (get arrays (ckey k))]))
-                           (into {} (for [k conn-double-keys] [k (get arrays (ckey k))])))
+                           (into {} (for [k conn-long-keys]
+                                      [k (get arrays (ckey k))]))
+                           (into {} (for [k conn-double-keys]
+                                      [k (get arrays (ckey k))])))
                     :gen-cell (long-array [1]))
+        conn (cond-> conn
+               (nil? (:seg-last-used conn))
+               (assoc :seg-last-used (long-array (long seg-cap)))
+               (nil? (:stamp conn))
+               (assoc :stamp (long-array [0]))
+               (nil? (:syn-free-head conn))
+               (assoc :syn-free-head (long-array [-1]))
+               (nil? (:mask conn))
+               (assoc :mask (long-array (max 1 (long input-size)))))
         rng (let [v (:rng meta) a (long-array (count v))]
               (dotimes [i (count v)] (aset a i (long (nth v i))))
               a)]
@@ -976,13 +987,21 @@
                          :mask (max 1 input-size)
                          :stamp 1
                          :syn-free-head 1}]
-      (doseq [[k len] expected-long]
-        (let [a (get conn k)]
-          (when-not (instance? long-array-class a)
-            (throw (ex-info "spatial pooler checkpoint missing long array" {:key k})))
-          (when-not (= (long len) (alength ^longs a))
-            (throw (ex-info "spatial pooler checkpoint array length mismatch"
-                            {:key k :expected len :actual (alength ^longs a)})))))
+      (let [legacy-optional #{:seg-last-used :stamp :syn-free-head :mask}]
+        (doseq [[k len] expected-long]
+          (let [a (get conn k)]
+            (if (nil? a)
+              (when-not (contains? legacy-optional k)
+                (throw (ex-info "spatial pooler checkpoint missing long array"
+                                {:key k})))
+              (do
+                (when-not (instance? long-array-class a)
+                  (throw (ex-info "spatial pooler checkpoint missing long array"
+                                  {:key k})))
+                (when-not (= (long len) (alength ^longs a))
+                  (throw (ex-info "spatial pooler checkpoint array length mismatch"
+                                  {:key k :expected len
+                                   :actual (alength ^longs a)}))))))))
       (doseq [k conn-double-keys]
         (let [a (get conn k)]
           (when-not (instance? double-array-class a)

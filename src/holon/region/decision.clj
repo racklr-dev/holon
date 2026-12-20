@@ -5,13 +5,19 @@
   (:require [holon.region.schema :as schema]))
 
 (defn- head-confidence
-  "Frozen inert confidence formula: margin * visits/(visits+1), where
-  margin = |v0-v1|/(1+|v0-v1|)."
+  "Inert confidence formula: margin * visits/(visits+1), where margin =
+  spread/(1+spread) and spread = max option value - min option value (for
+  two slots this is exactly |v0-v1|)."
   [option-values visits]
-  (let [v0 (double (nth option-values 0 0.0))
-        v1 (double (nth option-values 1 0.0))
-        margin (Math/abs (- v0 v1))
-        m (/ margin (+ 1.0 margin))
+  (let [vs (vec option-values)
+        n (count vs)
+        spread (cond
+                 (= n 2) (Math/abs (- (double (nth vs 0 0.0))
+                                      (double (nth vs 1 0.0))))
+                 (> n 2) (- (double (apply max (map double vs)))
+                             (double (apply min (map double vs))))
+                 :else 0.0)
+        m (/ spread (+ 1.0 spread))
         visits (long visits)]
     (* m (/ (double visits) (+ 1.0 (double visits))))))
 
@@ -91,12 +97,7 @@
                   :confidence (double conf) :last-event t)))))))
 
 (defn- channel-head-confidence [values visits]
-  (let [v0 (double (nth values 0 0.0))
-        v1 (double (nth values 1 0.0))
-        margin (Math/abs (- v0 v1))
-        m (/ margin (+ 1.0 margin))
-        visits (long visits)]
-    (* m (/ (double visits) (+ 1.0 (double visits))))))
+  (head-confidence values visits))
 
 (defn observe-channel-values
   "Update the separate 2-slot channel-surprise evidence vector
@@ -164,15 +165,12 @@
 
 (defn inert-advance
   "Frozen C0 inert bookkeeping update: visits++, confidence from stored option
-  values and visits, last-event; option values unchanged."
+  values and visits (arbitrary slot count), last-event; option values
+  unchanged."
   [head t]
   (let [ov (:option-values head)
-        v0 (double (nth ov 0 0.0))
-        v1 (double (nth ov 1 0.0))
-        margin (Math/abs (- v0 v1))
-        m (/ margin (+ 1.0 margin))
         visits (inc (long (:visits head 0)))
-        conf (* m (/ (double visits) (+ 1.0 (double visits))))
+        conf (head-confidence ov visits)
         t (long t)]
     (if (= 8 (count head))
       {:schema-version (:schema-version head)
@@ -196,11 +194,16 @@
   (if-not (compatible? a b)
     [nil :incompatible]
     (let [na (double (:visits a 0)) nb (double (:visits b 0))
-          n (+ na nb)]
+          n (+ na nb)
+          va (vec (:option-values a))
+          vb (vec (:option-values b))
+          nslots (max (count va) (count vb))]
       [(if (zero? n)
          a
-         (let [v (mapv (fn [x y] (/ (+ (* na (double x)) (* nb (double y))) n))
-                       (:option-values a) (:option-values b))
+         (let [v (mapv (fn [i]
+                         (/ (+ (* na (double (nth va i 0.0)))
+                               (* nb (double (nth vb i 0.0)))) n))
+                       (range nslots))
                conf (/ (+ (* na (double (:confidence a 0.0)))
                           (* nb (double (:confidence b 0.0)))) n)]
            (assoc a :option-values v :confidence conf :visits (long n))))

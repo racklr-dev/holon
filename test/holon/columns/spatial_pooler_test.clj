@@ -600,3 +600,35 @@
         "homeostatic boosting engages across rooms")
     (is (> (long syn-counts) (* ncols init-syns))
         "proximal grow? adds synapses beyond initialization")))
+
+
+(deftest decode-sp-defaults-missing-legacy-seg-last-used
+  (let [p (sp/make-sp {:column-dimensions [16] :input-size 24})
+        {:keys [meta data]} (sp/encode-sp p)
+        long-keys (set (map #(keyword (str "conn-" (name %))) sp/conn-long-keys))
+        arrays (store/decode-arrays-typed data long-keys)
+        legacy-data (store/encode-arrays-mixed
+                     (apply dissoc arrays [:conn-seg-last-used :conn-stamp
+                                           :conn-syn-free-head]))
+        legacy (sp/decode-sp meta legacy-data)
+        normal (sp/decode-sp meta data)
+        sg (:proximal-sg legacy)]
+    (is (some? (:seg-last-used sg)))
+    (is (= (long (get-in meta [:conn-scalars :seg-cap]))
+           (alength ^longs (:seg-last-used sg)))
+        "legacy decoded pooler gets a zero seg-last-used array")
+    (is (every? zero? (vec (:seg-last-used sg))))
+    (is (some? (:stamp sg)))
+    (is (= [-1] (vec (:syn-free-head sg))))
+    (let [step (fn [pooler]
+                 (first (sp/step! pooler (encode-input (repeat n-in-items 10.0)) false)))
+          a (step normal)
+          b (step legacy)]
+      (is (= (vec (:active-duty-cycles a)) (vec (:active-duty-cycles b))))
+      (is (= (vec (:syn-perm (:proximal-sg a)))
+             (vec (:syn-perm (:proximal-sg b))))))
+    (let [{m1 :meta d1 :data} (sp/encode-sp (sp/decode-sp meta data))
+          {m2 :meta d2 :data} (sp/encode-sp legacy)]
+      (is (= m1 m2))
+      (is (= (vec d1) (vec d2)))
+      (is (= (vec d1) (vec (:data (sp/encode-sp (sp/decode-sp m1 d1)))))))))
