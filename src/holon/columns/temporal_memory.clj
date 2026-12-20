@@ -738,17 +738,43 @@
        (long-array (filter #(< (long %) offset) growth))]
       [empty-longs growth])))
 
+(defn- split-synapse-budgets [num-new n-act n-ctx]
+  (let [budget (max 0 (long num-new))
+        n-act (max 0 (long n-act))
+        n-ctx (max 0 (long n-ctx))]
+    (cond
+      (or (zero? n-act) (zero? n-ctx))
+      [(min budget n-act) (min budget n-ctx)]
+      :else
+      (let [want-s (min n-ctx (max 1 (quot budget 2)))
+            want-a (min n-act (max 1 (quot budget 2)))
+            base-a (min n-act want-a)
+            base-c (min n-ctx (max 0 (- budget base-a)))
+            left (- budget (+ base-a base-c))
+            extra-a (min (max 0 left) (- n-act base-a))
+            final-a (+ base-a extra-a)
+            final-c (min n-ctx (max 0 (- budget final-a)))]
+        [final-a final-c]))))
+
 (defn- create-split-segments [tm conn-key {:keys [conn new-cells act ctx num-new initial]}]
-  (let [action-n (min (long num-new) (alength ^longs act))]
-    (if (pos? action-n)
-      (let [[conn ids] (conn/create-and-grow-segments
-                        conn (:rng tm) new-cells act action-n initial)
-            conn (if (> (long num-new) action-n)
-                   (conn/grow-synapses-to-sample conn (:rng tm) ids ctx
-                                                 (- (long num-new) action-n) initial)
-                   conn)]
-        [conn ids])
-      (conn/create-and-grow-segments conn (:rng tm) new-cells ctx num-new initial))))
+  (let [[action-n ctx-n] (split-synapse-budgets num-new
+                                                (alength ^longs act)
+                                                (alength ^longs ctx))
+        [conn ids] (cond
+                     (and (pos? action-n) (pos? ctx-n))
+                     (conn/create-and-grow-segments
+                      conn (:rng tm) new-cells act action-n initial)
+                     (pos? action-n)
+                     (conn/create-and-grow-segments
+                      conn (:rng tm) new-cells act action-n initial)
+                     :else
+                     (conn/create-and-grow-segments
+                      conn (:rng tm) new-cells ctx (max 0 (long ctx-n)) initial))
+        conn (if (and (pos? action-n) (pos? ctx-n))
+               (conn/grow-synapses-to-sample conn (:rng tm) ids ctx
+                                             (long ctx-n) initial)
+               conn)]
+    [conn ids]))
 
 (defn- learn-on-new-segments
   "ApicalTiebreakTemporalMemory._learnOnNewSegments: create a segment on each

@@ -1140,6 +1140,72 @@
     (is (= #{6 7 8} (:predicted chain))
         "depolarize-step predicts o_{t+1} from current active o_t and selected a_t")))
 
+(deftest multi-group-action-budget-reserves-sensory-synapses
+  (let [as (tm-sensorimotor-action-space)
+        as2 (sm/action-space [{:id :g1 :actions 2}
+                                              {:id :g2 :actions 2}])
+        a0 (sm/encode-action-sdr as2 [0 0])
+        a1 (holon.sensorimotor/encode-action-sdr as2 [1 1])
+        params {:column-count 16 :cells-per-column 1 :min-threshold 5
+                :activation-threshold 5 :reduced-basal-threshold 5
+                :sample-size 20 :initial-permanence 0.5
+                :connected-permanence 0.6 :permanence-increment 0.1
+                :permanence-decrement 0.02 :apical-input-size 0
+                :action-input-size (:n as2) :seed 42}
+        A [0 1 2 3] B [4 5 6 7]
+        epoch (fn [m]
+                (let [m (tm/reset m)
+                      m (tm/activate-step m {:active-columns A :action-sdr nil :learn? true})
+                      m (tm/depolarize-step m {:action-sdr a0 :learn? true})
+                      m (tm/activate-step m {:active-columns B :action-sdr a0 :learn? true})
+                      m (tm/depolarize-step m {:action-sdr a0 :learn? true})]
+                  m))
+        trained (reduce (fn [m _] (epoch m)) (tm/sequence-memory params) (range 12))
+        basal (:basal trained)
+        sensory-size 16
+        seg-synapses
+        (fn [seg]
+          (let [^longs head (:seg-head basal)
+                ^longs nxt (:syn-next basal)
+                ^longs pre (:syn-pre basal)]
+            (loop [e (aget head (long seg)) out []]
+              (if (and (>= e 0) (< (long e) (alength pre)))
+                (recur (aget nxt e) (conj out (aget pre e)))
+                out))))
+        seg-cells (vec (for [i (range (long (:seg-count basal)))]
+                         (aget ^longs (:seg-cell basal) i)))
+        b-segs (vec (for [i (range (long (:seg-count basal)))
+                          :when (and (>= (long (nth seg-cells i)) 4)
+                                     (<= (long (nth seg-cells i)) 7))]
+                      i))
+        segs (mapv (fn [seg]
+                     (let [pres (seg-synapses seg)]
+                       {:seg seg
+                        :action (count (filter #(>= (long %) sensory-size) pres))
+                        :sensory (count (filter #(< (long %) sensory-size) pres))
+                        :total (count pres)}))
+                   b-segs)
+        pred-ok (let [m (tm/reset trained)
+                      m (tm/activate-step m {:active-columns A :action-sdr nil :learn? false})
+                      m (tm/depolarize-step m {:action-sdr a0 :learn? false})]
+                  (set (tm/get-next-predicted-cells m)))
+        pred-wrong (let [m (tm/reset trained)
+                         m (tm/activate-step m {:active-columns A :action-sdr nil :learn? false})
+                         m (tm/depolarize-step m {:action-sdr a1 :learn? false})]
+                     (set (tm/get-next-predicted-cells m)))]
+    (is (= 48 (long (:action-input-size params))))
+    (is (= 24 (count a0)) "two 12-bit groups activate 24 action bits")
+    (is (seq segs))
+    (is (every? #(and (pos? (long (:action %)))
+                      (pos? (long (:sensory %)))
+                      (<= (long (:total %)) 20))
+                segs)
+        "new basal segments reserve both action and sensory context synapses")
+    (is (= #{4 5 6 7} pred-ok)
+        "action-conditioned prediction still works")
+    (is (every? #(or (> (long %) 7) (< (long %) 4)) pred-wrong)
+        "wrong action does not predict the trained next pattern")))
+
 (deftest bwo-action-conditioned-pair-memory
   (let [params {:column-count 6 :cells-per-column 2 :basal-input-size 4
                 :apical-input-size 0 :min-threshold 3 :activation-threshold 3
