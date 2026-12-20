@@ -28,6 +28,44 @@
     (dotimes [i n] (aset out i (/ (aget out i) total)))
     out))
 
+(defn- qk-activate ^double [^double x ^long mode]
+  (if (= mode 0) x
+      (if (= mode 1) (if (< x 0.0) 0.0 x) (sigmoid x))))
+
+(defn- rms-arr ^double [^doubles arr ^long off ^long dv]
+  (let [sq (loop [l 0 s 0.0]
+             (if (< l dv)
+               (let [vv (aget arr (+ off l))]
+                 (recur (inc l) (+ s (* vv vv))))
+               s))]
+    (Math/sqrt (+ 1e-5 (/ sq (double dv))))))
+
+(defn- linear-readout-vals [q Snew dk dv]
+  (let [out (double-array dv)]
+    (dotimes [j dk]
+      (let [qj (aget q j)
+            row (* (long j) dv)]
+        (dotimes [l dv]
+          (aset out l (+ (aget out l) (* qj (aget Snew (+ row l))))))))
+    out))
+
+(defn- branch-readout-vals
+  [{:keys [q Snew o-swa dk dv W bnorm? norm-gla-g norm-swa-g]}]
+  (let [lin (linear-readout-vals q Snew dk dv)
+        rlin (if bnorm? (rms-arr lin 0 dv) 1.0)
+        rswa (if (and bnorm? (pos? W)) (rms-arr o-swa 0 dv) 1.0)
+        out (double-array dv)]
+    (dotimes [l dv]
+      (let [lv (aget lin l)
+            sv (if (pos? W) (aget o-swa l) 0.0)]
+        (aset out l (if bnorm?
+                      (+ (* lv (/ 1.0 rlin) (aget ^doubles norm-gla-g l))
+                         (if (pos? W)
+                           (* sv (/ 1.0 rswa) (aget ^doubles norm-swa-g l))
+                           0.0))
+                      (if (pos? W) (+ lv sv) lv)))))
+    out))
+
 (defn forward
   "Pure-Jolt forward pass. Returns the same {:cache :loss :n-pred
   :final-state} shape as holon.memory.gla/forward."
@@ -98,10 +136,8 @@
                                    (+ ak (* (aget Wk (+ off i)) ei))
                                    (+ aw (* (aget Wg (+ off i)) ei))))
                           (do
-                            (aset q j (if (= qkmode 1) (max 0.0 aq)
-                                          (if (= qkmode 2) (sigmoid aq) aq)))
-                            (aset kk j (if (= qkmode 1) (max 0.0 ak)
-                                           (if (= qkmode 2) (sigmoid ak) ak)))
+                            (aset q j (qk-activate aq qkmode))
+                            (aset kk j (qk-activate ak qkmode))
                             (let [zval (+ aw (aget bg j))]
                               (aset z j zval)
                               (aset g j (sigmoid zval))))))))
@@ -192,42 +228,15 @@
                                                    (+ s (* (aget scores lag) (aget v-s l)))))
                                           s))]
                               (aset o-swa l acc)))))
-                      (let [lin-raw (double-array dv)]
+                      (let [^doubles vals
+                            (branch-readout-vals
+                             {:q q :Snew Snew :o-swa o-swa :dk dk :dv dv :W W
+                              :bnorm? bnorm? :norm-gla-g norm-gla-g
+                              :norm-swa-g norm-swa-g})]
                         (dotimes [l dv]
-                          (aset lin-raw l
-                                (loop [j 0 acc 0.0]
-                                  (if (< j dk)
-                                    (recur (inc j)
-                                           (+ acc (* (aget q j)
-                                                     (aget Snew (+ (* (long j) dv) l)))))
-                                    acc))))
-                        (let [rlin (if bnorm?
-                                     (let [sq (loop [l 0 s 0.0]
-                                                (if (< l dv)
-                                                  (let [vv (aget lin-raw l)]
-                                                    (recur (inc l) (+ s (* vv vv))))
-                                                  s))]
-                                       (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
-                                     1.0)
-                              rswa (if (and bnorm? (pos? W))
-                                     (let [sq (loop [l 0 s 0.0]
-                                                (if (< l dv)
-                                                  (let [vv (aget o-swa l)]
-                                                    (recur (inc l) (+ s (* vv vv))))
-                                                  s))]
-                                       (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
-                                     1.0)]
-                          (dotimes [l dv]
-                            (let [lin (aget lin-raw l)
-                                  swav (if (pos? W) (aget o-swa l) 0.0)
-                                  val (if bnorm?
-                                        (+ (* lin (/ 1.0 rlin) (aget norm-gla-g l))
-                                           (if (pos? W)
-                                             (* swav (/ 1.0 rswa) (aget norm-swa-g l))
-                                             0.0))
-                                        (if (pos? W) (+ lin swav) lin))]
-                              (aset o-pre l val)
-                              (aset o l (* val (aget sil l)))))))
+                          (let [val (aget vals l)]
+                            (aset o-pre l val)
+                            (aset o l (* val (aget sil l))))))
                       (let [^doubles ffn-o
                             (if (pos? dff)
                               (let [up (double-array dff)
