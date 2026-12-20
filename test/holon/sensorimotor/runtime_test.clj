@@ -614,3 +614,48 @@
     (is (nil? (:habitual-pending rt-override)))
     (is (= 1 (long (get-in rt-fn [:habitual :step]))))
     (is (nil? (:habitual-pending rt-fn)))))
+
+
+(deftest runtime-wires-arbiter-drive-reduction-and-attention-goals
+  (let [opts (synthetic-opts)
+        r0 (rt/make-runtime opts)
+        r1 (rt/step r0)
+        chosen (long (get-in r1 [:decision :action]))
+        arb (:arbiter r1)
+        st (arbiter/candidate-state arb chosen)
+        nonzero-means (filter #(not (zero? (double %))) (:mu st))
+        restored-arb (:arbiter (rt/restore (rt/snapshot r1)))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        prop-scores (get-in r2 [:decision :arbiter-proposal :scores])]
+    (is (= 1 (long (:clock arb)))
+        "arbiter observe runs each step on the selected action")
+    (is (seq nonzero-means)
+        "arbiter posterior means update on observed features")
+    (is (= (select-keys arb [:clock :active :archived])
+           (select-keys restored-arb [:clock :active :archived]))
+        "arbiter state is snapshot/restore-safe")
+    (is (seq (:assoc (:attention r1)))
+        "default attention learns goal associations")
+    (is (> (double (get prop-scores chosen 0.0))
+           (double (get prop-scores (- 1 chosen) 0.0)))
+        "updated arbiter posterior influences subsequent proposals")
+    (testing "homeostatic drive reduction and derived outcome goals without env signal"
+      (let [iopt (integration-opts)
+            env (:env iopt)
+            env' (update env :step
+                         (fn [f]
+                           (fn [e a]
+                             (dissoc (f e a) :drive-reduction :signals))))
+            ro (rt/make-runtime (assoc iopt :env env'))
+            ri (rt/step ro)
+            needs (:needs (:config iopt))
+            before (:need-values ro)
+            after (:need-values ri)
+            expected (double (goals/goal-reward needs before after))]
+        (is (> expected 0.0))
+        (is (< (Math/abs (- expected (double (get-in ri [:credit-channels :drive-reduction]))))
+               1.0e-9)
+            "credit channel uses computed goal drive reduction")
+        (is (some (fn [[[_ g] v]] (and (= g :health) (pos? (double v))))
+                  (:assoc (:attention ri)))
+            "derived per-need outcome goals train attention associations")))))

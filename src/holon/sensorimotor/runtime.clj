@@ -12,6 +12,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
             [holon.agent.curiosity :as curiosity]
@@ -361,8 +362,30 @@
        :env-reward reward
        :feedback (double (or (:feedback env-result) 0.0))}))
 
+(defn- drive-reduction-for [needs prev-values next-values]
+  (if (and (seq needs) (map? prev-values) (map? next-values)
+           (seq prev-values) (seq next-values))
+    (double (goals/goal-reward (vec needs) prev-values next-values))
+    0.0))
+
+(defn- outcome-goals-for [config ctx env-result]
+  (let [needs (:needs config)
+        prev (:need-values ctx)
+        next (or (:next-need-values ctx) (:need-values env-result))]
+    (cond
+      (:outcome-goals-fn config) ((:outcome-goals-fn config) ctx)
+      (contains? env-result :outcome-goals) (:outcome-goals env-result)
+      (and (seq needs) (map? prev) (map? next)
+           (seq prev) (seq next))
+      (into {}
+            (for [need needs
+                  :let [id (:id need)]]
+              [id (- (double (goals/drive need (double (get prev id 0.0))))
+                     (double (goals/drive need (double (get next id 0.0)))))]))
+      :else nil)))
+
 (defn- default-attention-opts [{:keys [ctx env-result reward credited
-                                       curiosity?]}]
+                                       curiosity? outcome-goals]}]
   {:salience (cond-> {:reward (Math/abs reward)}
                (number? (:prediction-error env-result))
                (assoc :surprise (Math/abs (double (:prediction-error env-result)))))
@@ -370,7 +393,7 @@
                        (double (or (:raw-novelty ctx) 0.0))
                        1.0)}
    :drives (:drives ctx {})
-   :outcome-goals (or (:outcome-goals env-result) {})
+   :outcome-goals outcome-goals
    :reward credited})
 
 (defn- explicit-next-phi [config ctx env-result]
@@ -401,9 +424,19 @@
         done? (boolean (:terminal? env-result))
         curiosity-reward (double (or (:curiosity-reward ctx)
                                      (:curiosity-reward env-result) 0.0))
+        drive-red (double (or (:drive-reduction ctx)
+                              (:drive-reduction env-result)
+                              (drive-reduction-for (:needs config)
+                                                   (:need-values ctx)
+                                                   (or (:next-need-values ctx)
+                                                       (:need-values env-result)))))
         signals (assoc (base-credit-signals env-result reward)
-                       :curiosity curiosity-reward)
+                       :curiosity curiosity-reward
+                       :drive-reduction drive-red)
         [credit' credited] (credit/compose (:credit ctx) signals)
+        outcome-goals (outcome-goals-for config ctx env-result)
+        arb' (when-let [arb (:arbiter ctx)]
+               (arbiter/observe arb action phi credited))
         habitual0 (:habitual ctx)
         pending (:habitual-pending ctx)
         action (long action)
@@ -433,10 +466,12 @@
                     (f (assoc ctx :credited-reward credited))
                     (default-attention-opts
                      {:ctx ctx :env-result env-result :reward reward
-                      :credited credited :curiosity? (some? (:curiosity ctx))}))
+                      :credited credited :curiosity? (some? (:curiosity ctx))
+                      :outcome-goals outcome-goals}))
         [attn' _] (attention/cycle (:attention ctx) attn-opts)]
     {:habitual hab'
      :habitual-pending pending'
+     :arbiter arb'
      :attention attn'
      :credit credit'
      :credit-reward credited}))
@@ -936,9 +971,14 @@
                                      (if curiosity-bonuses
                                        (get curiosity-bonuses action-id 0.0)
                                        0.0)))
+        need-for-drive (or (:needs ecfg) (:needs cfg) needs-spec)
+        drive-reduction (double
+                         (or (:drive-reduction env-result)
+                             (:drive-reduction (:signals env-result))
+                             (drive-reduction-for need-for-drive need-values next-values)))
         credit-channels {:env-reward reward
                          :feedback (double (or (:feedback env-result) 0.0))
-                         :drive-reduction (double (or (:drive-reduction env-result) 0.0))
+                         :drive-reduction drive-reduction
                          :curiosity curiosity-reward
                          :prediction-error (:prediction-error env-result)}
         ctx5 (assoc ctx4
@@ -949,6 +989,10 @@
                     :phi (:phi decision')
                     :habitual-proposal (:habitual-proposal decision')
                     :habitual-pending (:habitual-pending runtime)
+                    :arbiter arbiter'
+                    :drive-reduction drive-reduction
+                    :prev-need-values need-values
+                    :next-need-values next-values
                     :env-result env-result
                     :reward reward
                     :outcome (:outcome env-result)
@@ -1004,7 +1048,9 @@
                                           (:habitual-pending runtime))
                       :attention attention'
                       :credit credit'
-                      :arbiter arbiter'
+                      :arbiter (if (contains? learn-res :arbiter)
+                                 (:arbiter learn-res)
+                                 arbiter')
                       :env env'
                       :needs needs'
                       :drives drives'
