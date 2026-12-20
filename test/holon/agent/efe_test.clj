@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
             [holon.agent.efe :as efe]
+            [holon.agent.goals :as goals]
             [holon.sensorimotor :as sm]))
 
 (defn- approx= [a b] (< (Math/abs (- (double a) (double b))) 1e-7))
@@ -258,3 +259,167 @@
         "state-dependent info-gain still contributes at continuation depth")
     (is (thrown? Exception
                  (efe/rollout m (assoc base :intrinsic-bonus -1.0))))))
+
+
+(defn- topdown-model []
+  (model-from
+   [[[0.9 0.1] [0.9 0.1]]
+    [[0.1 0.9] [0.1 0.9]]]
+   [[[1.0 0.0] [0.0 1.0]]
+    [[0.0 1.0] [0.0 1.0]]]))
+
+(deftest efe-duration-aware-planning
+  (let [m (informative-model)
+        base {:state-belief [0.5 0.5] :preferences [0.0 0.0]
+              :horizon 3 :gamma 0.5 :costs {0 2.0 1 4.0}}
+        s0 (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] base)
+        base-roll (efe/rollout m base)
+        d1-opts (assoc base :action-durations 1.0)
+        d1-step (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] d1-opts)
+        d1-roll (efe/rollout m d1-opts)
+        dur-opts (assoc base :action-durations {0 2.0 1 3.0})
+        dur-step0 (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] dur-opts)
+        dur-step1 (efe/step-efe m 1 [0.5 0.5] [0.0 0.0] dur-opts)
+        dur-roll (efe/rollout m dur-opts)
+        trace0 (get-in dur-roll [:candidate-scores 0 :trace])
+        meta {:shape 2.0 :rate 1.0 :prior-shape 1.0 :prior-rate 1.0
+              :observations 1}
+        meta-exp (efe/step-efe m 0 [0.5 0.5] [0.0 0.0]
+                               (assoc base :action-durations {0 meta}
+                                      :duration-discount-mode :expected))
+        meta-mean (efe/step-efe m 0 [0.5 0.5] [0.0 0.0]
+                                (assoc base :action-durations {0 meta}
+                                       :duration-discount-mode :mean))
+        none-cost (efe/step-efe m 0 [0.5 0.5] [0.0 0.0]
+                                (assoc base :action-durations {0 2.0}
+                                       :duration-cost-mode :none))]
+    (is (not (contains? (:terms s0) :expected-duration)))
+    (is (not (contains? (:terms s0) :duration-discount)))
+    (is (not (contains? (:terms s0) :duration-cost)))
+    (is (not (contains? (get-in base-roll [:candidate-scores 0 :terms])
+                        :expected-duration)))
+    (is (not-any? #(contains? % :duration)
+                  (get-in base-roll [:candidate-scores 0 :trace])))
+    (is (= (:chosen base-roll) (:chosen d1-roll)))
+    (is (= (:scores base-roll) (:scores d1-roll))
+        "duration=1 preserves rollout scores")
+    (is (approx= (double (get-in s0 [:terms :total-efe]))
+                 (double (get-in d1-step [:terms :total-efe])))
+        "duration=1 preserves step total EFE")
+    (is (approx= 1.0 (get-in d1-step [:terms :expected-duration])))
+    (is (approx= 0.5 (get-in d1-step [:terms :duration-discount])))
+    (is (approx= 2.0 (get-in d1-step [:terms :duration-cost])))
+    (is (approx= 2.0 (get-in dur-step0 [:terms :expected-duration])))
+    (is (approx= 0.25 (get-in dur-step0 [:terms :duration-discount])))
+    (is (approx= 4.0 (get-in dur-step0 [:terms :duration-cost])))
+    (is (approx= 3.0 (get-in dur-step1 [:terms :expected-duration])))
+    (is (approx= 0.125 (get-in dur-step1 [:terms :duration-discount])))
+    (is (approx= 12.0 (get-in dur-step1 [:terms :duration-cost])))
+    (is (= 3 (count trace0)))
+    (is (every? #(contains? % :duration) trace0))
+    (is (every? #(contains? % :duration-discount) trace0))
+    (let [expected (reduce (fn [{:keys [acc disc]} st]
+                             (let [terms (:terms st)
+                                   acc' (+ acc (* disc (double (:total-efe terms))))
+                                   d (double (:duration-discount terms))]
+                               {:acc acc' :disc (* disc d)}))
+                           {:acc 0.0 :disc 1.0} trace0)]
+      (is (approx= (:acc expected)
+                   (get-in dur-roll [:candidate-scores 0 :efe]))
+          "rollout discounts each step by prior duration-discount products"))
+    (is (approx= 3.0 (get-in meta-exp [:terms :expected-duration])))
+    (is (approx= (* 0.5 (Math/pow (/ 1.0 1.5) 2.0))
+                 (get-in meta-exp [:terms :duration-discount]))
+        "Gamma expected duration-discount uses exact shifted-NB moment")
+    (is (approx= (Math/pow 0.5 3.0)
+                 (get-in meta-mean [:terms :duration-discount]))
+        "mean mode uses gamma^E[tau]")
+    (is (> (double (get-in meta-exp [:terms :duration-discount]))
+           (double (get-in meta-mean [:terms :duration-discount])))
+        "exact E[gamma^tau] exceeds gamma^E[tau] by convexity")
+    (is (approx= 6.0 (get-in meta-exp [:terms :duration-cost])))
+    (is (approx= 2.0 (get-in none-cost [:terms :duration-cost]))
+        "duration-cost-mode :none leaves base action cost")
+    (is (thrown? Exception (efe/rollout m (assoc base :action-durations 0.5))))
+    (is (thrown? Exception (efe/rollout m (assoc base :action-durations {0 -1.0}))))
+    (is (thrown? Exception (efe/rollout m (assoc base :action-durations
+                                                {0 {:shape -1.0 :rate 1.0}}))))
+    (is (thrown? Exception (efe/rollout m (assoc base :action-durations
+                                                {0 {:mean 0.5}}))))
+    (is (thrown? Exception (efe/rollout m (assoc base :duration-discount-mode :bad))))
+    (is (thrown? Exception (efe/rollout m (assoc base :duration-cost-mode :bad))))))
+
+(deftest efe-top-down-state-prior-and-attenuation
+  (let [m (topdown-model)
+        base {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 0.95
+              :costs [0.0 0.0]}
+        prior {:state-prior {1 5.0} :state-prior-precision 1.0}
+        no-prior (efe/rollout m base)
+        with-prior (efe/rollout m (merge base prior))
+        zero-prior (efe/rollout m (merge base {:state-prior {1 5.0}
+                                               :state-prior-precision 0.0}))
+        step-base (efe/step-efe m 1 [1.0 0.0] [2.0 0.0] base)
+        step-prior (efe/step-efe m 1 [1.0 0.0] [2.0 0.0] (merge base prior))
+        quiet (goals/attenuate-top-down-precision
+               {:precision-raw 1.5 :surprise 0.0
+                :drive-features
+                {:total-drive 0.0
+                 :needs {:health {:drive 0.0 :floor-proximity 0.0
+                                  :urgency 0.0}}}})
+        threat (goals/attenuate-top-down-precision
+                {:precision-raw 1.5 :surprise 0.0
+                 :drive-features
+                 {:total-drive 0.95
+                  :needs {:health {:drive 0.95 :floor-proximity 0.0
+                                   :urgency 0.0}}}})
+        floor (goals/attenuate-top-down-precision
+               {:precision-raw 1.5 :surprise 0.0
+                :drive-features
+                {:total-drive 0.0
+                 :needs {:health {:drive 0.0 :floor-proximity 1.0
+                                  :urgency 0.0}}}})
+        surprise (goals/attenuate-top-down-precision
+                  {:precision-raw 1.5 :drive-features {:total-drive 0.0 :needs {}}
+                   :surprise 1.0 :surprise-scale 1.0})
+        r-gated (efe/rollout m (merge base prior
+                                      {:state-prior-precision (:precision threat)}))
+        r-cleared (efe/rollout m (merge base prior
+                                        {:state-prior-precision (:precision quiet)}))]
+    (is (= 0 (:chosen no-prior)))
+    (is (not (contains? (:terms step-base) :top-down)))
+    (is (= 1 (:chosen with-prior))
+        "positive potential on state 1 biases selection toward its action")
+    (is (= 0 (:chosen zero-prior))
+        "zero top-down precision is neutral")
+    (is (= (:scores no-prior) (:scores zero-prior)))
+    (is (neg? (double (get-in step-prior [:terms :top-down]))))
+    (is (pos? (double (get-in step-prior [:terms :state-prior-scalar]))))
+    (is (approx= (double (get-in step-base [:terms :total-efe]))
+                 (- (double (get-in step-prior [:terms :total-efe]))
+                    (double (get-in step-prior [:terms :top-down]))))
+        "top-down enters total EFE additively without changing other terms")
+    (is (approx= 1.5 (:precision quiet)))
+    (is (approx= 1.0 (:gate quiet)))
+    (is (approx= 0.0 (:precision threat)))
+    (is (approx= 0.0 (:precision floor)))
+    (is (<= 0.0 (double (:precision surprise)) 1.5))
+    (is (< (double (:precision surprise)) 1.5))
+    (is (= 0 (:chosen r-gated))
+        "attenuated top-down lets local preference override")
+    (is (= 1 (:chosen r-cleared))
+        "cleared threat restores top-down bias")
+    (is (thrown? Exception
+                 (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                               (merge base {:state-prior [1.0]
+                                            :state-prior-precision 1.0}))))
+    (is (thrown? Exception
+                 (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                               (merge base {:state-prior {1 1.0}
+                                            :state-prior-precision -1.0}))))
+    (is (thrown? Exception
+                 (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                               (merge base {:state-prior {1 Double/NaN}
+                                            :state-prior-precision 1.0}))))
+    (is (thrown? Exception
+                 (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                               (merge base {:state-prior {1 1.0}}))))))

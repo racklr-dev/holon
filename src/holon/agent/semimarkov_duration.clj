@@ -77,6 +77,19 @@
        :else (let [a (double (:shape node)) b (double (:rate node))]
                (* g (Math/pow (/ b (- (+ b 1.0) g)) a)))))))
 
+(defn duration-cost
+  "Action/option cost for a Gamma-Poisson duration node: base cost times
+  predictive mean duration by default, or base cost unchanged with :none."
+  ([node cost] (duration-cost node cost :mean))
+  ([node cost mode]
+   (when-not (canon/finite-number? cost)
+     (val/bad! "duration cost must be finite" {:cost cost}))
+   (when-not (contains? #{:mean :none} mode)
+     (val/bad! "duration cost mode must be :mean or :none" {:mode mode}))
+   (if (= mode :none)
+     (double cost)
+     (* (double cost) (duration-predictive-mean node)))))
+
 (defn update-duration-node [node tau]
   (let [node (val/validate-duration-node node [:duration] nil)
         k (- (double tau) 1.0)]

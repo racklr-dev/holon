@@ -37,6 +37,7 @@
 (def duration-upper-bound dur/duration-upper-bound)
 (def duration-discount-for dur/duration-discount-for)
 (def duration-discount dur/duration-discount)
+(def duration-cost dur/duration-cost)
 (def update-duration dur/update-duration)
 (def forget-duration dur/forget-duration)
 (def shock-duration dur/shock-duration)

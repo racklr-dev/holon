@@ -234,6 +234,9 @@
     (is (approx= 1.0 (sm/duration-discount n1 1.0)))
     (is (approx= 0.0 (sm/duration-discount n1 0.0)))
     (is (approx= (Math/pow 0.9 4.0) (sm/duration-discount-for 4.0 0.9)))
+    (is (approx= 5.0 (sm/duration-cost n1 2.0)))
+    (is (approx= 2.0 (sm/duration-cost n1 2.0 :none)))
+    (is (thrown? Exception (sm/duration-cost n1 2.0 :bad)))
     (let [fg (sm/forget-duration n1 0.5)
           sh (sm/shock-duration n1 0.25)]
       (is (approx= 2.0 (double (:shape fg))))

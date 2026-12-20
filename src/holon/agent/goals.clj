@@ -220,3 +220,78 @@
                 lane ["normalized" "deficit" "drive" "urgency" "floor-proximity"]]
             {:id (keyword (str p "-" lane))
              :kind :bits :width width :modality :drive})))))
+
+
+(defn- top-down-number [label v]
+  (let [x (when (number? v) (double v))]
+    (when-not (and x (== x x) (< (Math/abs x) Double/POSITIVE_INFINITY) (>= x 0.0))
+      (throw (ex-info (str "top-down " label " must be finite non-negative")
+                      {:error :invalid-top-down :field label :value v})))
+    x))
+
+(defn- top-down-metric [opts df metric]
+  (let [raw (cond
+              (contains? opts metric) (get opts metric)
+              (contains? df metric) (get df metric)
+              :else nil)]
+    (cond
+      (number? raw) raw
+      (map? raw) (reduce max 0.0 (map double (vals raw)))
+      (and (nil? raw) df) (reduce max 0.0
+                                 (map #(double (get % metric 0.0))
+                                      (vals (get df :needs {}))))
+      :else raw)))
+
+(defn- smoothstep01 [x]
+  (let [t (max 0.0 (min 1.0 (double x)))]
+    (* t t (- 3.0 (* 2.0 t)))))
+
+(defn- inverse-smooth-gate [x]
+  (- 1.0 (smoothstep01 x)))
+
+(defn- top-down-scales [opts]
+  {:critical (top-down-number :critical-drive (get opts :critical-drive 0.75))
+   :floor-cap (top-down-number :floor-cap (get opts :floor-cap 1.0))
+   :urgency-scale (top-down-number :urgency-scale (get opts :urgency-scale 1.0))
+   :surprise-scale (top-down-number :surprise-scale (get opts :surprise-scale 1.0))})
+
+(defn- top-down-inputs [opts df]
+  {:raw (top-down-number :precision-raw (get opts :precision-raw 0.0))
+   :total (top-down-number :total-drive
+                           (or (:total-drive opts)
+                               (when df (:total-drive df)) 0.0))
+   :floor (top-down-number :floor-proximity
+                           (top-down-metric opts df :floor-proximity))
+   :urgency (top-down-number :urgency (top-down-metric opts df :urgency))
+   :surprise (top-down-number :surprise (get opts :surprise 0.0))})
+
+(defn- top-down-gates [inputs scales]
+  (let [{:keys [total floor urgency surprise]} inputs
+        {:keys [critical floor-cap urgency-scale surprise-scale]} scales
+        _ (when-not (and (pos? critical) (pos? floor-cap)
+                         (pos? urgency-scale) (pos? surprise-scale))
+            (throw (ex-info "top-down scales must be positive"
+                            {:error :invalid-top-down})))
+        drive-gate (inverse-smooth-gate (/ total critical))
+        floor-gate (inverse-smooth-gate (/ floor floor-cap))
+        urgency-gate (inverse-smooth-gate (/ urgency urgency-scale))
+        surprise-gate (Math/exp (- (/ surprise surprise-scale)))]
+    {:components {:total-drive total :floor-proximity floor
+                  :urgency urgency :surprise surprise
+                  :drive-gate drive-gate :floor-gate floor-gate
+                  :urgency-gate urgency-gate :surprise-gate surprise-gate}
+     :gate (* drive-gate floor-gate urgency-gate surprise-gate)}))
+
+(defn attenuate-top-down-precision
+  "Smoothly attenuate raw top-down state-prior precision by local drive,
+  floor-proximity, urgency and surprise: returns {:precision :gate :raw
+  :components}. Components are in [0,1] with 1 = fully trusted and 0 =
+  threat/surprise veto; explicit inputs override drive-features values."
+  [opts]
+  (let [opts (or opts {})
+        scales (top-down-scales opts)
+        inputs (top-down-inputs opts (:drive-features opts))
+        {:keys [components gate]} (top-down-gates inputs scales)]
+    {:raw (:raw inputs) :gate gate
+     :precision (* (double (:raw inputs)) (double gate))
+     :components components}))
