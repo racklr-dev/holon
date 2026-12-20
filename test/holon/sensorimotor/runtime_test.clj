@@ -1226,8 +1226,8 @@
         "terminal habitual pending update flushed")
     (is (nil? (:curiosity-context r2))
         "terminal soft reset clears pending curiosity attribution context")
-    (is (= {:health 1.0 :ammo 1.0} (:prev-need-values r2))
-        "terminal soft reset syncs prev-need-values to spawn needs")
+    (is (= {} (:prev-need-values r2))
+        "terminal soft reset clears prev-need-values to avoid cross-episode urgency")
     (is (zero? (alength ^longs (:active-cells htm2)))
         "terminal TM active activity reset via tm/reset")
     (is (zero? (alength ^longs (:winner-cells htm2))))
@@ -1411,3 +1411,59 @@
     (is (= :curiosity (:agenda-active (:telemetry r5)))
         "curiosity reopens after gating and cooldown once bonus returns")
     (is (pos? (double (:curiosity-bonus r5))))))
+
+
+(deftest runtime-terminal-soft-reset-clears-prev-need-values
+  (let [base (integration-opts)
+        env {:initial {:room :scope/a :health 1.0 :ammo 1.0 :tick 0}
+             :observe (fn [{:keys [health ammo]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :need-values {:health health :ammo ammo}
+                         :curiosity-key :terminal
+                         :decision-state 0
+                         :needs {:energy 0.5} :drives {:drive 0.8}})
+             :step (fn [env _]
+                     (let [t (inc (long (:tick env 0)))
+                           terminal? (= t 1)
+                           h1 (if terminal? 1.0 0.8)
+                           am 1.0]
+                       {:env (assoc env :tick t :health h1 :ammo am)
+                        :reward 0.0 :terminal? terminal?
+                        :need-values (if terminal?
+                                       {:health 0.0 :ammo 0.0}
+                                       {:health h1 :ammo am})
+                        :need-deltas {:health 0.0 :ammo 0.0}
+                        :outcome-signals {:health 0.0 :ammo 0.0}
+                        :drive-reduction 0.0
+                        :signals {:drive-reduction 0.0 :env-reward 0.0
+                                  :feedback 0.0 :curiosity 0.0}
+                        :transition {:action 0 :state 0 :next-state 0 :outcome 0
+                                     :state-id (:room env)
+                                     :next-state-id (:room env) :reward 0.0}}))}
+        opts (assoc base :env env)
+        r1 (rt/step (rt/make-runtime opts))
+        snap1 (rt/snapshot r1)
+        r2 (rt/step (rt/restore snap1))
+        r2-restored (rt/step (rt/restore snap1))
+        r3 (rt/step (rt/restore (rt/snapshot r2)))]
+    (is (true? (:terminal? r1)))
+    (is (= {} (:prev-need-values r1))
+        "terminal soft reset clears prior needs instead of storing death-frame values")
+    (is (= {:health 0.0 :ammo 0.0} (:need-values r1)))
+    (is (sm/validate-state (dissoc r1 :holon.sensorimotor.runtime/config
+                                   :holon.sensorimotor.runtime/collaborators)))
+    (is (sm/validate-state (dissoc r2 :holon.sensorimotor.runtime/config
+                                   :holon.sensorimotor.runtime/collaborators)))
+    (is (zero? (double (get-in r2 [:observation :drive-features :needs
+                                   :health :urgency])))
+        "spawn frame has zero health urgency after terminal reset")
+    (is (zero? (double (get-in r2 [:observation :drive-features :needs
+                                   :ammo :urgency])))
+        "spawn frame has zero ammo urgency after terminal reset")
+    (is (= {:health 1.0 :ammo 1.0} (:prev-need-values r2))
+        "non-terminal step stores observed need values as before")
+    (is (pos? (double (get-in r3 [:observation :drive-features :needs
+                                  :health :urgency])))
+        "later ticks still compute urgency against prior needs")
+    (is (= (runtime-key r2) (runtime-key r2-restored))
+        "snapshot/restore preserves terminal soft-reset state")))

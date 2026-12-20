@@ -1200,7 +1200,7 @@
         state1 (cond-> (assoc runtime
                              :step (inc step-no)
                              :need-values next-values
-                             :prev-need-values (if terminal? next-values need-values)
+                             :prev-need-values (if terminal? {} need-values)
                              :drive-features drive-features'
                              :agenda agenda1
                              :curiosity curiosity'
