@@ -1363,3 +1363,103 @@ All 15 committed shards (3 scenarios x 5 seeds) were also re-run from the
 clean archive with `doom.hierarchy-eval shard` and matched their committed
 EDN files byte-identically (shards contain no timing fields; the latency probe
 is informational and not part of shard determinism).
+
+## Post-review-6 Doom learning evaluation (learning-r2, separate protocol, 2026-12-20)
+
+Separate from official v5, tuning-r1, rfn and hierarchy. Pre-registered in
+`demos/doom/LEARNING-R2-PREREGISTRATION.md` before the controlled run, with a
+pre-publication amendment (commit `98eebba`) fixing telemetry collection
+bugs found in an internal first run: per-episode TM activity is now
+accumulated over non-terminal steps instead of snapshotted after terminal
+soft reset, per-step goal-block peak/mean levels and SDR bits accompany final
+registry counts, and runtime aggregate counts normalize by episode steps; the
+internal run was discarded and all 30 shards/artifacts regenerated. Same
+protocol inputs/thresholds/arms/configs; no defaults or accepted artifacts
+changed; adoption out of scope (`:adopted? false`). Artifacts under
+`demos/doom/results/learning-r2/`: `summary.edn`, `diagnostics.edn`,
+`protocol.edn`, `provenance.edn`, `episodes.jsonl`, `latency.edn`,
+`report.md`, 30 per-shard files under `shards/`.
+
+Two matched persistent-runtime arms (one runtime per scenario/seed across 60
+episodes, terminal soft reset): `sensorimotor-flat` (no hierarchy stage, no
+goal blocks, apical width 0) and `sensorimotor-hierarchy` (fixed hierarchy
+config from `HIERARCHY-PREREGISTRATION.md`, apical width 16), identical
+otherwise and to the rfn Doom mapping. Same scenarios/seeds/episodes as v5
+(`basic`, `health_gathering`, `defend_the_center`; seeds 1-5; 60 episodes;
+12-episode blocks). Raw simulator reward.
+
+| Scenario | Arm | Mean reward | Reached/300 | Frozen v5 best control | Diff vs strongest [95% CI] |
+|---|---|---:|---:|---|---:|
+| basic | flat | -212.13 | 106 | scripted 57.03 | -269.15 [-313.42, -231.81] |
+| basic | hierarchy | -212.13 | 106 | scripted 57.03 | -269.15 [-313.42, -231.81] |
+| health_gathering | flat | 349.69 | 42 | linear-q 516.27 | -166.57 [-234.11, -99.04] |
+| health_gathering | hierarchy | 353.37 | 40 | linear-q 516.27 | -162.89 [-213.19, -121.31] |
+| defend_the_center | flat | -0.967 | 0 | linear-q 5.873 | -6.84 [-7.13, -6.55] |
+| defend_the_center | hierarchy | -0.980 | 0 | linear-q 5.873 | -6.85 [-7.16, -6.56] |
+
+Matched paired hierarchy - flat comparison (paired seeds): basic `0.000`
+[CI 0.000, 0.000] (identical outcomes); defend `-0.013` [-0.037, 0.007];
+health `+3.68` [-44.23, 55.87]. Honest answer: the post-review-6 runtime does
+not learn to play Doom to the frozen adoption standard; all arms trail every
+frozen control/baseline including random on health (flat diff -46.93
+[-86.17, -7.71]; hierarchy -43.25 [-80.75, -5.76]), hierarchy broadly does
+not help (basic identical, defend slightly negative, health CI includes
+zero), and persistent-runtime
+flat learning also didn't beat the earlier fresh-runtime rfn arm on
+health/defend (rfn health 430.55, defend 0.310). No tuning/default/adoption
+claim.
+
+Learning and runtime diagnostics (`diagnostics.edn`): progress/capacity/
+recommendations are basic `peaked-declining`/`pressure`/`reduce-or-regularize`
+(both arms), defend `improving`/`pressure`/`increase-capacity` (both; the
+tiny `-0.98`-scale rise is near-death reward noise), health flat
+`plateaued`/`headroom`/`change-representation-or-learning-params` and
+hierarchy `plateaued`/`pressure`/`increase-capacity`. 12-episode block means
+are flat or noisy-declining (basic `-196.7/-213.3/-204.9/-191.7/-254.1` both;
+defend `-1.0..-0.9` 0 reached every block; health flat
+`350.9/352.0/340.1/347.1/358.4`, hierarchy `354.1/365.5/365.3/337.5/344.4`).
+Per-step TM activity means: prediction accuracy 0.799 basic, 0.982 defend,
+0.978 health flat (hierarchy 0.982/0.977) and burst rate 0.201/0.0176/0.0223
+(hierarchy 0.201/0.0179/0.0231); TM used fraction 0.254/0.255/0.510. TM
+sequence prediction is strong, and capacity reports TM headroom at baseline
+size while SP reports `pressure` from its 16-column mix (always-active/unused
+columns). Decision diagnostics: 100% `:deliberative` planning mode in every
+scenario/arm (planning uncertainty ~0.55-0.63 above threshold 0.35), skill
+proposal present on 100% of steps, EFE fallback ~0.002/0.0002/0.0002, habitual
+selection weight fixed 0.160; group action distributions are near-random on
+basic, almost never fire on defend (fire-on fraction 0.0085 flat / 0.0023
+hierarchy -> 0 kills over 300 episodes), and health mostly turns still/moves
+forward without a learning trend.
+
+Hierarchy diagnostics (hierarchy arm): level 1 emerged in 1/5 basic seeds
+(others single-state `:combat` grounding) and 5/5 health/defend seeds, always
+2 basins/4 options (2 stay + 2 reach); max levels 2; level-2+ step fraction 0
+everywhere (spawn rejection reasons mostly `diameter-within-horizon`
+37/322/521 plus `no-relational-level` 193 basic, `flat` 348 /
+`low-timescale-separation` 347 / `no-sustained-residual` 230 health,
+`no-sustained-residual` 86 defend, `insufficient-evidence` 14/40/72).
+Interrupts 2/268/15 (shock 1/178/5, timeout 1/90/10), relabels 0, failures
+1.55/170.38/12.61, damage 0. Top-down precision raw/effective/gate/
+positive-fraction: basic 0.093/0.000/0.000/0.000 (gate zeroes hierarchy
+influence on basic, explaining identical flat outcomes), defend
+0.560/0.140/0.225/0.279, health 0.622/0.280/0.427/0.549; confidence margin /
+efe-confidence / planning-uncertainty basic 1.781/0.599/0.593, defend
+1.651/0.581/0.632, health 1.916/0.634/0.553; habitual confidence/selectivity/
+agreement basic 0.160/0.274/0.113, defend 0.160/0.290/0.558, health
+0.160/0.835/0.862. Goal blocks: step-mean levels / SDR bits / peak levels /
+peak SDR bits basic 0.19/0.78/0.20/4, defend 0.97/3.89/0.98/4, health
+0.99/3.96/1.00/4 (goal-level-step fractions 0.158/0.973/0.991; final
+registry active IDs 0.39/3.92/3.97; final state SDRs cleared by terminal
+reset, hence step tracking). Latency probe (defend seed 1, 200 steps
+excluding fresh-episode boundaries, informational/load-sensitive): flat
+runtime step mean 8.31 ms / median 8.01 ms / p99 9.50 ms, init 268 ms,
+3 boundary steps mean 36.8 ms; hierarchy mean 8.47 ms / median 8.22 ms / p99
+9.74 ms, init 234 ms, boundary mean 12.0 ms.
+
+Reproduction: re-running `doom.learning-eval aggregate` from the clean
+archive of commit `98eebba` over the committed shards reproduced
+`summary.edn`, `diagnostics.edn`, `protocol.edn`, `provenance.edn`,
+`episodes.jsonl` and `report.md` byte-identically (SHA-256
+`cb450c0f...`, `90127767...`, `dd2ea1ef...`, `a3fff1ae...`, `3146f8a9...`,
+`d4710c1d...`); all 30 shards re-ran byte-identically from the clean archive
+(`shards/` contain no timing fields; latency is informational and varies).
