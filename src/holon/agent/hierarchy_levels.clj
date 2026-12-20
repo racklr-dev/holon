@@ -29,6 +29,19 @@
 (defn empty-confidence []
   {:efe-margin 0.0 :planning-uncertainty 0.0 :visits 0 :efe-confidence 0.0})
 
+(defn empty-active []
+  {:top-level 0 :level 0 :basin nil :option nil :target nil})
+
+(defn empty-topdown []
+  {:source-level nil :target-level nil :option nil :target-basin nil
+   :V {} :portal {} :precision-raw 0.0 :precision-effective 0.0
+   :attenuation {:total-drive 0.0 :floor-proximity 0.0 :urgency 0.0
+                 :surprise 0.0 :gate 0.0}
+   :updated-tick nil})
+
+(defn empty-episode []
+  {:just-reset? false :last-terminal-tick nil})
+
 (defn empty-level-stats []
   {:ticks 0 :boundary-crossings 0 :interrupts 0 :relabels 0
    :spawn-events 0 :top-down-applied 0})

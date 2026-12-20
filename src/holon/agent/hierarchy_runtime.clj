@@ -65,8 +65,8 @@
     (or (get-in (:env-result ctx) [:transition :state-id])
         (when state-fn (state-fn ctx))
         (get-in (:env-result ctx) [:transition :state])
-        (:current-id (:grounding runtime))
-        (:state-id eo) (:decision-state eo))))
+        (:state-id eo) (:decision-state eo)
+        (:current-id (:grounding runtime)))))
 
 (defn- next-external-id [ctx]
   (let [grounding' (:grounding ctx)

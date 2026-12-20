@@ -433,12 +433,22 @@
     (when (some? (:detector s))
       (check-cusum-detector! (:detector s)))))
 
+(defn- check-episode! [c]
+  (when-let [e (:episode c)]
+    (ensure! (map? e) "episode state must be a map" {})
+    (when (some? (:just-reset? e))
+      (ensure! (boolean? (:just-reset? e)) "episode just-reset? invalid" {}))
+    (when (some? (:last-terminal-tick e))
+      (check-number! :last-terminal-tick (:last-terminal-tick e)
+                     :nonneg-int))))
+
 (defn validate-header
   "Cheap structural coordinator check safe for per-step use."
   [c]
   (check-coordinator-core! c)
   (check-coordinator-maps! c)
   (check-clock! c)
+  (check-episode! c)
   c)
 
 (defn validate-coordinator

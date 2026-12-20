@@ -1350,7 +1350,8 @@
       (is (= [0.0 1.0] (get-in r2 [:decision :efe :state-belief]))
           "tick 2 room :scope/b resolves to grounded index 1")
       (is (= 1 (get-in r2 [:grounding :registry :id->state :scope/b])))
-      (is (= :scope/b (get-in r2 [:grounding :current-id])))
+      (is (nil? (get-in r2 [:grounding :current-id]))
+          "terminal soft reset clears stale current-id")
       (is (true? (:terminal? r2)))
       (is (= [1.0 0.0] (get-in r3 [:decision :efe :state-belief]))
           "new episode after terminal reset resolves current spawn room :scope/a")
@@ -1811,3 +1812,74 @@
         (is (sm/validate-state
              (dissoc r2 :holon.sensorimotor.runtime/config
                      :holon.sensorimotor.runtime/collaborators)))))))
+
+
+(defn- hierarchy-episode-opts []
+  (let [base (hierarchy-runtime-opts)
+        ground (-> (get-in base [:config :grounding])
+                   (dissoc :state-fn)
+                   (assoc :next-state-fn
+                          (fn [ctx] (get-in ctx [:env-result :env :micro]))))
+        env {:initial {:micro 0 :tick 0}
+             :observe (fn [{:keys [micro]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :state-id micro :decision-state micro
+                         :needs {:energy 0.5} :drives {:drive 0.8}
+                         :attention {:focus []}})
+             :step (fn [env _]
+                     (let [t (inc (long (:tick env 0)))
+                           m (long (:micro env 0))
+                           terminal? (= t 5)
+                           next-micro (cond terminal? 1
+                                            (> t 5) 1
+                                            :else (case (mod t 4)
+                                                    1 0 2 1 3 1 0 0))]
+                       {:env (assoc env :tick t :micro next-micro)
+                        :reward 0.0 :terminal? terminal?
+                        :outcome 0
+                        :transition {:action 0 :outcome 0 :reward 0.0}}))}]
+    (-> base
+        (assoc-in [:config :grounding] ground)
+        (assoc :env env))))
+
+(deftest runtime-hierarchy-terminal-soft-reset-clears-episode-state
+  (let [opts (hierarchy-episode-opts)
+        r4 (rt/advance (rt/make-runtime opts) 4)
+        h4 (:hierarchy r4)
+        model-before (get-in h4 [:levels 1 :semimarkov])
+        part-before (get-in h4 [:consolidation :partitioner])
+        crossings-before (long (get-in h4 [:levels 1 :stats :boundary-crossings]))
+        r5 (rt/step r4)
+        h5 (:hierarchy r5)
+        r6 (rt/step (rt/restore (rt/snapshot r5)))
+        h6 (:hierarchy r6)
+        model6 (get-in h6 [:levels 1 :semimarkov])
+        part6 (get-in h6 [:consolidation :partitioner])]
+    (is (= 2 (count (:levels h4))))
+    (is (true? (:terminal? r5)))
+    (testing "terminal frame clears grounding current-id and transient hierarchy"
+      (is (nil? (:current-id (:grounding r5))))
+      (is (nil? (get-in h5 [:levels 1 :current :basin])))
+      (is (nil? (get-in h5 [:levels 1 :current :option])))
+      (is (nil? (get-in h5 [:active :option])))
+      (is (= part-before (get-in h5 [:consolidation :partitioner]))
+          "terminal frame records no cross-episode transition")
+      (is (= model-before (get-in h5 [:levels 1 :semimarkov]))
+          "learned semimarkov model persists across terminal reset"))
+    (testing "fresh episode resolves new state without phantom transition"
+      (is (= 1 (:current-id (:grounding r6))))
+      (is (= 1 (get-in r6 [:env :micro])))
+      (is (some? (get-in h6 [:levels 1 :current :basin])))
+      (is (some? (get-in h6 [:levels 1 :current :option]))
+          "fresh option selected on episode-start frame")
+      (is (= model-before model6)
+          "learned semimarkov stats preserved across episodes")
+      (is (= part-before part6)
+          "no phantom previous-episode to fresh-state partitioner edge")
+      (is (= crossings-before
+             (long (get-in h6 [:levels 1 :stats :boundary-crossings])))
+          "no spurious boundary crossing on episode-start frame")
+      (is (sm/validate-state
+           (dissoc r6 :holon.sensorimotor.runtime/config
+                   :holon.sensorimotor.runtime/collaborators)))
+      (is (= (runtime-key r6) (runtime-key (rt/restore (rt/snapshot r6))))))))

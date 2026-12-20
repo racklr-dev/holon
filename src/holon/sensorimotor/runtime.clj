@@ -265,29 +265,39 @@
        :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
        :cues (vec skill-cues) :weights (into {} (map vector oids weights))})))
 
-(defn- update-grounding [{:keys [grounding config deltas events needs ctx
-                                  env-result action-id observation]}]
+(defn- obs-state-id [ctx]
+  (let [eo (:env-observation ctx)]
+    (or (:state-id eo) (:decision-state eo))))
+
+(defn- grounding-state-ids
+  [{:keys [env-result grounding state-fn next-fn ctx]}]
+  (let [sid (or (get-in env-result [:transition :state-id])
+                (when state-fn (state-fn ctx))
+                (obs-state-id ctx)
+                (:current-id grounding))
+        nsid (or (get-in env-result [:transition :next-state-id])
+                 (when next-fn (next-fn ctx))
+                 sid)]
+    [sid nsid]))
+
+(defn- update-grounding
+  [{:keys [grounding config deltas events needs ctx env-result action-id
+           observation terminal?]}]
   (when (and grounding config)
-    (let [grounding0 grounding
-          grounding-cfg config
-          ctx4 ctx
-          sm-obs observation
-          reg (:registry grounding0)
-          schema (:outcome-schema grounding0)
-          outcome (grounding/encode-outcome schema deltas events)
-          state-fn (:state-fn grounding-cfg)
-          next-fn (:next-state-fn grounding-cfg)
-          ctx-for-state (assoc ctx4 :env-result env-result :action action-id
-                               :observation sm-obs :needs needs)
-          sid (or (get-in env-result [:transition :state-id])
-                  (when state-fn (state-fn ctx-for-state))
-                  (get-in grounding0 [:current-id]))
-          nsid (or (get-in env-result [:transition :next-state-id])
-                   (when next-fn (next-fn ctx-for-state))
-                   sid)
+    (let [reg (:registry grounding)
+          outcome (grounding/encode-outcome (:outcome-schema grounding)
+                                            deltas events)
+          ctx-for-state (assoc ctx :env-result env-result :action action-id
+                               :observation observation :needs needs)
+          [sid nsid] (grounding-state-ids
+                      {:env-result env-result :grounding grounding
+                       :state-fn (:state-fn config)
+                       :next-fn (:next-state-fn config)
+                       :ctx ctx-for-state})
           [reg1 si] (if (some? sid) (grounding/ensure-state reg sid) [reg nil])
           [reg2 nsii] (if (some? nsid) (grounding/ensure-state reg1 nsid) [reg1 nil])]
-      (assoc grounding0 :registry reg2 :current-id nsid
+      (assoc grounding :registry reg2
+             :current-id (when-not terminal? nsid)
              :last-grounded {:state si :next-state nsii
                              :outcome outcome :need-deltas deltas}))))
 
@@ -1125,7 +1135,7 @@
                                       :config grounding-cfg :deltas deltas
                                       :events (:events env-result) :needs needs
                                       :ctx ctx4 :env-result env-result
-                                      :action-id action-id
+                                      :action-id action-id :terminal? terminal?
                                       :observation sm-obs})
         skill' (observe-skills {:skill-tables skill-tables :skill-cfg skill-cfg
                                 :skill-cues skill-cues :action-id action-id

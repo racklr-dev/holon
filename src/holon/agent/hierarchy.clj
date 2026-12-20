@@ -62,7 +62,7 @@
   {:schema-version schema-version :type :hierarchy-coordinator
    :config cfg :levels [l0] :clock (empty-clock) :events []
    :active (empty-active) :top-down (empty-topdown)
-   :goal-ids (goals/empty-registry (:goal-block-width cfg 64)
+   :episode (levels/empty-episode) :goal-ids (goals/empty-registry (:goal-block-width cfg 64)
                                    (:goal-active-bits cfg 4))
    :goal-sdrs {} :shock (empty-shock)
    :consolidation {:next-due-tick interval :interval interval

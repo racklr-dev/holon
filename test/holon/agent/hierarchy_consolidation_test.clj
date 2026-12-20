@@ -5,6 +5,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-consolidation :as cons]
             [holon.agent.hierarchy-goals :as goals]
+            [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as m]
@@ -487,3 +488,60 @@
     (is (= 2 (long (:next-slot reg-after))))
     (is (= c3 (h/restore (h/snapshot c3))))
     (is (h/validate-coordinator c3))))
+
+
+(deftest hierarchy-terminal-resets-episode-state-and-skips-cross-episode-transition
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        c0 (fork-coord nil)
+        c1 (h/step c0 (step-data :a :a 0.0 {} []))
+        opt-b (sm/reach-option-id A B)
+        c2 (h/step c1 (step-data :a :b 1.0 {} []))
+        l1-before (get-in c2 [:levels 1])
+        model-before (:semimarkov l1-before)
+        part-before (get-in c2 [:consolidation :partitioner])
+        portal-before (get-in model-before [:portals [A B]])
+        term (assoc (step-data :b :b 0.0 {} []) :terminal? true)
+        c3 (h/step c2 term)
+        l1-term (get-in c3 [:levels 1])
+        fresh (step-data :b :c 0.0 {} [])
+        c4 (h/step c3 fresh)
+        l1-fresh (get-in c4 [:levels 1])
+        model-fresh (:semimarkov l1-fresh)
+        part-fresh (get-in c4 [:consolidation :partitioner])
+        crossings-before (long (get-in c3 [:levels 1 :stats :boundary-crossings]))
+        c5 (h/step c4 (step-data :c :a 0.0 {} []))]
+    (is (= opt-b (get-in c1 [:levels 1 :current :option])))
+    (is (pos? (double (get-in model-before
+                              [:transition-counts [A opt-b] B] 0.0))))
+    (testing "terminal frame clears transient episode state"
+      (is (= (levels/empty-current) (:current l1-term)))
+      (is (nil? (get-in l1-term [:cache :efe])))
+      (is (= (levels/empty-current)
+             (get-in c3 [:levels 0 :current])))
+      (is (nil? (get-in c3 [:active :option])))
+      (is (= {} (get-in c3 [:top-down :V])))
+      (is (= part-before (get-in c3 [:consolidation :partitioner]))
+          "terminal frame logs no cross-episode transition")
+      (is (= model-before (:semimarkov l1-term))
+          "terminal reset preserves learned semimarkov model")
+      (is (= c3 (h/restore (h/snapshot c3)))))
+    (testing "episode-start frame reinitializes from fresh state without stale edge"
+      (is (= C (get-in l1-fresh [:current :basin])))
+      (is (= :c (get-in l1-fresh [:current :micro])))
+      (is (some? (get-in l1-fresh [:current :option]))
+          "fresh option selected on episode-start frame")
+      (is (= model-before model-fresh)
+          "no phantom boundary update or portal on episode-start frame")
+      (is (= part-before part-fresh)
+          "no phantom partitioner transition on episode-start frame")
+      (is (= crossings-before
+             (long (get-in c4 [:levels 1 :stats :boundary-crossings]))))
+      (is (= portal-before (get-in model-fresh [:portals [A B]])))
+      (is (= :c (get-in c4 [:levels 0 :current :micro])))
+      (is (= c4 (h/restore (h/snapshot c4)))))
+    (testing "normal intra-episode boundary crossing still works"
+      (is (= A (get-in c5 [:levels 1 :current :basin])))
+      (is (= (inc crossings-before)
+             (long (get-in c5 [:levels 1 :stats :boundary-crossings]))))
+      (is (pos? (double (get-in c5 [:levels 1 :semimarkov :portals [C A] :c] 0.0))))
+      (is (not= part-fresh (get-in c5 [:consolidation :partitioner]))))))

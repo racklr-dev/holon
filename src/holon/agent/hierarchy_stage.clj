@@ -452,6 +452,66 @@
   (reduce (fn [c idx] (refresh-top-down-level c idx step-data))
           coord (range 1 (count (:levels coord)))))
 
+(defn- reset-level [level]
+  (assoc level
+         :current (levels/empty-current)
+         :confidence (levels/empty-confidence)
+         :cache {:efe nil}))
+
+(defn- reset-episode [coord tick]
+  (-> coord
+      (update :levels (fn [levels] (mapv reset-level levels)))
+      (assoc :active (levels/empty-active)
+             :top-down (levels/empty-topdown)
+             :goal-sdrs {})
+      (assoc-in [:episode :just-reset?] true)
+      (assoc-in [:episode :last-terminal-tick] tick)))
+
+(defn- fresh-chain [coord fresh-micro]
+  (loop [lvl 1 micro fresh-micro acc []]
+    (if (>= (long lvl) (count (:levels coord)))
+      acc
+      (let [level (get-in coord [:levels lvl])
+            basin (levels/mapped-basin level micro)]
+        (if (nil? basin)
+          acc
+          (recur (inc (long lvl)) basin
+                 (conj acc {:level-index lvl :basin basin
+                            :micro micro})))))))
+
+(defn- set-fresh-current [coord chain tick]
+  (reduce (fn [c {:keys [level-index basin micro]}]
+            (levels/set-current-basin
+             c {:level-index level-index :basin basin
+                :micro micro :tick tick}))
+          coord chain))
+
+(defn- select-fresh-levels [coord chain ctx]
+  (reduce (fn [c {:keys [level-index]}]
+            (select-for-level c {:level-index level-index :ctx ctx}))
+          coord (reverse chain)))
+
+(defn- start-fresh-episode [coord data]
+  (let [tick (long (:tick data))
+        fresh (or (:next-state-id data) (:prev-state-id data))
+        c0 (-> coord
+               (assoc-in [:clock :tick] tick)
+               (assoc-in [:episode :just-reset?] false)
+               (update-level0 data))
+        chain (fresh-chain c0 fresh)
+        c1 (set-fresh-current c0 chain tick)
+        c2 (if (and (>= (count (:levels c1)) 2) (seq chain))
+             (assoc-in c1 [:levels 1]
+                       (accum-step (get-in c1 [:levels 1]) data))
+             c1)]
+    (-> (select-fresh-levels c2 chain data)
+        (bump-dormant-ticks tick)
+        (update-topdown-refresh data))))
+
+(defn- terminal-episode-step [coord data]
+  (let [tick (long (:tick data))]
+    (reset-episode (assoc-in coord [:clock :tick] tick) tick)))
+
 (defn- step-pipeline [coord data]
   (let [tick (long (:tick data))
         c0 (-> coord
@@ -477,6 +537,10 @@
   (hv/validate-header coord)
   (let [tick (inc (long (get-in coord [:clock :tick] 0)))
         data (assoc step-data :tick tick)
-        result (step-pipeline coord data)]
+        result (cond
+                 (:terminal? data) (terminal-episode-step coord data)
+                 (get-in coord [:episode :just-reset?])
+                 (start-fresh-episode coord data)
+                 :else (step-pipeline coord data))]
     (hv/validate-header result)
     result))
