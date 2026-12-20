@@ -13,6 +13,7 @@
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-model :as model]
+            [holon.agent.hierarchy-risk :as risk]
             [holon.agent.preference :as preference]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]
@@ -44,12 +45,13 @@
 (defn- make-option-row [sm-model index-map ctx]
   (let [{:keys [basin idx oid outcomes]} ctx
         opt (get-in sm-model [:options oid])
-        out (outcome-predictions sm-model basin oid outcomes)]
+        out (outcome-predictions sm-model basin oid outcomes)
+        rstats (risk/row-stats sm-model basin oid)]
     {:option oid :local-index (long idx) :source basin
      :target (:target opt) :kind (:kind opt)
      :transition-counts (transition-counts sm-model index-map basin oid)
      :outcome-counts (:counts out) :outcome-probs (:probs out)
-     :parameter-novelty (:novelty out)
+     :parameter-novelty (:novelty out) :risk-stats rstats
      :duration (sm/duration-node sm-model basin oid)}))
 
 (defn- basin-rows [sm-model index-map {:keys [basin outcomes]}]
@@ -170,6 +172,7 @@
                     :outcome-probs (:outcome-probs row)
                     :next-state-belief (transition-belief pm row)
                     :parameter-novelty (double (:parameter-novelty row))
+                    :risk (risk/scored-risk (:risk-stats row) (:cfg rctx))
                     :observations (long (:observations pm 0))}]
     (swap! (:eval-count rctx) inc)
     (efe-math/step-efe-predictive predictive (:preferences step-opts) step-opts)))

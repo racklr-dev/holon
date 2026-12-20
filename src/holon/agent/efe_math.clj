@@ -241,10 +241,11 @@
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
 
-(defn- step-total [{:keys [latent w cost-term pn intrinsic td]}]
+(defn- step-total [{:keys [latent w cost-term pn intrinsic td risk]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
                 (- (* (double (:pw w)) pn))
-                (- (* (double (:intw w)) intrinsic)))]
+                (- (* (double (:intw w)) intrinsic))
+                (double (or (:risk-penalty risk) 0.0)))]
     (if td (+ base (double (:top-down td))) base)))
 
 (defn- base-terms
@@ -264,8 +265,14 @@
    :fallback? (boolean fallback?)
    :method method})
 
-(defn- step-terms [{:keys [dp td] :as m}]
-  (cond-> (base-terms m)
+(defn- risk-terms [risk]
+  (when risk
+    {:failure-risk (double (:failure-risk risk 0.0))
+     :expected-damage (double (:expected-damage risk 0.0))
+     :risk-penalty (double (:risk-penalty risk 0.0))}))
+
+(defn- step-terms [{:keys [dp td risk] :as m}]
+  (cond-> (merge (base-terms m) (risk-terms risk))
     dp (assoc :expected-duration (:expected-duration dp)
               :duration-discount (:duration-discount dp)
               :duration-cost (:duration-cost dp))
@@ -295,14 +302,15 @@
   [{:keys [action b b-next rows q-o pv info pn-raw observations opts]
     :as ctx}]
   (let [{:keys [w fb? latent pn cd td intrinsic]} (step-assembly ctx)
+        risk (:risk ctx)
         total (step-total {:latent latent :w w :cost-term (:term cd)
-                           :pn pn :intrinsic intrinsic :td td})
+                           :pn pn :intrinsic intrinsic :td td :risk risk})
         method (if fb? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
         terms (step-terms {:pv pv :info info :pn pn :cost (:cost cd)
                            :intrinsic intrinsic :latent-efe latent
                            :total-efe total :fallback? fb? :method method
-                           :dp (:dp cd) :td td})]
+                           :dp (:dp cd) :td td :risk risk})]
     (step-result {:action action :b b :b-next b-next :rows rows :q-o q-o
                   :fb? fb? :method method :dp (:dp cd) :terms terms})))
 
@@ -358,6 +366,7 @@
         pv (outcome-pv q-o prefs beta)]
     (assemble-step {:action 0 :b (one-hot-belief S s) :b-next b-next
                     :rows [q-o] :q-o q-o :pv pv :info 0.0
+                    :risk (:risk predictive)
                     :pn-raw (double (:parameter-novelty predictive 0.0))
                     :observations (long (or (:observations predictive) 0))
                     :opts opts})))

@@ -148,6 +148,7 @@
    :option (get-in m [:sel :option]) :target (get-in m [:sel :target])
    :option-kind (get-in m [:sel :kind])
    :margin (get-in m [:sel :margin])
+   :risk-penalty (double (or (get-in m [:sel :risk-penalty]) 0.0))
    :confidence (get-in m [:level1 :confidence :efe-confidence])})
 
 (defn- selection-coord [coord level-index basin m]

@@ -3,6 +3,13 @@
 
 (set! *unchecked-math* true)
 
+(defn- selected-risk [level]
+  (let [res (get-in level [:cache :efe])
+        terms (get-in res [:candidate-scores (:chosen res) :terms])]
+    {:failure-risk (double (:failure-risk terms 0.0))
+     :expected-damage (double (:expected-damage terms 0.0))
+     :risk-penalty (double (:risk-penalty terms 0.0))}))
+
 (defn- summarize-level [idx level]
   {:level (long idx) :kind (:kind level)
    :current-basin (get-in level [:current :basin])
@@ -13,6 +20,7 @@
    :confidence (select-keys (:confidence level)
                             [:efe-margin :planning-uncertainty :visits
                              :efe-confidence])
+   :risk (selected-risk level)
    :stats (:stats level)})
 
 (defn- summarize-topdown [td]

@@ -33,10 +33,15 @@
 (defn- selection-map [level oids res]
   (let [chosen (long (:chosen res))
         oid (nth oids chosen)
-        opt (get-in level [:semimarkov :options oid])]
+        opt (get-in level [:semimarkov :options oid])
+        terms (get-in res [:candidate-scores chosen :terms] {})]
     {:option oid :option-index chosen :kind (:kind opt)
      :target (:target opt) :margin (double (:margin res))
-     :uncertainty (double (:uncertainty res)) :efe res}))
+     :uncertainty (double (:uncertainty res))
+     :failure-risk (double (:failure-risk terms 0.0))
+     :expected-damage (double (:expected-damage terms 0.0))
+     :risk-penalty (double (:risk-penalty terms 0.0))
+     :efe res}))
 
 (defn select-option
   "Select next relational option for the current basin via option-aware

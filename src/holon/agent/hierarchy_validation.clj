@@ -42,6 +42,8 @@
    :level-gamma 0.95
    :level-beam-width 4
    :option-exploration-weight 1.0
+   :failure-risk-weight 1.0
+   :damage-risk-weight 1.0
    :goal-block-width 64
    :goal-active-bits 4
    :max-events 128
@@ -123,7 +125,9 @@
                  [:min-dwell-ratio :unit] [:max-boundary-flux :unit]
                  [:forget :unit] [:level-gamma :unit]
                  [:hindsight-weight :nonneg] [:interrupt-quantile :nonneg]
-                 [:option-exploration-weight :nonneg]])
+                 [:option-exploration-weight :nonneg]
+                 [:failure-risk-weight :nonneg]
+                 [:damage-risk-weight :nonneg]])
   (ensure! (<= (long (:level-horizon cfg)) 5)
            "level-horizon must be <=5" {:level-horizon (:level-horizon cfg)})
   (ensure! (contains? #{:expected :mean} (:duration-discount-mode cfg))

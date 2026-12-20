@@ -278,3 +278,134 @@
                  (get-in r [:terms :parameter-novelty])))
     (is (approx= (get-in er [:terms :duration-discount])
                  (get-in r [:terms :duration-discount])))))
+
+
+(defn- two-basin-partition []
+  (singleton-partition [:a :b] [A B] {A #{B} B #{A}}))
+
+(defn- make-pair-level [cfg]
+  (let [cfg' (base-cfg cfg)
+        lvl (levels/make-relational-level
+             1 (two-basin-partition)
+             {:config cfg' :outcome-schema (outcome-schema)})]
+    (assoc lvl :config cfg'
+               :current (assoc (:current lvl) :basin A))))
+
+(defn- seed-risk-pair [level {:keys [fail damage outcome-a outcome-b n]
+                              :or {fail 0.0 damage 0.0
+                                   outcome-a 2 outcome-b 2 n 10}}]
+  (let [stayA (sm/stay-option-id A)
+        reachAB (sm/reach-option-id A B)
+        stayB (sm/stay-option-id B)]
+    (update level :semimarkov
+            (fn [m]
+              (cond-> (-> m
+                          (obs-n A stayA B outcome-a n 1)
+                          (obs-n A reachAB B outcome-b n 1)
+                          (obs-n B stayB B 2 n 1))
+                (pos? (double fail))
+                (assoc-in [:failure-counts [A stayA]] (double fail))
+                (pos? (double damage))
+                (assoc-in [:damage-totals [A stayA]] (double damage)))))))
+
+(deftest planner-failure-damage-risk-prefers-safe-option
+  (let [cfg {:level-horizon 2 :forget 1.0
+             :failure-risk-weight 1.0 :damage-risk-weight 1.0}
+        level (seed-risk-pair (make-pair-level cfg) {:fail 5.0 :damage 5.0})
+        res (planner/select-option level (ctx [0.0 0.0 4.0] {}) (:config level))
+        stay-cand (get-in res [:efe :candidate-scores 0])
+        reach-cand (get-in res [:efe :candidate-scores 1])
+        safe-risk (get-in reach-cand [:terms :risk-penalty])
+        risky-risk (get-in stay-cand [:terms :risk-penalty])]
+    (is (= (sm/reach-option-id A B) (:option res))
+        "risky failed/damaged option loses to equal safe option")
+    (is (> (double risky-risk) 0.0))
+    (is (= 0.0 (double safe-risk)))
+    (is (> (double (get-in stay-cand [:terms :failure-risk])) 0.0))
+    (is (> (double (get-in stay-cand [:terms :expected-damage])) 0.0))
+    (is (= safe-risk (:risk-penalty res))
+        "selection metadata exposes chosen option risk penalty")
+    (is (= 0.0 (:failure-risk res)))
+    (is (= 0.0 (:expected-damage res)))
+    (testing "zero weights disable risk penalty"
+      (let [lvl (assoc-in level [:config :failure-risk-weight] 0.0)
+            lvl (assoc-in lvl [:config :damage-risk-weight] 0.0)
+            r (planner/select-option lvl (ctx [0.0 0.0 4.0] {}) (:config lvl))
+            t0 (get-in r [:efe :candidate-scores 0 :terms])
+            t1 (get-in r [:efe :candidate-scores 1 :terms])]
+        (is (= (sm/stay-option-id A) (:option r))
+            "equal options tie-break to lower index when weights are zero")
+        (is (= 0.0 (double (:risk-penalty t0))))
+        (is (= 0.0 (double (:risk-penalty t1))))))))
+
+(deftest planner-risk-failure-and-damage-components-independent
+  (let [cfg {:level-horizon 2 :forget 1.0
+             :failure-risk-weight 1.0 :damage-risk-weight 1.0}
+        fail-level (seed-risk-pair (make-pair-level cfg) {:fail 2.0 :damage 0.0})
+        fail-res (planner/select-option fail-level
+                                        (ctx [0.0 0.0 4.0] {})
+                                        (:config fail-level))
+        fail-terms (get-in fail-res [:efe :candidate-scores 0 :terms])
+        dmg-level (seed-risk-pair (make-pair-level cfg) {:fail 0.0 :damage 4.0})
+        dmg-res (planner/select-option dmg-level
+                                       (ctx [0.0 0.0 4.0] {})
+                                       (:config dmg-level))
+        dmg-terms (get-in dmg-res [:efe :candidate-scores 0 :terms])]
+    (is (= (sm/reach-option-id A B) (:option fail-res)))
+    (is (> (double (:failure-risk fail-terms)) 0.0))
+    (is (= 0.0 (double (:expected-damage fail-terms))))
+    (is (> (double (:risk-penalty fail-terms)) 0.0))
+    (is (= (sm/reach-option-id A B) (:option dmg-res)))
+    (is (= 0.0 (double (:failure-risk dmg-terms))))
+    (is (> (double (:expected-damage dmg-terms)) 0.0))
+    (is (> (double (:risk-penalty dmg-terms)) 0.0))))
+
+(deftest planner-risk-decay-on-success-restores-preference
+  (let [cfg {:level-horizon 2 :forget 0.5
+             :failure-risk-weight 1.0 :damage-risk-weight 1.0}
+        stayA (sm/stay-option-id A)
+        reachAB (sm/reach-option-id A B)
+        stayB (sm/stay-option-id B)
+        prefs [0.0 0.0 1.5]
+        level (-> (make-pair-level (assoc cfg :forget 1.0))
+                  (update :semimarkov
+                          (fn [m]
+                            (-> m
+                                (obs-n A stayA B 0 10 1)
+                                (obs-n A reachAB B 2 10 1)
+                                (obs-n B stayB B 2 10 1)
+                                (assoc-in [:failure-counts [A reachAB]] 10.0)
+                                (assoc-in [:damage-totals [A reachAB]] 10.0))))
+                  (assoc-in [:config :forget] 0.5)
+                  (assoc-in [:semimarkov :forget] 0.5))
+        r0 (planner/select-option level (ctx prefs {}) (:config level))
+        p0 (get-in r0 [:efe :candidate-scores 1 :terms :risk-penalty])
+        level1 (update level :semimarkov
+                       (fn [m]
+                         (-> m
+                             (sm/observe-option A reachAB B 2)
+                             (sm/observe-option A reachAB B 2)
+                             (sm/observe-option A reachAB B 2))))
+        r1 (planner/select-option level1 (ctx prefs {}) (:config level1))
+        p1 (get-in r1 [:efe :candidate-scores 1 :terms :risk-penalty])]
+    (is (= stayA (:option r0))
+        "large accumulated failure/damage risk overrides mild preference")
+    (is (> (double p0) 0.0))
+    (is (< (double p1) (double p0))
+        "successful observations decay failure/damage risk")
+    (is (= reachAB (:option r1))
+        "decayed risk restores preference for the reach option")))
+
+(deftest planner-risk-config-validation
+  (doseq [bad [-1.0 Double/NaN Double/POSITIVE_INFINITY]]
+    (is (thrown? Exception
+                 (h/check-config (h/merge-config {:failure-risk-weight bad}))))
+    (is (thrown? Exception
+                 (h/check-config (h/merge-config {:damage-risk-weight bad})))))
+  (let [lvl (assoc-in (seed-risk-pair (make-pair-level {:forget 1.0})
+                                      {:fail 2.0})
+                      [:semimarkov :failure-counts [A (sm/stay-option-id A)]]
+                      Double/NaN)]
+    (is (thrown? Exception
+                 (planner/select-option lvl (ctx [0.0 0.0 4.0] {})
+                                        (:config lvl))))))
