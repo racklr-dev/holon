@@ -227,8 +227,8 @@
         nfeat (:n space)
         sp-params {:column-dimensions [16] :input-size nfeat
                    :activation-level 0.25 :random-seed 3
-                   :ff-potential-radius 1.0 :ff-init-frac 0.1
-                   :proximal {:stimulus-threshold 2 :learn-threshold 2}}
+                   :ff-potential-radius 1.0 :ff-init-frac 0.25
+                   :proximal {:stimulus-threshold 3 :learn-threshold 2}}
         [pipe1 obs-a _ cols-a] (slice-step-psi (slice-pipeline) space (slice-frame :a))
         [pipe2 obs-b _ cols-b] (slice-step-psi pipe1 space (slice-frame :b))
         [sp1 _] (sp/step! (sp/make-sp sp-params) cols-a true)

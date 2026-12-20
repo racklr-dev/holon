@@ -34,7 +34,8 @@
   (and (sequential? r) (= 2 (count r)) (every? sensory/finite? r)
        (< (double (first r)) (double (second r)))))
 
-(defn- check-look-numeric [{:keys [buckets pooling event-threshold active-bits]}]
+(defn- check-look-numeric [{:keys [buckets pooling event-threshold
+                                   change-threshold active-bits]}]
   (when-not (and (sensory/positive-int? buckets) (> (long buckets) 1))
     (sensory/fail! "visual :buckets must be integer > 1" {:buckets buckets}))
   (when-not (and (sensory/positive-int? active-bits)
@@ -43,10 +44,11 @@
                    {:active-bits active-bits :buckets buckets}))
   (when-not (contains? #{:mean :max} pooling)
     (sensory/fail! "visual :pooling must be :mean or :max" {:pooling pooling}))
-  (when-not (and (sensory/finite? event-threshold)
-                 (<= 0.0 (double event-threshold) 1.0))
-    (sensory/fail! "visual :event-threshold must be in [0,1]"
-                   {:event-threshold event-threshold})))
+  (doseq [[k v] [[:event-threshold event-threshold]
+                 [:change-threshold change-threshold]]]
+    (when-not (and (sensory/finite? v) (<= 0.0 (double v) 1.0))
+      (sensory/fail! (str "visual :" (name k) " must be in [0,1]")
+                     {k v}))))
 
 (defn- check-look [{:keys [value-range id] :as o}]
   (check-look-numeric o)
@@ -62,10 +64,12 @@
         active-default (min 2 (max 1 (dec (max 2 buckets0))))
         o (merge {:channels 1 :grid [8 6] :buckets 8 :pooling :mean
                   :value-range [0.0 1.0] :event-threshold 0.15
+                  :change-threshold 0.01
                   :active-bits active-default :luminance? true
                   :id :visual} opts)
         {:keys [width height channels grid buckets pooling value-range
-                event-threshold id active-bits luminance? luminance-channels]} o
+                event-threshold change-threshold id active-bits luminance?
+                luminance-channels]} o
         [cols rows] grid [lo hi] value-range
         luma-ch (or luminance-channels (vec (range (long channels))))
         _ (when-not (and (sequential? luma-ch) (seq luma-ch)
@@ -81,7 +85,8 @@
      :value-range [(double lo) (double hi)]
      :active-bits (long active-bits) :luminance? (boolean luminance?)
      :luminance-channels (mapv long luma-ch)
-     :event-threshold (double event-threshold)}))
+     :event-threshold (double event-threshold)
+     :change-threshold (double change-threshold)}))
 
 (defn- normalize-value ^double [x [^double lo ^double hi]]
   (sensory/clamp01 (/ (- (double x) lo) (- hi lo))))
@@ -145,15 +150,19 @@
     (pool-planes cfg data
                  (fn [idx _ _] (pixel-channel data channels idx c)))))
 
-(defn- tile-code-bits [vals tiles buckets active]
-  (let [span (max 0 (- (long buckets) (long active)))]
+(defn- tile-code-bits [vals tiles {:keys [buckets active-bits threshold]}]
+  (let [buckets (long buckets)
+        active (long active-bits)
+        span (max 0 (- buckets active))]
     (sdr/sdr
      (mapcat
       (fn [i v]
-        (let [pos (* (sensory/clamp01 (double v)) (double span))
-              start (max 0 (min span (long (Math/floor (+ pos 0.5 1e-9)))))]
-          (for [j (range (long active))]
-            (+ (* (long i) (long buckets)) start (long j)))))
+        (let [v (double v)]
+          (when (or (nil? threshold) (> v (double threshold)))
+            (let [pos (* (sensory/clamp01 v) (double span))
+                  start (max 0 (min span (long (Math/floor (+ pos 0.5 1e-9)))))]
+              (for [j (range active)]
+                (+ (* (long i) buckets) start (long j)))))))
       (range (long tiles)) vals))))
 
 (defn- tile-change [cur prev]
@@ -176,16 +185,18 @@
         widths (* (long tiles-n) (long buckets))
         mean-vals (mapv first tiles)
         contrast-vals (mapv second tiles)
-        change-vals (mapv first changes)]
+        change-vals (mapv first changes)
+        cfg-basic {:buckets buckets :active-bits active}
+        cfg-change (assoc cfg-basic :threshold (:change-threshold cfg))]
     [[(block-id prefix "mean")
       {:modality :visual :width widths
-       :sdr (tile-code-bits mean-vals tiles-n buckets active)}]
+       :sdr (tile-code-bits mean-vals tiles-n cfg-basic)}]
      [(block-id prefix "contrast")
       {:modality :visual :width widths
-       :sdr (tile-code-bits contrast-vals tiles-n buckets active)}]
+       :sdr (tile-code-bits contrast-vals tiles-n cfg-basic)}]
      [(block-id prefix "change")
       {:modality :visual :width widths
-       :sdr (tile-code-bits change-vals tiles-n buckets active)}]]))
+       :sdr (tile-code-bits change-vals tiles-n cfg-change)}]]))
 
 (defn- visual-blocks [cfg luma luma-changes ch-tiles ch-changes]
   (let [channels (long (:channels cfg))
@@ -243,7 +254,9 @@
                  :active-bits (:active-bits cfg)
                  :luminance? (:luminance? cfg)
                  :luminance-channels (:luminance-channels cfg)
-                 :value-range (:value-range cfg) :tile-count (count luma)}}]))
+                 :value-range (:value-range cfg)
+                 :change-threshold (:change-threshold cfg)
+                 :tile-count (count luma)}}]))
 
 (defn- decode-tile-block [obs block-id tiles buckets active]
   (let [bits (:sdr (get-in obs [:blocks block-id]))
@@ -283,6 +296,7 @@
   :channels (default 1), :grid [cols rows] (default [8 6]), :buckets (>1,
   default 8), :active-bits (1..buckets-1, default min(2, buckets-1)),
   :pooling (:mean|:max), :value-range [lo hi], :event-threshold,
+  :change-threshold (default 0.01; change blocks emit no bits at/below this),
   :luminance? (default true; emit :tile-* blocks), :luminance-channels
   (channel indices used for luminance, default all channels). Each input
   channel gets its own channel-<c>-mean/contrast/change blocks; no color
@@ -303,6 +317,7 @@
         desc {:width (:width cfg) :height (:height cfg)
               :channels (:channels cfg) :grid (:grid cfg)
               :buckets (:buckets cfg) :active-bits (:active-bits cfg)
+              :change-threshold (:change-threshold cfg)
               :pooling (:pooling cfg) :luminance? (:luminance? cfg)
               :luminance-channels (:luminance-channels cfg)
               :blocks (into {} (map (fn [id] [id block-width]) block-ids))}]

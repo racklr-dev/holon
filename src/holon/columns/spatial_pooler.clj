@@ -455,19 +455,22 @@
         span (- (double p-hi) (double p-lo))
         frac (double (:ff-init-frac params))
         ff-r (double (:ff-potential-radius params))
+        max-syns (long (or (get-in params [:proximal :max-synapse-count]) 300))
+        cap (fn [n] (let [n (max 0 (long n))]
+                      (if (pos? max-syns) (min n max-syns) n)))
         input-size (topo-size input-topo)
         global? (>= ff-r 1.0)
         radius (long (* ff-r (double (apply max (dimensions input-topo)))))
         perm-of (fn [pre] [pre (+ p-lo (* span (rng/next-double! rng)))])]
     (if global?
-      (let [n-syns (long (Math/round (* frac (double input-size))))]
+      (let [n-syns (cap (Math/round (* frac (double input-size))))]
         (into {}
               (for [pre (rng/sample-indices rng input-size n-syns)]
                 (perm-of pre))))
       (let [focus (ff-focus col-topo input-topo ncols col radius)
             all-ids (vec (neighbours-indices input-topo focus radius -1))
             n (min (count all-ids)
-                   (long (Math/round (* frac (double (count all-ids))))))]
+                   (cap (Math/round (* frac (double (count all-ids))))))]
         (if (zero? n)
           {}
           (into {}

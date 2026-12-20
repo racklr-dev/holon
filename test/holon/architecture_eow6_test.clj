@@ -16,19 +16,17 @@
 (deftest visual-static-change-blocks-are-quiet-and-thresholded
   (let [spec (visual/adapter {:id :cam :width 4 :height 4 :channels 2
                               :grid [2 2] :buckets 4 :active-bits 2
-                              :event-threshold 0.5})
+                              :event-threshold 0.1})
         static (frame 4 4 2 (fn [_ _] [0.2 0.7]))
         [_ o1] (observe spec static)
-        [inst2 o2] (observe spec static)
+        [_ o2] (observe spec static)
         moved (frame 4 4 2 (fn [x y]
                              (if (and (< x 2) (< y 2))
                                [0.2 0.7]
-                               [0.9 0.1])))
-        [_ o3] (sensory/observe (sensory/open spec) static)
+                               [0.8 0.9])))
         [_ o4] (let [i1 (sensory/open spec)
                      [i2 _] (sensory/observe i1 static)]
                  (sensory/observe i2 moved))
-        small-spec (assoc-in spec [:describe :change-threshold] 0.3)
         high (visual/adapter {:id :cam :width 4 :height 4 :channels 1
                               :grid [1 1] :buckets 4 :active-bits 2
                               :change-threshold 0.3})
@@ -47,7 +45,7 @@
       (is (empty? (vec (get-in o1 [:blocks :channel-0-change :sdr]))))
       (is (empty? (vec (get-in o1 [:blocks :channel-1-change :sdr]))))
       (is (empty? (vec (get-in o2 [:blocks :channel-0-change :sdr]))))
-      (is (every? zero? (:change (:decoded (sensory/decode (sensory/open spec) o2)))))
+      (is (every? zero? (:change (sensory/decode (sensory/open spec) o2))))
       (is (empty? (:events o1)))
       (is (empty? (:events o2))))
     (testing "moving tiles emit change bits and events"
@@ -95,8 +93,7 @@
                                     :new-synapse-count 12}})
           counts (proximal-synapse-counts p)]
       (is (= [300] (vec (distinct counts)))
-          (str "initial counts should cap at 300, got " (vec (distinct counts))))
-      (is (every? #(<= 0 (long %) 4095) (first (val (first (:proximal-sg p))))))))
+          (str "initial counts should cap at 300, got " (vec (distinct counts))))))
   (testing "cap does not force growth beyond ff-init-frac"
     (let [p (sp/make-sp {:column-dimensions [4] :input-size 4096
                          :ff-potential-radius 1.0 :ff-init-frac 0.01

@@ -62,7 +62,11 @@ schema versions and malformed observations.
   buckets. Pools local mean/contrast and computes a per-tile change channel
   versus the previous frame, emitting sparse deterministic bucket SDRs in
   blocks `:tile-mean`, `:tile-contrast`, `:tile-change` with motion events
-  above `:event-threshold`. Decoding returns approximate tile grids.
+  above `:event-threshold`. Change blocks are thresholded by
+  `:change-threshold` (default 0.01): tiles at or below the threshold emit no
+  bucket-0 bits, so static frames produce empty change SDRs instead of
+  constant background bits drowning moving targets; higher-threshold/moving
+  behavior remains configurable. Decoding returns approximate tile grids.
 - `holon.sensory.audio/adapter` — framed mono/multichannel audio encoder with
   configurable `:frame-size`/`:hop` buffering, deterministic Goertzel spectral
   band energies (normalized relative shape) and amplitude-weighted onset
@@ -105,8 +109,9 @@ To consume observations with existing engine APIs:
 `observation->features` validates block/scalar bounds through
 `holon.agent.features` (`encode-bits`/`encode-scalar`/`union`) and produces
 feature indices for policy/Q/TM/region/agent consumers. `observation->flat-sdr`
-packs blocks into disjoint offsets with bounds checks. `sensory/decode` calls
-an adapter's optional decoder.
+packs blocks into disjoint offsets (cumulative block widths in canonical
+block order) with bounds checks. `sensory/decode` calls an adapter's optional
+decoder.
 
 ## Determinism, bounds and performance
 

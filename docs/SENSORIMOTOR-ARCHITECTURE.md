@@ -304,6 +304,15 @@ min(2, buckets-1)); tests cover wrong-action gating/preservation, apical
 boundaries and channel/overlap decode. (TM basal defaults threshold 13/sample
 20 are unchanged and validated against multi-bit action blocks.)
 
+`holon-eow.6` adds safety fixes for sensory/SP seams: visual change blocks
+emit no bits at or below `:change-threshold` (default 0.01) so static tiles
+stay quiet instead of flooding bucket-0 bits; SP initial proximal synapses cap
+at `min(max-synapse-count, round(ff-init-frac * potential-pool-size))` for
+both global and local potential radii (a 4096-bit input at max 300 no longer
+starts with 1024 synapses); and `sensory/observation->flat-sdr` computes
+offsets from cumulative block widths so multi-block flat SDRs are disjoint.
+Basal TM defaults remain unchanged.
+
 `holon-eow.5` fixes action-conditioned basal learning and apical goals:
 `learn-existing-segments` now applies the same action-vs-sensory synapse
 budget split as `learn-on-new-segments` (so existing segments cannot fill with

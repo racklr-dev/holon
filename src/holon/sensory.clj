@@ -402,9 +402,11 @@
   (let [obs (validate-observation obs)
         widths (into {} (for [id (:block-order obs)]
                           [id (long (get-in obs [:blocks id :width]))]))
-        offsets (reduce (fn [m id] (assoc m id (reduce + 0 (vals m))))
-                        {} (:block-order obs))
-        total (reduce + 0 (vals widths))
+        [offsets total]
+        (reduce (fn [[m off] id]
+                  [(assoc m id (long off))
+                   (+ (long off) (long (get widths id)))])
+                [{} 0] (:block-order obs))
         bits (vec (mapcat (fn [id]
                             (let [off (long (get offsets id))]
                               (for [b (:sdr (get-in obs [:blocks id]))]
