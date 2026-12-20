@@ -94,7 +94,7 @@
      :event ev
      :relabel? (:relabel? res)}))
 
-(declare select-for-level bubble-level)
+(declare select-for-level bubble-level fresh-chain set-fresh-current select-fresh-levels)
 
 (defn- terminate-option [coord spec]
   (let [idx (:level-index spec)
@@ -266,6 +266,29 @@
                               :summary old-acc :ctx ctx})
         (select-for-level {:level-index 1 :ctx ctx}))))
 
+(defn- init-chain [coord {:keys [level-index basin micro]}]
+  (loop [lvl (long level-index) m micro b basin acc []]
+    (if (or (>= lvl (count (:levels coord))) (nil? b))
+      acc
+      (let [level (get-in coord [:levels lvl])
+            cur-basin (get-in level [:current :basin])]
+        (if (some? cur-basin)
+          acc
+          (let [next-b (when (< (inc lvl) (count (:levels coord)))
+                         (levels/mapped-basin
+                          (get-in coord [:levels (inc lvl)]) b))]
+            (recur (inc lvl) b next-b
+                   (conj acc {:level-index lvl :basin b :micro m}))))))))
+
+(defn- init-level-chain [coord {:keys [level-index basin micro tick ctx]}]
+  (let [chain (init-chain coord {:level-index level-index
+                                 :basin basin :micro micro})]
+    (if (empty? chain)
+      coord
+      (-> coord
+          (set-fresh-current chain tick)
+          (select-fresh-levels chain ctx)))))
+
 (defn- advance-level1 [coord {:keys [prev next ctx]}]
   (let [level (get-in coord [:levels 1])
         cur (get-in level [:current :basin])
@@ -273,7 +296,7 @@
         tick (long (:tick ctx))]
     (cond
       (and (nil? cur) (nil? nxt)) coord
-      (nil? cur) (init-basin-and-select
+      (nil? cur) (init-level-chain
                   coord {:level-index 1 :basin nxt :micro next
                          :tick tick :ctx ctx})
       (or (nil? nxt) (= cur nxt))

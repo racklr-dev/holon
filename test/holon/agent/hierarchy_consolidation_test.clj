@@ -845,3 +845,33 @@
     (is (= {A 1.0 A2 1.0} portals)
         "projected portals from old partition are remapped with lower-transfer once, not twice")
     (is (h/validate-coordinator c3))))
+
+
+(deftest hierarchy-level1-init-chains-to-higher-levels
+  (let [A [:basin :a] B [:basin :b] C [:basin :c] D [:basin :d]
+        SA [:basin :super-a] SB [:basin :super-b]
+        l1-part (singleton-partition [:a :b :c :d] [A B C D]
+                                     {A #{B} B #{A C} C #{B D} D #{C}})
+        l2-part (partition-from {SA [A B] SB [C D]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 l1-part {:current-micro nil})
+        c2 (h/attach-partition c1 l2-part {:current-micro nil})
+        c3 (h/step c2 (step-data :a :a 0.0 {} []))
+        l1 (get-in c3 [:levels 1])
+        l2 (get-in c3 [:levels 2])]
+    (is (nil? (get-in c2 [:levels 1 :current :basin])))
+    (is (nil? (get-in c2 [:levels 2 :current :basin])))
+    (is (= A (get-in l1 [:current :basin])))
+    (is (= :a (get-in l1 [:current :micro])))
+    (is (some? (get-in l1 [:current :option])))
+    (is (= SA (get-in l2 [:current :basin])))
+    (is (= A (get-in l2 [:current :micro])))
+    (is (some? (get-in l2 [:current :option])))
+    (is (= 2 (long (get-in c3 [:active :top-level]))))
+    (is (seq (get-in c3 [:goal-sdrs 1])))
+    (is (seq (get-in c3 [:goal-sdrs 2])))
+    (is (some? (get-in l1 [:cache :top-down :V]))
+        "Level2 top-down prior is applied when Level1 initializes from nil")
+    (is (h/validate-coordinator c3))
+    (is (= c3 (h/restore (h/snapshot c3))))))
