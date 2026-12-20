@@ -122,6 +122,43 @@
       (let [probs (if (pos? n) (vec (numeric/softmax-region n z)) [])]
         (into {} (map (fn [a p] [a (double p)]) actions probs))))))
 
+(defn- resolve-proposal-weights [{:keys [weights-high weights-low low?
+                                          scores-skill skill-weight]}]
+  (let [weights-high (or weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1})
+        weights-low (or weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3})
+        weights0 (if low? weights-low weights-high)
+        weights (if (and scores-skill (not (contains? weights0 :skill)))
+                  (assoc weights0 :skill (double (or skill-weight 0.25)))
+                  weights0)
+        w-efe (double (or (:efe weights) 0.0))
+        w-hab (double (or (:habitual weights) 0.0))
+        w-arb (double (or (:arbiter weights) 0.0))
+        w-skill (if scores-skill (double (or (:skill weights) 0.0)) 0.0)]
+    (when-not (and (>= w-efe 0.0) (>= w-hab 0.0) (>= w-arb 0.0)
+                   (>= w-skill 0.0)
+                   (pos? (+ w-efe w-hab w-arb w-skill)))
+      (throw (ex-info "proposal weights must be non-negative with positive total"
+                      {:error :invalid-decision-proposal :weights weights})))
+    {:efe w-efe :habitual w-hab :arbiter w-arb :skill w-skill}))
+
+(defn- combine-distributions [{:keys [actions distributions weights]}]
+  (let [w-efe (double (:efe weights 0.0))
+        w-hab (double (:habitual weights 0.0))
+        w-arb (double (:arbiter weights 0.0))
+        w-skill (double (:skill weights 0.0))
+        wsum (+ w-efe w-hab w-arb w-skill)
+        dist-efe (:efe distributions)
+        dist-hab (:habitual distributions)
+        dist-arb (:arbiter distributions)
+        dist-skill (:skill distributions)]
+    (into {}
+          (for [a actions]
+            (let [s (+ (* (/ w-efe wsum) (double (get dist-efe a 0.0)))
+                       (* (/ w-hab wsum) (double (get dist-hab a 0.0)))
+                       (* (/ w-arb wsum) (double (get dist-arb a 0.0)))
+                       (* (/ w-skill wsum) (double (get dist-skill a 0.0))))]
+              [a s])))))
+
 (defn combine-proposals
   "Combine an EFE selection with optional habitual actor-critic and Bayesian
   arbiter proposals over candidate action ids. Each proposal's sparse score
@@ -132,19 +169,21 @@
   Every candidate action receives a combined score; ties choose lowest action.
   With :action-space (single action group matching action count), returns the
   one shared :action-vector and efference-copy :action-sdr."
-  [efe-selection {:keys [habitual arbiter planning-uncertainty
+  [efe-selection {:keys [habitual arbiter skill planning-uncertainty
                          planning-uncertainty-threshold weights-high weights-low
-                         action-space]
+                         action-space skill-weight]
                   :as props}]
   (let [scores-efe (when efe-selection (proposal-score-map :efe (:scores efe-selection)))
         scores-hab (proposal-score-map :habitual habitual)
         scores-arb (proposal-score-map :arbiter arbiter)
-        _ (when-not (or scores-efe scores-hab scores-arb)
+        scores-skill (proposal-score-map :skill skill)
+        _ (when-not (or scores-efe scores-hab scores-arb scores-skill)
             (throw (ex-info "combine-proposals needs at least one proposal"
                             {:error :invalid-decision-proposal})))
         actions (vec (sort (distinct (concat (keys scores-efe)
                                              (keys scores-hab)
-                                             (keys scores-arb)))))
+                                             (keys scores-arb)
+                                             (keys scores-skill)))))
         temps (:proposal-temperature props 1.0)
         dist-efe (temperature-distribution scores-efe actions
                                           (proposal-temperature temps :efe))
@@ -152,6 +191,8 @@
                                           (proposal-temperature temps :habitual))
         dist-arb (temperature-distribution scores-arb actions
                                           (proposal-temperature temps :arbiter))
+        dist-skill (temperature-distribution scores-skill actions
+                                            (proposal-temperature temps :skill))
         pu (double (or planning-uncertainty
                         (:uncertainty efe-selection 0.0)))
         _ (when-not (and (number? pu) (== pu pu) (<= 0.0 pu 1.0))
@@ -164,25 +205,19 @@
                             {:error :invalid-decision-proposal
                              :planning-uncertainty-threshold threshold})))
         low? (<= pu threshold)
-        weights-high (or weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1})
-        weights-low (or weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3})
-        ;; low uncertainty uses fast habitual/arbiter weights; high uses
-        ;; deliberate EFE weights.
-        weights (if low? weights-low weights-high)
-        w-efe (double (or (:efe weights) 0.0))
-        w-hab (double (or (:habitual weights) 0.0))
-        w-arb (double (or (:arbiter weights) 0.0))
-        _ (when-not (and (>= w-efe 0.0) (>= w-hab 0.0) (>= w-arb 0.0)
-                         (pos? (+ w-efe w-hab w-arb)))
-            (throw (ex-info "proposal weights must be non-negative with positive total"
-                            {:error :invalid-decision-proposal :weights weights})))
-        wsum (+ w-efe w-hab w-arb)
-        combined (into {}
-                       (for [a actions]
-                         (let [s (+ (* (/ w-efe wsum) (double (get dist-efe a 0.0)))
-                                    (* (/ w-hab wsum) (double (get dist-hab a 0.0)))
-                                    (* (/ w-arb wsum) (double (get dist-arb a 0.0))))]
-                           [a s])))
+        weights (resolve-proposal-weights
+                 {:weights-high weights-high :weights-low weights-low
+                  :low? low? :scores-skill scores-skill
+                  :skill-weight skill-weight})
+        w-efe (:efe weights)
+        w-hab (:habitual weights)
+        w-arb (:arbiter weights)
+        w-skill (:skill weights)
+        combined (combine-distributions
+                  {:actions actions
+                   :distributions {:efe dist-efe :habitual dist-hab
+                                   :arbiter dist-arb :skill dist-skill}
+                   :weights weights})
         chosen (reduce (fn [best-entry a]
                          (let [s (double (get combined a 0.0))]
                            (if (> s (double (second best-entry)))
@@ -194,9 +229,12 @@
               :action chosen-action
               :chosen chosen-action
               :scores combined
-              :proposal-scores {:efe scores-efe :habitual scores-hab :arbiter scores-arb}
-              :proposal-distributions {:efe dist-efe :habitual dist-hab :arbiter dist-arb}
-              :weights {:efe w-efe :habitual w-hab :arbiter w-arb}
+              :proposal-scores (cond-> {:efe scores-efe :habitual scores-hab :arbiter scores-arb}
+                                 scores-skill (assoc :skill scores-skill))
+              :proposal-distributions (cond-> {:efe dist-efe :habitual dist-hab :arbiter dist-arb}
+                                        scores-skill (assoc :skill dist-skill))
+              :weights (cond-> {:efe w-efe :habitual w-hab :arbiter w-arb}
+                         scores-skill (assoc :skill w-skill))
               :planning-uncertainty pu
               :planning-threshold threshold
               :planning-mode (if low? :habitual-fast :deliberative)
@@ -227,7 +265,7 @@
   :arbiter-proposal proposal-or-nil :selection combined :action chosen};
   the updated decision head stores the EFE rollout and updated option values."
   [{:keys [head action-model efe-opts habitual phi arbiter arbiter-features
-           combine t] :as opts}]
+           skill skill-proposal combine t] :as opts}]
   (when-not (map? opts)
     (throw (ex-info "decision/decide requires a map" {:error :invalid-decision})))
   (when-not action-model
@@ -243,8 +281,10 @@
                      (habitual/arbiter-proposal arbiter arbiter-features))
         arb' (when arb-result (first arb-result))
         arb-proposal (when arb-result (second arb-result))
+        sk-proposal (or skill-proposal skill)
         combine-opts (merge {:habitual hab-proposal
                              :arbiter arb-proposal
+                             :skill sk-proposal
                              :planning-uncertainty (:uncertainty sel)
                              :action-space (:action-space efe-opts)}
                             combine)
@@ -255,6 +295,8 @@
     {:head head'
      :efe sel
      :habitual hab-proposal
+     :skill sk-proposal
+     :skill-proposal sk-proposal
      :arbiter arb'
      :arbiter-proposal arb-proposal
      :selection combined

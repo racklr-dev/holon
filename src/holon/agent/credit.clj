@@ -20,10 +20,11 @@
   G' = G + c * sum_t gamma^t, R2 changes the task whenever actions affect
   episode length. It is diagnostic-only and not a general fix."
   ([] (make-credit {}))
-  ([{:keys [w-drive w-env w-feedback scale-rate scale-floor reward-centering
+  ([{:keys [w-drive w-env w-feedback w-curiosity scale-rate scale-floor reward-centering
             channel-normalize]
      :or {w-drive 1.0 w-env 1.0 w-feedback 1.0
-          scale-rate 0.05 scale-floor 1.0}}]
+          scale-rate 0.05 scale-floor 1.0}
+     :as opts}]
    (when (and reward-centering (not (map? reward-centering)))
      (throw (ex-info "reward-centering must be a map or nil/false"
                      {:reward-centering reward-centering})))
@@ -45,16 +46,55 @@
               :ema 0.0
               :scale (double scale-floor)
               :last-raw 0.0}
+       (contains? opts :w-curiosity) (assoc :w-curiosity (double w-curiosity))
        rc (assoc :reward-centering rc)
        channel-normalize (assoc :channel-ema
-                                {:drive 0.0 :env 0.0 :feedback 0.0})))))
+                                (cond-> {:drive 0.0 :env 0.0 :feedback 0.0}
+                                  (contains? opts :w-curiosity) (assoc :curiosity 0.0)))))))
 
 (defn raw-reward
-  "Weighted sum of {:drive-reduction :env-reward :feedback} signals."
-  ^double [{:keys [w-drive w-env w-feedback]} signals]
+  "Weighted sum of {:drive-reduction :env-reward :feedback :curiosity}
+  signals (curiosity weight defaults 0 / opt-in)."
+  ^double [{:keys [w-drive w-env w-feedback w-curiosity]} signals]
   (+ (* (double w-drive) (double (:drive-reduction signals 0.0)))
      (* (double w-env) (double (:env-reward signals 0.0)))
-     (* (double w-feedback) (double (:feedback signals 0.0)))))
+     (* (double w-feedback) (double (:feedback signals 0.0)))
+     (* (double (or w-curiosity 0.0)) (double (:curiosity signals 0.0)))))
+
+(defn- channel-step [rate floor old x]
+  (let [ema (+ (* (- 1.0 (double rate)) (double old))
+               (* (double rate) (Math/abs (double x))))
+        scale (max (double floor) ema)]
+    [ema (if (pos? scale) (/ (double x) scale) 0.0)]))
+
+(defn- compose-channel-normalized [credit signals cn]
+  (let [rate (double (:scale-rate credit))
+        floor (double (:scale-floor credit))
+        channels [[:drive :drive-reduction :w-drive]
+                  [:env :env-reward :w-env]
+                  [:feedback :feedback :w-feedback]
+                  [:curiosity :curiosity :w-curiosity]]
+        stepped (into {}
+                      (for [[key signal-k weight-k] channels
+                            :let [[ema norm] (channel-step rate floor
+                                                           (get cn key 0.0)
+                                                           (get signals signal-k 0.0))]]
+                        [key {:ema ema :norm norm
+                              :weight (double (get credit weight-k 0.0))}]))
+        raw-norm (reduce + 0.0
+                         (map (fn [[_ v]] (* (double (:weight v)) (double (:norm v))))
+                              stepped))
+        ema (+ (* (- 1.0 (double rate)) (double (:ema credit)))
+               (* (double rate) (Math/abs raw-norm)))
+        scale (max (double floor) ema)
+        scaled (if (pos? scale) (/ raw-norm scale) 0.0)
+        cn' (cond-> {:drive (get-in stepped [:drive :ema])
+                     :env (get-in stepped [:env :ema])
+                     :feedback (get-in stepped [:feedback :ema])}
+              (contains? cn :curiosity)
+              (assoc :curiosity (get-in stepped [:curiosity :ema])))]
+    [(assoc credit :ema ema :scale scale :last-raw raw-norm :channel-ema cn')
+     scaled]))
 
 (defn compose
   "Combine signals and update the running scale. Returns [credit' reward]
@@ -83,33 +123,7 @@
         cn (:channel-ema credit)
         rc (:reward-centering credit)]
     (if cn
-      (let [w-d (double (:w-drive credit))
-            w-e (double (:w-env credit))
-            w-f (double (:w-feedback credit))
-            s-d (double (:drive-reduction signals 0.0))
-            s-e (double (:env-reward signals 0.0))
-            s-f (double (:feedback signals 0.0))
-            old-d (double (:drive cn 0.0))
-            old-e (double (:env cn 0.0))
-            old-f (double (:feedback cn 0.0))
-            ema-d (+ (* (- 1.0 rate) old-d) (* rate (Math/abs s-d)))
-            ema-e (+ (* (- 1.0 rate) old-e) (* rate (Math/abs s-e)))
-            ema-f (+ (* (- 1.0 rate) old-f) (* rate (Math/abs s-f)))
-            scale-d (max floor ema-d)
-            scale-e (max floor ema-e)
-            scale-f (max floor ema-f)
-            n-d (if (pos? scale-d) (/ s-d scale-d) 0.0)
-            n-e (if (pos? scale-e) (/ s-e scale-e) 0.0)
-            n-f (if (pos? scale-f) (/ s-f scale-f) 0.0)
-            raw-norm (+ (* w-d n-d) (* w-e n-e) (* w-f n-f))
-            ema (+ (* (- 1.0 rate) (double (:ema credit)))
-                   (* rate (Math/abs raw-norm)))
-            scale (max floor ema)
-            scaled (if (pos? scale) (/ raw-norm scale) 0.0)
-            cn' {:drive ema-d :env ema-e :feedback ema-f}]
-        [(assoc credit :ema ema :scale scale :last-raw raw-norm
-                :channel-ema cn')
-         scaled])
+      (compose-channel-normalized credit signals cn)
       (let [raw (raw-reward credit signals)]
         (if-not rc
           (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))

@@ -9,6 +9,8 @@
 
 (set! *unchecked-math* true)
 
+(def schema-version 1)
+
 (def defaults
   {:max-entries 64 :floor 0.05 :decay-rate 0.02 :aging-rate 0.01
    :aging-cap 2.0 :hysteresis 0.15 :cooldown 2 :ttl 200
@@ -22,7 +24,7 @@
   ([opts]
    (let [cfg (merge defaults opts)
          w (merge (:weights defaults) (:weights opts))]
-     (assoc cfg :weights w :tick 0 :active nil :active-since 0
+     (assoc cfg :schema-version schema-version :weights w :tick 0 :active nil :active-since 0
             :cooldowns {} :entries {} :log [] :overflow 0))))
 
 (defn- concern-score [weights e tick]

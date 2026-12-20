@@ -208,6 +208,17 @@
             (throw (ex-info "EFE term weights must be finite non-negative"
                             {:error :invalid-efe-input})))
         cost (cost-of-action (:costs opts) a A)
+        intrinsic (cond
+                    (nil? (:intrinsic-bonus opts)) 0.0
+                    (map? (:intrinsic-bonus opts))
+                    (double (get (:intrinsic-bonus opts) a 0.0))
+                    (sequential? (:intrinsic-bonus opts))
+                    (double (get (vec (:intrinsic-bonus opts)) a 0.0))
+                    :else (throw (ex-info "EFE :intrinsic-bonus must be a map or vector"
+                                          {:error :invalid-efe-input})))
+        _ (when-not (and (finite-number? intrinsic) (>= intrinsic 0.0))
+            (throw (ex-info "EFE intrinsic bonus must be finite non-negative"
+                            {:error :invalid-efe-input :action a :bonus intrinsic})))
         min-obs (long (or (:min-observations opts) 1))
         fallback? (or (true? (:fallback? opts))
                       (< (long (:observations prep 0)) min-obs))
@@ -220,7 +231,8 @@
                                 (for [s (range S)]
                                   (* (double (nth b s))
                                      (double (nth novs s))))))
-        total-efe (+ latent-efe (* cw cost) (- (* pw param-novelty)))
+        total-efe (+ latent-efe (* cw cost) (- (* pw param-novelty))
+                      (- (* cw intrinsic)))
         method (if fallback? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
         b-next (vec (for [sp (range S)]
@@ -244,6 +256,7 @@
              :kl risk
              :entropy entropy-q
              :cost cost
+             :intrinsic-bonus intrinsic
              :efe latent-efe
              :total-efe total-efe
              :fallback? (boolean fallback?)

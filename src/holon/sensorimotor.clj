@@ -258,7 +258,8 @@
   "Combine a canonical sensory observation with previous-action efference
   copy, need/drive scalars and attention focus into the versioned shared
   sensorimotor observation schema."
-  [sensory-obs {:keys [action-space previous-action needs drives attention]
+  [sensory-obs {:keys [action-space previous-action needs drives attention
+                       drive-features]
                 :or {needs {} drives {} attention {}}}]
   (let [obs (sensory/validate-observation sensory-obs)]
     (check-numeric-map :needs needs)
@@ -267,13 +268,14 @@
                    (or (nil? (:focus attention)) (sequential? (:focus attention))))
       (fail! "observation attention must be a map with sequential focus"
              {:attention attention}))
-    {:schema-version observation-schema-version
-     :step (long (:step obs))
-     :sensory obs
-     :previous-action (previous-action-record action-space previous-action)
-     :needs (into {} (for [[k v] needs] [k (double v)]))
-     :drives (into {} (for [[k v] drives] [k (double v)]))
-     :attention attention}))
+    (cond-> {:schema-version observation-schema-version
+             :step (long (:step obs))
+             :sensory obs
+             :previous-action (previous-action-record action-space previous-action)
+             :needs (into {} (for [[k v] needs] [k (double v)]))
+             :drives (into {} (for [[k v] drives] [k (double v)]))
+             :attention attention}
+      (some? drive-features) (assoc :drive-features drive-features))))
 
 (defn- valid-previous-action? [pa]
   (or (nil? pa)
@@ -299,6 +301,90 @@
   [:schema-version :step :observation :htm :regions :beliefs :decision
    :habitual :attention :credit :telemetry])
 
+(def integrated-state-keys
+  "Optional unified-loop state blocks owned by the agent integration:
+  drive/need features, ranked priority agenda, curiosity/intrinsic motivation,
+  grounded state/outcome bridge, short-term skill tables and logged reward
+  channels. Present blocks are validated against their schema versions."
+  [:need-values :drive-features :agenda :curiosity :curiosity-bonus
+   :grounding :skill :credit-channels :credit-reward])
+
+(defn- finite-number? [x]
+  (and (number? x)
+       (let [d (double x)] (and (= d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
+
+(defn- check-need-values! [state]
+  (when (some? (:need-values state))
+    (when-not (and (map? (:need-values state))
+                   (every? keyword? (keys (:need-values state)))
+                   (every? finite-number? (vals (:need-values state))))
+      (fail! "state :need-values must be a keyword->finite-number map"
+             {:need-values (:need-values state)}))))
+
+(defn- check-drive-features! [state]
+  (when (some? (:drive-features state))
+    (let [df (:drive-features state)]
+      (when-not (and (map? df) (map? (:needs df)) (map? (:drives df))
+                     (finite-number? (:total-drive df))
+                     (map? (:log-preference df)))
+        (fail! "state :drive-features malformed" {:drive-features df})))))
+
+(defn- check-agenda! [state]
+  (when (some? (:agenda state))
+    (let [a (:agenda state)]
+      (when-not (and (map? a) (= 1 (:schema-version a))
+                     (integer? (:tick a)) (not (neg? (long (:tick a))))
+                     (map? (:entries a)))
+        (fail! "state :agenda malformed" {:agenda a})))))
+
+(defn- check-curiosity! [state]
+  (when (some? (:curiosity state))
+    (let [c (:curiosity state)]
+      (when-not (and (map? c) (= 1 (:schema-version c))
+                     (map? (:visits c)) (integer? (:total-visits c)))
+        (fail! "state :curiosity malformed" {:curiosity c}))))
+  (when (some? (:curiosity-bonus state))
+    (when-not (and (finite-number? (:curiosity-bonus state))
+                   (not (neg? (double (:curiosity-bonus state)))))
+      (fail! "state :curiosity-bonus must be finite non-negative"
+             {:curiosity-bonus (:curiosity-bonus state)}))))
+
+(defn- check-grounding! [state]
+  (when (some? (:grounding state))
+    (let [g (:grounding state)]
+      (when-not (and (map? g) (map? (:registry g))
+                     (= 1 (get-in g [:registry :schema-version]))
+                     (map? (:outcome-schema g))
+                     (= 1 (get-in g [:outcome-schema :schema-version])))
+        (fail! "state :grounding malformed" {:grounding g})))))
+
+(defn- valid-skill-table? [t]
+  (and (map? t) (= 1 (:schema-version t))
+       (= :short-term-skill (:kind t))
+       (sequential? (:counts t)) (sequential? (:means t))))
+
+(defn- check-skill! [state]
+  (when (some? (:skill state))
+    (let [tables (:skill state)]
+      (when-not (and (map? tables) (every? valid-skill-table? (vals tables)))
+        (fail! "state :skill tables malformed" {:skill tables})))))
+
+(defn- check-credit! [state]
+  (when (some? (:credit-channels state))
+    (let [ch (:credit-channels state)]
+      (when-not (and (map? ch)
+                     (every? keyword? (keys ch))
+                     (every? #(or (nil? %) (finite-number? %)) (vals ch)))
+        (fail! "state :credit-channels malformed" {:credit-channels ch}))))
+  (when (some? (:credit-reward state))
+    (when-not (finite-number? (:credit-reward state))
+      (fail! "state :credit-reward must be finite" {:credit-reward (:credit-reward state)}))))
+
+(defn- validate-integrated-state [state]
+  (doseq [check [check-need-values! check-drive-features! check-agenda!
+                 check-curiosity! check-grounding! check-skill! check-credit!]]
+    (check state)))
+
 (defn validate-state
   "Validate the versioned whole-loop state schema. Stage substructures are
   documented in docs/SENSORIMOTOR-ARCHITECTURE.md and owned by their stages."
@@ -312,6 +398,7 @@
     (fail! "sensorimotor state :step must be a non-negative integer"
            {:step (:step state)}))
   (validate-observation (:observation state))
+  (validate-integrated-state state)
   state)
 
 

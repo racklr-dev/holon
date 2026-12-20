@@ -35,11 +35,16 @@ than layer-local feature maps or re-encodings.
   `validate-observation`): wraps a canonical `holon.sensory` observation
   (blocks/SDRs/scalars/events/metadata/modality masks) plus
   `:previous-action` efference copy (`{:actions :sdr :width}`),
-  `:needs`/`:drives` finite scalar maps and `:attention` focus map.
-- **State schema v1** (`holon.sensorimotor/validate-state`): whole-loop
-  snapshot keys `:schema-version :step :observation :htm :regions :beliefs
-  :decision :habitual :attention :credit :telemetry`. Each key is owned by
-  exactly one stage below; stage substructures are documented where they land.
+  `:needs`/`:drives` finite scalar maps, `:attention` focus map and optional
+  `goals/drive-features` (`:needs`, `:drives`, `:total-drive`,
+  `:log-preference`) used for drive blocks/decision prefs.
+- **State schema v1** (`holon.sensorimotor/validate-state`): required
+  whole-loop keys `:schema-version :step :observation :htm :regions :beliefs
+  :decision :habitual :attention :credit :telemetry`, plus validated optional
+  integration blocks `:need-values :drive-features :agenda :curiosity
+  :curiosity-bonus :grounding :skill :credit-channels :credit-reward`. Each
+  key is owned by exactly one stage below; integrated blocks are schema
+  checked when present and are included in snapshot/restore/reset.
 
 ## 2. Closed-loop step path and state ownership
 
@@ -215,8 +220,17 @@ archive/merge row combination, unseen prior/nearest fallback, per-need
 discretized outcome schema + event categories, gesture/log-preference-derived
 preferences and grounded action-model transition learning; tests cover
 birth/archive/merge, dynamic needs flipping EFE choices, unseen/checkpoint
-EDN safety. Integration in the runtime loop/Doom adapter remains to wire these
-proposals into the active config before evaluation.
+EDN safety. The unified runtime wires all of these into one loop: drive
+features populate observation blocks/agenda/EFE preferences; agenda ranks need
+concerns and curiosity for attention focus; curiosity novelty/learning-progress
+enters EFE as a bounded intrinsic term and credit as a separate channel,
+gated below critical total drive; grounded outcome preferences/state registry
+drive EFE and action-model transitions; skill tables observe shared cues/action
+indices and enter decision combination as a scored proposal; env reward,
+drive reduction, feedback and curiosity are logged as separate credit channels
+and composed once through credit before the habitual/policy value loop
+(`credit-reward` in state/telemetry). The Doom adapter/wiring remains
+`holon-rfn` and only supplies sensory/env/config collaborators.
 
 `holon-g4a` upgrades `holon.agent.habitual` to normalized sparse Q(lambda)
 with eligibility traces (trace-cap/prune bounded), optional deterministic
@@ -258,7 +272,10 @@ state; `snapshot`/`restore` copy the whole loop deterministically (adapters,
 env, SP/TM/scope/region/belief/decision/habitual/arbiter/attention/credit/RNG);
 `reset` rebuilds a fresh episode from the preserved configuration; `telemetry`
 is derived from the current state snapshot with optional collaborator
-extension. Standard collaborators reuse the generic engine components
+extension. Optional `:needs`/`:agenda`/`:curiosity`/`:grounding`/`:skill`
+config blocks activate the unified integration state (all default-off) and
+`telemetry` reports `:agenda-active`, `:agenda-focus`, `:curiosity-bonus`,
+`:total-drive`, `:credit-channels`, `:credit-reward` and `:skill-proposal`. Standard collaborators reuse the generic engine components
 (`sp/step!`, action-conditioned `tm/compute-action`, `scope.runtime/observe!`,
 region state commit/action model, `agent.decision/decide`,
 `habitual/learn`, `credit/compose`, `attention/cycle`) with config hooks for
@@ -266,7 +283,11 @@ joint feature blocks, region/scope observation mapping and decision/learn
 options. `holon.sensorimotor.runtime-test` exercises the wrapper with a
 synthetic non-Doom environment: step/advance determinism, stage state changes,
 collaborator and telemetry overrides, whole-loop snapshot/restore equality,
-reset isolation and invalid configuration errors.
+reset isolation, invalid configuration errors, and the unified integration
+loop (critical health overrides curiosity while novelty remains visible in
+attention and gated out of EFE, ammo/curiosity promotion after resolution,
+grounded room binding and outcome prefs, skill proposals in decision, and
+noisy-TV decay/resistance with logged credit channels).
 
 The executable synthetic non-Doom vertical slice now runs
 perceive -> sensory pipeline/fuse -> shared feature-space descriptor/columns

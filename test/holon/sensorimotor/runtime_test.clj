@@ -3,6 +3,12 @@
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
+            [holon.agent.curiosity :as curiosity]
+            [holon.agent.decision :as decision]
+            [holon.agent.goals :as goals]
+            [holon.agent.grounding :as grounding]
+            [holon.agent.skill :as skill]
+            [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
             [holon.agent.state :as agent-state]
             [holon.columns.checkpoint :as ck]
@@ -177,7 +183,16 @@
      :last-reward (:last-reward rt-state)
      :pending-transition (:pending-transition rt-state)
      :pipeline-step (get-in rt-state [:pipeline :step])
-     :pipeline-state (mapv #(get-in % [:instance :state]) (:sensors (:pipeline rt-state)))}))
+     :pipeline-state (mapv #(get-in % [:instance :state]) (:sensors (:pipeline rt-state)))
+     :need-values (:need-values rt-state)
+     :drive-features (:drive-features rt-state)
+     :agenda (:agenda rt-state)
+     :curiosity (:curiosity rt-state)
+     :curiosity-bonus (:curiosity-bonus rt-state)
+     :grounding (:grounding rt-state)
+     :skill (:skill rt-state)
+     :credit-channels (:credit-channels rt-state)
+     :credit-reward (:credit-reward rt-state)}))
 
 (deftest runtime-step-advance-telemetry-and-domain-generic-loop
   (let [opts (synthetic-opts)
@@ -269,3 +284,212 @@
       (is (not (identical? (:spatial-pooler reset0) (:spatial-pooler r3a))))
       (is (= 0 (long (get-in reset0 [:spatial-pooler :timestep]))))
       (is (= 0.0 (:last-reward reset0))))))
+
+
+(defn- integration-opts []
+  (let [base (synthetic-opts)
+        health {:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1 :floor-penalty 1.0}
+        ammo {:id :ammo :setpoint 1.0 :range [0.8 1.0] :weight 1.0
+              :exponent 1.0 :floor 0.1 :floor-penalty 1.0}
+        needs [health ammo]
+        schema (grounding/make-outcome-schema needs [] {:threshold 0.05})
+        am (-> (belief/make-action-model {:actions 2 :states 2 :outcomes 6
+                                          :prior 1.0 :forget 1.0})
+               (assoc :transition-counts
+                      (vec (for [a (range 2) st (range 2) sp (range 2)]
+                             (* 100.0 (if (= st sp) 1.0 0.0)))))
+               (assoc :outcome-counts
+                      (vec (for [a (range 2) st (range 2) o (range 6)]
+                             (* 100.0 (if (= o (if (zero? a) 2 5)) 1.0 0.0))))))
+        rs (assoc-in (get-in base [:initial :regions]) [:action-model] am)
+        credit0 (credit/make-credit {:w-curiosity 0.25})
+        env {:initial {:room :scope/a :health 0.1 :ammo 0.6}
+             :observe (fn [{:keys [room health ammo]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :need-values {:health health :ammo ammo}
+                         :curiosity-key :shared
+                         :decision-state 0
+                         :needs {:energy 0.5} :drives {:drive 0.8}})
+             :step (fn [env {:keys [action]}]
+                     (let [a (long action)
+                           h0 (double (:health env 0.1))
+                           am0 (double (:ammo env 0.6))
+                           h1 (if (zero? a) (min 1.0 (+ h0 0.4)) h0)
+                           am1 (if (= 1 a) (min 1.0 (+ am0 0.3)) am0)
+                           room1 (if (zero? a) :scope/a :scope/b)]
+                       {:env (assoc env :health h1 :ammo am1 :room room1)
+                        :reward 0.0 :terminal? false
+                        :need-deltas {:health (- h1 h0) :ammo (- am1 am0)}
+                        :need-values {:health h1 :ammo am1}
+                        :outcome-signals {:health (if (zero? a) 0.4 0.0)
+                                          :ammo (if (= 1 a) 0.3 0.0)}
+                        :drive-reduction (if (zero? a) 0.4 (if (= 1 a) 0.3 0.0))
+                        :signals {:drive-reduction (if (zero? a) 0.4 (if (= 1 a) 0.3 0.0))
+                                  :env-reward 0.0 :feedback 0.0 :curiosity 0.0}
+                        :transition {:action a :state 0 :next-state 0 :outcome 0
+                                     :state-id (:room env) :next-state-id room1
+                                     :reward 0.0}}))}
+        cfg (merge (:config base)
+                   {:needs needs
+                    :grounding {:max-active 2 :threshold 0.05 :beta 1.0
+                                :state-fn (fn [ctx] (get-in ctx [:env :room]))
+                                :next-state-fn (fn [ctx]
+                                                 (get-in ctx [:env-result :env :room]))}
+                    :agenda {:max-entries 8 :hysteresis 0.05 :ttl 100
+                             :floor 0.01 :decay-rate 0.0}
+                    :curiosity {:decay 1.0 :beta 0.5 :critical-drive 0.5
+                                :uncertainty-weight 0.0}
+                    :skill {:width 16 :actions 2 :mode :event :horizon 1
+                            :outcomes {:health {} :ammo {}}
+                            :outcome-weights {:health 1.0 :ammo 1.0}
+                            :epsilon 0.0}
+                    :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0]}
+                    :combine {:planning-uncertainty-threshold 0.35
+                              :weights-high {:efe 0.5 :habitual 0.15 :arbiter 0.15 :skill 0.2}
+                              :weights-low {:efe 0.2 :habitual 0.3 :arbiter 0.2 :skill 0.3}}})]
+    (assoc base :env env :initial (assoc (:initial base) :regions rs :credit credit0) :config cfg)))
+
+(deftest runtime-homeostatic-agenda-curiosity-grounding-skill-integration
+  (let [opts (integration-opts)
+        r0 (rt/make-runtime opts)
+        r1 (rt/step (rt/restore (rt/snapshot r0)))
+        key-r1 (runtime-key r1)
+        r2 (rt/step r1)
+        snap (rt/snapshot r2)
+        r3 (rt/step r2)
+        r3b (rt/step (rt/restore snap))
+        reset1 (rt/step (rt/reset r2))]
+    (is (some? (:agenda r0)))
+    (is (some? (:curiosity r0)))
+    (is (some? (:grounding r0)))
+    (is (= 2 (count (:needs (:outcome-schema (:grounding r0))))))
+    (is (= #{:health :ammo} (set (keys (:skill r0)))))
+    (testing "critical health dominates curiosity and drives grounded EFE choice"
+      (is (= :health (:agenda-active (:telemetry r1))))
+      (is (= [0] (:action-vector (:decision r1))))
+      (is (pos? (double (get-in r1 [:drive-features :total-drive]))))
+      (is (= 0.0 (double (:curiosity-bonus r1)))
+          "critical drive gates curiosity bonus")
+      (is (pos? (double (get-in r1 [:attention :items :action :novelty])))
+          "novelty is still recorded in attention under critical drive")
+      (is (= 0.0 (double (get-in r1 [:decision :efe :candidate-scores 0 :terms
+                                    :intrinsic-bonus])))
+          "critical drive gates the EFE intrinsic bonus term")
+      (is (some? (get-in r1 [:decision :skill-proposal])))
+      (is (contains? (get-in r1 [:decision :selection :proposal-scores]) :skill))
+      (is (contains? (get-in r1 [:decision :selection :weights]) :skill))
+      (is (contains? (:credit-channels r1) :curiosity))
+      (is (contains? (:credit-channels r1) :env-reward))
+      (is (contains? (:credit-channels r1) :drive-reduction))
+      (is (contains? (:credit-channels r1) :feedback))
+      (is (= 0.25 (double (get-in r1 [:credit :w-curiosity]))))
+      (is (some? (get-in r1 [:observation :drive-features])))
+      (is (= (double (get-in r1 [:drive-features :total-drive]))
+             (double (:total-drive (:telemetry r1)))))
+      (is (number? (:credit-reward r1))
+          "credit-composed reward is recorded in state/telemetry")
+      (is (sm/validate-state (dissoc r1 :holon.sensorimotor.runtime/config
+                                     :holon.sensorimotor.runtime/collaborators)))
+    (testing "after health resolves ammo promotes and drives the next choice"
+      (is (= :ammo (:agenda-active (:telemetry r2))))
+      (is (= [1] (:action-vector (:decision r2))))
+      (is (= 0.0 (double (get-in r2 [:drive-features :needs :health :drive]))))
+      (is (pos? (reduce + 0 (:counts (get-in r2 [:skill :health])))))
+      (is (pos? (reduce + 0 (:counts (get-in r2 [:skill :ammo])))))
+      (is (> (reduce + 0 (vals (:visits (:curiosity r2)))) 0)))
+    (testing "grounding binds dynamic rooms and promotes curiosity after needs resolve"
+      (is (some? (get-in r2 [:grounding :registry :id->state :scope/b])))
+      (is (= :curiosity (:agenda-active (:telemetry r3))))
+      (is (= (runtime-key r3) (runtime-key r3b))
+          "whole-loop snapshot/restore includes agenda, curiosity, grounding and skill")
+      (is (pos? (double (get-in r3 [:decision :efe :candidate-scores 0 :terms
+                                    :intrinsic-bonus])))
+          "once survival resolves, novelty enters EFE as a bounded intrinsic term")
+      (is (= key-r1 (runtime-key reset1))
+          "reset rebuilds all integrated component state deterministically")
+      (is (thrown? Exception
+                   (sm/validate-state (-> (dissoc r1
+                                                  :holon.sensorimotor.runtime/config
+                                                  :holon.sensorimotor.runtime/collaborators)
+                                          (assoc-in [:curiosity :schema-version] 99))))
+          "integrated sub-states are schema-validated")))))
+
+
+(defn- noisy-tv-opts []
+  (let [base (integration-opts)
+        cfg (-> (:config base)
+                (assoc :curiosity {:decay 1.0 :beta 0.5 :critical-drive 0.5
+                                   :uncertainty-weight 0.0 :max-bonus 1.0})
+                (assoc-in [:agenda :weights]
+                          {:drive 1.0 :magnitude 1.0 :surprise 0.5 :assoc 0.25
+                           :curiosity 0.1 :cost 1.0})
+                (dissoc :skill))
+        env {:initial {:room :scope/a :health 0.3 :ammo 1.0}
+             :observe (fn [{:keys [health ammo]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :need-values {:health health :ammo ammo}
+                         :curiosity-key :tv
+                         :prediction-error 1.0
+                         :decision-state 0
+                         :needs {:energy 0.5} :drives {:drive 0.8}})
+             :step (fn [env _]
+                     {:env env :reward 0.0 :terminal? false
+                      :need-values {:health (:health env) :ammo (:ammo env)}
+                      :need-deltas {:health 0.0 :ammo 0.0}
+                      :prediction-error 1.0
+                      :drive-reduction 0.0
+                      :signals {:drive-reduction 0.0 :env-reward 0.0
+                                :feedback 0.0 :curiosity 0.0}
+                      :transition {:action 0 :state 0 :next-state 0 :outcome 0
+                                   :reward 0.0}})}]
+    (assoc base :env env :config cfg)))
+
+(deftest runtime-curiosity-decay-and-noisy-tv-does-not-hijack
+  (let [opts (noisy-tv-opts)
+        r (rt/advance (rt/make-runtime opts) 1)
+        first-bonus (double (get-in r [:credit-channels :curiosity]))
+        chain (rest (reductions (fn [acc _] (rt/step acc)) r (range 8)))
+        final (last chain)
+        bonuses (mapv (fn [st] (double (get-in st [:credit-channels :curiosity]))) chain)
+        final-curiosity (:curiosity final)
+        progress-vals (mapv double (vals (:progress final-curiosity)))]
+    (is (= 1.0 first-bonus) "first visit gets bounded max novelty")
+    (is (every? #(<= 0.0 (double %)) bonuses) "curiosity reward is bounded non-negative")
+    (is (< (double (last bonuses)) (* 0.5 first-bonus))
+        "repeated noisy stimulus decays intrinsic reward")
+    (is (every? #(<= (double %) 0.0) progress-vals)
+        "constant high prediction error produces no positive learning progress")
+    (is (= 1.0 (double (get-in final [:credit-channels :prediction-error])))
+        "raw surprise is logged separately")
+    (is (= (double (:curiosity-bonus final))
+           (double (get-in final [:credit-channels :curiosity])))
+        "curiosity credit channel is the gated bounded intrinsic reward")
+    (is (< (Math/abs (- (double (:credit-reward final))
+                        (* 0.25 (double (:curiosity-bonus final)))))
+           1.0e-12)
+        "credit composes weighted channels once (curiosity weight 0.25)")
+    (is (= :health (:agenda-active (:telemetry final)))
+        "noisy TV never preempts the active homeostatic concern")
+    (is (not (some (fn [st] (= :curiosity (:agenda-active (:telemetry st)))) chain)))))
+
+(deftest decision-combines-skill-proposal-over-shared-action-space
+  (let [as (sm/action-space [{:id :act :actions 2}])
+        sel {:scores {0 -0.1 1 -2.0} :uncertainty 0.9}
+        skill {:scores {0 -5.0 1 5.0}}
+        res (decision/combine-proposals
+             sel {:skill skill
+                  :action-space as
+                  :weights-high {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
+                  :planning-uncertainty 0.9})
+        res-efe (decision/combine-proposals
+                 sel {:skill skill
+                      :action-space as
+                      :weights-high {:efe 0.9 :habitual 0.0 :arbiter 0.0 :skill 0.1}
+                      :planning-uncertainty 0.9})]
+    (is (= 1 (:action res)) "strong skill weight can select its preferred action")
+    (is (= [1] (:action-vector res)))
+    (is (= 0 (:action res-efe)) "EFE dominates when its weight is higher")
+    (is (= {0 -5.0 1 5.0} (:skill (:proposal-scores res))))
+    (is (= {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
+           (:weights res)))))
