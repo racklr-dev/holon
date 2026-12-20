@@ -83,7 +83,9 @@
   required in fields when new). Candidates upsert status :pending (reopening
   resolved/expired entries); active concern stays unless resolved/expired/
   blocked or challenger score >= active + :hysteresis (respecting per-id
-  :cooldown); entries below floor or TTL expire with recorded reason; capacity
+  :cooldown); recurring candidate refresh preserves waiting age (:age-base-tick)
+  unless reopened or status/kind changes; entries below floor or TTL expire
+  with recorded reason; capacity
   keeps total entries <= :max-entries (prefer expired/resolved/lowest score,
   never the active concern); log keeps the latest 128 transition events.
   Returns agenda'."
@@ -102,11 +104,22 @@
                             status (cond
                                      reopened? :pending
                                      (contains? #{:resolved :expired} (:status c)) (:status c)
-                                     :else old-status)]
+                                     :else old-status)
+                            reset-wait? (or reopened?
+                                            (not= status old-status)
+                                            (and (contains? c :kind)
+                                                 (not= (:kind c) (:kind old))))
+                            base (if reset-wait?
+                                   tick
+                                   (long (:age-base-tick old
+                                                         (:created-tick old tick))))]
+                        ;; Candidate refresh updates activity/TTL (updated-tick)
+                        ;; but waiting-since only resets on reopen/status/kind
+                        ;; change so continuously pending concerns keep aging.
                         (assoc m id (assoc e
                                            :updated-tick tick
-                                           :age-base-tick tick
-                                           :age 0
+                                           :age-base-tick base
+                                           :age (max 0 (- tick base))
                                            :status status)))
                       (assoc m id (assoc e
                                          :created-tick tick

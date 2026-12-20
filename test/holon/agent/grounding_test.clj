@@ -141,3 +141,20 @@
     (is (= 0 (gr/state-index reg4 :survivor)))
     (is (= 3 (:next-index reg4)))
     (is (= reg4 (edn/read-string (pr-str reg4))))))
+
+
+(deftest grounding-outcome-tie-uses-schema-need-order
+  (let [needs [{:id :z :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1}
+               {:id :a :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1}]
+        schema (gr/make-outcome-schema needs [] {:threshold 0.05})
+        idx (fn [need bin]
+              (:index (first (filter #(and (= need (:need %))
+                                           (= bin (:bin %)))
+                                     (:entries schema)))))]
+    (is (= (idx :z 1)
+           (gr/encode-outcome schema {:z 0.1 :a 0.1} #{}))
+        "equal magnitude deltas resolve by schema need order, not keyword sort")
+    (is (= (idx :z -1)
+           (gr/encode-outcome schema {:z -0.2 :a -0.2} #{})))))

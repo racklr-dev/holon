@@ -188,7 +188,7 @@
         best-changed (when (seq changed)
                        (first (sort-by (fn [c]
                                          [(- (double (:magnitude c)))
-                                          (pr-str (:need c))])
+                                          (long (:index c))])
                                        changed)))
         event-set (set events)
         event-index (some (fn [e]

@@ -332,12 +332,24 @@
       (if (seq acols) (/ (double burst) (double (count acols))) 0.0))
     0.0))
 
+(defn- focus-need-matches-block? [focus bid]
+  (when (keyword? focus)
+    (let [need (name focus)
+          drive-prefix (str "drive-" need)
+          bid-ns (namespace bid)
+          bid-name (name bid)]
+      (or (= bid-name drive-prefix)
+          (.startsWith ^String bid-name (str drive-prefix "-"))
+          (= bid-ns drive-prefix)
+          (and bid-ns (.startsWith ^String bid-ns (str drive-prefix "-")))))))
+
 (defn- focus-block-match? [focus-set bid]
   (let [ns-kw (when-let [n (namespace bid)] (keyword n))
         local-kw (keyword (name bid))]
     (or (contains? focus-set bid)
         (contains? focus-set local-kw)
-        (and ns-kw (contains? focus-set ns-kw)))))
+        (and ns-kw (contains? focus-set ns-kw))
+        (some #(focus-need-matches-block? % bid) focus-set))))
 
 (defn- gate-features [space features focus config]
   (let [raw (if-let [f (:focus-gate-fn config)]
@@ -477,7 +489,7 @@
     (and (map? scores)
          (contains? scores (long selected))
          (let [chosen (double (get scores (long selected) 0.0))
-               best (reduce max 0.0 (map double (vals scores)))]
+               best (reduce max (map double (vals scores)))]
            (< chosen best)))))
 
 (defn- learn-update-opts [ctx action]

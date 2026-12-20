@@ -795,3 +795,149 @@
         "region shock lookup state keys the transition by region-id")
     (is (not (contains? last-transitions :holon.region.state/default))
         "multi-region fallback key is not used when region-id is present")))
+
+
+(deftest runtime-strictly-suboptimal-check-with-negative-scores
+  (let [base (synthetic-opts)
+        run-with (fn [action proposal]
+                   (let [collab (assoc (rt/standard-collaborators
+                                        {:action-space (:action-space base)
+                                         :descriptor (:descriptor base)
+                                         :config (:config base)})
+                                       :decision
+                                       (fn [ctx]
+                                         {:action action
+                                          :phi (:phi (rt/standard-joint-sdr
+                                                      (:descriptor base)
+                                                      (:config base) ctx))
+                                          :habitual-proposal proposal})
+                                       :learn
+                                       (fn [ctx]
+                                         ((:learn (rt/standard-collaborators
+                                                   {:action-space (:action-space base)
+                                                    :descriptor (:descriptor base)
+                                                    :config (:config base)}))
+                                          ctx)))]
+                     (rt/step (rt/make-runtime (assoc base :collaborators collab)))))
+        greedy (run-with 1 {:scores {0 -2.0 1 -1.0} :greedy-action 1})
+        subopt (run-with 0 {:scores {0 -2.0 1 -1.0} :greedy-action 1})
+        tied (run-with 1 {:scores {0 -1.0 1 -1.0} :greedy-action 1})]
+    (is (false? (:cut-traces? (:habitual-pending greedy)))
+        "all-negative greedy selection does not force a Watkins trace cut")
+    (is (true? (:cut-traces? (:habitual-pending subopt)))
+        "strictly suboptimal negative-score selection cuts traces")
+    (is (false? (:cut-traces? (:habitual-pending tied)))
+        "tied negative scores do not cut traces")))
+
+
+(deftest runtime-recurring-concern-aging-and-health-to-ammo-promotion
+  (let [base (integration-opts)
+        env (:env base)
+        env' (assoc env
+                    :initial {:room :scope/a :health 0.1 :ammo 0.5 :tick 0}
+                    :observe (fn [{:keys [room health ammo tick]}]
+                               {:inputs {:cam (slice-frame :a)}
+                                :need-values {:health health :ammo ammo}
+                                :curiosity-key :shared
+                                :decision-state 0
+                                :needs {:energy 0.5} :drives {:drive 0.8}})
+                    :step (fn [env {:keys [action]}]
+                            (let [t (inc (long (:tick env 0)))
+                                  h0 (double (:health env 0.1))
+                                  am0 (double (:ammo env 0.5))
+                                  am1 (+ 0.5 (if (even? t) 0.01 0.0))
+                                  h1 (if (>= t 5) 1.0 h0)
+                                  room1 :scope/a]
+                              {:env (assoc env :health h1 :ammo am1 :room room1 :tick t)
+                               :reward 0.0 :terminal? false
+                               :need-deltas {:health (- h1 h0) :ammo (- am1 am0)}
+                               :need-values {:health h1 :ammo am1}
+                               :outcome-signals {:health 0.0 :ammo 0.0}
+                               :drive-reduction 0.0
+                               :signals {:drive-reduction 0.0 :env-reward 0.0
+                                         :feedback 0.0 :curiosity 0.0}
+                               :transition {:action 0 :state 0 :next-state 0 :outcome 0
+                                            :state-id (:room env) :next-state-id room1
+                                            :reward 0.0}})))
+        cfg (assoc (:config base)
+                   :agenda {:max-entries 8 :hysteresis 0.05 :ttl 1000
+                            :floor 0.001 :decay-rate 0.0 :aging-rate 0.1
+                            :aging-cap 2.0
+                            :weights {:drive 1.0 :magnitude 0.0 :surprise 0.0
+                                      :assoc 0.0 :curiosity 0.0 :cost 0.0}})
+        r1 (rt/step (rt/make-runtime (assoc base :env env' :config cfg)))
+        r3 (rt/advance (rt/restore (rt/snapshot r1)) 2)
+        r5 (rt/advance (rt/restore (rt/snapshot r3)) 2)
+        r6 (rt/step (rt/restore (rt/snapshot r5)))
+        ea1 (get-in r1 [:agenda :entries :ammo])
+        ea3 (get-in r3 [:agenda :entries :ammo])
+        ea5 (get-in r5 [:agenda :entries :ammo])]
+    (is (= :health (:agenda-active (:telemetry r1))))
+    (is (= :health (:agenda-active (:telemetry r5)))
+        "unserved health stays active while ammo waits")
+    (is (= 0 (long (:age ea1))))
+    (is (= 2 (long (:age ea3)))
+        "recurring ammo candidate keeps accumulating waiting age")
+    (is (= 1 (long (:age-base-tick ea3)))
+        "candidate field changes do not reset ammo waiting baseline")
+    (is (> (double (:score ea5)) (double (:score ea1)))
+        "recurring pending ammo receives aging lift across ticks")
+    (is (= :ammo (:agenda-active (:telemetry r6)))
+        "healthy health resolves and ammo promotes with accumulated age")
+    (is (> (long (get-in r6 [:agenda :entries :ammo :age])) 0))))
+
+
+(deftest runtime-focus-gating-maps-agenda-need-ids-to-drive-blocks
+  (let [base (synthetic-opts)
+        health-spec {:id :aux
+                     :observe (fn [state _]
+                                [state {:blocks
+                                        {:drive-health-normalized
+                                         {:modality :drive :width 4 :sdr [1 2]}}
+                                        :scalars {}}])}
+        adapters (conj (:adapters base) {:id :aux :adapter health-spec})
+        [pipe obs] (sensory/pipeline-observe
+                    (sensory/make-pipeline adapters)
+                    {:cam (slice-frame :a) :aux {}})
+        space (holon.agent.features/make-space
+               (sensory/observation->feature-blocks obs))
+        need {:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+              :exponent 1.0 :floor 0.1}
+        env (:env base)
+        orig-observe (:observe env)
+        orig-step (:step env)
+        env' (assoc env
+                    :observe (fn [e]
+                               (assoc (orig-observe e)
+                                      :inputs {:cam (slice-frame :a) :aux {}}
+                                      :need-values {:health 0.2}))
+                    :step (fn [e a]
+                            (let [r (orig-step e a)]
+                              (assoc r :need-values {:health 0.2}
+                                     :need-deltas {:health 0.0}))))
+        cfg (assoc (:config base)
+                   :needs [need]
+                   :agenda {:max-entries 4 :floor 0.001 :decay-rate 0.0
+                            :hysteresis 0.0 :weights {:drive 1.0}})
+        std (rt/standard-collaborators
+             {:action-space (:action-space base)
+              :descriptor (:descriptor base)
+              :config cfg})
+        seen (atom nil)
+        collab (assoc std :spatial-pooler
+                      (fn [sp-state ctx]
+                        (reset! seen (vec (:features ctx)))
+                        ((:spatial-pooler std) sp-state ctx)))
+        opts (-> base
+                 (assoc :adapters adapters :feature-space space :env env' :config cfg)
+                 (assoc :collaborators collab))
+        r (rt/step (rt/make-runtime opts))
+        block (get-in space [:blocks :aux/drive-health-normalized])
+        lo (long (:offset block))
+        hi (+ lo (long (:width block)))
+        fs @seen]
+    (is (= [:health] (vec (:agenda-focus (:telemetry r))))
+        "agenda produces health focus without env attention block ids")
+    (is (seq fs))
+    (is (every? #(and (>= (long %) lo) (< (long %) hi)) fs)
+        "agenda need focus keeps only the related drive-health block features")))

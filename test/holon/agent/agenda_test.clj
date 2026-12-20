@@ -122,3 +122,41 @@
         "expiry is logged once without re-appending a lingering expired entry")
     (is (= :expired (:status (get-in l2 [:entries :x]))))
     (is (<= (count (:log l2)) 128))))
+
+
+(deftest agenda-recurring-refresh-preserves-waiting-age
+  (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
+                            :decay-rate 0.0 :aging-rate 0.1 :aging-cap 2.0
+                            :hysteresis 0.0})
+        a1 (ag/update-agenda a0 {:health {:drive 0.4 :kind :need}
+                                 :ammo {:drive 0.3 :kind :need}})
+        a2 (reduce (fn [a _]
+                     (ag/update-agenda
+                      a {:health {:drive 0.4 :kind :need}
+                         :ammo {:drive 0.3 :kind :need}}))
+                   a1 (range 10))
+        eh (get-in a2 [:entries :health])
+        ea (get-in a2 [:entries :ammo])]
+    (is (= 1 (long (:age-base-tick eh)))
+        "identical recurring refresh does not reset waiting age baseline")
+    (is (= 1 (long (:age-base-tick ea))))
+    (is (= 10 (long (:age eh))) "recurring concern accumulates waiting age")
+    (is (= 10 (long (:age ea))))
+    (is (> (double (:score eh)) (double (get-in a1 [:entries :health :score])))
+        "aging lift is active for recurring refreshed concerns")))
+
+
+(deftest agenda-field-change-does-not-reset-waiting-age
+  (let [a0 (ag/make-agenda {:max-entries 4 :floor 0.001 :ttl 100
+                            :decay-rate 0.0 :aging-rate 0.1 :aging-cap 2.0})
+        a1 (ag/update-agenda a0 {:health {:drive 0.4 :kind :need}})
+        a2 (reduce (fn [a i]
+                     (ag/update-agenda
+                      a {:health {:drive (+ 0.35 (* 0.01 (mod i 2)))
+                                  :kind :need}}))
+                   a1 (range 4))
+        eh (get-in a2 [:entries :health])]
+    (is (= 1 (long (:age-base-tick eh)))
+        "changing drive/magnitude values do not reset waiting-since")
+    (is (= 4 (long (:age eh))))
+    (is (> (double (:score eh)) 0.35))))
