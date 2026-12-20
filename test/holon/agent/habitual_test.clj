@@ -226,3 +226,32 @@
     (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
       (is (< ms 5.0)
           (str "sparse habitual learn should stay under 5ms/step, was " ms)))))
+
+
+(deftest habitual-all-negative-q-preserves-traces-and-true-next-max
+  (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 0.5
+                                      :lambda 1.0 :eta 0.5})
+        greedy (assoc base
+                      :weights {0 {0 -1.0} 1 {0 -2.0}}
+                      :traces {0 {1 0.5} 1 {0 0.25}})
+        g1 (habitual/learn greedy [0] 0 0.0 [] false)
+        tied (assoc base
+                    :weights {0 {0 -1.0} 1 {0 -1.0}}
+                    :traces {0 {1 0.5} 1 {0 0.25}})
+        t1 (habitual/learn tied [0] 1 0.0 [] false)
+        subopt (assoc base
+                      :weights {0 {0 -1.0} 1 {0 -2.0}}
+                      :traces {0 {0 0.75} 1 {0 0.25}})
+        s1 (habitual/learn subopt [0] 1 0.0 [] false)
+        td-h (assoc base
+                    :weights {0 {0 -2.0} 1 {0 -1.0}})
+        td1 (habitual/learn td-h [0] 0 0.0 [0] false)]
+    (is (contains? (:traces g1) 1)
+        "all-negative greedy selection does not cut existing traces")
+    (is (contains? (:traces t1) 0)
+        "tied all-negative actions do not cut traces")
+    (is (not (contains? (:traces s1) 0))
+        "strictly suboptimal all-negative selection cuts other-action traces")
+    (is (contains? (:traces s1) 1))
+    (is (< (Math/abs (- 1.5 (double (:last-td td1)))) 1e-12)
+        "TD next-max uses true max negative Q, not zero floor")))

@@ -181,7 +181,7 @@
                {} row))))
    {} (or m {})))
 (defn- max-sparse-action-value [weights phi ^long actions]
-  (loop [a 0 best 0.0]
+  (loop [a 1 best (double (sparse-action-value weights phi 0))]
     (if (< a actions)
       (let [v (double (sparse-action-value weights phi a))]
         (recur (inc a) (if (> v best) v best)))
