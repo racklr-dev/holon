@@ -321,6 +321,14 @@
       (fail! "state :need-values must be a keyword->finite-number map"
              {:need-values (:need-values state)}))))
 
+(defn- check-prev-need-values! [state]
+  (when (some? (:prev-need-values state))
+    (when-not (and (map? (:prev-need-values state))
+                   (every? keyword? (keys (:prev-need-values state)))
+                   (every? finite-number? (vals (:prev-need-values state))))
+      (fail! "state :prev-need-values must be a keyword->finite-number map"
+             {:prev-need-values (:prev-need-values state)}))))
+
 (defn- check-drive-features! [state]
   (when (some? (:drive-features state))
     (let [df (:drive-features state)]
@@ -389,7 +397,7 @@
       (fail! "state :credit-reward must be finite" {:credit-reward (:credit-reward state)}))))
 
 (defn- validate-integrated-state [state]
-  (doseq [check [check-need-values! check-drive-features! check-agenda!
+  (doseq [check [check-need-values! check-prev-need-values! check-drive-features! check-agenda!
                  check-curiosity! check-grounding! check-skill! check-credit!
                  check-habitual-pending!]]
     (check state)))

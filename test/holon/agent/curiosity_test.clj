@@ -3,7 +3,8 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.agenda :as ag]
             [holon.agent.curiosity :as cur]
-            [holon.agent.goals :as goals]))
+            [holon.agent.goals :as goals]
+            [holon.sensorimotor :as sm]))
 
 (deftest curiosity-count-decays-and-survival-gating
   (let [c0 (cur/make-curiosity {:decay 1.0 :beta 0.8})
@@ -44,3 +45,37 @@
     (let [x (cur/make-curiosity {:decay 1.0 :beta 0.8})]
       (is (= x (edn/read-string (pr-str x)))
           "curiosity state is EDN-safe snapshot material")))
+
+
+(deftest curiosity-memory-bounds-keys-and-visits
+  (let [c0 (cur/make-curiosity {:max-keys 4 :beta 0.8})
+        c1 (reduce (fn [c i] (cur/observe-count c [:k i])) c0 (range 12))
+        c2 (reduce (fn [c _] (cur/observe-count c :same)) c0 (range 20))]
+    (is (= 4 (count (:visits c1)))
+        "visit memory is bounded by :max-keys")
+    (is (<= (count (:key-order c1)) 4))
+    (is (= 12 (:total-visits c1)))
+    (is (< (cur/count-novelty c2 :same) 1.0)
+        "repeated state/action visits decay novelty")
+    (is (= 1 (count (:visits c2))))
+    (is (every? #(contains? (:visits c1) %) [[:k 8] [:k 9] [:k 10] [:k 11]])
+        "most recent keys are retained deterministically")
+    (is (= c1 (edn/read-string (pr-str c1))))))
+
+(deftest drive-block-descriptors-are-graded
+  (let [needs [{:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
+                :exponent 1.0 :floor 0.1}]
+        desc (goals/drive-block-descriptors needs)
+        norm-block (first (filter #(= :drive-health-normalized (:id %)) desc))
+        low (goals/drive-features needs {:health 0.01})
+        high (goals/drive-features needs {:health 0.99})
+        bits-low (goals/drive-lane-bits (get-in low [:needs :health :normalized])
+                                        (:width norm-block))
+        bits-high (goals/drive-lane-bits (get-in high [:needs :health :normalized])
+                                         (:width norm-block))]
+    (is (> (long (:width norm-block)) 1)
+        "drive lane blocks have graded width > 1")
+    (is (every? #(> (long (:width %)) 1) desc))
+    (is (not= bits-low bits-high)
+        "1% and 99% health produce distinct drive SDR bits")
+    (is (<= (count bits-high) (:width norm-block)))))

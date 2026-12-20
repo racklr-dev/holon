@@ -94,13 +94,13 @@
 
 (def ^:private region-modality (keyword "region"))
 
-(defn- drive-feature-block-bits [df bid]
+(defn- drive-feature-block-bits [df bid width]
   (let [nm (name bid)
         needs (get (or df {}) :needs {})]
     (some (fn [[id lanes]]
             (some (fn [[lane v]]
                     (when (= nm (str "drive-" (name id) "-" (name lane)))
-                      (if (> (double v) 0.0) [0] [])))
+                      (goals/drive-lane-bits v width)))
                   lanes))
           needs)))
 
@@ -114,7 +114,7 @@
         blocks (into {}
                      (for [[bid b] (:blocks descriptor)
                            :let [mod (:modality b) width (long (:width b))
-                                 df-bits (drive-feature-block-bits (:drive-features ctx) bid)]
+                                 df-bits (drive-feature-block-bits (:drive-features ctx) bid width)]
                            :let [bits (cond
                                         (contains? block-fns bid) ((get block-fns bid) ctx)
                                         (some? df-bits) df-bits
@@ -251,12 +251,12 @@
              :last-grounded {:state si :next-state nsii
                              :outcome outcome :need-deltas deltas}))))
 
-(defn- observe-curiosity [curiosity-state key action-id env-result]
+(defn- observe-curiosity [curiosity-state key action-id prediction-error]
   (when curiosity-state
     (let [k [key action-id]
           c1 (curiosity/observe-count curiosity-state k)]
-      (if (number? (:prediction-error env-result))
-        (curiosity/observe-prediction-error c1 k (:prediction-error env-result))
+      (if (number? prediction-error)
+        (curiosity/observe-prediction-error c1 k (double prediction-error))
         c1))))
 
 (defn- skill-signal [{:keys [skill-cfg env-result drive-features needs-spec
@@ -299,6 +299,61 @@
                  schema (vec needs) need-values
                  (double (or (:beta ground-cfg) 1.0)))]
           (mapv #(Math/log (max 1.0e-12 (double %))) p))))))
+
+(defn- stable-curiosity-key [config env-obs]
+  (or (:curiosity-key env-obs)
+      (when-let [f (:curiosity-key-fn config)] (f env-obs))
+      (:curiosity-key config)
+      (:default-curiosity-key config)
+      (:state-id env-obs)
+      (:decision-state env-obs)
+      :default))
+
+(defn- tm-burst-fraction [htm]
+  (if (and (map? htm) (some? (:active-cells htm)))
+    (let [p (:params htm)
+          cpc (max 1 (long (:cells-per-column p 1)))
+          ^longs active (:active-cells htm)
+          ^longs pred (tm/get-predicted-cells htm)
+          acols (into #{} (for [i (range (alength active))]
+                           (quot (long (aget active i)) cpc)))
+          pcols (into #{} (for [i (range (alength pred))]
+                           (quot (long (aget pred i)) cpc)))
+          burst (count (remove pcols acols))]
+      (if (seq acols) (/ (double burst) (double (count acols))) 0.0))
+    0.0))
+
+(defn- focus-block-match? [focus-set bid]
+  (let [ns-kw (when-let [n (namespace bid)] (keyword n))
+        local-kw (keyword (name bid))]
+    (or (contains? focus-set bid)
+        (contains? focus-set local-kw)
+        (and ns-kw (contains? focus-set ns-kw)))))
+
+(defn- gate-features [space features focus config]
+  (let [raw (if-let [f (:focus-gate-fn config)]
+              (f {:features (vec features) :focus (vec focus)
+                  :space space :config config})
+              (if (or (false? (:focus-gating? config)) (empty? focus))
+                features
+                (let [fs (set focus)
+                      matched (filter #(focus-block-match? fs (:id %))
+                                      (vals (:blocks space)))]
+                  (if (empty? matched)
+                    features
+                    (filter (fn [bit]
+                              (let [b (long bit)]
+                                (some (fn [blk]
+                                        (and (>= b (long (:offset blk)))
+                                             (< b (+ (long (:offset blk))
+                                                     (long (:width blk))))))
+                                      matched)))
+                            features)))))]
+    (let [xs (mapv long raw)
+          n (long (or (:n space) 0))]
+      (when-not (every? #(and (>= (long %) 0) (< (long %) n)) xs)
+        (fail! "focus-gated features out of range" {:space-n n}))
+      (sdr/sdr xs))))
 
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model (or (:action-model (:regions ctx))
@@ -731,6 +786,7 @@
                 :pending-transition nil
                 :terminal? false
                 :need-values (or (:need-values obs-spec) {})
+                :prev-need-values (or (:need-values obs-spec) {})
                 :drive-features nil
                 :curiosity nil
                 :curiosity-bonus 0.0
@@ -815,7 +871,7 @@
         need-values (or (:need-values env-obs) (:need-values runtime) {})
         drive-features (when needs-spec
                          (goals/drive-features needs-spec need-values
-                                               (:need-values runtime)))
+                                               (:prev-need-values runtime)))
         needs (if drive-features need-values
                   (or (:needs env-obs) (:needs runtime) {}))
         drives (if drive-features (:drives drive-features)
@@ -823,7 +879,7 @@
         total-drive (double (or (:total-drive drive-features) 0.0))
         curiosity-state (:curiosity runtime)
         agenda-state (:agenda runtime)
-        curiosity-key (or (:curiosity-key env-obs) step-no)
+        curiosity-key (stable-curiosity-key ecfg env-obs)
         model (or (:action-model (:regions runtime))
                   (get-in runtime [:beliefs :action-model]))
         A (long (or (:actions model) (sm/joint-action-count aspace) 1))
@@ -848,9 +904,16 @@
                               :ecfg ecfg :runtime runtime})
         prev-focus (vec (or (get-in runtime [:attention :prev-focus]) []))
         focus (if agenda1 (vec (take 8 (agenda/focus agenda1 8))) prev-focus)
+        gate-focus (if-let [f (:sensory-focus-fn ecfg)]
+                     (vec (f {:focus focus :env-observation env-obs
+                              :runtime runtime}))
+                     (vec (distinct (concat focus
+                                            (get-in env-obs [:attention :focus] [])))))
         sm-obs (encode-observation raw aspace (:prev-action runtime)
                                    needs drives {:focus focus} drive-features)
-        features (sensory/observation->features (:sensory sm-obs) space)
+        features (gate-features space
+                                (sensory/observation->features (:sensory sm-obs) space)
+                                gate-focus ecfg)
         skill-cfg (or (:skill ecfg) (:skill cfg))
         skill-tables (:skill runtime)
         skill-cues (when (and skill-cfg (seq skill-tables))
@@ -956,8 +1019,6 @@
                                       :ctx ctx4 :env-result env-result
                                       :action-id action-id
                                       :observation sm-obs})
-        curr-key (or (:curiosity-key env-obs) step-no)
-        curiosity' (observe-curiosity curiosity-state curr-key action-id env-result)
         skill' (observe-skills {:skill-tables skill-tables :skill-cfg skill-cfg
                                 :skill-cues skill-cues :action-id action-id
                                 :env-result env-result :terminal? terminal?
@@ -981,11 +1042,6 @@
                          (or (:drive-reduction env-result)
                              (:drive-reduction (:signals env-result))
                              (drive-reduction-for need-for-drive need-values next-values)))
-        credit-channels {:env-reward reward
-                         :feedback (double (or (:feedback env-result) 0.0))
-                         :drive-reduction drive-reduction
-                         :curiosity curiosity-reward
-                         :prediction-error (:prediction-error env-result)}
         ctx5 (assoc ctx4
                     :curiosity-reward curiosity-reward
                     :action action-id
@@ -1011,6 +1067,17 @@
             (fail! "learn collaborator must return a map" {:result learn-res}))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5))
+        resolved-prediction-error (double
+                                   (if (number? (:prediction-error env-result))
+                                     (:prediction-error env-result)
+                                     (tm-burst-fraction htm'')))
+        curiosity' (observe-curiosity curiosity-state curiosity-key action-id
+                                      resolved-prediction-error)
+        credit-channels {:env-reward reward
+                         :feedback (double (or (:feedback env-result) 0.0))
+                         :drive-reduction drive-reduction
+                         :curiosity curiosity-reward
+                         :prediction-error resolved-prediction-error}
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     (if (contains? dec-res :habitual-state)
@@ -1028,6 +1095,7 @@
         state1 (assoc runtime
                       :step (inc step-no)
                       :need-values next-values
+                      :prev-need-values need-values
                       :drive-features drive-features'
                       :agenda agenda1
                       :curiosity curiosity'

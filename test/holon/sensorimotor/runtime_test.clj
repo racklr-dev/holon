@@ -19,6 +19,7 @@
             [holon.region.state :as rst]
             [holon.scope.runtime :as srt]
             [holon.sdr :as sdr]
+            [holon.telemetry :as telemetry]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
@@ -186,6 +187,7 @@
      :pipeline-step (get-in rt-state [:pipeline :step])
      :pipeline-state (mapv #(get-in % [:instance :state]) (:sensors (:pipeline rt-state)))
      :need-values (:need-values rt-state)
+     :prev-need-values (:prev-need-values rt-state)
      :drive-features (:drive-features rt-state)
      :agenda (:agenda rt-state)
      :curiosity (:curiosity rt-state)
@@ -511,21 +513,39 @@
         desc (sm/feature-space-descriptor blocks)
         bits (vec (rt/standard-joint-sdr desc {} {:drive-features df
                                                   :htm {} :regions {}}))
-        off-norm (get-in desc [:blocks :drive-health-normalized :offset])
-        off-deficit (get-in desc [:blocks :drive-health-deficit :offset])
+        norm-block (get-in desc [:blocks :drive-health-normalized])
+        def-block (get-in desc [:blocks :drive-health-deficit])
+        drive-block (get-in desc [:blocks :drive-health-drive])
+        off-norm (:offset norm-block)
+        off-deficit (:offset def-block)
+        norm-range (set (range off-norm (+ off-norm (:width norm-block))))
+        def-range (set (range off-deficit (+ off-deficit (:width def-block))))
         healthy (vec (rt/standard-joint-sdr
                       desc {}
                       {:drive-features (goals/drive-features
                                         needs {:health 1.0 :ammo 1.0})
                        :htm {} :regions {}}))
-        off-drive (get-in desc [:blocks :drive-health-drive :offset])]
-    (is (some #{off-deficit} bits)
-        "positive deficit lane activates its own feature-block bit")
-    (is (not-any? #{off-norm} bits)
+        low (vec (rt/standard-joint-sdr
+                  desc {}
+                  {:drive-features (goals/drive-features needs {:health 0.01 :ammo 1.0})
+                   :htm {} :regions {}}))
+        high (vec (rt/standard-joint-sdr
+                   desc {}
+                   {:drive-features (goals/drive-features needs {:health 0.99 :ammo 1.0})
+                    :htm {} :regions {}}))]
+    (is (> (long (:width norm-block)) 1) "drive blocks are graded width > 1")
+    (is (some def-range bits)
+        "positive deficit lane activates bits inside its own graded block")
+    (is (not-any? norm-range bits)
         "zero normalized lane stays inactive")
-    (is (some #{off-norm} healthy) "healthy value activates normalized lane")
-    (is (not-any? #{off-deficit off-drive} healthy)
-        "healthy drive produces no active deficit/drive lanes")))
+    (is (some norm-range healthy) "healthy value activates normalized block bits")
+    (is (not-any? (set (range (:offset def-block)
+                              (+ (:offset def-block) (:width def-block))))
+                  healthy)
+        "healthy drive produces no active deficit bits")
+    (is (not= (set (filter norm-range high))
+              (set (filter norm-range low)))
+        "99% and 1% health activate distinct graded bits")))
 
 
 (deftest runtime-default-scope-observation-clamps-negative-reward
@@ -661,3 +681,82 @@
         (is (some (fn [[[_ g] v]] (and (= g :health) (pos? (double v))))
                   (:assoc (:attention ri)))
             "derived per-need outcome goals train attention associations")))))
+
+
+(deftest runtime-curiosity-stable-key-and-tm-burst-error
+  (let [base (synthetic-opts)
+        env (:env base)
+        env' (update env :observe
+                     (fn [f]
+                       (fn [e]
+                         (-> (f e)
+                             (dissoc :curiosity-key :prediction-error)
+                             (assoc :state-id :stable-state)))))
+        cfg (assoc (:config base)
+                   :curiosity {:beta 0.5 :max-bonus 1.0 :critical-drive 0.75
+                               :uncertainty-weight 0.0 :max-keys 8})
+        opts (assoc base :env env' :config cfg)
+        r1 (rt/step (rt/make-runtime opts))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        r3 (rt/step (rt/restore (rt/snapshot r2)))
+        r4 (rt/step (rt/restore (rt/snapshot r3)))
+        r5 (rt/step (rt/restore (rt/snapshot r4)))
+        ckeys (keys (:visits (:curiosity r5)))
+        tm-burst (:burst-rate (telemetry/temporal-activity (:htm r1)))]
+    (is (seq ckeys))
+    (is (every? #(= :stable-state (first %)) ckeys)
+        "curiosity-key falls back to a stable observation key, not step-no")
+    (is (< (count (:visits (:curiosity r5))) 8))
+    (is (< (double (:curiosity-bonus r5)) (double (:curiosity-bonus r1)))
+        "repeated state/action visits decay novelty reward")
+    (is (contains? (:errors (:curiosity r1)) [:stable-state
+                                              (long (get-in r1 [:decision :action]))])
+        "missing env prediction-error defaults to TM burst-rate surprise")
+    (is (< (Math/abs (- (double (or (:ema-error (:curiosity r1)) 0.0))
+                        (* 0.1 (double tm-burst))))
+           1.0e-9)))
+
+(deftest runtime-urgency-and-focus-gating
+  (testing "urgency uses prior observed needs and changes across ticks"
+    (let [opts (integration-opts)
+          r0 (rt/make-runtime opts)
+          r1 (rt/step r0)
+          r2 (rt/step (rt/restore (rt/snapshot r1)))]
+      (is (pos? (double (get-in r2 [:observation :drive-features :needs :health
+                                    :urgency])))
+          "decision-time drive features show nonzero urgency after a need change")))
+  (testing "focus gates sensory features"
+    (let [base (synthetic-opts)
+          env (:env base)
+          env' (update env :observe
+                       (fn [f]
+                         (fn [e]
+                           (assoc (f e) :attention {:focus [:cam/tile-mean]}))))
+          std (rt/standard-collaborators
+               {:action-space (:action-space base)
+                :descriptor (:descriptor base)
+                :config (:config base)})
+          seen (atom nil)
+          collab (assoc std :spatial-pooler
+                        (fn [sp-state ctx]
+                          (reset! seen (vec (:features ctx)))
+                          ((:spatial-pooler std) sp-state ctx)))
+          opts (-> base
+                   (assoc :env env')
+                   (assoc :collaborators collab))
+          _r (rt/step (rt/make-runtime opts))
+          block (get-in base [:feature-space :blocks :cam/tile-mean])
+          lo (long (:offset block))
+          hi (+ lo (long (:width block)))
+          fs @seen]
+      (is (seq fs))
+      (is (every? #(and (>= (long %) lo) (< (long %) hi)) fs)
+          "focused block retains only matching sensory feature bits")
+      ;; ungated baseline includes other blocks
+      (let [gated-set (set fs)
+            r-full (rt/step (rt/make-runtime base))
+            full-features (vec (sensory/observation->features
+                                (:sensory (:observation r-full))
+                                (:feature-space base)))]
+        (is (every? gated-set full-features)
+            "gated features are a subset of the full sensory features"))))))

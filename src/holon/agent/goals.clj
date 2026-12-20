@@ -192,13 +192,31 @@
       :total-drive (total-drive (into {} (for [[id v] per-need] [id (:drive v)])))
       :log-preference (into {} (for [[id v] per-need] [id (- (double (:drive v)))]))})))
 
+(def drive-block-width 4)
+
+(defn drive-lane-bits
+  "Graded threshold-bit code for a drive lane value in [0,1] with block
+  `width` bits: bit j is active when value >= (j+1)/width. Distinct magnitudes
+  (e.g. 1% vs 99% health) produce distinct SDRs."
+  [v width]
+  (let [v (max 0.0 (min 1.0 (double v)))
+        w (max 1 (long width))]
+    (vec (for [j (range w)
+               :let [thr (/ (double (inc j)) (double w))]
+               :when (>= v thr)]
+           j))))
+
 (defn drive-block-descriptors
-  "Shared feature-block descriptors for encoded drive features (normalized
-  value/deficit/drive/urgency/floor-proximity scalar blocks per need)."
-  [needs]
-  (vec (for [need needs
-             :let [id (:id need)
-                   p (str "drive-" (name id))]
-             lane ["normalized" "deficit" "drive" "urgency" "floor-proximity"]]
-         {:id (keyword (str p "-" lane))
-          :kind :scalar :width 1 :modality :drive})))
+  "Shared graded feature-block descriptors for encoded drive features
+  (normalized value/deficit/drive/urgency/floor-proximity per need). Each
+  lane is a threshold-bit block of width `:width` (default 4); encode lane
+  values with `drive-lane-bits`."
+  ([needs] (drive-block-descriptors needs {}))
+  ([needs {:keys [width] :or {width drive-block-width}}]
+   (let [width (max 2 (long width))]
+     (vec (for [need needs
+                :let [id (:id need)
+                      p (str "drive-" (name id))]
+                lane ["normalized" "deficit" "drive" "urgency" "floor-proximity"]]
+            {:id (keyword (str p "-" lane))
+             :kind :bits :width width :modality :drive})))))

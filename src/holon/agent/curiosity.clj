@@ -12,14 +12,31 @@
 (def defaults
   {:beta 0.5 :max-bonus 1.0 :min-visits 1 :progress-rate 0.1 :progress-window 4
    :uncertainty-weight 0.0 :min-progress -0.5 :decay 0.99
-   :critical-drive 0.75})
+   :critical-drive 0.75 :max-keys 1024})
 
 (defn make-curiosity
   ([] (make-curiosity {}))
   ([opts]
    (let [cfg (merge defaults opts)]
      (assoc cfg :schema-version schema-version :visits {} :total-visits 0
-            :errors {} :progress {} :ema-error 0.0 :step 0))))
+            :errors {} :progress {} :key-order [] :ema-error 0.0 :step 0))))
+
+(defn- touch-and-bound
+  "Move key to the most-recent end of :key-order and deterministically evict
+  oldest keys beyond :max-keys from visits/errors/progress memory."
+  [curiosity cur-key]
+  (let [max-k (max 1 (long (:max-keys curiosity 1024)))
+        order (vec (distinct (concat (remove #{cur-key} (or (:key-order curiosity) []))
+                                     [cur-key])))
+        order (if (> (count order) max-k)
+                (vec (take-last max-k order))
+                order)
+        keep? (set order)]
+    (assoc curiosity
+           :key-order order
+           :visits (into {} (filter (comp keep? key) (:visits curiosity)))
+           :errors (into {} (filter (comp keep? key) (:errors curiosity)))
+           :progress (into {} (filter (comp keep? key) (:progress curiosity))))))
 
 (defn count-novelty
   "UCB/count novelty for key: beta*sqrt(log(1+N_total)/(1+N_key)), untried
@@ -38,7 +55,8 @@
   (-> curiosity
       (assoc-in [:visits key] (inc (long (get (:visits curiosity) key 0))))
       (update :total-visits (fn [v] (inc (long (or v 0)))))
-      (update :step inc)))
+      (update :step inc)
+      (touch-and-bound key)))
 
 (defn observe-prediction-error
   "Track EMA error per key and learning progress (negative change in error,
@@ -57,7 +75,8 @@
         (assoc-in [:errors key] new)
         (assoc-in [:progress key] p)
         (assoc :ema-error new)
-        (update :step inc))))
+        (update :step inc)
+        (touch-and-bound key))))
 
 (defn learning-progress-bonus
   "Bounded positive learning-progress bonus; zero when error is flat/rising."
