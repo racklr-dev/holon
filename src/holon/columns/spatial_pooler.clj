@@ -865,8 +865,10 @@
 (def checkpoint-version 1)
 
 (def conn-long-keys
-  [:seg-cell :seg-head :seg-syn-count :seg-last-used :syn-pre :syn-next :syn-seg
-   :syn-pre-next :pre-head :cell-seg-count :mask :stamp :syn-free-head])
+  [:seg-cell :seg-head :seg-syn-count :seg-last-used
+   :seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next
+   :syn-pre :syn-next :syn-seg :syn-pre-next :pre-head :cell-seg-count
+   :mask :stamp :syn-free-head])
 (def conn-double-keys [:syn-perm])
 (def conn-scalar-keys
   [:num-cells :input-size :seg-cap :seg-count :syn-cap :syn-count])
@@ -966,6 +968,11 @@
                (assoc :syn-free-head (long-array [-1]))
                (nil? (:mask conn))
                (assoc :mask (long-array (max 1 (long input-size)))))
+        conn (if (some #(nil? (get conn %))
+                       [:seg-free-head :cell-seg-head
+                        :seg-cell-prev :seg-cell-next])
+               (conn/rebuild-segment-links conn)
+               conn)
         rng (let [v (:rng meta) a (long-array (count v))]
               (dotimes [i (count v)] (aset a i (long (nth v i))))
               a)]
@@ -978,16 +985,22 @@
     (let [expected-long {:seg-cell seg-cap
                          :seg-head seg-cap
                          :seg-syn-count seg-cap
+                         :seg-cell-prev seg-cap
+                         :seg-cell-next seg-cap
                          :syn-pre syn-cap
                          :syn-next syn-cap
                          :syn-seg syn-cap
                          :syn-pre-next syn-cap
                          :pre-head (max 1 input-size)
                          :cell-seg-count num-cells
+                         :cell-seg-head num-cells
                          :mask (max 1 input-size)
                          :stamp 1
-                         :syn-free-head 1}]
-      (let [legacy-optional #{:seg-last-used :stamp :syn-free-head :mask}]
+                         :syn-free-head 1
+                         :seg-free-head 1}]
+      (let [legacy-optional #{:seg-last-used :stamp :syn-free-head :mask
+                              :seg-free-head :cell-seg-head
+                              :seg-cell-prev :seg-cell-next}]
         (doseq [[k len] expected-long]
           (let [a (get conn k)]
             (if (nil? a)

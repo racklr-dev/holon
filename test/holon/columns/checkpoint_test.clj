@@ -187,3 +187,70 @@
           b (step back p 0)]
       (is (= (vec (tm/get-next-predicted-cells a))
              (vec (tm/get-next-predicted-cells b)))))))
+
+
+(deftest segment-free-list-checkpoint-round-trip
+  (let [base (trained-pair)
+        basal (:basal base)
+        live (vec (for [i (range (long (:seg-count basal)))
+                        :when (>= (aget ^longs (:seg-cell basal) (long i)) 0)]
+                    i))
+        [_ d1 d2] (take 3 live)
+        basal1 (conn/destroy-segment basal d1)
+        basal2 (conn/destroy-segment basal1 d2)
+        m (assoc base :basal basal2)
+        {:keys [meta data]} (ck/encode-tm m)
+        back (ck/decode-tm meta data)]
+    (is (= (vec (:seg-free-head (:basal m)))
+           (vec (:seg-free-head (:basal back))))
+        "free-list head round-trips")
+    (is (= (vec (:cell-seg-head (:basal m)))
+           (vec (:cell-seg-head (:basal back))))
+        "per-cell segment links round-trip")
+    (is (= (vec (:seg-cell-prev (:basal m)))
+           (vec (:seg-cell-prev (:basal back)))))
+    (is (= (vec (:seg-cell-next (:basal m)))
+           (vec (:seg-cell-next (:basal back)))))
+    (let [[a ids-a] (conn/create-segments (:basal m) [0])
+          [b ids-b] (conn/create-segments (:basal back) [0])]
+      (is (= (vec ids-a) (vec ids-b))
+          "restored connection reuses the same free segment slot")
+      (is (= (long (:seg-count a)) (long (:seg-count b))))
+      (is (= (vec (:seg-cell a)) (vec (:seg-cell b))))
+      (is (= (vec (:seg-head a)) (vec (:seg-head b)))))))
+
+(deftest legacy-checkpoint-without-segment-links-rebuilds-on-decode
+  (let [m (trained-pair)
+        basal (:basal m)
+        live (vec (for [i (range (long (:seg-count basal)))
+                        :when (>= (aget ^longs (:seg-cell basal) (long i)) 0)]
+                    i))
+        [d1 d2] (take 2 live)
+        m (assoc m :basal (-> basal
+                              (conn/destroy-segment d1)
+                              (conn/destroy-segment d2)))
+        {:keys [meta data]} (ck/encode-tm m)
+        long-keys (into (set (map #(keyword (str "tm-" (name %))) ck/tm-long-keys))
+                        (for [side [:basal :apical] k ck/conn-long-keys]
+                          (keyword (str (name side) "-" (name k)))))
+        arrays (store/decode-arrays-typed data long-keys)
+        legacy-data (store/encode-arrays-mixed
+                     (apply dissoc arrays
+                            [:basal-seg-free-head :basal-cell-seg-head
+                             :basal-seg-cell-prev :basal-seg-cell-next
+                             :apical-seg-free-head :apical-cell-seg-head
+                             :apical-seg-cell-prev :apical-seg-cell-next]))
+        back (ck/decode-tm meta legacy-data)]
+    (is (some? (:seg-free-head (:basal back))))
+    (is (some? (:cell-seg-head (:basal back))))
+    (is (= (alength ^longs (:seg-cell-prev (:basal back)))
+           (alength ^longs (:seg-cell (:basal back)))))
+    (let [b2 (-> (:basal back)
+                 (conn/destroy-segment (first live))
+                 (conn/destroy-segment (second live)))
+          b3 (first (conn/create-segments b2 [0]))]
+      (is (>= (long (:seg-count b3)) 0))
+      (is (= (alength ^longs (:seg-cell-prev b3))
+             (alength ^longs (:seg-cell b3))))
+      (is (= (alength ^longs (:cell-seg-head b3))
+             (long (:num-cells b3)))))))

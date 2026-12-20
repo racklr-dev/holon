@@ -7,7 +7,8 @@
   whole thing as one row: :links carries the EDN metadata, :data the packed
   arrays from holon.store/encode-arrays-mixed. Restoring produces fresh arrays, bit
   for bit, so a restored model continues exactly where the saved one stopped."
-  (:require [holon.store :as store]))
+  (:require [holon.columns.connections :as conn]
+            [holon.store :as store]))
 
 (set! *unchecked-math* true)
 
@@ -22,8 +23,10 @@
 (def checkpoint-version 1)
 
 (def conn-long-keys
-  [:seg-cell :seg-head :seg-syn-count :seg-last-used :syn-pre :syn-next :syn-seg
-   :syn-pre-next :pre-head :cell-seg-count :mask :stamp :syn-free-head])
+  [:seg-cell :seg-head :seg-syn-count :seg-last-used
+   :seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next
+   :syn-pre :syn-next :syn-seg :syn-pre-next :pre-head :cell-seg-count
+   :mask :stamp :syn-free-head])
 
 (def conn-double-keys [:syn-perm])
 
@@ -152,32 +155,37 @@
 
 (defn- expected-conn-length ^long [k scalar]
   (case k
-    (:seg-cell :seg-head :seg-syn-count :seg-last-used) (long (:seg-cap scalar))
+    (:seg-cell :seg-head :seg-syn-count :seg-last-used
+     :seg-cell-prev :seg-cell-next) (long (:seg-cap scalar))
     (:syn-pre :syn-next :syn-seg :syn-pre-next :syn-perm) (long (:syn-cap scalar))
     (:pre-head :mask) (max 1 (long (:input-size scalar)))
-    :cell-seg-count (long (:num-cells scalar))
-    (:stamp :syn-free-head) 1
+    (:cell-seg-count :cell-seg-head) (long (:num-cells scalar))
+    (:stamp :syn-free-head :seg-free-head) 1
     (bad! "unknown connection array key" {:key k})))
+
+(def ^:private legacy-optional-conn-keys
+  #{:seg-last-used :seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next})
 
 (defn- validate-arrays!
   "Check every packed array exists and has the exact length its scalar
-  metadata implies, before building mutable connections."
+  metadata implies, before building mutable connections. Legacy optional
+  arrays may be absent and are rebuilt/defaulted on decode."
   [arrays params scalars]
   (doseq [side [:basal :apical]
           k (concat conn-long-keys conn-double-keys)]
     (let [ak (conn-array-key side k)
           d (get arrays ak)
           expect (expected-conn-length k (get scalars side))]
-      (when (or (some? d) (not= k :seg-last-used))
+      (when-not (and (nil? d) (contains? legacy-optional-conn-keys k))
         (let [want-double? (contains? (set conn-double-keys) k)
               ok? (if want-double?
                     (instance? double-array-class d)
                     (instance? long-array-class d))]
           (when-not ok?
-            (bad! "checkpoint missing connection array" {:key ak})))
-        (when-not (= (alength d) expect)
-          (bad! "checkpoint connection array has wrong length"
-                {:key ak :length (alength d) :expected expect})))))
+            (bad! "checkpoint missing connection array" {:key ak}))
+          (when-not (= (alength d) expect)
+            (bad! "checkpoint connection array has wrong length"
+                  {:key ak :length (alength d) :expected expect}))))))
   (let [cc (long (:column-count params))
         cpc (long (:cells-per-column params))
         num-cells (* cc cpc)
@@ -251,8 +259,12 @@
                            (keep (fn [k]
                                    (when-let [d (get arrays (conn-array-key side k))]
                                      [k d]))
-                                 conn-double-keys))]
-    (assoc with-doubles :gen-cell (long-array [1]))))
+                                 conn-double-keys))
+        conn (assoc with-doubles :gen-cell (long-array [1]))]
+    (if (some #(nil? (get conn %))
+              [:seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next])
+      (conn/rebuild-segment-links conn)
+      conn)))
 
 (defn decode-tm
   "Rebuild a TM from `meta` and packed `data` produced by `encode-tm`.

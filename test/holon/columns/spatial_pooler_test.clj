@@ -632,3 +632,24 @@
       (is (= m1 m2))
       (is (= (vec d1) (vec d2)))
       (is (= (vec d1) (vec (:data (sp/encode-sp (sp/decode-sp m1 d1)))))))))
+
+
+(deftest decode-sp-rebuilds-missing-segment-links-legacy
+  (let [p (sp/make-sp (assoc params :input-size bit-width))
+        {:keys [meta data]} (sp/encode-sp p)
+        long-keys (set (map #(keyword (str "conn-" (name %))) sp/conn-long-keys))
+        arrays (store/decode-arrays-typed data long-keys)
+        legacy-data (store/encode-arrays-mixed
+                     (apply dissoc arrays
+                            [:conn-seg-free-head :conn-cell-seg-head
+                             :conn-seg-cell-prev :conn-seg-cell-next]))
+        legacy (sp/decode-sp meta legacy-data)
+        normal (sp/decode-sp meta data)
+        input (encode-input (repeat n-in-items 10.0))
+        act-a (first (sp/step! normal input false))
+        act-b (first (sp/step! legacy input false))]
+    (is (some? (:seg-free-head (:proximal-sg legacy))))
+    (is (some? (:cell-seg-head (:proximal-sg legacy))))
+    (is (= (vec (:active-columns act-a)) (vec (:active-columns act-b))))
+    (let [{m1 :meta d1 :data} (sp/encode-sp legacy)]
+      (is (= m1 (:meta (sp/encode-sp (sp/decode-sp m1 d1))))))))

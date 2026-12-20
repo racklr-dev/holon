@@ -442,3 +442,161 @@
       (is (= 1 (aget ^longs (:cell-seg-count c4) 0)))
       (is (= 1 (aget ^longs (:cell-seg-count c4) 1)))
       (is (= -1 (aget ^longs (:seg-cell c4) (long s2)))))))
+
+
+(defn- segment-link-errors
+  "Check segment free-list, per-cell doubly linked lists and counts agree
+  with seg-cell for all live/dead segments below seg-count."
+  [c]
+  (let [n (long (:seg-count c))
+        sc (:seg-cell c)
+        sh (:seg-head c)
+        fh (:seg-free-head c)
+        csh (:cell-seg-head c)
+        scp (:seg-cell-prev c)
+        scn (:seg-cell-next c)
+        ncell (long (:num-cells c))
+        csc (:cell-seg-count c)
+        errs (atom [])
+        err (fn [label data] (swap! errs conj [label data]))]
+    (when-not (and fh (= 1 (alength ^longs fh)))
+      (err :seg-free-head fh))
+    (when-not (and csh (= ncell (alength ^longs csh)))
+      (err :cell-seg-head (some-> csh alength)))
+    (when-not (and scp (= (alength ^longs scp) (alength ^longs sc))
+                   scn (= (alength ^longs scn) (alength ^longs sc)))
+      (err :cell-link-arrays (some-> scp alength)))
+    (let [dead (set (for [i (range n) :when (< (aget ^longs sc i) 0)] i))]
+      (let [free (loop [id (long (if fh (aget ^longs fh 0) -1))
+                        seen #{} steps 0]
+                   (cond
+                     (= id -1) {:seen seen :bad? false}
+                     (or (< id -1) (>= id n) (>= steps n) (contains? seen id))
+                     {:seen seen :bad? true :id id}
+                     (< (aget ^longs sc id) 0)
+                     (recur (long (aget ^longs sh id)) (conj seen id) (inc steps))
+                     :else {:seen seen :bad? true :live id}))]
+      (when (or (:bad? free) (not= dead (:seen free)))
+        (err :free-list {:dead (sort dead) :free (sort (:seen free))
+                         :bad? (:bad? free)}))))
+    (let [live (set (for [i (range n) :when (>= (aget ^longs sc i) 0)] i))
+          visited (atom #{})]
+      (doseq [cell (range ncell)]
+        (let [walk (loop [id (aget ^longs csh cell) prev -1 seen [] steps 0]
+                     (if (< (long id) 0)
+                       {:seen seen :ok? true}
+                       (if (or (>= (long steps) (inc n))
+                               (contains? @visited (long id)))
+                         {:seen seen :ok? false :id id}
+                         (do
+                           (swap! visited conj (long id))
+                           (if (or (>= (long id) n)
+                                   (not= (aget ^longs sc (long id)) cell)
+                                   (not= (aget ^longs scp (long id)) prev))
+                             {:seen seen :ok? false :id id :cell cell :prev prev}
+                             (recur (aget ^longs scn (long id)) (long id)
+                                    (conj seen (long id)) (inc steps)))))))]
+          (when-not (:ok? walk) (err :cell-walk {:cell cell :walk walk}))
+          (when (not= (long (aget ^longs csc cell)) (count (:seen walk)))
+            (err :cell-count {:cell cell :count (aget ^longs csc cell)
+                              :seen (count (:seen walk))}))))
+      (when (not= live @visited)
+        (err :live-coverage {:missing (sort (remove @visited live))
+                             :extra (sort (remove live @visited))})))
+    @errs))
+
+(deftest segment-free-list-reuses-slots-and-tracks-cell-links
+  (let [c0 (conn/empty-connections 2 8)
+        [c1 ids] (conn/create-segments c0 [0 0 1])
+        [s0 s1 s2] (vec ids)
+        c2 (conn/destroy-segment c1 s1)]
+    (is (= [] (segment-link-errors c1)))
+    (is (= [] (segment-link-errors c2)))
+    (is (= -1 (aget ^longs (:seg-cell c2) (long s1))))
+    (let [[c3 ids2] (conn/create-segments c2 [0])
+          re (aget ^longs ids2 0)]
+      (is (= s1 re) "destroyed segment slot is reused from the free list")
+      (is (= 3 (long (:seg-count c3))) "slot reuse does not grow seg-count")
+      (is (= [] (segment-link-errors c3))
+          "reused segment is linked back into its cell list")
+      (is (= [s1 s0] (vec (loop [id (aget ^longs (:cell-seg-head c3) 0) out []]
+                            (if (>= id 0)
+                              (recur (aget ^longs (:seg-cell-next c3) id) (conj out id))
+                              out))))
+          "cell list holds every live segment on that cell once"))
+    (let [c4 (-> (conn/destroy-segment c2 s0)
+                 (conn/destroy-segment s2))
+          [c5 ids3] (conn/create-segments c4 [1 0])]
+      (is (= #{s0 s2} (set (vec ids3))))
+      (is (= 3 (long (:seg-count c5))))
+      (is (= [] (segment-link-errors c5))))))
+
+(deftest segment-cap-prune-uses-free-list-and-per-cell-lists
+  (let [c0 (conn/empty-connections 2 8)
+        [c1 ids] (conn/create-segments c0 [0 0 0 1 1])
+        [s0 s1 s2 s3 s4] (vec ids)
+        c2 (-> c1
+               (conn/touch-segments! [s0] 5)
+               (conn/touch-segments! [s1] 1)
+               (conn/touch-segments! [s2] 3)
+               (conn/touch-segments! [s3] 4)
+               (conn/touch-segments! [s4] 2))
+        [c3 ev] (conn/prune-segments-per-cell c2 1)]
+    (is (= [s1 s2 s4] (sort ev)) "per-cell LRU victims")
+    (is (= [] (segment-link-errors c3)))
+    (is (every? #(= -1 (aget ^longs (:seg-cell c3) (long %))) ev))
+    (is (= 1 (aget ^longs (:cell-seg-count c3) 0)))
+    (is (= 1 (aget ^longs (:cell-seg-count c3) 1)))
+    (let [[c4 ids2] (conn/create-segments c3 [0 1])]
+      (is (= 5 (long (:seg-count c4)))
+          "evicted slots are reused without growing seg-count")
+      (is (every? #(contains? (set ev) (long %)) (vec ids2)))
+      (is (= [] (segment-link-errors c4))))))
+
+(deftest segment-free-list-long-run-bounds-and-links
+  (let [n-cells 8
+        cap 2
+        c0 (conn/empty-connections n-cells 8)
+        c-end (loop [c c0 i 0]
+                (if (< i 400)
+                  (let [cell (mod i n-cells)
+                        cnt (aget ^longs (:cell-seg-count c) cell)
+                        c (if (>= cnt cap)
+                            (first (conn/prune-segments-per-cell c (dec cap) [cell]))
+                            c)
+                        [c ids] (conn/create-segments c [cell])
+                        c (conn/touch-segments! c ids i)]
+                    (recur c (inc i)))
+                  c))]
+    (is (= [] (segment-link-errors c-end)))
+    (is (<= (long (:seg-count c-end)) (* n-cells cap))
+        "long-run churn recycles slots instead of growing seg-count")
+    (doseq [cell (range n-cells)]
+      (is (<= (long (aget ^longs (:cell-seg-count c-end) cell)) cap)))
+    (let [c-reused (first (conn/create-segments
+                           (conn/destroy-segment
+                            c-end (aget ^longs (:cell-seg-head c-end) 0))
+                           [0]))]
+      (is (= [] (segment-link-errors c-reused))))))
+
+
+(deftest connections-segment-free-list-perf-hook
+  (let [n-cells 512
+        c0 (conn/empty-connections n-cells 8)
+        c1 (first (conn/create-segments c0 (range n-cells)))
+        n 2000
+        t0 (System/nanoTime)
+        c2 (loop [c c1 i 0]
+             (if (< i n)
+               (let [cell (mod i n-cells)
+                     c (conn/destroy-segment c cell)
+                     [c _] (conn/create-segments c [cell])]
+                 (recur c (inc i)))
+               c))
+        per-op (/ (- (System/nanoTime) t0) 1.0e6 (double n))]
+    (is (= n-cells (long (:seg-count c2)))
+        "destroy+create churn reuses segment slots without growing")
+    (println (format "connections segment destroy+create: %.4f ms/op" (double per-op)))
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< per-op 1.0)
+          (str "segment free-list reuse should stay under 1ms/op, was " per-op)))))
