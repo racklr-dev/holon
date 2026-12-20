@@ -250,7 +250,7 @@
                                                     [a (/ (double c) (double (max 1 steps)))]))]))
      :capacity (reduce (fn [m row]
                          (let [ind (get-in row [:diagnostics :indicators])]
-                           (merge-with max m
+                           (merge-with (fn [a b] (or a b)) m
                                        {:tm-under-capacity? (boolean (get-in ind [:temporal-memory :under-capacity?]))
                                         :tm-over-capacity? (boolean (get-in ind [:temporal-memory :over-capacity?]))
                                         :sp-under-capacity? (boolean (get-in ind [:spatial-pooler :under-capacity?]))
