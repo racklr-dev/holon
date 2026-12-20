@@ -3,6 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arb]
             [holon.agent.habitual :as habitual]
+            [holon.agent.q :as q]
             [holon.sdr :as sdr]
             [holon.sensorimotor :as sm]
             [holon.agent.efe :as efe]
@@ -156,3 +157,72 @@
     (is (contains? (:traces tied) 1)
         "tied greedy actions do not cut traces")
     (is (= terminal (edn/read-string (pr-str terminal))))))
+
+
+(deftest habitual-sparse-learn-exact-updates-and-trace-cap
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 0.5
+                                    :lambda 0.5 :eta 1.0})
+        s1 (habitual/learn h0 [0] 0 1.0 [1] false)
+        s2 (habitual/learn s1 [1] 1 0.0 [0] false)
+        cap-h (habitual/make-habitual {:actions 1 :n-inputs 3 :gamma 0.5
+                                       :lambda 0.5 :eta 0.1
+                                       :trace-cap 2 :trace-prune 0.0})
+        c1 (habitual/learn cap-h [0] 0 0.0 [0] false)
+        c2 (habitual/learn c1 [1] 0 0.0 [0] false)
+        c3 (habitual/learn c2 [2] 0 0.0 [0] false)
+        prune-h (assoc cap-h :trace-prune 0.5)
+        p1 (habitual/learn prune-h [0] 0 0.0 [0] false)
+        p2 (habitual/learn p1 [1] 0 0.0 [0] false)
+        p3 (habitual/learn p2 [2] 0 0.0 [0] false)]
+    (is (= {0 {0 1.0}} (:traces s1)))
+    (is (= {0 {0 1.0}} (:weights s1)))
+    (is (< (Math/abs (- 0.5 (double (:last-td s2)))) 1e-12))
+    (is (= {0 {0 1.125} 1 {1 0.5}} (:weights s2))
+        "sparse Watkins update matches dense reference arithmetic")
+    (is (= {0 {0 0.25} 1 {1 1.0}} (:traces s2)))
+    (is (= {0 {1 0.25 2 1.0}} (:traces c3))
+        "trace-cap keeps largest |trace| entries and drops oldest weak trace")
+    (is (= {0 {2 1.0}} (:traces p3))
+        "trace-prune drops entries at or below prune threshold")))
+
+(deftest habitual-learn-avoids-dense-conversion-and-materialization
+  (let [h0 (habitual/make-habitual {:actions 8 :n-inputs 8192 :gamma 0.9
+                                    :lambda 0.9 :eta 0.05})
+        boom (fn [& _] (throw (ex-info "dense conversion called" {})))
+        learned (with-redefs [q/update-group-sparse! boom
+                              q/trace-map->table boom
+                              q/table->trace-map boom]
+                  (reduce (fn [h i]
+                            (habitual/learn h [(mod i 8192) (mod (+ i 17) 8192)]
+                                             (mod i 8) 0.1 [] false))
+                          h0 (range 20)))
+        large (habitual/learn h0 (vec (range 0 8192 128)) 3 1.0 [] false)
+        arr? (fn [x] (or (instance? (Class/forName "[D") x)
+                         (instance? (Class/forName "[J") x)))]
+    (is (= 20 (long (:step learned))))
+    (let [p (habitual/propose learned [0 17])]
+      (is (<= 0 (long (:action p)) 7))
+      (is (= p (habitual/propose learned [0 17]))))
+    (is (< (count (or (:weights learned) {})) 16)
+        "sparse weights stay small rather than materializing actions*n-inputs entries")
+    (is (not-any? arr? (tree-seq coll? seq learned))
+        "habitual state remains EDN-safe maps/vectors with no hidden primitive arrays")
+    (is (= learned (edn/read-string (pr-str learned))))
+    (is (= 1 (long (:step large))))
+    (is (seq (:traces large)))))
+
+(deftest habitual-sparse-learn-perf-hook
+  (let [h0 (habitual/make-habitual {:actions 8 :n-inputs 8192 :gamma 0.9
+                                    :lambda 0.9 :eta 0.05})
+        n 100
+        t0 (System/nanoTime)
+        h (reduce (fn [h i]
+                    (habitual/learn h [(mod i 8192) (mod (+ i 31) 8192)]
+                                    (mod i 8) 0.0 [] false))
+                  h0 (range n))
+        ms (/ (- (System/nanoTime) t0) 1.0e6 (double n))]
+    (is (= n (long (:step h))))
+    (println (format "habitual sparse learn: %.4f ms/step (n=8192, actions=8)" ms))
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< ms 5.0)
+          (str "sparse habitual learn should stay under 5ms/step, was " ms)))))

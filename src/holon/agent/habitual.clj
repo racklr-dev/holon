@@ -96,9 +96,12 @@
                       {:error :invalid-habitual :feature-width n})))
     p))
 
-(defn- action-value [habitual phi action]
-  (let [row (get (:weights habitual) (long action) {})]
+(defn- sparse-action-value [weights phi action]
+  (let [row (get weights (long action) {})]
     (reduce + 0.0 (map (fn [f] (double (get row (long f) 0.0))) phi))))
+
+(defn- action-value [habitual phi action]
+  (sparse-action-value (:weights habitual) phi action))
 
 (defn action-values
   "Read-only vector of Q values for every action on sparse features `phi`."
@@ -145,37 +148,111 @@
         :values (vec (map double vals))
         :phi (vec phi)}))))
 
-(defn- weights->dense ^doubles [weights ^long actions ^long n-inputs]
-  (let [w (double-array (* actions n-inputs))]
-    (doseq [[a row] (or weights {})
-            :let [a (long a)]]
-      (when-not (and (>= a 0) (< a actions))
-        (throw (ex-info "habitual weight action out of range"
-                        {:error :invalid-habitual :action a :actions actions})))
-      (doseq [[f v] row
-              :let [f (long f)]]
-        (when-not (and (>= f 0) (< f n-inputs) (finite-number? v))
-          (throw (ex-info "habitual weight entry invalid"
-                          {:error :invalid-habitual :action a :feature f :value v})))
-        (aset w (+ (* a n-inputs) f) (double v))))
-    w))
-
-(defn- dense-row->weights [^doubles w ^long off ^long n-inputs]
-  (loop [f 0 m {}]
-    (if (< f n-inputs)
-      (let [v (aget w (+ off f))]
-        (recur (inc f)
-               (if (< (Math/abs v) 1.0e-15)
-                 m
-                 (assoc m f v))))
-      m)))
-
-(defn- dense->weights [^doubles w ^long actions ^long n-inputs]
-  (loop [a 0 out {}]
+(defn- normalize-sparse-map [m ^long actions ^long n-inputs kind]
+  (when (some? m)
+    (when-not (map? m)
+      (throw (ex-info (str "habitual " kind " map must be a map")
+                      {:error :invalid-habitual :kind kind :value m}))))
+  (reduce
+   (fn [out [a row]]
+     (let [a (long a)]
+       (when-not (and (integer? a) (>= a 0) (< a actions))
+         (throw (ex-info (str "habitual " kind " action out of range")
+                         {:error :invalid-habitual :action a
+                          :actions actions})))
+       (when-not (map? row)
+         (throw (ex-info (str "habitual " kind " row must be a map")
+                         {:error :invalid-habitual :action a :value row})))
+       (assoc out a
+              (reduce
+               (fn [r [f v]]
+                 (let [f (long f)]
+                   (when-not (and (integer? f) (>= f 0) (< f n-inputs))
+                     (throw (ex-info (str "habitual " kind " feature out of range")
+                                     {:error :invalid-habitual :action a
+                                      :feature f :n-inputs n-inputs})))
+                   (when-not (finite-number? v)
+                     (throw (ex-info (str "habitual " kind " entry invalid")
+                                     {:error :invalid-habitual :action a
+                                      :feature f :value v})))
+                   (if (not= 0.0 (double v))
+                     (assoc r f (double v))
+                     r)))
+               {} row))))
+   {} (or m {})))
+(defn- max-sparse-action-value [weights phi ^long actions]
+  (loop [a 0 best 0.0]
     (if (< a actions)
-      (let [row (dense-row->weights w (* a n-inputs) n-inputs)]
-        (recur (inc a) (if (seq row) (assoc out a row) out)))
-      out)))
+      (let [v (double (sparse-action-value weights phi a))]
+        (recur (inc a) (if (> v best) v best)))
+      best)))
+
+(defn- decay-sparse-traces [traces ^double decay ^double prune]
+  (into {}
+        (keep (fn [[a row]]
+                (let [row' (into {}
+                                 (keep (fn [[f v]]
+                                         (let [nv (* decay (double v))]
+                                           (when (> (Math/abs nv) prune)
+                                             [f nv]))))
+                                 row)]
+                  (when (seq row') [a row']))))
+        traces))
+
+(defn- add-sparse-active-traces [traces phi selected]
+  (let [active (q/distinct-features phi)
+        m (alength active)]
+    (loop [tr traces i 0]
+      (if (< i m)
+        (let [f (long (aget active i))
+              row (get tr selected {})]
+          (recur (assoc tr selected
+                        (assoc row f (inc (double (get row f 0.0)))))
+                 (inc i)))
+        tr))))
+
+(defn- prune-weight-map [weights]
+  (into {}
+        (keep (fn [[a row]]
+                (let [a (long a)
+                      row' (into {}
+                                 (keep (fn [[f v]]
+                                         (let [v (double v)]
+                                           (when (>= (Math/abs v) 1.0e-15)
+                                             [(long f) v]))))
+                                 row)]
+                  (when (seq row') [a row']))))
+        weights))
+
+(defn- apply-sparse-weight-delta [weights traces ^double step]
+  (if (zero? step)
+    (prune-weight-map weights)
+    (prune-weight-map
+     (reduce (fn [w [a row]]
+               (let [a (long a)
+                     old-row (get w a {})
+                     new-row (reduce (fn [r [f v]]
+                                       (let [f (long f)]
+                                         (assoc r f (+ (double (get r f 0.0))
+                                                       (* step (double v))))))
+                                     old-row row)]
+                 (assoc w a new-row)))
+             weights traces))))
+
+(defn- cap-and-prune-traces [traces ^long cap ^double prune ^long n-inputs]
+  (let [entries (vec (for [[a row] traces [f v] row]
+                       [(long a) (long f) (double v)]))
+        capped (if (> (count entries) cap)
+                 (vec (take cap (sort-by (fn [[a f v]]
+                                           [(- (Math/abs v))
+                                            (+ (* a n-inputs) f)])
+                                         entries)))
+                 entries)]
+    (reduce (fn [m [a f v]]
+              (if (> (Math/abs v) prune)
+                (assoc-in m [a f] v)
+                m))
+            {} capped)))
 
 (defn- validate-learn-args [habitual action opts]
   (let [A (long (:actions habitual))]
@@ -202,9 +279,10 @@
   (defaults to action), :greedy-action (validated behavior greedy action),
   :cut-traces? (force Watkins trace cut when selected action was strictly
   suboptimal at decision time). Strictly suboptimal actions cut traces before
-  adding current features; tied actions do not. Sparse eligibility state is
-  stored with the shared primitive sparse-table update in holon.agent.q and
-  returned as EDN-safe maps; trace-cap/prune stay bounded."
+  adding current features; tied actions do not. Sparse weights and eligibility
+  traces stay as EDN-safe nested maps and are updated directly with sparse
+  Watkins semantics (no dense actions*n-inputs arrays or scans per call);
+  trace-cap/prune stay bounded and snapshot/restore stays EDN-safe."
   ([habitual phi action reward next-phi done?]
    (learn habitual phi action reward next-phi done? nil))
   ([habitual phi action reward next-phi done? opts]
@@ -222,22 +300,25 @@
          norm (max 1.0 (double (count phi)))
          eta-eff (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (:step habitual)))
-         w (weights->dense (:weights habitual) A n)
-         table (q/trace-map->table (:traces habitual) A n (dec t))
-         res (q/update-group-sparse!
-              {:w w :table table :phi phi :active (q/distinct-features phi)
-               :next-phi next-phi :action selected :reward reward :done? done?
-               :gamma gamma :lambda (double (:lambda habitual 0.9))
-               :eta eta-eff :n n :na A :t t
-               :prune (double (:trace-prune habitual 1.0e-8))
-               :cap (long (:trace-cap habitual 4096))
-               :force-cut? (boolean (:cut-traces? opts))})
-         weights' (dense->weights w A n)
-         traces' (if done?
-                   {}
-                   (q/table->trace-map (:table res) n
-                                       (double (:trace-prune habitual 1.0e-8))))
-         td (double (:delta res))]
+         weights (normalize-sparse-map (:weights habitual) A n "weight")
+         traces-in (normalize-sparse-map (:traces habitual) A n "trace")
+         decay (* gamma (double (:lambda habitual 0.9)))
+         prune (double (:trace-prune habitual 1.0e-8))
+         cap (long (:trace-cap habitual 4096))
+         qsa (double (sparse-action-value weights phi selected))
+         maxq (double (max-sparse-action-value weights phi A))
+         next-max (if done? 0.0
+                      (double (max-sparse-action-value weights next-phi A)))
+         td (+ (double reward) (* gamma next-max) (- qsa))
+         cut? (or (boolean (:cut-traces? opts)) (< qsa maxq))
+         base-traces (cond
+                       cut? {}
+                       (== decay 1.0) traces-in
+                       :else (decay-sparse-traces traces-in decay prune))
+         with-active (add-sparse-active-traces base-traces phi selected)
+         step (* eta-eff td)
+         weights' (apply-sparse-weight-delta weights with-active step)
+         traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
      (-> habitual
          (assoc :weights weights'
                 :traces traces'
