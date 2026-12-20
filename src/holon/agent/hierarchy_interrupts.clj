@@ -171,15 +171,20 @@
 (defn apply-boundary-model
   "Apply intended option update (decayed transition/outcome/duration), failure
   stats on unexpected exit basin, and separate hindsight relabel update to
-  achieved-basin option reach(source->observed basin)."
+  achieved-basin option reach(source->observed basin). A terminal episode
+  event with accumulated damage also records failure/damage against the active
+  option so terminal hazard/damage signals are learned."
   [level spec]
   (let [model (:semimarkov level)
         oid (:oid spec)
         opt (get-in model [:options oid])]
     (if-not (and opt (contains? (:options model) oid))
       {:model model :failure? false :relabel? false :damage 0.0}
-      (let [failure? (and (= :reach (:kind opt)) (some? (:target opt))
-                          (not= (:target opt) (:next-basin spec)))
+      (let [damage (double (or (:damage spec) 0.0))
+            failure? (boolean
+                      (or (and (= :reach (:kind opt)) (some? (:target opt))
+                               (not= (:target opt) (:next-basin spec)))
+                          (and (:terminal? spec) (pos? damage))))
             m0 (observe-boundary model spec failure?)
             [m2 rid] (relabel-update m0 spec failure?)
             m3 (apply-portal-update m2 spec)]

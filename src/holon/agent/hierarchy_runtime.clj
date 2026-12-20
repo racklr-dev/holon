@@ -79,6 +79,8 @@
         (when next-fn (next-fn ctx))
         (get-in (:env-result ctx) [:transition :next-state])
         (:current-id grounding')
+        (get-in grounding' [:last-grounded :next-state-id])
+        (get-in grounding' [:last-grounded :state-id])
         (prev-external-id ctx))))
 
 (defn- step-deltas [ctx]

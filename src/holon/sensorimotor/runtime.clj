@@ -299,6 +299,7 @@
       (assoc grounding :registry reg2
              :current-id (when-not terminal? nsid)
              :last-grounded {:state si :next-state nsii
+                             :state-id sid :next-state-id nsid
                              :outcome outcome :need-deltas deltas}))))
 
 (defn- observe-curiosity-visit [curiosity-state key action-id]

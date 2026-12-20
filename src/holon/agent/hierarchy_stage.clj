@@ -454,7 +454,6 @@
 (defn- reset-level [level]
   (assoc level
          :current (levels/empty-current)
-         :confidence (levels/empty-confidence)
          :cache {:efe nil}))
 
 (defn- reset-episode [coord tick]
@@ -507,9 +506,57 @@
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
 
+(defn- terminal-level [level spec res]
+  (let [model (:model res)]
+    (-> level
+        (assoc :semimarkov model
+               :options (planner/option-records model))
+        (update-in [:stats :ticks] (fnil inc 0))
+        (cond-> (:relabel? res)
+          (update-in [:stats :relabels] (fnil inc 0)))
+        (add-relabel-adjacency spec res))))
+
+(defn- close-terminal-level [coord idx data]
+  (let [level (get-in coord [:levels idx])
+        cur (:current level)
+        basin (:basin cur)
+        oid (:option cur)
+        lvl1 (accum-step level data)]
+    (if-not (and basin oid)
+      (assoc-in coord [:levels idx] lvl1)
+      (let [tick (long (:tick data))
+            next-id (or (:next-state-id data) (:prev-state-id data))
+            next-basin (or (levels/mapped-basin level next-id) basin)
+            start (long (:sojourn-start-tick cur 0))
+            tau (max 1 (- tick start))
+            accum (get-in lvl1 [:current :accum])
+            outcome (encode-outcome lvl1 accum)
+            damage (max 0.0 (double (or (:damage accum) 0.0)))
+            spec {:level-index idx
+                  :prev-micro (or (:micro cur) (:last-micro cur))
+                  :next-micro (or next-id (:micro cur))
+                  :prev-basin basin :next-basin next-basin
+                  :tick tick :ctx data :cfg (:config coord)
+                  :oid oid :tau tau :outcome outcome
+                  :target (:target cur) :kind (:kind cur)
+                  :damage damage :terminal? true}
+            res (interrupts/apply-boundary-model lvl1 spec)
+            ev (assoc (termination-event (:current lvl1) spec)
+                      :kind :option-terminated :cause :terminal-episode-end
+                      :failure? (boolean (:failure? res))
+                      :damage damage :relabel? (boolean (:relabel? res))
+                      :relabel-option (:relabel-option res))]
+        (-> coord
+            (assoc-in [:levels idx] (terminal-level lvl1 spec res))
+            (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
+            (levels/record-event ev))))))
+
 (defn- terminal-episode-step [coord data]
-  (let [tick (long (:tick data))]
-    (reset-episode (assoc-in coord [:clock :tick] tick) tick)))
+  (let [tick (long (:tick data))
+        c1 (assoc-in coord [:clock :tick] tick)
+        c2 (reduce (fn [c idx] (close-terminal-level c idx data))
+                   c1 (range 1 (count (:levels c1))))]
+    (reset-episode c2 tick)))
 
 (defn- step-pipeline [coord data]
   (let [tick (long (:tick data))
