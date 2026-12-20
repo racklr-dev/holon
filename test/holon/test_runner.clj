@@ -34,6 +34,7 @@
             [holon.model.unified-test]
             [holon.controller-test]
             [holon.controller-csr4-test]
+            [holon.growth-csr5-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -121,6 +122,7 @@
     holon.model.unified-test
     holon.controller-test
     holon.controller-csr4-test
+    holon.growth-csr5-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
