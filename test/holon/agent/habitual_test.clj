@@ -150,7 +150,8 @@
         terminal (habitual/learn h1 [1] 1 1.0 [] true)
         cut-h (assoc base :weights {0 {0 0.0} 1 {0 1.0}}
                      :traces {0 {0 1.0} 1 {1 1.0}})
-        off-policy (habitual/learn cut-h [0] 0 0.0 [0] false)
+        off-policy (habitual/learn cut-h [0] 0 0.0 [0] false
+                                      {:trace-cut-mode :watkins})
         tied-h (assoc base :weights {0 {0 1.0} 1 {0 1.0}}
                       :traces {0 {0 1.0} 1 {1 1.0}})
         tied (habitual/learn tied-h [0] 0 0.0 [0] false)]
@@ -348,8 +349,8 @@
                              {:trace-cut-mode :soft :trace-cut-decay 0.5
                               :cut-traces? false})]
     (is (= {0 {0 1.0}} (:traces watkins)))
-    (is (= {0 {0 2.0} 1 {1 1.0}} (:traces keep)))
-    (is (= {0 {0 1.5} 1 {1 0.5}} (:traces soft)))
+    (is (= {0 {0 1.0} 1 {1 1.0}} (:traces keep)))
+    (is (= {0 {0 1.0} 1 {1 0.5}} (:traces soft)))
     (is (= {} (:traces tied))
         "mode does not suppress terminal clearing")
     (is (thrown? Exception

@@ -650,11 +650,12 @@
     (is (= :keep (:trace-cut-mode pend)))
     (is (== 0.25 (double (:trace-cut-decay pend))))
     (let [r0 (rt/step (rt/make-runtime base))]
-      (is (= :watkins (get-in r0 [:habitual-pending :trace-cut-mode])))
+      (is (= :soft (get-in r0 [:habitual-pending :trace-cut-mode])))
       (is (== 0.5 (double (get-in r0 [:habitual-pending :trace-cut-decay])))))))
 
 (deftest runtime-wires-arbiter-drive-reduction-and-attention-goals
-  (let [opts (synthetic-opts)
+  (let [opts (-> (synthetic-opts)
+                 (assoc-in [:config :arbiter-bootstrap?] false))
         r0 (rt/make-runtime opts)
         r1 (rt/step r0)
         chosen (long (get-in r1 [:decision :action]))
