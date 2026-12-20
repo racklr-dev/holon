@@ -35,6 +35,7 @@
             [holon.controller-test]
             [holon.controller-csr4-test]
             [holon.growth-csr5-test]
+            [holon.adaptive-encoder-csr6-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -123,6 +124,7 @@
     holon.controller-test
     holon.controller-csr4-test
     holon.growth-csr5-test
+    holon.adaptive-encoder-csr6-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
