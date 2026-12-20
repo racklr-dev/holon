@@ -39,6 +39,7 @@
             [holon.feature-provider-csr7-test]
             [holon.architecture-eow1-test]
             [holon.architecture-eow2-test]
+            [holon.architecture-eow3-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -131,6 +132,7 @@
     holon.feature-provider-csr7-test
     holon.architecture-eow1-test
     holon.architecture-eow2-test
+    holon.architecture-eow3-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
