@@ -2,7 +2,9 @@
   "Generic hierarchy interrupt and hindsight helpers: shared CUSUM shock
   detector update, duration-bound timeout detection, failed-option model
   updates and unexpected-exit hindsight relabeling."
-  (:require [holon.agent.semimarkov :as sm]
+  (:require [holon.agent.hierarchy-levels :as levels]
+            [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.semimarkov :as sm]
             [holon.agent.semimarkov-failure :as smf]
             [holon.region.calibration :as calibration]))
 
@@ -193,3 +195,76 @@
          :damage (double (or (:damage spec) 0.0))
          :relabel? (some? rid)
          :relabel-option rid}))))
+
+;; --- stage interrupt helpers ------------------------------------------------
+
+(defn interrupt-event [cur spec cause]
+  (let [{:keys [level-index basin micro tick duration outcome damage
+                elapsed upper]} spec]
+    {:tick (long tick) :level (long level-index)
+     :kind :option-interrupted :cause cause
+     :from-basin basin :to-basin basin
+     :from-micro micro :to-micro micro
+     :option (:option cur) :target (:target cur)
+     :option-kind (:kind cur)
+     :duration (long duration) :outcome outcome
+     :damage (double damage)
+     :reward (double (get-in cur [:accum :reward] 0.0))
+     :elapsed (long (or elapsed duration))
+     :upper (when upper (long upper))}))
+
+(defn interrupt-level-state [level {:keys [basin oid outcome tau damage]}]
+  (let [model (apply-interrupt-model
+               level {:basin basin :oid oid :outcome outcome
+                      :tau tau :damage damage})]
+    (-> level
+        (assoc :semimarkov model
+               :options (planner/option-records model))
+        (update-in [:stats :interrupts] (fnil inc 0))
+        (update-in [:stats :ticks] (fnil inc 0)))))
+
+(defn interrupt-spec [msg cur facts]
+  (assoc msg :level-index (:level-index facts) :basin (:basin facts)
+         :micro (:micro cur) :tick (:tick facts)
+         :duration (:tau facts) :outcome (:outcome facts)
+         :damage (:damage facts)))
+
+(defn interrupt-facts [coord level-index level ctx]
+  (let [cur (:current level)
+        tick (long (:tick ctx))]
+    {:level-index level-index :basin (:basin cur) :tick tick
+     :tau (max 1 (- tick (long (:sojourn-start-tick cur 0))))
+     :outcome (levels/encode-outcome level (:accum cur))
+     :damage (interrupt-damage cur)}))
+
+(defn finish-interrupt [coord {:keys [level-index level1 cur facts msg]}]
+  (let [tick (long (:tick facts))]
+    (-> coord
+        (assoc-in [:levels level-index] level1)
+        (levels/bump-stat :interrupts 1)
+        (levels/record-event
+         (interrupt-event cur (interrupt-spec msg cur facts) (:cause msg)))
+        (levels/set-current-basin {:level-index level-index
+                                   :basin (:basin facts)
+                                   :micro (:micro cur) :tick tick}))))
+
+(defn interrupt-cause [coord level-index tick]
+  (if (shock-this-tick? coord tick)
+    {:cause :shock}
+    (when-let [info (timeout-info coord level-index tick)]
+      {:cause :timeout :elapsed (:elapsed info) :upper (:upper info)})))
+
+(defn interrupt-one [coord idx ctx]
+  (let [level (get-in coord [:levels idx])
+        cur (:current level)
+        basin (:basin cur)
+        oid (:option cur)
+        tick (long (:tick ctx))]
+    (when (and basin oid)
+      (when-let [msg (interrupt-cause coord idx tick)]
+        (let [facts (interrupt-facts coord idx level ctx)
+              level1 (interrupt-level-state level (assoc facts :oid oid))
+              msg' (assoc msg :level-index idx :ctx ctx)]
+          {:coord (finish-interrupt coord {:level-index idx :level1 level1
+                                           :cur cur :facts facts :msg msg'})
+           :level-index idx})))))

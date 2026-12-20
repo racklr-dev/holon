@@ -125,6 +125,30 @@
                      :partition-history [] :pending-transfer nil}
      :stats (empty-level-stats) :cache {:efe nil}}))
 
+(defn encode-outcome [level accum]
+  (let [schema (:outcome-schema level)]
+    (if (and schema (seq (:entries schema)))
+      (grounding/encode-outcome schema (:need-deltas accum {})
+                                (set (:events accum [])))
+      0)))
+
+(defn- chain-next-basin [coord lvl b]
+  (when (< (inc lvl) (count (:levels coord)))
+    (get-in coord [:levels (inc lvl) :basin-map :micro->basin b])))
+
+(defn init-chain
+  "Build an ascending initialization chain of uninitialized relational levels
+  starting at `level-index` with mapped `basin`/`micro`; stops at the first
+  already-initialized level or missing mapping. Higher-level entries use the
+  previous level's basin ID as their microstate."
+  [coord {:keys [level-index basin micro]}]
+  (loop [lvl (long level-index) m micro b basin acc []]
+    (cond
+      (or (>= lvl (count (:levels coord))) (nil? b)) acc
+      (some? (get-in coord [:levels lvl :current :basin])) acc
+      :else (recur (inc lvl) b (chain-next-basin coord lvl b)
+                   (conj acc {:level-index lvl :basin b :micro m})))))
+
 (defn mapped-basin [level micro]
   (when (some? micro)
     (get-in level [:basin-map :micro->basin micro])))

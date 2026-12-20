@@ -280,27 +280,39 @@
                  sid)]
     [sid nsid]))
 
-(defn- update-grounding
-  [{:keys [grounding config deltas events needs ctx env-result action-id
-           observation terminal?]}]
-  (when (and grounding config)
-    (let [reg (:registry grounding)
-          outcome (grounding/encode-outcome (:outcome-schema grounding)
-                                            deltas events)
-          ctx-for-state (assoc ctx :env-result env-result :action action-id
-                               :observation observation :needs needs)
-          [sid nsid] (grounding-state-ids
-                      {:env-result env-result :grounding grounding
-                       :state-fn (:state-fn config)
-                       :next-fn (:next-state-fn config)
-                       :ctx ctx-for-state})
-          [reg1 si] (if (some? sid) (grounding/ensure-state reg sid) [reg nil])
-          [reg2 nsii] (if (some? nsid) (grounding/ensure-state reg1 nsid) [reg1 nil])]
-      (assoc grounding :registry reg2
-             :current-id (when-not terminal? nsid)
-             :last-grounded {:state si :next-state nsii
-                             :state-id sid :next-state-id nsid
-                             :outcome outcome :need-deltas deltas}))))
+(defn- grounding-record [{:keys [si nsii sid nsid outcome deltas]}]
+  {:state si :next-state nsii :state-id sid
+   :next-state-id nsid :outcome outcome :need-deltas deltas})
+
+(defn- ensure-ground-registry [grounding sid nsid]
+  (let [reg (:registry grounding)
+        [reg1 si] (if (some? sid) (grounding/ensure-state reg sid) [reg nil])
+        [reg2 nsii] (if (some? nsid) (grounding/ensure-state reg1 nsid) [reg1 nil])]
+    [reg2 si nsii]))
+
+(defn- grounding-update-state [opts]
+  (let [{:keys [grounding config deltas events ctx terminal?]} opts
+        outcome (grounding/encode-outcome (:outcome-schema grounding)
+                                          deltas events)
+        ctx-for-state (assoc ctx :env-result (:env-result opts)
+                             :action (:action-id opts)
+                             :observation (:observation opts)
+                             :needs (:needs opts))
+        [sid nsid] (grounding-state-ids
+                    {:env-result (:env-result opts) :grounding grounding
+                     :state-fn (:state-fn config)
+                     :next-fn (:next-state-fn config)
+                     :ctx ctx-for-state})
+        [reg2 si nsii] (ensure-ground-registry grounding sid nsid)]
+    {:registry reg2
+     :current-id (when-not terminal? nsid)
+     :last-grounded (grounding-record
+                     {:si si :nsii nsii :sid sid :nsid nsid
+                      :outcome outcome :deltas deltas})}))
+
+(defn- update-grounding [opts]
+  (when (and (:grounding opts) (:config opts))
+    (merge (:grounding opts) (grounding-update-state opts))))
 
 (defn- observe-curiosity-visit [curiosity-state key action-id]
   (when curiosity-state

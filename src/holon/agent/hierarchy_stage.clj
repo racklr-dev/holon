@@ -35,13 +35,6 @@
                                (levels/empty-accum))
                        summary)))
 
-(defn- encode-outcome [level accum]
-  (let [schema (:outcome-schema level)]
-    (if (and schema (seq (:entries schema)))
-      (grounding/encode-outcome schema (:need-deltas accum {})
-                                (set (:events accum [])))
-      0)))
-
 (defn- termination-event [cur spec]
   {:tick (long (:tick spec)) :level (long (:level-index spec))
    :kind :option-terminated :cause :boundary-crossing
@@ -63,23 +56,26 @@
                        (update b (fnil conj #{}) a)))))
     level))
 
-(defn- termination-level [level spec res]
+(defn- model-updated-level [level spec res]
   (let [model (:model res)]
     (-> level
         (assoc :semimarkov model
                :options (planner/option-records model))
-        (update-in [:stats :boundary-crossings] (fnil inc 0))
         (update-in [:stats :ticks] (fnil inc 0))
         (cond-> (:relabel? res)
           (update-in [:stats :relabels] (fnil inc 0)))
         (add-relabel-adjacency spec res))))
+
+(defn- termination-level [level spec res]
+  (-> (model-updated-level level spec res)
+      (update-in [:stats :boundary-crossings] (fnil inc 0))))
 
 (defn- termination-update [level spec cur]
   (let [oid (:option cur)
         tick (long (:tick spec))
         start (long (:sojourn-start-tick cur 0))
         tau (max 1 (- tick start))
-        outcome (encode-outcome level (:accum cur))
+        outcome (levels/encode-outcome level (:accum cur))
         damage (interrupts/interrupt-damage cur)
         tspec (assoc spec :oid oid :tau tau :outcome outcome
                      :target (:target cur) :kind (:kind cur)
@@ -94,7 +90,7 @@
      :event ev
      :relabel? (:relabel? res)}))
 
-(declare select-for-level bubble-level fresh-chain set-fresh-current select-fresh-levels)
+(declare select-for-level bubble-level set-fresh-current select-fresh-levels)
 
 (defn- terminate-option [coord spec]
   (let [idx (:level-index spec)
@@ -266,23 +262,9 @@
                               :summary old-acc :ctx ctx})
         (select-for-level {:level-index 1 :ctx ctx}))))
 
-(defn- init-chain [coord {:keys [level-index basin micro]}]
-  (loop [lvl (long level-index) m micro b basin acc []]
-    (if (or (>= lvl (count (:levels coord))) (nil? b))
-      acc
-      (let [level (get-in coord [:levels lvl])
-            cur-basin (get-in level [:current :basin])]
-        (if (some? cur-basin)
-          acc
-          (let [next-b (when (< (inc lvl) (count (:levels coord)))
-                         (levels/mapped-basin
-                          (get-in coord [:levels (inc lvl)]) b))]
-            (recur (inc lvl) b next-b
-                   (conj acc {:level-index lvl :basin b :micro m}))))))))
-
 (defn- init-level-chain [coord {:keys [level-index basin micro tick ctx]}]
-  (let [chain (init-chain coord {:level-index level-index
-                                 :basin basin :micro micro})]
+  (let [chain (levels/init-chain coord {:level-index level-index
+                                        :basin basin :micro micro})]
     (if (empty? chain)
       coord
       (-> coord
@@ -319,81 +301,10 @@
                        :next (:next-state-id step-data)
                        :ctx step-data}))))
 
-(defn- interrupt-event [cur spec cause]
-  (let [{:keys [level-index basin micro tick duration outcome damage
-                elapsed upper]} spec]
-    {:tick (long tick) :level (long level-index)
-     :kind :option-interrupted :cause cause
-     :from-basin basin :to-basin basin
-     :from-micro micro :to-micro micro
-     :option (:option cur) :target (:target cur)
-     :option-kind (:kind cur)
-     :duration (long duration) :outcome outcome
-     :damage (double damage)
-     :reward (double (get-in cur [:accum :reward] 0.0))
-     :elapsed (long (or elapsed duration))
-     :upper (when upper (long upper))}))
-
-(defn- interrupt-level-state [level {:keys [basin oid outcome tau damage]}]
-  (let [model (interrupts/apply-interrupt-model
-               level {:basin basin :oid oid :outcome outcome
-                      :tau tau :damage damage})]
-    (-> level
-        (assoc :semimarkov model
-               :options (planner/option-records model))
-        (update-in [:stats :interrupts] (fnil inc 0))
-        (update-in [:stats :ticks] (fnil inc 0)))))
-
-(defn- interrupt-spec [msg cur facts]
-  (assoc msg :level-index (:level-index facts) :basin (:basin facts)
-         :micro (:micro cur) :tick (:tick facts)
-         :duration (:tau facts) :outcome (:outcome facts)
-         :damage (:damage facts)))
-
-(defn- interrupt-facts [coord level-index level ctx]
-  (let [cur (:current level)
-        tick (long (:tick ctx))]
-    {:level-index level-index :basin (:basin cur) :tick tick
-     :tau (max 1 (- tick (long (:sojourn-start-tick cur 0))))
-     :outcome (encode-outcome level (:accum cur))
-     :damage (interrupts/interrupt-damage cur)}))
-
-(defn- finish-interrupt [coord {:keys [level-index level1 cur facts msg]}]
-  (let [tick (long (:tick facts))]
-    (-> coord
-        (assoc-in [:levels level-index] level1)
-        (levels/bump-stat :interrupts 1)
-        (levels/record-event
-         (interrupt-event cur (interrupt-spec msg cur facts) (:cause msg)))
-        (levels/set-current-basin {:level-index level-index
-                                   :basin (:basin facts)
-                                   :micro (:micro cur) :tick tick}))))
-
-(defn- interrupt-cause [coord level-index tick]
-  (if (interrupts/shock-this-tick? coord tick)
-    {:cause :shock}
-    (when-let [info (interrupts/timeout-info coord level-index tick)]
-      {:cause :timeout :elapsed (:elapsed info) :upper (:upper info)})))
-
-(defn- interrupt-one [coord idx ctx]
-  (let [level (get-in coord [:levels idx])
-        cur (:current level)
-        basin (:basin cur)
-        oid (:option cur)
-        tick (long (:tick ctx))]
-    (when (and basin oid)
-      (when-let [msg (interrupt-cause coord idx tick)]
-        (let [facts (interrupt-facts coord idx level ctx)
-              level1 (interrupt-level-state level (assoc facts :oid oid))
-              msg' (assoc msg :level-index idx :ctx ctx)]
-          {:coord (finish-interrupt coord {:level-index idx :level1 level1
-                                           :cur cur :facts facts :msg msg'})
-           :level-index idx})))))
-
 (defn- check-interrupts [coord ctx]
   (let [[coord1 affected]
         (reduce (fn [[c acc] idx]
-                  (if-let [r (interrupt-one c idx ctx)]
+                  (if-let [r (interrupts/interrupt-one c idx ctx)]
                     [(:coord r) (conj acc (:level-index r))]
                     [c acc]))
                 [coord []] (range 1 (count (:levels coord))))]
@@ -488,18 +399,6 @@
       (assoc-in [:episode :just-reset?] true)
       (assoc-in [:episode :last-terminal-tick] tick)))
 
-(defn- fresh-chain [coord fresh-micro]
-  (loop [lvl 1 micro fresh-micro acc []]
-    (if (>= (long lvl) (count (:levels coord)))
-      acc
-      (let [level (get-in coord [:levels lvl])
-            basin (levels/mapped-basin level micro)]
-        (if (nil? basin)
-          acc
-          (recur (inc (long lvl)) basin
-                 (conj acc {:level-index lvl :basin basin
-                            :micro micro})))))))
-
 (defn- set-fresh-current [coord chain tick]
   (reduce (fn [c {:keys [level-index basin micro]}]
             (levels/set-current-basin
@@ -519,7 +418,11 @@
                (assoc-in [:clock :tick] tick)
                (assoc-in [:episode :just-reset?] false)
                (update-level0 data))
-        chain (fresh-chain c0 fresh)
+        l1-basin (levels/mapped-basin (get-in c0 [:levels 1]) fresh)
+        chain (if (some? l1-basin)
+                (levels/init-chain c0 {:level-index 1 :basin l1-basin
+                                       :micro fresh})
+                [])
         c1 (set-fresh-current c0 chain tick)
         c2 (if (and (>= (count (:levels c1)) 2) (seq chain))
              (assoc-in c1 [:levels 1]
@@ -529,50 +432,44 @@
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
 
-(defn- terminal-level [level spec res]
-  (let [model (:model res)]
-    (-> level
-        (assoc :semimarkov model
-               :options (planner/option-records model))
-        (update-in [:stats :ticks] (fnil inc 0))
-        (cond-> (:relabel? res)
-          (update-in [:stats :relabels] (fnil inc 0)))
-        (add-relabel-adjacency spec res))))
+(defn- terminal-spec [{:keys [coord idx level cur data]}]
+  (let [tick (long (:tick data))
+        next-id (or (:next-state-id data) (:prev-state-id data))
+        basin (:basin cur)
+        accum (get-in level [:current :accum])
+        damage (max 0.0 (double (or (:damage accum) 0.0)))]
+    {:level-index idx
+     :prev-micro (or (:micro cur) (:last-micro cur))
+     :next-micro (or next-id (:micro cur))
+     :prev-basin basin
+     :next-basin (or (levels/mapped-basin level next-id) basin)
+     :tick tick :ctx data :cfg (:config coord)
+     :oid (:option cur) :tau (max 1 (- tick (long (:sojourn-start-tick cur 0))))
+     :outcome (levels/encode-outcome level accum)
+     :target (:target cur) :kind (:kind cur)
+     :damage damage :terminal? true}))
+
+(defn- terminal-event [cur spec res]
+  (assoc (termination-event cur spec)
+         :kind :option-terminated :cause :terminal-episode-end
+         :failure? (boolean (:failure? res))
+         :damage (:damage spec)
+         :relabel? (boolean (:relabel? res))
+         :relabel-option (:relabel-option res)))
 
 (defn- close-terminal-level [coord idx data]
   (let [level (get-in coord [:levels idx])
         cur (:current level)
-        basin (:basin cur)
-        oid (:option cur)
         lvl1 (accum-step level data)]
-    (if-not (and basin oid)
+    (if-not (and (:basin cur) (:option cur))
       (assoc-in coord [:levels idx] lvl1)
-      (let [tick (long (:tick data))
-            next-id (or (:next-state-id data) (:prev-state-id data))
-            next-basin (or (levels/mapped-basin level next-id) basin)
-            start (long (:sojourn-start-tick cur 0))
-            tau (max 1 (- tick start))
-            accum (get-in lvl1 [:current :accum])
-            outcome (encode-outcome lvl1 accum)
-            damage (max 0.0 (double (or (:damage accum) 0.0)))
-            spec {:level-index idx
-                  :prev-micro (or (:micro cur) (:last-micro cur))
-                  :next-micro (or next-id (:micro cur))
-                  :prev-basin basin :next-basin next-basin
-                  :tick tick :ctx data :cfg (:config coord)
-                  :oid oid :tau tau :outcome outcome
-                  :target (:target cur) :kind (:kind cur)
-                  :damage damage :terminal? true}
-            res (interrupts/apply-boundary-model lvl1 spec)
-            ev (assoc (termination-event (:current lvl1) spec)
-                      :kind :option-terminated :cause :terminal-episode-end
-                      :failure? (boolean (:failure? res))
-                      :damage damage :relabel? (boolean (:relabel? res))
-                      :relabel-option (:relabel-option res))]
+      (let [spec (terminal-spec {:coord coord :idx idx :level lvl1
+                                        :cur cur :data data})
+            res (interrupts/apply-boundary-model lvl1 spec)]
         (-> coord
-            (assoc-in [:levels idx] (terminal-level lvl1 spec res))
+            (assoc-in [:levels idx] (model-updated-level lvl1 spec res))
             (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
-            (levels/record-event ev))))))
+            (levels/record-event (terminal-event (:current lvl1) spec res)))))))
 
 (defn- terminal-episode-step [coord data]
   (let [tick (long (:tick data))

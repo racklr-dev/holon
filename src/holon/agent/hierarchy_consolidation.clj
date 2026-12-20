@@ -180,13 +180,17 @@
     (assoc lvl :semimarkov model
                :options (planner/option-records model))))
 
-(defn- register-level-goal [coord idx lvl]
+(defn- sync-level-goal-sdr
+  "Refresh the goal SDR block for repartitioned level `idx` from its current
+  option, or clear the block when no current option exists, so retired option
+  bits are never broadcast to TM apical/features after option archiving."
+  [coord idx lvl]
   (if-let [oid (get-in lvl [:current :option])]
     (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
       (-> coord
           (assoc :goal-ids gids)
           (assoc-in [:goal-sdrs (long idx)] bits)))
-    coord))
+    (update coord :goal-sdrs dissoc (long idx))))
 
 (defn- spawn-level [coord partition counts tick]
   (let [candidate (assoc partition :portals (candidate-portals partition counts))
@@ -196,7 +200,7 @@
                    (assoc :levels (conj (:levels coord) lvl))
                    (update-in [:stats :dormant-ticks] assoc idx 0)
                    (levels/bump-stat :spawns 1)
-                   (register-level-goal idx lvl)
+                   (sync-level-goal-sdr idx lvl)
                    (assoc-in [:spawn :pending-candidate] nil)
                    (assoc-in [:spawn :pending-count] 0)
                    (assoc-in [:spawn :last-result]
@@ -266,25 +270,17 @@
   (update coord :goal-ids goals/archive-retired
           (map :id (:options old-level)) (map :id (:options lvl))))
 
-(defn- sync-level-goal-sdr
-  "Refresh the goal SDR block for repartitioned level `idx` from its current
-  option, or clear the block when no current option exists, so retired option
-  bits are never broadcast to TM apical/features after option archiving."
-  [coord idx lvl]
-  (if-let [oid (get-in lvl [:current :option])]
-    (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
-      (-> coord
-          (assoc :goal-ids gids)
-          (assoc-in [:goal-sdrs (long idx)] bits)))
-    (update coord :goal-sdrs dissoc (long idx))))
+(defn- level1-transfer-stats [old-part new-part cfg]
+  (let [stats (transfer-stats
+               (transfer-descriptors-for old-part new-part cfg))]
+    {:splits (long (get stats :split 0))
+     :merges (long (get stats :merge 0))}))
 
 (defn- accept-repartition [coord {:keys [idx top]} candidate tick]
   (let [cfg (:config coord)
         lvl (transfer/transfer-level top candidate {:config cfg})
-        descs (transfer-descriptors-for (:basin-map top) candidate cfg)
-        stats (transfer-stats descs)
-        splits (long (get stats :split 0))
-        merges (long (get stats :merge 0))]
+        {:keys [splits merges]} (level1-transfer-stats (:basin-map top)
+                                                       candidate cfg)]
     (-> coord
         (archive-option-goals top lvl)
         (sync-level-goal-sdr idx lvl)
@@ -388,12 +384,6 @@
                  coord)]
     (-> (consolidate-scan coord1 data)
         (assoc-in [:consolidation :next-due-tick] (+ tick interval)))))
-
-(defn- level1-transfer-stats [old-part new-part cfg]
-  (let [stats (transfer-stats
-               (transfer-descriptors-for old-part new-part cfg))]
-    {:splits (long (get stats :split 0))
-     :merges (long (get stats :merge 0))}))
 
 (defn- apply-level1-transfer [coord old-level lvl {:keys [part splits merges]}]
   (let [tick (long (get-in coord [:clock :tick] 0))]
