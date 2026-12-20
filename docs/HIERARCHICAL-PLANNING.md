@@ -1,11 +1,22 @@
 # Hierarchical planning contract (holon-e7h)
 
-Status: design contract for review before implementation. Baseline: review-2
-(`holon-7cl`, clean-verified at `9759437`). No engine behavior changes in
-`holon-e7h.1`; this document is the contract the subsequent children implement
-and test. `holon-e7h.2` sparse semi-Markov module landed before the review-3
-sequencing gate; remaining hierarchy children are paused pending explicit user
-sign-off after `holon-770` is clean-verified.
+Status: implemented and clean-verified for `holon-e7h.1`–`e7h.8`
+(2026-12-20). `e7h.1` design contract `9c5b362`; `e7h.2` sparse semi-Markov
+`02535d6`/`5c3e2f0` plus review-4 `sf8.1`/`sf8.2` fixes `8d3ce37`/`99bacf3`;
+`e7h.3` metastable partitioner `915f60b`; `e7h.4` duration-aware EFE + top-down
+state prior `c32ec7c`; `e7h.5` coordinator/event clock/opt-in runtime stage
+`e6a64b8`; `e7h.6` spawning/consolidation transfer/interrupts/hindsight
+`e4f900b`; `e7h.7` goal SDR blocks/TM apical/habitual/agenda/attention
+`87a1347`; `e7h.8` final docs/baseline refresh immediately following
+`87a1347`. `holon-e7h.9` (opt-in Doom adapter and separate preregistered
+controlled evaluation) remains deferred. Hierarchy is opt-in/default-off at
+the runtime `:hierarchy` config flag; when absent/false/disabled there are no
+extra state keys, descriptor blocks, stages or telemetry, and C0 artifacts stay
+byte-identical. Clean-archive verification at `87a1347` with the refreshed
+baseline passed engine **817 tests / 202,806 assertions**, bench **42 / 2,832**,
+Doom unit **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
+**15 / 76**, quality gate PASS with zero queue/lint/duplicate deltas, and C0
+PASS 20/20 with `summary.edn`/`rows.edn`/`calibration.edn` byte-identical.
 
 ## 1. Goals, non-goals and integration invariants
 
@@ -788,6 +799,61 @@ When enabled, hierarchy is part of the single loop:
   identical old snapshots/behavior; engine defaults untouched. C0 and
   accepted Doom artifacts remain byte-identical.
 
+### 6.1 Implementation map and evidence
+
+- **Coordinator and levels:** `holon.agent.hierarchy` is the facade;
+  `hierarchy-levels` builds uniform primitive/relational `DecisionLevel`s with
+  shared outcome schema, registry, identity/partition basin maps and sparse
+  semi-Markov model; `hierarchy-planner` builds dense option-action views from
+  sparse rows and scores/selects relational stay/reach options through the
+  duration-aware shared EFE plus top-down state prior.
+- **Event clock/sojourn:** `hierarchy-stage` accumulates primitive reward,
+  need-deltas, events and damage per level, bubbles lower-level sojourn
+  summaries on boundary crossings only (higher levels are not touched on
+  routine frames), records option-termination events with elapsed primitive tick
+  duration, encoded shared-schema outcome, portal exit microstate and failure/
+  relabel metadata, and keeps bounded deterministic event logs/clock counters.
+  Dormant ticks are counted without planning/update work.
+- **Consolidation/spawning/interrupts/hindsight:** `hierarchy-consolidation`
+  maintains the sustained-residual evidence window and archive-retired-goal
+  helpers. It evaluates
+  spawn only on the slow consolidation cadence (sustained residual window,
+  transition evidence count, graph diameter > level horizon, timescale/dwell/
+  flux partition, hysteresis cadences, max-levels/spawn-max-levels caps), seeds
+  spawned levels with aggregated transition counts and portal exits, and
+  repartitions top levels; `hierarchy-transfer` routes counts, outcomes,
+  failures/damage, durations, portals and options through metastable split/
+  merge/birth descriptors preserving unaffected rows and stable survivor IDs.
+  `hierarchy-interrupts` advances the shared two-sided CUSUM detector from
+  explicit shock flags/residuals (runtime also detects new region-shock state),
+  checks the Gamma-Poisson duration upper bound, records failed self-transition/
+  outcome/duration and failure/damage stats on interrupts, replans once, and
+  applies separate weighted hindsight relabeling to the achieved-basin option
+  with intended failure stats kept distinct.
+- **Runtime/TM/habitual/agenda/attention:** `hierarchy-runtime` owns the opt-in
+  config block and collaborator attachment, merges top-down EFE opts with
+  current drive/surprise attenuation in `standard-decision`, maps runtime
+  shock/residual signals, and attaches hierarchy/habitual telemetry. When
+  enabled, `make-runtime` appends per-level `:goal/level-0`…
+  `:goal/level-<max-levels>` blocks (width `:goal-block-width`, modality
+  `:goal`) to shared descriptor and observation feature space, widens initial
+  habitual/arbiter feature widths, and indexes active option SDRs into
+  joint SDR/phi so Q(lambda) learns option-conditioned features. Efference copy
+  maps active goal SDR bits into the configured TM `:apical-input-size` before
+  `tm/depolarize-step` without changing the closed-loop stage order. Agenda
+  adds a `:hierarchy/goal` concern (confidence/margin/residual fields) through
+  the existing agenda-candidates path; attention receives goal/option salience
+  items and focus gating matches goal blocks. Goal ID slots are stable across
+  snapshot/restore and option birth/split/merge (retired slots archived, never
+  reused; overflow uses bounded stable-hash projection).
+- **Validation/snapshot:** `hierarchy-validation` is dependency-light
+  (config defaults/validation, coordinator/DecisionLevel/model/partition/
+  duration/portal/event/goal/CUSUM-shock invariants); `holon.sensorimotor/
+  validate-state` checks optional `:hierarchy`. Runtime snapshot/restore uses
+  existing deep cloning; reset rebuilds a fresh coordinator from preserved
+  config. All hierarchy state is EDN-safe with bounded logs/option degree/
+  windows.
+
 ## 7. TDD test matrix for subsequent tasks
 
 Every child writes failing tests first, uses synthetic generic graph/environments
@@ -829,6 +895,7 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   with cooldown, so hierarchy concerns cannot park active at zero score.
 
 ### `e7h.3` metastable partitioner / graph helper
+Status: implemented at `915f60b`; clean-verified in the e7h.8 archive.
 - synthetic two-room/doorway bottleneck -> 2+ stable basins with clear
   spectral separation, portal distributions over exit microstates, sums=1.
 - nested corridor graph -> multi-cluster hierarchy and cluster-count selection
@@ -842,6 +909,7 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   durations; snapshot parity.
 
 ### `e7h.4` EFE extensions
+Status: implemented at `c32ec7c`; clean-verified in the e7h.8 archive.
 - absent new options: byte-for-byte/behavioral parity with baseline outputs;
   duration=1 parity; top-down zero precision neutral.
 - deterministic/mean duration: closed-form discount/value/cost; Gamma nodes
@@ -856,6 +924,8 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   includes duration/top-down keys only when supplied.
 
 ### `e7h.5` coordinator, event clock, runtime integration
+Status: implemented at `e6a64b8`; clean-verified in the e7h.8 archive (includes
+metastable observe-transition cadence consolidation bug fix).
 - synthetic generic two-room/corridor grid adapter (no Doom tokens): level-1
   basin discovery/option steering over >horizon paths; higher level dormant
   until boundary crossing, event cause telemetry, multi-crossing bubbling in
@@ -877,6 +947,7 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   regression (no extra state/behavior).
 
 ### `e7h.6` spawning, consolidation, interrupts, hindsight
+Status: implemented at `e4f900b`; clean-verified in the e7h.8 archive.
 - emergent multi-level spawn on synthetic two-room/corridor graph: diameter >
   horizon + timescale separation + sustained unresolved drive/critic residual;
   spawned level uniform and shares schema/descriptors; flat bandit/reactive
@@ -894,6 +965,7 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   consolidations; snapshot roundtrip.
 
 ### `e7h.7` apical TM, goal-conditioned habitual, attention/agenda
+Status: implemented at `87a1347`; clean-verified in the e7h.8 archive.
 - goal/option descriptor block stability/bounds/goal ID registry across
   birth/split/merge; sparse SDR encoding, snapshot/restore parity; default-off
   descriptor unchanged.
@@ -912,6 +984,11 @@ verified in the review-4 clean archive before resuming `e7h.3`.
   duplicate stack.
 
 ### `e7h.8` final docs/verification
+Status: final docs and refreshed quality baseline committed immediately after
+`87a1347`; clean-archive verification at `87a1347` with the refreshed baseline
+passed (engine 817/202,806; bench 42/2,832; Doom unit 88/3,672; Doom full
+98/3,714; quality selftest 15/76; quality gate PASS zero deltas; C0 PASS 20/20
+with byte-identical summary/rows/calibration artifacts).
 - update this document status/contract/evidence, architecture contract,
   quality baseline review; deduplicate shared helpers; quality gate zero
   deltas; clean-archive verification of engine, bench, Doom unit/full,

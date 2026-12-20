@@ -1,6 +1,55 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `cc16eda` (2026-12-19)
+## Current baseline: refreshed from clean commit `87a1347` (2026-12-20)
+
+Refreshed from a clean archive of commit `87a1347` (hierarchy epic
+`holon-e7h.2`–`e7h.7`: sparse semi-Markov options, metastable partitioner,
+duration-aware EFE + top-down state prior, event-driven hierarchy coordinator
+and opt-in runtime stage, slow-cadence spawning/consolidation transfer/
+CUSUM+duration interrupts/hindsight relabeling, and goal SDR blocks into TM
+apical/habitual/agenda/attention) using `jolt -M:quality baseline` with pinned
+jolt-metrics v0.9.0 and the deterministic static profile
+(`:git false :abstractions false`). The baseline was generated in the clean
+archive (`git archive 87a1347` extracted outside the working tree) and copied
+back unchanged; no dirty or uncommitted files were involved and no source code
+was changed for the baseline refresh. The refreshed
+`quality/metrics-baseline.edn` SHA-256 is
+`3d0c3c2c899e9a7b918f33b0c2561cee8e8b29f61d13448e50c8893118864b3f`.
+
+- Clean analysis at `87a1347`: files=317, unreadable=0, functions=5386,
+  loc=110377, maintainability-avg=55.914, queue=940 (336 critical / 604
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`cc16eda`/`c1284b2`): fixed=4,
+  improved=3, worse=0, new=0, unchanged=937, not-analyzed=0. Hierarchy modules
+  and runtime integration were kept under queue thresholds; the new helpers
+  were split into dependency-light/focused namespaces (`hierarchy`,
+  `hierarchy-levels`, `hierarchy-planner`, `hierarchy-stage`,
+  `hierarchy-consolidation`, `hierarchy-transfer`, `hierarchy-interrupts`,
+  `hierarchy-goals`, `hierarchy-telemetry`, `hierarchy-validation`,
+  `hierarchy-runtime`), and touched shared helpers were split/refactored where
+  needed without baselining new entries.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+- Behavior reviewed: hierarchy is opt-in/default-off (`:hierarchy` runtime
+  config), with no new state/stage/descriptor/telemetry when disabled; enabled
+  runs share grounding/belief/EFE/decision/credit/agenda/attention/TM/
+  habitual state, project precision-attenuated top-down state priors without
+  overriding primitive action selection, learn/consolidate/spawn/interrupt/
+  relabel deterministically with bounded EDN-safe snapshots, and feed goal
+  blocks into TM apical input, habitual joint SDR phi and agenda/attention.
+  Engine defaults, Doom tuning/adoption artifacts, accepted
+  v5/v5-post-remediation/tuning-r1 results and parked S1b-2 files are
+  untouched.
+- Clean-archive verification at `87a1347` with refreshed baseline: engine
+  **817 tests / 202,806 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
+  **15 / 76**, clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (SHA-256
+  `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing varies.
+
+## Previous baseline: refreshed from clean commit `cc16eda` (2026-12-19)
 
 Refreshed from a clean archive of commit `cc16eda` (review-4 batch:
 semi-Markov failure/damage observe decay and capped/reindexed/pruned merge,

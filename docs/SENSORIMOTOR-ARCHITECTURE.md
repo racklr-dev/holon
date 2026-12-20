@@ -42,9 +42,14 @@ than layer-local feature maps or re-encodings.
   whole-loop keys `:schema-version :step :observation :htm :regions :beliefs
   :decision :habitual :attention :credit :telemetry`, plus validated optional
   integration blocks `:need-values :drive-features :agenda :curiosity
-  :curiosity-bonus :grounding :skill :credit-channels :credit-reward`. Each
-  key is owned by exactly one stage below; integrated blocks are schema
-  checked when present and are included in snapshot/restore/reset.
+  :curiosity-bonus :grounding :skill :credit-channels :credit-reward
+  :hierarchy`. Each key is owned by exactly one stage below; integrated blocks
+  are schema checked when present and are included in snapshot/restore/reset.
+  When the opt-in hierarchy block is enabled, the shared descriptor and
+  observation feature space also add bounded `:goal/level-*` blocks (modality
+  `:goal`, width `:goal-block-width`) and initial habitual/arbiter feature
+  widths widen to cover them; when disabled the descriptor/space/state stay
+  unchanged.
 
 ## 2. Closed-loop step path and state ownership
 
@@ -83,9 +88,22 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    through normalized RL updates (value/Q/policy scaled by `max(1,|phi|)`),
    clipped importance traces, belief/region updates, credit/attention
    (magnitude/salience sign split; policy/value carry sign) and modulators.
-10. **Efference copy** — runtime `:efference-copy` runs after learn and calls
-    `tm/depolarize-step` with the selected action SDR so the next tick's
-    prediction is conditioned on the action actually taken; the selected
+10. **Hierarchy (optional, default-off)** — runtime `:hierarchy` runs after
+    learn and before efference copy when enabled. It advances the event-driven
+    coordinator (level-1 primitive sojourn/update, boundary bubbling to higher
+    levels, shared-CUSUM shock/timeout interrupts, slow-cadence spawn/
+    consolidation and hindsight relabeling), returns the updated coordinator
+    in runtime state, and exposes its projected top-down state prior,
+    option/goal SDRs, agenda concern and telemetry. It never selects or
+    injects a primitive action; the next decision's EFE merges the top-down
+    state prior attenuated by local drive/urgency/floor/surprise while the
+    lower EFE/habitual/arbiter/skill decision still chooses the action. TM
+    apical input for this step uses the updated goal/option SDR bits.
+11. **Efference copy** — runtime `:efference-copy` runs after learn/hierarchy
+    and calls `tm/depolarize-step` with the selected action SDR (and, when
+    hierarchy is enabled, active goal/option SDR bits mapped into the
+    configured TM apical input range) so the next tick's prediction is
+    conditioned on the action actually taken and current intent; the selected
     action vector is also stored as `:prev-action` for the next tick's
     `tm/activate-step` context. Episode-transient attention/belief/rollout
     state resets at episode boundaries.
@@ -93,7 +111,8 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
 Every stage consumes the documented output of the previous stage and produces
 the documented input to the next. Deterministic checkpoint/snapshot/restore
 must cover the whole loop including adapter instances, SP/TM/region/belief/
-decision state, RNG, efference copy and attention/credit.
+decision state, hierarchy coordinator, RNG, efference copy and attention/
+credit.
 
 ## 3. Integration invariants and tests
 
@@ -515,3 +534,53 @@ defaults, domain-generic layout or accepted Doom artifacts.
 Hierarchy work was paused after the `holon-e7h.1` design doc and `holon-e7h.2`
 semi-Markov module commits landed before the review-3 sequencing gate; the
 updated review-4 gate resumes `holon-e7h` after `holon-sf8` is clean-verified.
+
+
+## Hierarchy epic (`holon-e7h`): opt-in event-driven multi-timescale integration
+
+Children `e7h.2`–`e7h.8` add the generic hierarchy as an opt-in, default-off
+block of the same closed loop (no parallel planner/state stack, no engine
+default or Doom artifact changes):
+
+- **Shared substrate:** coordinator/levels reuse the runtime's grounding
+  registry/outcome schema, shared action-space and feature-space/descriptor,
+  EFE duration/top-down extensions, credit/reward/drive-delta inputs, agenda,
+  attention, TM apical input and habitual joint SDR. Hierarchy state is
+  validated optionally by `sm/validate-state`, deep-cloned by snapshot/restore,
+  rebuilt fresh by reset and included in telemetry.
+- **Event-driven clock:** level 1 aggregates primitive reward/need-deltas/
+  events/damage over a sojourn; higher levels are dormant until lower boundary
+  crossings bubble upward in one deterministic step, with bounded event queue
+  and event clock. Option termination records elapsed duration, shared-schema
+  outcome, portals and relabel/failure metadata; higher-level summaries bubble
+  with lower-level sojourn aggregation.
+- **Top-down bias, not override:** selected relational options project a
+  sparse precision-weighted state-prior `V_top` (target basin + portal exits)
+  into lower EFE via the shared decision stack. Precision is scaled by EFE
+  margin/visit confidence and smoothly attenuated by local drive/urgency/floor
+  proximity/surprise; local threat can veto the bias and recovery resumes when
+  it clears. The lower EFE/habitual/arbiter/skill decision remains in control.
+- **Emergent levels/consolidation:** slow-cadence spawn evaluates sustained
+  residual evidence window, transition evidence, graph diameter > horizon,
+  metastable timescale/dwell/flux partition, hysteresis cadences and max-level
+  caps; flat bandit/reactive graphs do not spawn. Spawned levels receive
+  aggregated portal/transition transfer and uniform DecisionLevel fields;
+  top-level repartitions and level-1 partition changes route counts, outcomes,
+  durations, failures/damage, portals and options through metastable transfer
+  descriptors preserving unaffected rows/IDs. Duration-bound timeout and shared
+  CUSUM shock interrupts record failed self-transition/failure/damage and replan
+  once; unexpected reach exits apply separate weighted hindsight relabeling to
+  the achieved-basin option.
+- **Non-Bayesian/reflexive coupling:** enabled hierarchy adds per-level goal
+  blocks to shared descriptor/feature space (default-off descriptor unchanged),
+  feeds active option/goal SDR bits into TM apical input before efference copy,
+  includes goal blocks in habitual `phi` so Q(lambda) learns option-conditioned
+  reflexes, adds `:hierarchy/goal` to agenda/attention with goal-block focus
+  matching, and telemetry exposes goal SDRs/active option/habitual confidence
+  and proposal.
+- **Clean-archive verification:** at source commit `87a1347` with the refreshed
+  baseline, engine **817 / 202,806**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
+  **15 / 76**, quality gate PASS zero deltas, C0 PASS 20/20 byte-identical
+  (`summary.edn` `e13be9b2...`, `rows.edn` `57600413...`, `calibration.edn`
+  `f496e54e...`). `holon-e7h.9` (opt-in Doom adapter/eval) remains deferred.
