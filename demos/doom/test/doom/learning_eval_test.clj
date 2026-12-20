@@ -27,7 +27,10 @@
               :tm-used-cells 4 :tm-unused-cells 12 :tm-live-cells 16
               :tm-burst-rate 0.2 :tm-prediction-accuracy 0.5
               :mean-total-drive 1.0 :mean-curiosity-bonus 0.1
-              :mean-credit-reward 0.2}
+              :mean-credit-reward 0.2
+              :agenda-active-counts {:threat 10}
+              :planning-mode-counts {:deliberative 10}
+              :efe-fallback-rate 0.0 :skill-proposal-rate 1.0}
        hier? (assoc :hierarchy
                     {:goal-blocks {:active-ids 2 :archived-ids 1
                                    :goal-levels 1 :sdr-bits-total 4}}))}))
@@ -76,6 +79,13 @@
     (is (not (contains? (get-in diags [lc/flat-arm :basic]) :goal-blocks)))
     (is (contains? (get-in diags [lc/flat-arm :basic :block-curves 0])
                    :mean-reward))
+    (is (= 600 (get-in diags [lc/flat-arm :basic :runtime :steps])))
+    (is (= {:deliberative 1.0}
+           (get-in diags [lc/flat-arm :basic :runtime
+                          :planning-mode-fractions])))
+    (is (= {:threat 1.0}
+           (get-in diags [lc/flat-arm :basic :runtime
+                          :agenda-active-fractions])))
     (is (= :learning-r2 (get-in res [:protocol :protocol])))
     (is (= [lc/flat-arm lc/hierarchy-arm] (get-in res [:protocol :arms])))
     (is (= "c1" (get-in res [:provenance :source-commit])))

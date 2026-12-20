@@ -212,7 +212,9 @@
                 :ci-hi (:hi boot)}])))))
 
 (defn aggregate-runtime-diagnostics [rows]
-  (let [steps (reduce + 0 (map #(get-in % [:diagnostics :steps] 0) rows))
+  (let [steps (reduce + 0 (map #(long (or (:steps %)
+                                         (get-in % [:diagnostics :steps] 0)))
+                               rows))
         total (fn [k] (reduce + 0.0 (map #(get-in % [:diagnostics k] 0.0) rows)))
         sum-map (fn [k]
                   (reduce (fn [m row]
