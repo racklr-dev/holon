@@ -1279,7 +1279,7 @@ in `demos/doom/HIERARCHY-PREREGISTRATION.md` before the controlled run. Arm
 `sensorimotor-hierarchy` enables the generic hierarchy stage through the
 Doom-side adapter `doom.hierarchy` (`0e8702c` adapter/tests, `c4cc21d`
 preregistration + shard/aggregate/latency runner, `dc51df4` report duration
-fix; artifacts `ee3f22a`). All Doom mapping/config/diagnostics remain under
+fix, `ad6d6dd` boundary-excluded latency re-measure; artifacts `ee3f22a`). All Doom mapping/config/diagnostics remain under
 `demos/doom`; engine code is unchanged and default sensorimotor runs stay
 default-off. The fixed hierarchy config is engine defaults plus
 `:min-basin-size 1` (Doom's adapter-grounded state map has at most three phase

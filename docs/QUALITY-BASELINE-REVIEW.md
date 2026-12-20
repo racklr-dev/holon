@@ -1,6 +1,57 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `6a81642` (2026-12-20)
+## Current baseline: refreshed from clean commit `ad6d6dd` (2026-12-20)
+
+Refreshed from a clean archive of commit `ad6d6dd` (opt-in hierarchy Doom
+adapter `0e8702c`, pre-registered separate hierarchy evaluation protocol/
+runner `c4cc21d`, report fix `dc51df4`, committed results `ee3f22a`,
+evaluation docs + boundary-excluded latency probe `ad6d6dd`) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated in the clean archive (`git archive ad6d6dd` extracted outside
+the working tree) and copied back unchanged; no dirty or uncommitted files
+were involved and no source code was changed for the baseline refresh. The
+refreshed `quality/metrics-baseline.edn` SHA-256 is
+`e1603a8baa5d5ecbef9493396f1b37f46c6fe0b3eff300d6ecfd1960ce281441`.
+
+- Clean analysis at `ad6d6dd`: files=332, unreadable=0, functions=5675,
+  loc=114200, maintainability-avg=56.203, queue=939 (335 critical / 604
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`177a834`, source `6a81642`): fixed=0,
+  improved=0, worse=208, new=0, unchanged=731, not-analyzed=0. The 208
+  worse entries are existing queued functions whose fan-in/reach (and hence
+  reach-factor score) rose because the new opt-in Doom adapter/eval
+  namespaces add call-graph references to the shared sensorimotor/runtime and
+  engine functions; per-function complexity/cyclomatic/cognitive/line/param
+  metrics are otherwise unchanged (e.g., `runtime/make-runtime` fan-in 2->3,
+  reach 6->14; `rfn-eval/compare-frozen` reach 2->8; `agenda/update-agenda`
+  reach 7->16). No new queue entries, queue score-rule changes, lints or
+  duplicate families were baselined; baseline refreshed to absorb the
+  legitimate reach expansion from the new entry points.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+- Behavior reviewed: Doom adapter opt-in/default-off (`doom.sensorimotor`
+  default runs have no hierarchy state/goal blocks/apical width change);
+  hierarchy config only adds `:min-basin-size 1`, TM apical width 16, and
+  opt-in persistent-runtime episode-reset wrapper; separate pre-registered
+  900-episode evaluation artifacts committed under
+  `demos/doom/results/hierarchy/` with honest frozen-v5 comparison and
+  diagnostics, no tuning/default/adoption changes; engine defaults,
+  domain-generic source, accepted v5/v5-post-remediation/tuning-r1/rfn and
+  parked S1b-2 artifacts untouched.
+- Verification at source `ad6d6dd` with refreshed baseline: engine
+  **843 / 203,140**, bench **42 / 2,832**, Doom unit **93 / 3,783**, Doom
+  full+sidecar **103 / 3,825**, quality selftest **15 / 76**, quality gate
+  PASS with zero deltas against the refreshed baseline, C0 PASS 20/20 with
+  `summary.edn`/`rows.edn`/`calibration.edn` byte-identical
+  (`e13be9b2...`, `57600413...`, `f496e54e...`); all 15 hierarchy shards
+  re-ran byte-identically from the clean archive and aggregate output was
+  byte-identical (`e4c39ee1...`, `cda3b23f...`, `9ae3aff3...`, `cbeff57d...`,
+  `0dc29a23...`, `efd3a19b...`). Only latency timing varies.
+
+## Previous baseline: refreshed from clean commit `6a81642` (2026-12-20)
 
 Refreshed from a clean archive of commit `6a81642` (review-5 batch
 `holon-907`: option-aware sparse multi-hop hierarchy planning and failure/

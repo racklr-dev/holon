@@ -1134,7 +1134,8 @@ and default-off parity is unchanged.
   sidecar resets on the next episode first step). Default sensorimotor
   runtime/descriptor/telemetry and C0 parity are unchanged. Optional
   `:episode-reset?` and hierarchy config are adapter options only.
-- **Evaluation protocol/runner (`c4cc21d`, report fix `dc51df4`):**
+- **Evaluation protocol/runner (`c4cc21d`, report fix `dc51df4`, latency
+  re-measure `ad6d6dd`):**
   `HIERARCHY-PREREGISTRATION.md` fixed before the controlled run; separate
   `:hierarchy` CLI (`doom.hierarchy-eval`/aggregate/report namespaces) runs
   shards/aggregate/latency, pools hierarchy diagnostics (levels, basins,
