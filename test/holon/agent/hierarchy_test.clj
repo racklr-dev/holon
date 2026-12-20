@@ -4,6 +4,7 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as hg]
+            [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]))
@@ -377,3 +378,66 @@
                        (catch Exception e (ex-data e)))]
           (is (= :invalid-hierarchy (:error err)))
           (is (= :max-levels (:reason err))))))))
+
+
+(deftest hierarchy-topdown-cascade-and-active-top-level
+  (let [[c0 _ a-bid b-bid] (attached)
+        c1 (h/attach-partition c0 (super-partition a-bid b-bid)
+                               {:current-micro a-bid :config (:config c0)})
+        r1 (h/step c1 (step-data :a1 :a1 0.0 {} []))
+        r2 (h/step r1 (step-data :a1 :a2 0.0 {} []))
+        r3 (h/step r2 (step-data :a2 :b1 0.0 {} []))
+        r4 (h/step r3 (step-data :b1 :b2 0.0 {} []))
+        r5 (h/step r4 (step-data :b2 :a1 0.0 {} []))
+        r6 (h/step r5 (assoc (step-data :a1 :a1 0.0 {} [])
+                             :shock? true))
+        tick6 (long (get-in r6 [:clock :tick]))
+        ev6 (vec (filter #(= tick6 (long (:tick %))) (:events r6)))
+        sel-pos (fn [lvl]
+                  (first (keep-indexed
+                          (fn [i ev]
+                            (when (and (= :option-selected (:kind ev))
+                                       (= lvl (:level ev)))
+                              i))
+                          ev6)))
+        l2td (get-in r6 [:levels 2 :cache :top-down])
+        l1-cands (vals (get-in r6 [:levels 1 :cache :efe :candidate-scores]))
+        agenda (hr/agenda-concern {:drive-features {:total-drive 0.0}
+                                   :runtime {:hierarchy r5}})
+        salience5 (hr/attention-salience r5)]
+    (is (= 2 (long (get-in r3 [:active :top-level])))
+        "higher active level survives same-tick lower replan")
+    (is (= 2 (long (get-in r3 [:active :level]))))
+    (is (= (get-in r3 [:levels 2 :current :option])
+           (get-in r3 [:active :option])))
+    (is (= 2 (long (get-in r4 [:active :top-level]))))
+    (is (= 2 (long (get-in r5 [:active :top-level]))))
+    (is (= (get-in r5 [:levels 2 :current :option])
+           (get-in r5 [:active :option])))
+    (is (= 2 (long (:active-level (h/telemetry-summary r5)))))
+    (is (= 2 (:level agenda)))
+    (is (= (hr/goal-block-id 2) (:goal-block agenda)))
+    (is (contains? salience5 (hr/goal-block-id 2)))
+    (is (not (contains? salience5 (hr/goal-block-id 1))))
+    (is (= 2 (count (filter #(= :option-interrupted (:kind %)) ev6)))
+        "shock interrupts both active relational levels once")
+    (is (some #(and (= :option-interrupted (:kind %)) (= 1 (:level %))) ev6))
+    (is (some #(and (= :option-interrupted (:kind %)) (= 2 (:level %))) ev6))
+    (is (some? (sel-pos 2)))
+    (is (some? (sel-pos 1)))
+    (is (< (long (sel-pos 2)) (long (sel-pos 1)))
+        "higher level replans before lower level under shock")
+    (is (= 2 (long (get-in r6 [:active :top-level]))))
+    (is (some #(not (zero? (double (get-in % [:terms :top-down] 0.0))))
+              l1-cands))
+    (doseq [cand l1-cands
+            :let [scalar (double (get-in cand [:terms :state-prior-scalar] 0.0))
+                  td (double (get-in cand [:terms :top-down] 0.0))]
+            :when (not (zero? scalar))]
+      (is (< (Math/abs (- (- td)
+                          (* scalar
+                             (double (:precision-effective l2td)))))
+             1.0e-8)
+          "Level1 replan uses fresh Level2 top-down precision"))
+    (is (= r6 (h/restore (h/snapshot r6))))
+    (is (h/validate-coordinator r6))))

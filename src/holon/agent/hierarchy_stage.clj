@@ -153,14 +153,14 @@
 
 (defn- selection-coord [coord level-index basin m]
   (let [{:keys [level1 td sel gids bits]} m
-        active {:top-level (long level-index) :level (long level-index)
-                :basin basin :option (:option sel) :target (:target sel)}
         c1 (-> coord
                 (assoc-in [:levels level-index] level1)
                 (assoc-in [:levels level-index :cache :top-down] td)
                 (assoc :goal-ids gids)
                 (assoc-in [:goal-sdrs (long level-index)] bits)
-                (assoc :active active)
+                (assoc :active (levels/selection-active
+                                (assoc-in coord [:levels level-index] level1)
+                                level-index basin sel))
                 (levels/bump-stat :top-down-applied 1))]
     (if (= 1 (long level-index))
       (assoc c1 :top-down td)
@@ -344,20 +344,7 @@
          (interrupt-event cur (interrupt-spec msg cur facts) (:cause msg)))
         (levels/set-current-basin {:level-index level-index
                                    :basin (:basin facts)
-                                   :micro (:micro cur) :tick tick})
-        (select-for-level {:level-index level-index :ctx (:ctx msg)}))))
-
-(defn- interrupt-level [coord {:keys [level-index] :as msg}]
-  (let [level (get-in coord [:levels level-index])
-        cur (:current level)
-        basin (:basin cur)
-        oid (:option cur)]
-    (if-not (and basin oid)
-      coord
-      (let [facts (interrupt-facts coord level-index level (:ctx msg))
-            level1 (interrupt-level-state level (assoc facts :oid oid))]
-        (finish-interrupt coord {:level-index level-index :level1 level1
-                                 :cur cur :facts facts :msg msg})))))
+                                   :micro (:micro cur) :tick tick}))))
 
 (defn- interrupt-cause [coord level-index tick]
   (if (interrupts/shock-this-tick? coord tick)
@@ -365,19 +352,31 @@
     (when-let [info (interrupts/timeout-info coord level-index tick)]
       {:cause :timeout :elapsed (:elapsed info) :upper (:upper info)})))
 
-(defn- maybe-interrupt-level [coord level-index ctx]
-  (let [level (get-in coord [:levels level-index])
+(defn- interrupt-one [coord idx ctx]
+  (let [level (get-in coord [:levels idx])
         cur (:current level)
+        basin (:basin cur)
+        oid (:option cur)
         tick (long (:tick ctx))]
-    (if-not (and (:basin cur) (:option cur))
-      coord
-      (if-let [msg (interrupt-cause coord level-index tick)]
-        (interrupt-level coord (assoc msg :level-index level-index :ctx ctx))
-        coord))))
+    (when (and basin oid)
+      (when-let [msg (interrupt-cause coord idx tick)]
+        (let [facts (interrupt-facts coord idx level ctx)
+              level1 (interrupt-level-state level (assoc facts :oid oid))
+              msg' (assoc msg :level-index idx :ctx ctx)]
+          {:coord (finish-interrupt coord {:level-index idx :level1 level1
+                                           :cur cur :facts facts :msg msg'})
+           :level-index idx})))))
 
 (defn- check-interrupts [coord ctx]
-  (reduce (fn [c idx] (maybe-interrupt-level c idx ctx))
-          coord (range 1 (count (:levels coord)))))
+  (let [[coord1 affected]
+        (reduce (fn [[c acc] idx]
+                  (if-let [r (interrupt-one c idx ctx)]
+                    [(:coord r) (conj acc (:level-index r))]
+                    [c acc]))
+                [coord []] (range 1 (count (:levels coord))))]
+    (reduce (fn [c idx]
+              (select-for-level c {:level-index idx :ctx ctx}))
+            coord1 (reverse affected))))
 
 (defn- add-level1 [coord part]
   (let [lvl (levels/make-relational-level

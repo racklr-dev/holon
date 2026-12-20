@@ -129,6 +129,36 @@
   (when (some? micro)
     (get-in level [:basin-map :micro->basin micro])))
 
+(defn level-has-option? [coord idx]
+  (let [cur (get-in coord [:levels idx :current])]
+    (and (some? (:basin cur)) (some? (:option cur)))))
+
+(defn highest-active-level [coord fallback]
+  (or (some (fn [idx] (when (level-has-option? coord idx) idx))
+            (reverse (range 1 (count (:levels coord)))))
+      (long fallback)))
+
+(defn- current-active [coord idx]
+  (let [cur (get-in coord [:levels idx :current])]
+    {:top-level (long idx) :level (long idx) :basin (:basin cur)
+     :option (:option cur) :target (:target cur)}))
+
+(defn selection-active [coord level-index basin sel]
+  (let [old (:active coord)
+        old-top (long (or (:top-level old) 0))
+        keep? (and (> old-top (long level-index))
+                   (< old-top (count (:levels coord)))
+                   (level-has-option? coord old-top)
+                   (some? (:option old)))]
+    (if keep?
+      old
+      (let [top (long (highest-active-level coord level-index))]
+        (if (and (> top (long level-index))
+                 (level-has-option? coord top))
+          (current-active coord top)
+          {:top-level top :level (long level-index)
+           :basin basin :option (:option sel) :target (:target sel)})))))
+
 (defn set-current-basin [coord {:keys [level-index basin micro tick]}]
   (let [level (get-in coord [:levels level-index])
         model (:semimarkov level)
