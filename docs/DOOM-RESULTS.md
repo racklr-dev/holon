@@ -1463,3 +1463,143 @@ archive of commit `98eebba` over the committed shards reproduced
 `cb450c0f...`, `90127767...`, `dd2ea1ef...`, `a3fff1ae...`, `3146f8a9...`,
 `d4710c1d...`); all 30 shards re-ran byte-identically from the clean archive
 (`shards/` contain no timing fields; latency is informational and varies).
+
+## Pre-registered Doom model-size sweep (model-size-sweep, separate protocol, 2026-12-20)
+
+Separate from official v5, tuning-r1, rfn, hierarchy and learning-r2.
+Pre-registered in `demos/doom/MODEL-SIZE-SWEEP-PREREGISTRATION.md` at commit
+`a9a0086` before runs; artifacts under `demos/doom/results/model-size-sweep/`
+(screening) and `demos/doom/results/model-size-sweep/validation/` (held-out
+seeds 4-5). No defaults/adoption/accepted artifacts changed
+(`:adopted? false`). Four bounded model-size variants on the Doom-side model
+profile plumbing (engine remains domain-generic): `small` grid [1 1]/4/2,
+16 columns x1 cell, SP activation 0.25; `medium` learning-r2 baseline grid
+[2 2]/4/2, 16x1, 0.25; `large` grid [4 4]/4/2, 32x1, 0.25; `xlarge` grid
+[4 4]/8/2, 64 columns x2 cells (descriptor HTM width 128), 0.1875. Screening:
+seeds 1-3 x24 episodes x3 scenarios x flat/hierarchy arms = 1,728 episodes;
+frozen reference read-only; paired bootstrap seed 20261217.
+
+Screening pooled means (reached /72 per arm/scenario):
+
+| Variant | Arm | basic | health_gathering | defend_the_center |
+|---|---|---:|---:|---:|
+| small | flat | -204.49 (25) | 352.28 (10) | -0.986 (0) |
+| small | hierarchy | -204.49 (25) | 347.33 (10) | -0.958 (0) |
+| medium | flat | -204.49 (25) | 352.28 (10) | -0.986 (0) |
+| medium | hierarchy | -204.49 (25) | 347.33 (10) | -0.986 (0) |
+| large | flat | -203.44 (25) | 361.61 (10) | -1.000 (0) |
+| large | hierarchy | -203.44 (25) | 396.00 (18) | -0.986 (0) |
+| xlarge | flat | -164.74 (32) | 375.44 (12) | -0.972 (0) |
+| xlarge | hierarchy | -165.01 (32) | 377.78 (15) | -1.000 (0) |
+
+Pre-registered ranking score (mean standardized paired-seed delta vs medium
+across scenarios/arms): `xlarge` 0.1535 > `large` 0.0828 > `small` 0.0393;
+`xlarge` and `medium` were promoted to held-out seeds 4-5 x60 episodes
+validation (1,440 episodes). Screening diagnostics all reported `plateaued`
+progress; TM prediction accuracy means ~0.76-0.80 basic / 0.98 health/defend
+with burst ~0.20 basic / 0.02 health-defend and TM headroom; SP/TM capacity
+flags mixed (xlarge basic/large etc. `sp-over-capacity? false`). Screening
+latency (defend seed 1, 200 steps, informational/load-sensitive): flat
+mean ~7.65-8.89 ms (p99 7.91-9.62 ms), hierarchy ~8.04-10.34 ms (p99
+9.39-17.79 ms), runtime init ~220-233 ms.
+
+Held-out validation pooled means and paired xlarge - medium deltas (paired
+seeds 4-5, 120 episodes/arm/scenario):
+
+| Scenario | Arm | medium mean (reached) | xlarge mean (reached) | diff [95% CI] |
+|---|---|---:|---:|---:|
+| basic | flat | -192.175 (52) | -191.842 (52) | +0.333 [0.000, 0.667] |
+| basic | hierarchy | -192.175 (52) | -191.842 (52) | +0.333 [0.000, 0.667] |
+| health_gathering | flat | 343.10 (15) | 286.13 (0) | -56.97 [-115.00, 1.07] |
+| health_gathering | hierarchy | 380.97 (23) | 401.67 (30) | +20.70 [15.33, 26.07] |
+| defend_the_center | flat | -0.983 (0) | -0.950 (0) | +0.033 [0.000, 0.067] |
+| defend_the_center | hierarchy | -0.992 (0) | -1.000 (0) | -0.008 [-0.017, 0.000] |
+
+Honest result: there is no model-size sweet spot that learns Doom. `small`
+and `medium` are nearly indistinguishable; larger sizes gave a modest
+screening lift on basic/health, but held-out validation reduced the basic
+effect to near-noise, left defend at 0/120 reached and zero kills, made
+health worse for flat (-57) while improving hierarchy (+21, still far below
+frozen linear-Q 516.27). No variant/scale beats frozen v5 controls on any
+scenario; capacity scaling is secondary to the policy/proposal problems
+documented in `docs/DOOM-LEARNING-DIAGNOSIS.md`. No tuning/adoption/default
+change is claimed.
+
+Reproduction: from the clean archive of commit `a9a0086`,
+`jolt -M:sweep aggregate` over the committed shards reproduced
+screening and validation `summary.edn`, `diagnostics.edn`, `protocol.edn`,
+`provenance.edn`, `episodes.jsonl` and `report.md` byte-identically; all 72
+screening and 24 validation shards were also re-run from that clean archive
+and matched committed EDN shards byte-identically (timing/latency fields are
+informational and vary).
+
+## Diagnosis round 1: proposal-weight fix (diagnosis-r1, separate protocol, 2026-12-20)
+
+Separate from v5, tuning-r1, rfn, hierarchy, learning-r2 and model-size-sweep;
+diagnosis in `docs/DOOM-LEARNING-DIAGNOSIS.md`, pre-registered in
+`demos/doom/DIAGNOSIS-R1-PREREGISTRATION.md` at commit `f591822` (amended at
+`3d897a9` before any held-out validation was observed to validate both
+non-medium candidates because the standardized ranking was dominated by
+defend's small SD). Artifacts under `demos/doom/results/diagnosis-r1/`
+(screening) and `results/diagnosis-r1/validation/` (held-out seeds 4-5).
+Engine code remains domain-generic and defaults/accepted artifacts are
+unchanged (`:adopted? false`). The tested fix is Doom-side runtime config
+only (using the existing model-profile `:combine` weights): baseline
+`medium` (learning-r2 flat config), `noskill` (same EFE/habitual/arbiter
+weights `{:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}` deliberative and
+`{:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}` fast; skill proposal
+weight zero), and `habit-major` (both phases use the fast mixture with skill
+weight zero). Flat arm; screening seeds 1-3 x24 episodes x3 scenarios = 648
+episodes; validation seeds 4-5 x60 episodes x3 scenarios x3 variants =
+1,080 episodes; paired bootstrap seed 20261217; frozen v5 read-only.
+
+Screening pooled means (reached/72):
+
+| Variant (flat) | basic | health_gathering | defend_the_center |
+|---|---:|---:|---:|
+| medium (baseline) | -204.49 (25) | 352.28 (10) | -0.986 (0) |
+| noskill | -3.90 (46) | 376.28 (18) | 5.792 (63) |
+| habit-major | -37.25 (41) | 313.11 (6) | 6.403 (62) |
+
+Screening paired vs medium: `noskill` basic +200.58 [168.13, 260.50],
+defend +6.78 [5.21, 8.79], health +24.00 [-59.17, 133.83]; `habit-major`
+basic +167.24 [116.00, 219.29], defend +7.39 [6.54, 8.29], health -39.17
+[-72.33, 22.83]. Screening diagnostics: medium `plateaued` all scenarios;
+`noskill` `improving` on all three (recommendations continue/increase);
+`habit-major` `improving` basic/defend but `peaked-declining` health;
+defend fire-on fraction rises from 0.008 (medium) to 0.742 (noskill) and
+0.713 (habit-major) while TM prediction accuracy stays ~0.77-0.99; skill
+proposal is still computed (rate 1.0) but carries zero weight.
+
+Held-out validation pooled means (reached/120) and paired deltas vs medium
+(paired seeds 4-5):
+
+| Variant (flat) | basic | health_gathering | defend_the_center |
+|---|---:|---:|---:|
+| medium | -192.175 (52) | 343.10 (15) | -0.983 (0) |
+| noskill | -0.875 (77) | 403.70 (31) | 7.267 (116) |
+| habit-major | 14.325 (81) | 328.33 (14) | 6.217 (105) |
+
+Held-out deltas vs medium: `noskill` basic +191.30 [168.55, 214.05],
+defend +8.25 [8.02, 8.48], health +60.60 [19.07, 102.13] — positive on all
+three scenarios with non-overlapping CIs; `habit-major` basic +206.50
+[180.60, 232.40], defend +7.20 [5.85, 8.55], health -14.77 [-75.73, 46.20].
+Against frozen v5 controls, `noskill` held-out defend 7.267 exceeds every
+frozen v5 control (strongest linear-Q 5.873), basic -0.875 beats
+linear-Q -72.08/random -142.70 but trails scripted 57.03/agent 17.72, and
+health 403.70 beats random 396.63 but trails linear-Q 516.27/agent 466.65/
+scripted 457.64. Latency (defend seed 1, 200 steps, informational):
+medium 8.08 ms mean / 9.12 p99, noskill 7.88/8.22 ms, habit-major 7.91/8.83
+ms; init ~221-231 ms.
+
+Honest answer: removing the deterministic short-term skill proposal's
+~0.20 weight (which locked the policy onto non-firing actions) is a large,
+reproducible diagnosis-driven improvement on all three held-out scenarios
+(`noskill` positive on basic/defend/health; `habit-major` trades health for
+slightly better basic). It does not yet match the strongest frozen control
+on basic/health, and no default/adoption change is made here; `noskill`
+weights (or skill confidence smoothing) are recommended for joint review
+and further tuning (Section 6 of the diagnosis). Artifacts were reproduced
+byte-identically from clean archives: aggregate outputs for both screening
+and validation matched; all 27 screening + 18 validation shards re-ran
+byte-identically (timing/latency informational, varies).

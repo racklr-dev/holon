@@ -34,6 +34,15 @@ stays domain-free.
   `src/doom/hierarchy_report.clj`: separate pre-registered hierarchy arm
   shard/aggregate/latency runner and pooled diagnostics/report; protocol in
   `HIERARCHY-PREREGISTRATION.md`, artifacts in `results/hierarchy/`.
+- `src/doom/learning_eval.clj`, `src/doom/learning_aggregate.clj`,
+  `src/doom/learning_report.clj`, `src/doom/learning_common.clj`: separate
+  post-review-6 matched flat/hierarchy learning protocol runner and report
+  (`LEARNING-R2-PREREGISTRATION.md`, artifacts in `results/learning-r2/`).
+- `src/doom/model_sweep*.clj`: bounded model-size variant profiles and
+  shard/aggregate/latency runner for the model-size sweep and diagnosis-r1
+  protocols (`MODEL-SIZE-SWEEP-PREREGISTRATION.md`,
+  `DIAGNOSIS-R1-PREREGISTRATION.md`, artifacts under
+  `results/model-size-sweep/` and `results/diagnosis-r1/`).
 - `src/doom/scenarios.clj`: scenario loader, content-hash, defaults.
 - `scenarios/*.edn`: pre-registered scenarios and thresholds
   (`PREREGISTRATION.md`).
@@ -121,6 +130,15 @@ jolt -M:rfn latency --scenario defend_the_center --seed 1 --decisions 200
 jolt -M:hierarchy shard --scenario basic --seed 1 --episodes 60 --out results/hierarchy/shards/basic-seed1.edn
 jolt -M:hierarchy aggregate --shards-dir results/hierarchy/shards --out-dir results/hierarchy
 jolt -M:hierarchy latency --scenario defend_the_center --seed 1 --decisions 200
+
+# separate post-review-6 matched flat/hierarchy learning evaluation (LEARNING-R2-PREREGISTRATION.md)
+jolt -M:learning shard --arm sensorimotor-flat --scenario basic --seed 1 --episodes 60 --out results/learning-r2/shards/sensorimotor-flat-basic-seed1.edn
+jolt -M:learning aggregate --shards-dir results/learning-r2/shards --out-dir results/learning-r2 --commit <code-commit> --shard-commit <code-commit>
+
+# separate model-size sweep / diagnosis-r1 variants (MODEL-SIZE-SWEEP-PREREGISTRATION.md, DIAGNOSIS-R1-PREREGISTRATION.md)
+jolt -M:sweep shard --variant medium --arm flat --scenario basic --seed 1 --episodes 24 --out results/model-size-sweep/shards/medium-flat-basic-seed1.edn
+jolt -M:sweep aggregate --shards-dir results/model-size-sweep/shards --out-dir results/model-size-sweep --commit <code-commit> --shard-commit <code-commit> --seeds 1,2,3 --episodes 24 --phase screening
+jolt -M:sweep latency --variants medium,noskill --arms flat --scenario defend_the_center --seed 1 --decisions 200 --out results/diagnosis-r1/validation/latency.edn
 ```
 
 ## Scenario summary

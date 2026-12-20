@@ -441,3 +441,30 @@ that solves the tasks; the small capacity effect is scenario/arm-dependent
 and secondary to the policy/proposal problems in H1/H3. Full results and
 provenance are in `docs/DOOM-RESULTS.md` and
 `demos/doom/results/model-size-sweep/validation/`.
+
+## 8. Diagnosis-r1 result (implemented and held-out validated)
+
+The diagnosis-r1 protocol (Section 6 adapter candidates) tested the
+short-term skill dominance directly via Doom-side `:combine` weights (no
+engine changes/default changes): flat arm, `medium` baseline vs `noskill`
+(skill weight 0 in both deliberative/fast mixtures) vs `habit-major` (fast
+EFE/habitual/arbiter mixture in both phases, skill weight 0). Screening
+(seeds 1-3 x24; 648 episodes): `noskill` basic -3.90 (46/72 reached; +200.58
+over medium), defend 5.792 (63/72; +6.78), health 376.28 (18/72; +24.00);
+`habit-major` basic -37.25 (41; +167.24), defend 6.403 (62; +7.39), health
+313.11 (6; -39.17); medium was `-204.49/-0.986/352.28` with 0 defend
+reached. Held-out validation (seeds 4-5 x60; 1,080 episodes): `noskill`
+basic -0.875 (77/120; +191.30 [168.55, 214.05] vs medium -192.175), defend
+7.267 (116/120; +8.25 [8.02, 8.48] vs -0.983), health 403.70 (31/120;
++60.60 [19.07, 102.13] vs 343.10); `habit-major` basic 14.325 (81/120;
++206.50 [180.60, 232.40]), defend 6.217 (105/120; +7.20 [5.85, 8.55]),
+health 328.33 (14/120; -14.77 [-75.73, 46.20]). Progress diagnostics moved
+from `plateaued` (medium all scenarios) to `improving` on all three for
+`noskill` (and basic/defend for `habit-major`, with peaked-declining health);
+defend fire-on fraction rose from 0.008 to 0.742/0.713 with TM accuracy
+unchanged. This confirms H1's skill-lock component as a major fixable
+bottleneck; `noskill` held-out defend exceeds frozen linear-Q 5.873 while
+basic/health still trail the strongest frozen controls, so next steps are
+Event/outcome EFE preferences (H1 second part), structured observation
+features (H2), and skill confidence smoothing/generic exploration (H3),
+subject to joint review before any default/adoption change.
