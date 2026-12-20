@@ -53,11 +53,11 @@
 (deftest habitual-sparse-state-rejects-non-integer-indices
   (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 4})]
     (is (thrown? Exception
-                 (habitual/learn (assoc h0 :weights {0.5 {0 1.0}})
-                                 [0] 0 1.0 [] true)))
+                 (habitual/restore (assoc h0 :weights {0.5 {0 1.0}}))))
     (is (thrown? Exception
-                 (habitual/learn (assoc h0 :weights {0 {0.5 1.0}})
-                                 [0] 0 1.0 [] true)))))
+                 (habitual/restore (assoc h0 :weights {0 {0.5 1.0}}))))
+    (is (thrown? Exception
+                 (habitual/validate (assoc h0 :traces {0.5 {0 1.0}}))))))
 
 (deftest joint-sdr-composes-block-descriptors
   (let [desc (sm/feature-space-descriptor
@@ -234,7 +234,23 @@
     (println (format "habitual sparse learn: %.4f ms/step (n=8192, actions=8)" ms))
     (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
       (is (< ms 5.0)
-          (str "sparse habitual learn should stay under 5ms/step, was " ms)))))
+          (str "sparse habitual learn should stay under 5ms/step, was " ms))
+      (let [big-weights (into {}
+                              (for [a (range 8)]
+                                [a (into {} (for [f (range 8192)]
+                                              [f 0.001]))]))
+            big-h (assoc h0 :weights big-weights)
+            t1 (System/nanoTime)
+            big (reduce (fn [h i]
+                          (habitual/learn h [(mod i 8192)] 0 0.1 [] false))
+                        big-h (range 20))
+            big-ms (/ (- (System/nanoTime) t1) 1.0e6 20.0)]
+        (is (= 20 (long (:step big))))
+        (is (identical? (get big-weights 1) (get (:weights big) 1))
+            "incremental update does not copy untouched action rows")
+        (is (< big-ms 2.0)
+            (str "incremental learn should not scan 65k weights; was "
+                 big-ms " ms/step"))))))
 
 
 (deftest habitual-all-negative-q-preserves-traces-and-true-next-max
@@ -264,3 +280,55 @@
     (is (contains? (:traces s1) 1))
     (is (< (Math/abs (- 1.5 (double (:last-td td1)))) 1e-12)
         "TD next-max uses true max negative Q, not zero floor")))
+
+
+(deftest habitual-validate-snapshot-restore-boundaries
+  (let [h (habitual/learn (habitual/make-habitual {:actions 2 :n-inputs 4})
+                          [0] 0 1.0 [] true)
+        snap (habitual/snapshot h)]
+    (is (= h snap))
+    (is (= h (habitual/restore snap)))
+    (is (= snap (edn/read-string (pr-str snap))))
+    (is (thrown? Exception
+                 (habitual/restore (assoc snap :weights {0.5 {0 1.0}}))))
+    (is (thrown? Exception
+                 (habitual/restore (assoc snap :weights {0 {0.5 1.0}}))))
+    (is (thrown? Exception (habitual/restore (assoc snap :traces "bad"))))
+    (is (thrown? Exception (habitual/restore (assoc snap :weights "bad"))))
+    (is (thrown? Exception (habitual/restore (assoc snap :actions 0))))
+    (is (thrown? Exception (habitual/restore (assoc snap :schema-version 99))))
+    (is (thrown? Exception
+                 (habitual/snapshot (assoc h :weights {0.5 {0 1.0}}))))))
+
+(deftest habitual-incremental-learn-preserves-untouched-weights
+  (let [base (habitual/make-habitual {:actions 3 :n-inputs 4 :gamma 0.5
+                                      :lambda 0.5 :eta 0.5
+                                      :trace-cap 16 :trace-prune 0.0})
+        seeded (assoc base
+                      :weights {0 {0 1.0 1 0.5 2 1.0e-16}
+                                2 {3 7.0}}
+                      :traces {})
+        learned (habitual/learn seeded [1] 1 0.0 [1] false)
+        w0 (get (:weights seeded) 0)
+        w2 (get (:weights seeded) 2)
+        zero-base (assoc base :eta 1.0)
+        zeroed (habitual/learn
+                (assoc zero-base :weights {0 {0 1.0 1 2.0}} :traces {})
+                [0] 0 0.0 [] true)
+        emptied (habitual/learn
+                 (assoc zero-base :weights {0 {0 1.0} 1 {2 3.0}} :traces {})
+                 [0] 0 0.0 [] true)]
+    (is (= {0 {0 1.0 1 0.5 2 1.0e-16}
+            1 {1 0.125}
+            2 {3 7.0}}
+           (:weights learned))
+        "only traced action/feature entries update; untouched tiny sentinel stays")
+    (is (identical? w0 (get (:weights learned) 0))
+        "untouched action weight row is shared, not rebuilt")
+    (is (identical? w2 (get (:weights learned) 2)))
+    (is (= {1 {1 1.0}} (:traces learned)))
+    (is (= {0 {1 2.0}} (:weights zeroed))
+        "touched zero weight is pruned inline while sibling stays")
+    (is (= {1 {2 3.0}} (:weights emptied))
+        "emptied touched action row is removed")
+    (is (= learned (habitual/restore (habitual/snapshot learned))))))

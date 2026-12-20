@@ -7,7 +7,8 @@
   holon.sensorimotor feature-space descriptor so HTM/region/drive blocks share
   one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
   by trace-cap/prune; all state is plain EDN-safe maps/vectors."
-  (:require [holon.agent.arbiter :as arbiter]
+  (:require [clojure.edn :as edn]
+            [holon.agent.arbiter :as arbiter]
             [holon.agent.q :as q]
             [holon.numeric :as numeric]
             [holon.sdr :as sdr]))
@@ -187,6 +188,35 @@
               {:error :invalid-habitual :action a :actions actions})]
        (assoc out a (normalize-sparse-row row n-inputs kind a))))
    {} (sparse-map m kind)))
+(defn validate
+  "Validate and normalize habitual learner state at external/snapshot
+  boundaries, coercing sparse weight/trace maps and rejecting malformed rows."
+  [habitual]
+  (when-not (and (map? habitual) (= schema-version (:schema-version habitual)))
+    (throw (ex-info "invalid habitual state"
+                    {:error :invalid-habitual :value habitual})))
+  (let [A (:actions habitual)
+        n (:n-inputs habitual)]
+    (when-not (and (integer? A) (pos? (long A)))
+      (throw (ex-info "habitual :actions must be a positive integer"
+                      {:error :invalid-habitual :actions A})))
+    (when-not (and (integer? n) (pos? (long n)))
+      (throw (ex-info "habitual :n-inputs must be a positive integer"
+                      {:error :invalid-habitual :n-inputs n})))
+    (let [A (long A) n (long n)]
+      (assoc habitual
+             :weights (normalize-sparse-map (:weights habitual) A n "weight")
+             :traces (normalize-sparse-map (:traces habitual) A n "trace")))))
+
+(defn snapshot
+  "Validated EDN-safe deep snapshot of habitual learner state."
+  [habitual]
+  (-> (validate habitual) pr-str edn/read-string))
+
+(defn restore
+  "Validate and return a restored habitual learner snapshot."
+  [snap]
+  (validate snap))
 (defn- max-sparse-action-value [weights phi ^long actions]
   (loop [a 1 best (double (sparse-action-value weights phi 0))]
     (if (< a actions)
@@ -218,33 +248,26 @@
                  (inc i)))
         tr))))
 
-(defn- prune-weight-map [weights]
-  (into {}
-        (keep (fn [[a row]]
-                (let [a (long a)
-                      row' (into {}
-                                 (keep (fn [[f v]]
-                                         (let [v (double v)]
-                                           (when (>= (Math/abs v) 1.0e-15)
-                                             [(long f) v]))))
-                                 row)]
-                  (when (seq row') [a row']))))
-        weights))
+(defn- apply-row-weight-delta [weights a row ^double step]
+  (let [a (long a)
+        old-row (get weights a {})
+        new-row (reduce (fn [r [f v]]
+                          (let [f (long f)
+                                nv (+ (double (get r f 0.0))
+                                      (* step (double v)))]
+                            (if (>= (Math/abs nv) 1.0e-15)
+                              (assoc r f nv)
+                              (dissoc r f))))
+                        old-row row)]
+    (if (seq new-row)
+      (assoc weights a new-row)
+      (dissoc weights a))))
 
 (defn- apply-sparse-weight-delta [weights traces ^double step]
-  (if (zero? step)
-    (prune-weight-map weights)
-    (prune-weight-map
-     (reduce (fn [w [a row]]
-               (let [a (long a)
-                     old-row (get w a {})
-                     new-row (reduce (fn [r [f v]]
-                                       (let [f (long f)]
-                                         (assoc r f (+ (double (get r f 0.0))
-                                                       (* step (double v))))))
-                                     old-row row)]
-                 (assoc w a new-row)))
-             weights traces))))
+  (reduce (fn [w [a row]]
+            (apply-row-weight-delta w a row step))
+          (or weights {})
+          (or traces {})))
 
 (defn- cap-and-prune-traces [traces ^long cap ^double prune ^long n-inputs]
   (let [entries (vec (for [[a row] traces [f v] row]
@@ -288,8 +311,11 @@
   suboptimal at decision time). Strictly suboptimal actions cut traces before
   adding current features; tied actions do not. Sparse weights and eligibility
   traces stay as EDN-safe nested maps and are updated directly with sparse
-  Watkins semantics (no dense actions*n-inputs arrays or scans per call);
-  trace-cap/prune stay bounded and snapshot/restore stays EDN-safe."
+  Watkins semantics (no dense actions*n-inputs arrays or scans per call).
+  Updates touch only traced weight entries in O(|traces|) with inline
+  zero-pruning and share untouched rows; full sparse-map validation/coercion
+  happens at validate/snapshot/restore boundaries, trace-cap/prune stay
+  bounded and snapshot/restore stays EDN-safe."
   ([habitual phi action reward next-phi done?]
    (learn habitual phi action reward next-phi done? nil))
   ([habitual phi action reward next-phi done? opts]
@@ -307,8 +333,8 @@
          norm (max 1.0 (double (count phi)))
          eta-eff (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (:step habitual)))
-         weights (normalize-sparse-map (:weights habitual) A n "weight")
-         traces-in (normalize-sparse-map (:traces habitual) A n "trace")
+         weights (sparse-map (:weights habitual) "weight")
+         traces-in (sparse-map (:traces habitual) "trace")
          decay (* gamma (double (:lambda habitual 0.9)))
          prune (double (:trace-prune habitual 1.0e-8))
          cap (long (:trace-cap habitual 4096))
