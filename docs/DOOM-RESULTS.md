@@ -1238,3 +1238,36 @@ per-seed details are in `demos/doom/results/tuning-r1/README.md` and
 `provenance.edn`. Clean archive `1a825eb`: engine 613/200,415, bench 41/2,827,
 demo unit 85/3,633, demo+sidecar 94/3,669, quality PASS zero deltas, C0 PASS
 20/20 with summary/rows/calibration byte-identical.
+
+
+## Unified sensorimotor runtime arm (rfn, separate protocol, 2026-12-19)
+
+Separate from the official v5 and tuning-r1 protocols; pre-registered in
+`demos/doom/RFN-PREREGISTRATION.md` before the run (`fd11887` adapter/protocol,
+post-processing commits `d39c6f2`, `1be5087`, `20fcf3a`; no defaults or
+accepted artifacts changed, adoption out of scope). Arm
+`sensorimotor-runtime` wires the unified `holon.sensorimotor.runtime` loop
+(Doom classified 4x4 frame through generic visual adapter, SP/TM/scope/
+regions/grounding, EFE + habitual + arbiter + skill proposals over multi-group
+shared actions, agenda/curiosity/credit) with all Doom mapping in
+`demos/doom`. Same scenarios/seeds/episodes (60 episodes x seeds 1-5) as
+frozen v5 controls; raw simulator reward; paired seed bootstrap reference.
+Artifacts: `demos/doom/results/rfn/` (`report.md`, `summary.edn`,
+`diagnostics.edn`, `episodes.jsonl`, `latency.edn`, `protocol.edn`,
+`provenance.edn`, `shards/`).
+
+| Scenario | Arm mean reward | Frozen v5 best control | Diff vs strongest [95% CI] | Reached/300 (arm vs best) |
+|---|---:|---:|---|---:|
+| basic | -210.57 | scripted 57.03 | -267.59 [-275.32, -255.68] | 80 vs 287 |
+| health_gathering | 430.55 | linear-q 516.27 | -85.72 [-113.68, -55.17] | 117 vs 194 |
+| defend_the_center | 0.31 | linear-q 5.87 | -5.56 [-5.88, -5.22] | 47 vs 251 |
+
+Honest result: the untuned unified runtime arm does not match any strong
+frozen v5 control/baseline (beats only random on health_gathering; basic and
+defend trail all controls), with learning diagnostics showing
+peaked-declining/plateaued progress and capacity `headroom`, EFE fallback
+rates below 3%, skill proposals active, and curiosity gated near zero under
+critical drive in basic. Runtime step wall time on defend seed 1 was mean
+3.68 ms / median 2.91 ms / p99 4.01 ms for 200 non-reset decisions
+(informational, load-sensitive). No tuning or adoption is claimed; any
+follow-up representation/parameter work must use a new reviewed amendment.

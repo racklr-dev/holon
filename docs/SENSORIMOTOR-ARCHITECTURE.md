@@ -229,8 +229,11 @@ drive EFE and action-model transitions; skill tables observe shared cues/action
 indices and enter decision combination as a scored proposal; env reward,
 drive reduction, feedback and curiosity are logged as separate credit channels
 and composed once through credit before the habitual/policy value loop
-(`credit-reward` in state/telemetry). The Doom adapter/wiring remains
-`holon-rfn` and only supplies sensory/env/config collaborators.
+(`credit-reward` in state/telemetry). The Doom adapter (`doom.sensorimotor`)
+and separate rfn evaluation protocol live under `demos/doom` and only supply
+sensory/env/config collaborators; the controlled first run is recorded in
+`demos/doom/RFN-PREREGISTRATION.md` and `demos/doom/results/rfn/` (honestly
+non-adopted against frozen v5 baselines).
 
 `holon-g4a` upgrades `holon.agent.habitual` to normalized sparse Q(lambda)
 with eligibility traces (trace-cap/prune bounded), optional deterministic
@@ -312,7 +315,9 @@ exercises EFE preference reversal, snapshot/restore continuation equality
 (`holon.sensorimotor/snapshot-state`/`restore-state`, with object-array
 deep-copy isolation in `holon.arrays/clone-value`) and deterministic episode
 reset replay. `holon-xlq` now has the generic runtime wrapper and synthetic tests in
-`holon.sensorimotor.runtime-test`; `holon-rfn` Doom wiring/evaluation follows
-using the runtime with only Doom sensory/env/config collaborators. Contract
+`holon.sensorimotor.runtime-test`; `holon-rfn` adds the `doom.sensorimotor`
+adapter plus `doom.rfn-eval` shards/aggregation/latency protocol, frozen v5
+comparison and the separate `results/rfn/` artifacts with Doom mapping kept
+outside `src/holon`. Contract
 fields or stage APIs that conflict with implementations must be updated in
 this document and the relevant beads before building disconnected pieces.

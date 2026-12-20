@@ -1,0 +1,1 @@
+{:schema-version 1, :arm "sensorimotor-runtime", :source-commit "9960bc7", :shard-commit "fd11887", :frozen-v5-path "results/effectiveness-v5/summary.edn", :evidence :separate-rfn-evaluation, :note "Run in a clean committed working tree; latency/run timings are informational."}
