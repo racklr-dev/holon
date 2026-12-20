@@ -5,6 +5,7 @@
             [doom.actions]
             [doom.baselines :as baselines]
             [doom.env :as denv]
+            [doom.rfn-eval :as rfn]
             [doom.run :as run]
             [doom.scenarios :as sc]
             [holon.agent.env :as env]))
@@ -157,3 +158,14 @@
         (is (every? #(<= 0 (long %) 255) (:grid o1)))
         (is (some? (:targets o1))))
       (finally (denv/close-env! e)))))
+
+
+(deftest sidecar-runtime-arm-one-episode
+  (let [shard (rfn/run-shard :basic 1 1)
+        row (first (:rows shard))]
+    (is (= :sensorimotor-runtime (:policy row)))
+    (is (= :basic (:scenario row)))
+    (is (pos? (long (:steps row))))
+    (is (number? (:reward row)))
+    (is (contains? (:diagnostics row) :indicators))
+    (is (contains? (:diagnostics row) :agenda-active-counts))))

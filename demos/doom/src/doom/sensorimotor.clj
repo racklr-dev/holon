@@ -1,0 +1,367 @@
+(ns doom.sensorimotor
+  "Doom adapter for the generic holon.sensorimotor.runtime closed loop.
+
+  All Doom-specific mapping stays here: structured classified observations
+  become a small 4x4 salience/needs frame for the generic tiled visual
+  sensory adapter, scenario action groups become a shared multi-group
+  action-space, scenario needs feed goals/drive features, and sidecar
+  environment callbacks mirror the runtime env contract. The engine remains
+  domain-free."
+  (:require [doom.actions :as actions]
+            [doom.env :as denv]
+            [holon.agent.arbiter :as arbiter]
+            [holon.agent.attention :as attention]
+            [holon.agent.credit :as credit]
+            [holon.agent.env :as env-api]
+            [holon.agent.features :as features]
+            [holon.agent.goals :as goals]
+            [holon.agent.grounding :as grounding]
+            [holon.agent.habitual :as habitual]
+            [holon.columns.spatial-pooler :as sp]
+            [holon.columns.temporal-memory :as tm]
+            [holon.region.decision :as region-decision]
+            [holon.region.state :as rst]
+            [holon.scope.runtime :as srt]
+            [holon.sensorimotor :as sm]
+            [holon.sensorimotor.runtime :as rt]
+            [holon.sensory :as sensory]
+            [holon.sensory.visual :as visual]))
+
+(set! *unchecked-math* true)
+
+(def frame-width 4)
+(def frame-height 4)
+(def frame-length 16)
+(def tm-columns 16)
+(def tm-cells-per-column 1)
+(def model-states 4)
+(def outcome-events
+  [:kill :hit :damage-taken :health-pickup :ammo-pickup
+   :shot :enemy-sighted :enemy-lost :death])
+
+(defn clamp01 ^double [^double x]
+  (max 0.0 (min 1.0 x)))
+
+(defn frame-for
+  "Doom classified observation -> 4x4 numeric frame in [0,1] for the generic
+  visual adapter. Columns 0..2 encode entity salience by sector; column 3
+  carries normalized health, ammo, threat and aim-alignment scalars."
+  [obs]
+  (let [items (:items obs {})
+        sc (:scalars obs {})
+        base (reduce (fn [g [_ it]]
+                       (let [sector (:sector it :center)
+                             dist (:distance it :far)
+                             x ({:left 0 :center 1 :right 2} sector 1)
+                             y ({:near 0 :mid 1 :far 2} dist 2)
+                             idx (+ (* (long y) 4) (long x))
+                             sal (clamp01 (double (:salience it 0.0)))]
+                         (update g idx #(clamp01 (+ (double %) sal)))))
+                     (vec (repeat frame-length 0.0))
+                     items)
+        health (clamp01 (/ (double (:health sc 100.0)) 100.0))
+        ammo (clamp01 (/ (double (:ammo-frac sc 0.0)) 1.5))
+        threat (clamp01 (/ (double (:threat sc 0.0)) 4.0))
+        aim (clamp01 (- 1.0 (double (:aim-error sc 1.0))))]
+    (assoc base 3 health 7 ammo 11 threat 15 aim)))
+
+(defn state-id-for [obs]
+  (or (:phase obs) :explore))
+
+(defn state-index-for [obs]
+  (case (state-id-for obs)
+    :explore 0 :combat 1 :retreat 2 0))
+
+(defn entity-id-for [obs]
+  (if (pos? (long (get-in obs [:scalars :threat] 0)))
+    :col:1
+    :col:0))
+
+(defn adapter-opts []
+  {:width frame-width :height frame-height :grid [2 2] :buckets 4
+   :active-bits 2 :event-threshold 1.0})
+
+(defn adapters []
+  [{:id :frame :adapter (visual/adapter (adapter-opts))}])
+
+(defn probe-observation []
+  (second (sensory/pipeline-observe
+           (sensory/make-pipeline (adapters))
+           {:frame (vec (repeat frame-length 0.0))})))
+
+(defn space []
+  (features/make-space (sensory/observation->feature-blocks (probe-observation))))
+
+(defn action-groups [scenario]
+  (actions/make-groups (:action-groups scenario)))
+
+(defn action-space [scenario]
+  (sm/action-space (mapv (fn [g] {:id (:id g) :actions (:actions g)})
+                        (action-groups scenario))))
+
+(defn descriptor [needs]
+  (sm/feature-space-descriptor
+   (vec (concat [{:id :htm :width tm-columns :modality :htm}
+                 {:id :region :width 8 :modality :region}]
+                (goals/drive-block-descriptors needs)))))
+
+(defn outcome-schema [needs]
+  (grounding/make-outcome-schema (vec needs) outcome-events {:threshold 0.05}))
+
+(defn normalized-scalars [obs]
+  (let [sc (:scalars obs {})]
+    [(clamp01 (/ (double (:health sc 100.0)) 100.0))
+     (clamp01 (/ (double (:ammo-frac sc 0.0)) 1.5))
+     (clamp01 (/ (double (:threat sc 0.0)) 4.0))
+     (clamp01 (/ (double (:aim-error sc 0.0)) 1.0))]))
+
+(defn prediction-error [before-obs after-obs]
+  (let [a (normalized-scalars before-obs)
+        b (normalized-scalars after-obs)]
+    (if (and (seq a) (seq b))
+      (clamp01 (/ (reduce + 0.0 (map (fn [x y] (Math/abs (- (double x) (double y)))) a b))
+                  (double (count a))))
+      0.0)))
+
+(defn outcome-signals [needs before-values after-values]
+  (into {}
+        (for [need needs
+              :let [id (:id need)
+                    before (double (goals/drive need (double (get before-values id 0.0))))
+                    after (double (goals/drive need (double (get after-values id 0.0))))]]
+          [id (max 0.0 (- before after))])))
+
+(defn sidecar-session
+  "Sidecar-backed env session matching the runtime env callback contract.
+  Evaluation closes it with :close! after the scenario/seed run."
+  [scenario seed]
+  (let [side (denv/sidecar-env (assoc scenario :seed seed :teacher? false))]
+    {:scenario scenario
+     :seed seed
+     :reset! (fn [] (env-api/reset-env side))
+     :step! (fn [action-vector]
+              (let [res (env-api/step-env side action-vector)]
+                {:observation (:observation res)
+                 :reward (double (:reward res 0.0))
+                 :raw-reward (double (or (get-in res [:info :raw-reward])
+                                         (:reward res 0.0)))
+                 :done? (boolean (:done? res))
+                 :feedback (double (:feedback res 0.0))
+                 :events (get-in res [:observation :events] #{})
+                 :info (:info res)}))
+     :close! (fn [] (denv/close-env! side))}))
+
+(defn env-spec
+  "Runtime env map contract over a session (:reset! :step!). The runtime env
+  state carries episode bookkeeping and the last raw reward; the external
+  session owns the simulator process."
+  [scenario session]
+  (let [needs (vec (:needs scenario))
+        max-steps (long (or (:max-steps scenario) 200))
+        latest (atom nil)]
+    {:initial {:episode-start? true :step 0 :state-id :explore
+               :entity :col:0 :raw-reward 0.0 :episode-raw-reward 0.0}
+     :observe
+     (fn [env-map]
+       (let [obs (if (:episode-start? env-map)
+                   (let [o ((:reset! session))]
+                     (reset! latest o)
+                     o)
+                   @latest)]
+         (when-not obs
+           (throw (ex-info "doom sensorimotor observe before session reset" {})))
+         {:inputs {:frame (frame-for obs)}
+          :needs (:need-values obs {})
+          :need-values (:need-values obs {})
+          :curiosity-key (state-id-for obs)
+          :decision-state (state-index-for obs)
+          :state-id (state-id-for obs)
+          :entity (entity-id-for obs)
+          :attention {:focus []}}))
+     :step
+     (fn [env-map {:keys [action action-vector]}]
+       (let [before-obs @latest
+             before-values (:need-values before-obs {})
+             before-drives (goals/drives needs before-values)
+             res ((:step! session) (vec action-vector))
+             obs2 (:observation res)
+             after-values (:need-values obs2 {})
+             after-drives (goals/drives needs after-values)
+             reward (double (:reward res 0.0))
+             raw-reward (double (:raw-reward res reward))
+             feedback (double (:feedback res 0.0))
+             step' (inc (long (:step env-map 0)))
+             terminal? (or (boolean (:done? res)) (>= step' max-steps))
+             drive-red (double (goals/goal-reward needs before-values after-values))
+             outcome-sigs (outcome-signals needs before-values after-values)
+             deltas (into {} (for [n needs
+                                   :let [id (:id n)]]
+                               [id (- (double (get after-values id 0.0))
+                                      (double (get before-values id 0.0)))]))
+             events (:events res)
+             pe (prediction-error before-obs obs2)
+             state-id (state-id-for obs2)
+             entity (entity-id-for obs2)
+             episode-raw (+ (double (:episode-raw-reward env-map 0.0)) raw-reward)]
+         (reset! latest obs2)
+         {:env (assoc env-map
+                      :episode-start? false :step step' :state-id state-id
+                      :entity entity :raw-reward raw-reward
+                      :episode-raw-reward episode-raw)
+          :reward reward
+          :terminal? terminal?
+          :need-values after-values
+          :need-deltas deltas
+          :drive-reduction drive-red
+          :feedback feedback
+          :signals {:drive-reduction drive-red :env-reward reward
+                    :feedback feedback}
+          :outcome-signals outcome-sigs
+          :outcome-goals outcome-sigs
+          :events events
+          :prediction-error pe
+          :outcome raw-reward
+          :transition {:action action :state-id (state-id-for before-obs)
+                       :next-state-id state-id :reward reward}}))}))
+
+(defn- probe-features [space frame]
+  (let [[_ obs] (sensory/pipeline-observe
+                 (sensory/make-pipeline (adapters))
+                 {:frame frame})
+        sm-obs (sm/encode-observation obs {:attention {:focus []}})]
+    (vec (sensory/observation->features (:sensory sm-obs) space))))
+
+(defn- initial-regions [scenario space as needs outcomes]
+  (let [groups (action-groups scenario)
+        a-count (long (sm/joint-action-count as))
+        frame-a (vec (for [i (range frame-length)]
+                       (if (even? i) 0.15 0.85)))
+        frame-b (vec (for [i (range frame-length)]
+                       (if (even? i) 0.75 0.25)))
+        cols-a (probe-features space frame-a)
+        cols-b (probe-features space frame-b)
+        cnt {:channel-id :reward :type :count :K 1
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:lo 0 :hi :inf}]}
+        bin {:channel-id :seen :type :binary :K 2
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:outcome 0} {:outcome 1}]}]
+    {:groups groups
+     :regions
+     (rst/make-state
+      {:seed 101
+       :initial-columns [{:id :col:0 :atom :frame-a :slice (vec cols-a)}
+                         {:id :col:1 :atom :frame-b :slice (vec cols-b)}]
+       :initial-regions
+       [{:id :region:0 :members [:col:0 :col:1]
+         :channels {:reward cnt :seen bin}}]
+       :action-model {:actions a-count :states model-states
+                      :outcomes (long (:size outcomes))
+                      :prior 1.0 :forget 0.99}})}))
+
+(defn- initial-states [scenario seed space as desc needs outcomes]
+  (let [{:keys [regions]} (initial-regions scenario space as needs outcomes)
+        groups (action-groups scenario)
+        a-count (long (sm/joint-action-count as))
+        attn-opts (merge {:budget 8 :fund 12.0 :sti 0.2
+                          :rent-rate 0.02 :wage-rate 0.2 :lti-floor 0.0}
+                         (:attention scenario))
+        credit-opts (merge {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
+                            :scale-rate 0.05 :scale-floor 1.0}
+                           (:credit scenario)
+                           {:w-curiosity 0.25})
+        scope-opts {:n 16 :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+        lat-cfg {:channels 1 :decays [0.5 0.93] :forget 0.98
+                 :level-discount 0.95 :prior-weight 1.0
+                 :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+                         :parent-same 0.05 :parent-cross 0.002
+                         :neighbor-same 0.08 :neighbor-cross 0.001}
+                 :scale-split [0.6 0.4] :max-branching 0.95
+                 :action-count a-count :action-forget 0.9 :action-prior-weight 1.0}]
+    {:groups groups
+     :initial
+     {:htm (tm/sequence-memory
+            {:column-count tm-columns :cells-per-column tm-cells-per-column
+             :min-threshold 4 :activation-threshold 4
+             :reduced-basal-threshold 4 :sample-size 4
+             :initial-permanence 0.5 :connected-permanence 0.6
+             :permanence-increment 0.1 :permanence-decrement 0.02
+             :basal-predicted-segment-decrement 0.05
+             :apical-input-size 0 :action-input-size (:n as)
+             :seed (+ 42 (long seed))})
+      :spatial-pooler
+      (sp/make-sp {:column-dimensions [tm-columns]
+                   :input-size (:n space)
+                   :activation-level 0.25
+                   :ff-potential-radius 1.0 :ff-init-frac 0.5
+                   :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+      :scope (srt/make-runtime scope-opts lat-cfg)
+      :regions regions
+      :decision {:head (region-decision/make-head
+                        {:option-values (vec (repeat a-count 0.0))})
+                 :selection nil :efe nil :action nil}
+      :habitual (habitual/make-habitual
+                 {:actions a-count :n-inputs (:n desc)
+                  :alpha 0.2 :eta 0.2 :gamma 0.9 :lambda 0.9 :epsilon 0.05})
+      :attention (attention/make-attention
+                  [:htm :region :action :drive :reward] attn-opts)
+      :credit (credit/make-credit credit-opts)
+      :arbiter (reduce arbiter/add-candidate
+                       (arbiter/make-arbiter
+                        {:feature-width (:n desc) :prior-var 0.04 :sigma2 0.02
+                         :forget 0.99 :explore :greedy :tau 1.0
+                         :seed (+ 1000 (long seed))})
+                       (range a-count))}}))
+
+(defn runtime-config [scenario as needs]
+  (let [a-count (long (sm/joint-action-count as))]
+    {:learn? true
+     :needs needs
+     :grounding {:max-active model-states :threshold 0.05 :beta 1.0
+                 :events outcome-events
+                 :state-fn (fn [ctx] (get-in ctx [:env-observation :state-id]))
+                 :next-state-fn (fn [ctx] (get-in ctx [:env-result :env :state-id]))}
+     :agenda {:max-entries 16 :floor 0.01 :decay-rate 0.02
+              :aging-rate 0.01 :aging-cap 2.0 :hysteresis 0.1
+              :cooldown 2 :ttl 500}
+     :curiosity {:beta 0.5 :max-bonus 1.0 :decay 0.99
+                 :critical-drive 0.75 :uncertainty-weight 0.0}
+     :skill {:width 16 :actions a-count :mode :event :horizon 1
+             :epsilon 0.0
+             :outcomes (into {} (for [need needs] [(:id need) {}]))}
+     :efe-opts {:horizon 2 :gamma 0.9 :costs (vec (repeat a-count 0.0))
+                :beam-width 4}
+     :combine {:planning-uncertainty-threshold 0.35}
+     :scope-observation-fn
+     (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
+     :regions-event-fn
+     (fn [ctx]
+       (let [eid (get-in ctx [:env-observation :entity] :col:0)
+             r (double (or (:last-reward ctx) 0.0))]
+         {:observations [{:entity-id eid :features (vec (:features ctx))
+                          :value 1.0}]
+          :channels {:reward (max 0.0 r) :seen (if (>= r 0.0) 1 0)}}))}))
+
+(defn runtime-opts
+  "Build runtime options for one Doom scenario and session."
+  [scenario session {:keys [seed] :or {seed 1}}]
+  (let [needs (vec (:needs scenario))
+        as (action-space scenario)
+        space (space)
+        desc (descriptor needs)
+        outcomes (outcome-schema needs)
+        {:keys [initial]} (initial-states scenario seed space as desc needs outcomes)
+        cfg (runtime-config scenario as needs)]
+    {:adapters (adapters)
+     :env (env-spec scenario session)
+     :action-space as
+     :feature-space space
+     :descriptor desc
+     :config cfg
+     :initial initial}))
+
+(defn make-runtime
+  "Construct a closed-loop sensorimotor runtime for a Doom scenario/session."
+  ([scenario session] (make-runtime scenario session {}))
+  ([scenario session opts]
+   (rt/make-runtime (runtime-opts scenario session opts))))

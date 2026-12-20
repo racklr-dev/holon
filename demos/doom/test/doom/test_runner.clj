@@ -18,6 +18,7 @@
             [doom.effectiveness-v4-test]
             [doom.modular-test]
             [doom.effectiveness-v5-test]
+            [doom.sensorimotor-test]
             [doom.telemetry-test]))
 
 (def unit-namespaces
@@ -36,6 +37,7 @@
     doom.effectiveness-v4-test
     doom.modular-test
     doom.effectiveness-v5-test
+    doom.sensorimotor-test
     doom.telemetry-test])
 
 (defn sidecar-configured? []

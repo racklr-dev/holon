@@ -104,6 +104,11 @@ jolt -M:run async-smoke --scenario basic --steps 40 --out results/async-smoke.tx
 
 # attention relevance from traces
 jolt -m doom.attention-eval --budget=6 results/traces.jsonl
+
+# separate unified sensorimotor runtime arm evaluation (RFN-PREREGISTRATION.md)
+jolt -M:rfn shard --scenario basic --seed 1 --episodes 60 --out results/rfn/shards/basic-seed1.edn
+jolt -M:rfn aggregate --shards-dir results/rfn/shards --out-dir results/rfn
+jolt -M:rfn latency --scenario defend_the_center --seed 1 --decisions 200
 ```
 
 ## Scenario summary

@@ -1,0 +1,130 @@
+(ns doom.sensorimotor-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [doom.rfn-eval :as rfn]
+            [doom.scenarios :as sc]
+            [doom.sensorimotor :as sm]
+            [holon.sensorimotor :as sens]
+            [holon.sensorimotor.runtime :as rt]))
+
+(defn- toy-obs [{:keys [health ammo threat aim phase events]}]
+  {:items (cond-> {}
+            (pos? (long threat))
+            (assoc :enemy-center-near
+                   {:code (long-array [0 2 4 6]) :category :enemy
+                    :sector :center :distance :near :salience 1.0})
+            (= phase :retreat)
+            (assoc :health-center-far
+                   {:code (long-array [8 10 88 90]) :category :health
+                    :sector :center :distance :far :salience 0.6}))
+   :scalars {:health health :ammo ammo :ammo-frac (/ ammo 50.0)
+             :threat threat :enemy-prox (if (pos? (long threat)) 0.8 0.0)
+             :aim-error aim :hits 0.0 :kills 0.0 :damage 0.0}
+   :need-values {:health health :ammo (/ ammo 50.0)
+                 :threat threat :aim aim}
+   :phase phase
+   :targets {:enemy-bearing (when (pos? (long threat)) 0.1)
+             :enemy-sector (when (pos? (long threat)) :center)
+             :enemy-distance (when (pos? (long threat)) :near)
+             :enemy-count threat}
+   :events events :tics 0 :raw-vars {:health health :ammo2 ammo}
+   :done-reason nil})
+
+(defn- toy-session [scenario]
+  (let [step (atom 0)
+        obs-at (fn [i]
+                 (toy-obs {:health (max 60.0 (- 100.0 (* 3.0 i)))
+                           :ammo (max 0.0 (- 50.0 (* 2.0 i)))
+                           :threat (if (>= i 3) 0 1)
+                           :aim (if (>= i 3) 0.0 0.12)
+                           :phase (if (>= i 3) :explore :combat)
+                           :events (if (= i 1) #{:hit} #{})}))]
+    {:scenario scenario :seed 1
+     :reset! (fn [] (reset! step 0) (obs-at 0))
+     :step! (fn [action-vector]
+              (let [i (swap! step inc)
+                    obs (obs-at i)]
+                {:observation obs
+                 :reward (if (= i 1) 1.0 0.0)
+                 :raw-reward (if (= i 1) 1.0 -1.0)
+                 :done? false :feedback 0.0 :events (:events obs)
+                 :info {:raw-reward (if (= i 1) 1.0 -1.0)}}))
+     :close! (fn [] nil)}))
+
+(deftest doom-frame-descriptor-and-action-space-adapter
+  (let [scenario (sc/load-scenario :basic)
+        obs (toy-obs {:health 40.0 :ammo 25.0 :threat 1 :aim 0.25
+                      :phase :combat :events #{:hit}})
+        frame (sm/frame-for obs)
+        as (sm/action-space scenario)
+        desc (sm/descriptor (:needs scenario))
+        groups (sm/action-groups scenario)]
+    (is (= 16 (count frame)))
+    (is (every? #(and (<= 0.0 (double %)) (<= (double %) 1.0)) frame))
+    (is (= 0.4 (double (nth frame 3))) "health normalized into extra column")
+    (is (= 0.3333333333333333 (/ 25.0 50.0 1.5) (double (nth frame 7))))
+    (is (pos? (double (nth frame 1))) "center-near entity salience in grid")
+    (is (= [3 2] (mapv :actions groups)))
+    (is (= 6 (long (sens/joint-action-count as))))
+    (is (contains? (:blocks desc) :drive-threat-normalized))
+    (is (= 2 (count (:needs (sm/outcome-schema (:needs scenario))))))
+    (testing "frame changes reflect observation changes"
+      (is (not= frame (sm/frame-for (assoc obs :scalars
+                                            (assoc-in (:scalars obs) [:health] 100.0))))))))
+
+(deftest runtime-closed-loop-wiring-over-toy-doom-session
+  (let [scenario (assoc (sc/load-scenario :basic) :max-steps 4)
+        session (toy-session scenario)
+        r0 (sm/make-runtime scenario session {:seed 1})
+        r1 (rt/step r0)
+        r2 (rt/step r1)
+        snap (rt/snapshot r2)
+        r3 (rt/step (rt/restore snap))
+        reset1 (rt/step (rt/reset r3))
+        st (dissoc r3 :holon.sensorimotor.runtime/config
+                   :holon.sensorimotor.runtime/collaborators)]
+    (is (= 0 (:step r0)))
+    (is (sens/validate-state (dissoc r0 :holon.sensorimotor.runtime/config
+                                     :holon.sensorimotor.runtime/collaborators)))
+    (is (= 1 (:step r1)))
+    (is (= 2 (count (get-in r1 [:decision :action-vector]))))
+    (is (= 6 (count (get-in r1 [:decision :selection :scores]))))
+    (is (= #{:threat :aim} (set (keys (:skill r1)))))
+    (is (= 2 (count (:needs (:outcome-schema (:grounding r1))))))
+    (is (= 6 (long (get-in r1 [:regions :action-model :actions]))))
+    (is (= 4 (long (get-in r1 [:regions :action-model :states]))))
+    (is (= 0.25 (double (get-in r1 [:credit :w-curiosity]))))
+    (is (contains? (:credit-channels r1) :curiosity))
+    (is (contains? (:credit-channels r1) :drive-reduction))
+    (is (= 1.0 (double (get-in r1 [:env :episode-raw-reward]))))
+    (is (some? (get-in r1 [:observation :drive-features])))
+    (is (some? (:agenda r1)))
+    (is (some? (:curiosity r1)))
+    (is (some? (get-in r1 [:decision :skill-proposal])))
+    (is (sens/validate-state st))
+    (testing "restore continues deterministically from the restored snapshot"
+      (is (= 3 (:step r3)))
+      (is (= 0 (:step (rt/reset r3))))
+      (is (= 1 (:step reset1)))
+      (is (= 1 (:step (:env reset1))))
+      (is (= 1.0 (double (get-in reset1 [:env :episode-raw-reward])))))))
+
+
+(deftest rfn-summary-and-frozen-comparison
+  (let [rows [{:scenario :basic :seed 1 :episode 0 :reward 10.0 :steps 5
+               :reached? true :block 0 :diagnostics {:steps 5 :mean-total-drive 1.0}}
+              {:scenario :basic :seed 2 :episode 0 :reward 2.0 :steps 7
+               :reached? false :block 0 :diagnostics {:steps 7 :mean-total-drive 0.5}}]
+        summary (rfn/summarize-rows rows)
+        frozen {:controls {:default {:basic
+                                     {:agent {:n 120 :mean-reward 1.0
+                                              :mean-steps 6.0 :reached 1
+                                              :per-seed {1 {:mean-reward 0.0}
+                                                         2 {:mean-reward 2.0}}}}}}}
+        cmp (rfn/compare-frozen summary :basic frozen)]
+    (is (= 2 (:n summary)))
+    (is (= 6.0 (double (:mean-reward summary))))
+    (is (= 1 (long (:reached summary))))
+    (is (= {1 10.0 2 2.0} (into {} (for [[k v] (:per-seed summary)]
+                                      [k (double (:mean-reward v))]))))
+    (is (= 5.0 (double (get-in cmp [:agent :diff]))))
+    (is (= 120 (get-in cmp [:agent :frozen-n])))))
