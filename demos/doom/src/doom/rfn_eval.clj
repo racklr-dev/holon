@@ -312,10 +312,20 @@
             ", skill-proposal " (format "%.3f" (double (get-in d [:runtime :skill-proposal-rate] 0.0)))))
      ["" "No defaults or accepted artifacts were changed; adoption is not automatic." ""])))
 
+(defn- normalize-diagnostic-row
+  "Lift episode capacity/telemetry diagnostics to top level for
+  holon.telemetry/learning-diagnostics while retaining nested diagnostics."
+  [row]
+  (let [d (:diagnostics row {})]
+    (merge (select-keys d [:indicators :tm-used-cells :tm-unused-cells
+                           :tm-live-cells :tm-burst-rate
+                           :tm-prediction-accuracy :sp-used-columns])
+           row)))
+
 (defn aggregate
-  [shards-dir out-dir & {:keys [commit]}]
+  [shards-dir out-dir & {:keys [commit shard-commit]}]
   (let [shards (read-shards shards-dir)
-        rows (vec (mapcat :rows shards))
+        rows (vec (map normalize-diagnostic-row (mapcat :rows shards)))
         frozen (frozen-controls)
         scenarios-present (vec (sort-by name (distinct (map :scenario rows))))
         arms-summary (into {}
@@ -371,6 +381,7 @@
         provenance {:schema-version 1
                     :arm arm
                     :source-commit commit
+                    :shard-commit shard-commit
                     :frozen-v5-path frozen-v5
                     :evidence :separate-rfn-evaluation
                     :note "Run in a clean committed working tree; latency/run timings are informational."}]
@@ -439,8 +450,11 @@
       "aggregate"
       (let [dir (or (:shards-dir opts) (str out-dir "/shards"))
             out (or (:out-dir opts) out-dir)
-            res (aggregate dir out :commit (or (:commit opts)
-                                                (System/getenv "RFN_COMMIT")))]
+            res (aggregate dir out
+                           :commit (or (:commit opts)
+                                       (System/getenv "RFN_COMMIT"))
+                           :shard-commit (or (:shard-commit opts)
+                                             (System/getenv "RFN_SHARD_COMMIT")))]
         (println "aggregated" (:rows res) "rows to" out)
         (doseq [sid scenarios]
           (let [s (get-in res [:summary :arms arm sid])]
