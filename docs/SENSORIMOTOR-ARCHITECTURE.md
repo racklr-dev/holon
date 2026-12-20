@@ -585,3 +585,49 @@ default or Doom artifact changes):
   **15 / 76**, quality gate PASS zero deltas, C0 PASS 20/20 byte-identical
   (`summary.edn` `e13be9b2...`, `rows.edn` `57600413...`, `calibration.edn`
   `f496e54e...`). `holon-e7h.9` (opt-in Doom adapter/eval) remains deferred.
+
+
+## Review-5 batch (`holon-907`): hierarchy planning/runtime hardening
+
+Without changing engine defaults, domain-generic layout or accepted
+v5/v5-post-remediation/tuning-r1/S1b-2 artifacts:
+
+- **Option-aware multi-hop planning & risk (`907.1`/`.2`):** relational
+  options plan over sparse state-dependent (basin, option) rows using each
+  continuation basin's own stay/reach options, real transition/outcome/
+  duration statistics, portals/top-down prior and per-row parameter novelty;
+  root candidate indices map directly to current-basin options without dense
+  A*S*S rows. Failure/damage risk penalties use bounded posterior failure rate
+  and normalized expected damage per attempt with configurable weights.
+- **Terminal episode reset & fresh episode start (`907.3`):** terminal frames
+  clear transient hierarchy level current/confidence/cache/active/top-down/
+  goal-SDR state while preserving learned semi-Markov models, options,
+  durations, portals, counters, goal IDs and config. The next episode's first
+  frame initializes levels from the new external state without phantom
+  partitioner/boundary/portal transitions; runtime terminal soft reset clears
+  grounding `:current-id` so fresh observations resolve state.
+- **Runtime wiring (`907.4`):** persistent region calibration shock regimes
+  propagate to hierarchy shock/CUSUM/interrupts; decision top-down EFE opts
+  use coordinator config for attenuation matching coordinator/telemetry
+  precision; needs-derived hierarchy preferences fall back to the level0
+  outcome schema when runtime grounding is absent.
+- **Top-down cascade & active level (`907.5`):** boundary/interrupt updates
+  cascade top-down (higher affected parent selects before lower levels) and
+  active top-level/option metadata preserves the highest active level for
+  stable agenda/attention/telemetry.
+- **Partition sync, interrupts, metastable edges (`907.6`–`.8`):** Level1
+  split/merge clears stale top-down/EFE caches and resyncs Level2+ mappings/
+  models/options/portals/currents idempotently; failed interrupt/boundary
+  stats decay once; timeouts apply only to reach options; max-degree unexpected
+  exits skip new targets instead of evicting learned options; partitioner
+  cumulative ID capacity is separated from active `:max-basins` (optional
+  `:max-basin-ids` hard bound); portal transfers sum additively; disconnected
+  weak components have positive spectral gap/strong timescale separation and
+  can spawn.
+- **Domain-neutrality guard (`907.10`):** engine source and tests use generic
+  episode-start/terminal/need wording; layout scan rejects game/adapter tokens,
+  env-state keywords and death/spawn-frame phrases while allowing generic
+  region `:death`, hierarchy `:spawn` and system health-assessment terms.
+- **Final verification:** see `QUALITY-BASELINE-REVIEW.md` and
+  `HIERARCHICAL-PLANNING.md` §7 for review-5 baseline provenance and
+  clean-archive verification.

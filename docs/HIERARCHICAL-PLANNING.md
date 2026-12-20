@@ -18,6 +18,13 @@ Doom unit **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
 **15 / 76**, quality gate PASS with zero queue/lint/duplicate deltas, and C0
 PASS 20/20 with `summary.edn`/`rows.edn`/`calibration.edn` byte-identical.
 
+Review-5 (`holon-907`) hardening landed on top of the e7h contract at
+`5f2ba10` (`907.1`), `db5cbcb` (`907.2`), `a426d25` (`907.3`),
+`e02b067` (`907.4`), `34b66b4` (`907.5`), `9c49dd6` (`907.6`),
+`470a467` (`907.7`), `6039e81` (`907.8`), and `5dcb956` (`907.10`);
+review-5 final docs/baseline/verification is `907.9` (see §7 review-5 batch).
+Hierarchy remains opt-in/default-off and accepted artifacts remain untouched.
+
 ## 1. Goals, non-goals and integration invariants
 
 `holon-e7h` adds an emergent, event-driven, multi-timescale hierarchy of
@@ -827,14 +834,27 @@ When enabled, hierarchy is part of the single loop:
   keeps root candidate indices mapped to the current basin's option list,
   without a dense A*S*S action model or dummy continuation self/zero rows;
   `efe-math` shares predictive step math with the dense EFE rollout path.
-  Top-down state priors still align to basin state indices.
+  `hierarchy-risk` adds bounded posterior failure-rate and normalized
+  expected-damage risk penalties (`:failure-risk-weight`,
+  `:damage-risk-weight`, default 1, zero disables) to step EFE totals/terms
+  and selection/telemetry metadata; top-down state priors align to basin
+  state indices.
 - **Event clock/sojourn:** `hierarchy-stage` accumulates primitive reward,
   need-deltas, events and damage per level, bubbles lower-level sojourn
   summaries on boundary crossings only (higher levels are not touched on
   routine frames), records option-termination events with elapsed primitive tick
   duration, encoded shared-schema outcome, portal exit microstate and failure/
   relabel metadata, and keeps bounded deterministic event logs/clock counters.
-  Dormant ticks are counted without planning/update work.
+  Dormant ticks are counted without planning/update work. Terminal frames
+  reset episode-transient level current/confidence/cache/active/top-down
+  state while preserving learned semi-Markov models/options/durations/
+  portals/counters/goal IDs/config; the episode-start frame reinitializes
+  levels top-down from the fresh external state without logging a phantom
+  partitioner edge, boundary crossing or portal update, and runtime clears
+  grounding `:current-id` on terminal soft reset. Multi-level boundaries
+  and interrupts cascade top-down (update all affected levels, replan from
+  the highest affected parent down with fresh top-down priors) while
+  selection preserves the highest active top-level/option.
 - **Consolidation/spawning/interrupts/hindsight:** `hierarchy-consolidation`
   maintains the sustained-residual evidence window and archive-retired-goal
   helpers. It evaluates
@@ -850,11 +870,28 @@ When enabled, hierarchy is part of the single loop:
   checks the Gamma-Poisson duration upper bound, records failed self-transition/
   outcome/duration and failure/damage stats on interrupts, replans once, and
   applies separate weighted hindsight relabeling to the achieved-basin option
-  with intended failure stats kept distinct.
+  with intended failure stats kept distinct. Failed option/boundary updates
+  decay each row once (shared `semimarkov-failure` helper), timeouts apply
+  only to reach options, and `ensure-reach-option` skips new targets at
+  max-degree instead of evicting learned options. Level1 repartitioning clears
+  stale level/coordinator top-down/EFE caches, refreshes active metadata,
+  and `hierarchy-sync` resyncs Level2+ partitions/models/options/portals/
+  adjacency/current micros via transfer maps (new split basins map into
+  existing parent basins, merged basins prune retired IDs, additive portal
+  merge and exit remapping, idempotent repeated sync). The metastable
+  partitioner separates active `:max-basins` from bounded cumulative ID
+  capacity (optional `:max-basin-ids` hard bound with `:registry-capacity`
+  rejection), sums portal-transfer counts additively, and computes
+  disconnected-component spectral gap/timescale separation so disconnected
+  weak components can spawn.
 - **Runtime/TM/habitual/agenda/attention:** `hierarchy-runtime` owns the opt-in
   config block and collaborator attachment, merges top-down EFE opts with
   current drive/surprise attenuation in `standard-decision`, maps runtime
-  shock/residual signals, and attaches hierarchy/habitual telemetry. When
+  shock/residual signals (including persistent region channel-calibration
+  shock transitions), passes coordinator config to top-down EFE opts so
+  decision precision matches coordinator attenuation/telemetry, and falls
+  back to the level0 outcome schema for needs-derived preferences when
+  runtime grounding is absent; attaches hierarchy/habitual telemetry. When
   enabled, `make-runtime` appends per-level `:goal/level-0`…
   `:goal/level-<max-levels>` blocks (width `:goal-block-width`, modality
   `:goal`) to shared descriptor and observation feature space, widens initial
@@ -1016,6 +1053,66 @@ with byte-identical summary/rows/calibration artifacts).
   quality selftest/gate, C0 PASS byte-identical artifacts; default-off
   hierarchy preserves prior behavior and opt-in synthetic hierarchy tests
   pass; accepted artifacts/parked S1b-2 untouched; bead evidence/commits.
+
+## 7. Review-5 batch (`holon-907`): planning/runtime hardening
+
+This batch closes the review-5 findings without changing engine defaults,
+domain-generic layout or accepted v5/v5-post-remediation/tuning-r1/S1b-2
+artifacts. Hierarchy remains opt-in/default-off.
+
+- **Multi-hop option-aware planning & risk (`907.1` `5f2ba10`, `907.2`
+  `db5cbcb`):** `hierarchy-option-planning` replaces the dense source-only
+  option-action model with sparse state-dependent per-(basin, option) rows;
+  continuation planning evaluates each reachable basin's own local options
+  with real transitions/outcomes/durations/portals/novelty, no dummy
+  continuation rows/dense A*S*S tensor, and preserves root index mapping.
+  `hierarchy-model` shares basin/option indexing, `efe-math` shares EFE
+  predictive step math (`step-efe-predictive`) with default dense rollout
+  unchanged, and `hierarchy-risk` adds bounded failure/damage risk penalties
+  with configurable weights and EFE selection/telemetry exposure.
+- **Terminal episode reset (`907.3` `a426d25`):** terminal frames reset
+  transient level current/confidence/cache/active/top-down/goal-SDR state
+  while preserving learned models/options/durations/portals/counters/goal
+  IDs/config; fresh episode frames initialize levels from the new state
+  without phantom partitioner/boundary/portal transitions, runtime clears
+  grounding `:current-id`, and prev-state fallback prefers fresh observations.
+- **Runtime wiring (`907.4` `e02b067`):** persistent region
+  channel-calibration shock transitions feed hierarchy shock/CUSUM/interrupts;
+  `decision-opts` uses coordinator config for top-down attenuation (matching
+  EFE precision, coordinator and telemetry); `prefs-for` falls back to the
+  level0 outcome schema for needs-derived preferences when grounding is
+  absent.
+- **Top-down cascade & active level (`907.5` `34b66b4`):** boundary and
+  interrupt replans update affected levels then select descending from the
+  highest affected parent so lower levels observe fresh top-down priors;
+  selection preserves the highest active top-level/option and keeps
+  telemetry/agenda/attention stable while higher levels are active.
+- **Partition sync (`907.6` `9c49dd6`):** Level1 split/merge clears stale
+  cache/top-down references and `hierarchy-sync` projects Level2+ mappings,
+  transfers sparse models with explicit basin maps, remaps portal exits,
+  preserves valid current options/goal slots, validates and is idempotent on
+  repeated identical sync.
+- **Interrupt edge fixes (`907.7` `470a467`):** `semimarkov-failure`
+  applies a single row decay for failed option/boundary updates (standalone
+  `record-failure`/`observe-option` semantics unchanged); duration timeouts
+  apply only to reach options; max-degree unexpected exits skip new targets
+  rather than evicting learned options.
+- **Metastable edge fixes (`907.8` `6039e81`):** partitioner active cap
+  (`:max-basins`) separated from bounded cumulative registry capacity
+  (optional `:max-basin-ids` hard bound); additive portal transfer sums on
+  merged pairs with exit keys preserved; disconnected weak components report
+  positive spectral gap and strong timescale separation and can spawn.
+- **Domain-neutrality scrub & guard (`907.10` `5dcb956`):** engine source
+  comments/docstrings, hierarchy/sensorimotor docs and tests use generic
+  reward/need/episode/terminal/fresh-episode terminology; layout guard rejects
+  game/adapter tokens, env-state keywords and death/spawn-frame phrases while
+  allowing generic region `:death`, hierarchy `:spawn` and system
+  health-assessment terminology.
+- **Tests:** `hierarchy-planner-test`, `hierarchy-interrupts-test`, expanded
+  `hierarchy-test`/`hierarchy-consolidation-test`/`metastable-test`/
+  `runtime-test` and layout guard tests; target/full engine green; quality
+  gate zero new/worse queue, lint or duplicate deltas before final baseline
+  refresh (provenance recorded in `QUALITY-BASELINE-REVIEW.md`).
 
 ## 8. Research references (URLs)
 
