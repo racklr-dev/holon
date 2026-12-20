@@ -463,6 +463,14 @@ engine defaults, domain-generic layout or accepted Doom artifacts.
   bounded eviction when over capacity; `spatial-pooler/decode-sp` validates a
   present `:seg-last-used` array length while still defaulting missing legacy
   arrays.
+- **Docs and quality cleanup** (`770.8`): shared conjugate helpers moved from
+  `agent.conjugate` into `holon.canonical` so region code no longer imports
+  `holon.agent`; semi-Markov validation/duration helpers split into dedicated
+  namespaces and grounding/curiosity/habitual helpers kept under queue
+  thresholds without baselining new entries or duplicate families. Habitual
+  sparse state validation rejects non-integer action/feature indices before
+  coercion. The quality baseline was refreshed from the clean archive and the
+  full clean-archive verification suite passed.
 
 Hierarchy work is paused after the `holon-e7h.1` design doc and `holon-e7h.2`
 semi-Markov module commits landed before the review-3 sequencing gate; no

@@ -1,6 +1,59 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `cd509cd` (2026-12-20)
+## Current baseline: refreshed from clean commit `5c3e2f0` (2026-12-19)
+
+Refreshed from a clean archive of commit `5c3e2f0` (review-3 batch: agenda
+aging, sparse habitual TD updates, opt-in focus gating, TM-burst curiosity
+attribution timing, terminal soft reset, grounded state resolution,
+grounding/curiosity/spatial-pooler edge fixes, and conjugate import-layout/
+quality cleanup) using `jolt -M:quality baseline` with pinned jolt-metrics
+v0.9.0 and the deterministic static profile (`:git false :abstractions false`).
+The baseline was generated in the clean archive (`git archive 5c3e2f0`
+extracted outside the working tree) and copied back unchanged; no dirty or
+uncommitted files were involved and no source code was changed for the
+baseline refresh. The refreshed `quality/metrics-baseline.edn` SHA-256 is
+`a33be636c65b32737f78cd990e731af03ca5dfbcf4d0e9290647f828d591cc11`.
+
+- Clean analysis at `5c3e2f0`: files=297, unreadable=0, functions=4808,
+  loc=103846, maintainability-avg=55.388, queue=945 (338 critical / 607
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`cd509cd`): fixed=1, improved=6, worse=0,
+  new=0, unchanged=939, not-analyzed=0. `agent.grounding/merge-states` is
+  fixed (self-merge short-circuit plus extracted state-count helpers); the
+  six improvements are `agent.q` sparse-table helpers (trace-map conversion,
+  cap, decay/add/update group sparse). No new critical or warning entries.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0. Shared conjugate helpers moved from
+  `agent.conjugate` to `holon.canonical` (fixing region->agent import layout
+  violations); semi-Markov validation/duration split and grounding/curiosity/
+  habitual helpers refactored to stay under queue thresholds without
+  baselining new entries or duplicates; habitual sparse index validation now
+  rejects non-integer action/feature keys before coercion.
+- New behavior reviewed: agenda aging only lifts pending concerns and resets
+  on activation/demotion; habitual learner keeps EDN-safe sparse
+  weights/traces with Watkins Q(lambda) updates and all-negative max handling;
+  focus gating is opt-in and matches explicit block/namespace focus without
+  filtering unrelated modalities; curiosity TM-burst error is attributed at
+  activation to the previous key/action with explicit prediction errors
+  preserving current-key semantics; terminal steps soft-reset TM/attention
+  episode state and pending context while preserving learned state; grounded
+  state resolves before EFE planning; grounding self-merge, bounded curiosity
+  LRU ordering and spatial-pooler `:seg-last-used` validation are covered.
+  Hierarchy remains paused after `holon-e7h.1`/`.2` pending explicit sign-off;
+  engine defaults and Doom tuning/adoption artifacts are unchanged, and
+  accepted v5/v5-post-remediation/tuning-r1 and parked S1b-2 results are
+  untouched.
+- Clean-archive verification at `5c3e2f0` with refreshed baseline: engine
+  **774 tests / 202,249 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom+sidecar **98 / 3,714**, quality selftest **15 / 76**,
+  clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (SHA-256
+  `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing
+  varies.
+
+## Previous baseline: refreshed from clean commit `cd509cd` (2026-12-20)
 
 Refreshed from a clean archive of commit `cd509cd` (review-2 batch:
 closed-loop timing/integration fixes, runtime validation/canonicalization
@@ -64,7 +117,7 @@ were involved and no source code was changed for the baseline refresh.
   `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing
   varies.
 
-## Current baseline: refreshed from clean commit `0407355` (2026-12-19)
+## Previous baseline: refreshed from clean commit `0407355` (2026-12-19)
 
 Refreshed from a clean archive of commit `0407355` (holon-rfn Doom adapter,
 separate rfn protocol/results, drive-feature joint SDR lane fix, scope
