@@ -522,3 +522,15 @@
     (is (some #{off-norm} healthy) "healthy value activates normalized lane")
     (is (not-any? #{off-deficit off-drive} healthy)
         "healthy drive produces no active deficit/drive lanes")))
+
+
+(deftest runtime-default-scope-observation-clamps-negative-reward
+  (let [base (synthetic-opts)
+        opts (-> base
+                 (update :config dissoc :scope-observation-fn)
+                 (assoc :env (update (:env base) :step
+                                     (fn [f]
+                                       (fn [env action]
+                                         (assoc (f env action) :reward -0.2))))))]
+    (is (= 2 (:step (rt/advance (rt/make-runtime opts) 2)))
+        "negative env rewards are clamped for non-negative scope observations")))

@@ -425,7 +425,7 @@
                (let [bits (sdr/sdr (or (:spatial-columns ctx) (:features ctx)))
                      y (if-let [f (:scope-observation-fn config)]
                          (f ctx)
-                         (double-array [(double (or (:last-reward ctx) 0.0))]))
+                         (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
                      opts (when-let [pa (:prev-action ctx)]
                             (let [a (if-let [f (:scope-action-fn config)]
                                       (f pa ctx)
