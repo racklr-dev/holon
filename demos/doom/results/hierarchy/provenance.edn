@@ -1,0 +1,1 @@
+{:schema-version 1, :arm "sensorimotor-hierarchy", :source-commit "c4cc21d", :shard-commit "c4cc21d", :frozen-v5-path "results/effectiveness-v5/summary.edn", :evidence :separate-hierarchy-evaluation, :note "Run in a clean committed working tree; latency/run timings are informational."}
