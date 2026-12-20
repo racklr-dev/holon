@@ -97,8 +97,8 @@ uses duration-weighted continuation discount `E[gamma^tau]` (exact for the
 Gamma-Poisson predictive node in §4.4), not `gamma^E[tau]`. This is chosen
 because `gamma^tau` is convex in `tau` for `0 < gamma < 1`, so Jensen's
 inequality gives `gamma^E[tau] <= E[gamma^tau]`: using the mean alone
-systematically overestimates continuation value (and therefore under-penalizes
-long options). `gamma^E[tau]` remains available as an explicit documented
+systematically underestimates continuation value (and therefore over-penalizes
+long/variable options). `gamma^E[tau]` remains available as an explicit documented
 approximation mode (`:duration-discount-mode :mean`) and is the deterministic
 fallback when only a scalar expected duration is supplied. With deterministic
 duration `tau`, both modes equal `gamma^tau`; absent duration defaults to
