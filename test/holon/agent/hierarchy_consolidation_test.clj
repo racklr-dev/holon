@@ -4,6 +4,7 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-consolidation :as cons]
+            [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as m]
@@ -431,3 +432,58 @@
       (let [c5 (h/step c4 step)]
         (is (= 3 (count (:levels c5)))
             "no per-frame respawn after level cap/empty top evidence")))))
+
+
+(deftest hierarchy-goal-id-registry-stable-across-partition-merge
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        old-part (singleton-partition
+                  [:a :b :c] [A B C]
+                  {A #{B} B #{A C} C #{B}})
+        AB [:basin :a]
+        new-part {:schema-version 1 :type :partition
+                  :micro->basin {:a AB :b AB :c C}
+                  :basin->micros {AB [:a :b] C [:c]}
+                  :basins {AB {:id AB :members [:a :b]
+                               :size 2 :confidence 1.0}
+                           C {:id C :members [:c]
+                              :size 1 :confidence 1.0}}
+                  :adjacency {AB #{C} C #{AB}}
+                  :portals {}
+                  :metrics {:n-micro 3 :n-basins 2 :micro-diameter 2
+                            :basin-diameter 1 :internal-dwell-ratio 0.8
+                            :boundary-flux 0.2 :spectral-gap 0.2
+                            :timescale-separation 2.0}
+                  :status :partition
+                  :canonical-order [:a :b :c]}
+        cfg {:max-levels 3 :spawn-min-evidence 20
+             :consolidation-interval 100 :min-basin-size 1
+             :min-clusters 2 :max-clusters 2 :min-timescale-separation 1.2
+             :min-dwell-ratio 0.3 :max-boundary-flux 0.7
+             :min-edge-count 1.0 :forget 1.0
+             :partition-hysteresis {:cadences 1 :min-overlap 0.5}}
+        c0 (make-coord cfg 2)
+        c1 (h/attach-partition c0 old-part)
+        c2 (h/step c1 (assoc (step-data :a :a 0.0 {} [])
+                             :drive-residual 0.0))
+        opt-b (sm/reach-option-id A B)
+        slot-before (get-in c2 [:goal-ids :id->slot opt-b])
+        reg (:registry (get-in c2 [:consolidation :partitioner]))
+        reg2 (reduce (fn [r id] (first (grounding/ensure-state r id)))
+                     reg [AB C])
+        c3 (cons/sync-level1-partition c2 {:partition new-part
+                                           :evidence-count 5 :registry reg2})
+        goal-ids (:goal-ids c3)
+        new-opt (sm/reach-option-id AB C)
+        [reg-after _bits] (goals/ensure-goal-sdr goal-ids new-opt)
+        slot-new (get-in reg-after [:id->slot new-opt])]
+    (is (some? slot-before))
+    (is (seq (get-in c2 [:goal-sdrs 1])))
+    (is (= slot-before (get-in goal-ids [:archived opt-b]))
+        "retired merged option keeps archived stable goal slot")
+    (is (not (contains? (:id->slot goal-ids) opt-b)))
+    (is (= 1 (long (:next-slot goal-ids))))
+    (is (= 1 (long slot-new))
+        "new option allocates a fresh slot, never reusing archived slot")
+    (is (= 2 (long (:next-slot reg-after))))
+    (is (= c3 (h/restore (h/snapshot c3))))
+    (is (h/validate-coordinator c3))))

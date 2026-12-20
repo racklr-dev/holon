@@ -69,3 +69,13 @@
   [reg id]
   (let [[reg' slot] (ensure-slot reg id)]
     [reg' (encode-slot-bits reg' slot)]))
+
+
+(defn archive-retired
+  "Archive each old goal ID that is no longer present in new IDs, keeping its
+  stable slot mapping in :archived; active IDs keep their slots."
+  [reg old-ids new-ids]
+  (let [keep (set new-ids)]
+    (reduce (fn [r id]
+              (if (contains? keep id) r (archive-id r id)))
+            reg old-ids)))

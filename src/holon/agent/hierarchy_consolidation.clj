@@ -2,7 +2,8 @@
   "Slow-cadence hierarchy consolidation: sustained-residual evidence window,
   emergent multi-level spawning criteria, top-level repartitioning and
   partition sync with count/portal/duration/option transfer."
-  (:require [holon.agent.hierarchy-levels :as levels]
+  (:require [holon.agent.hierarchy-goals :as goals]
+            [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as metastable]
@@ -178,6 +179,14 @@
     (assoc lvl :semimarkov model
                :options (planner/option-records model))))
 
+(defn- register-level-goal [coord idx lvl]
+  (if-let [oid (get-in lvl [:current :option])]
+    (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
+      (-> coord
+          (assoc :goal-ids gids)
+          (assoc-in [:goal-sdrs (long idx)] bits)))
+    coord))
+
 (defn- spawn-level [coord partition counts tick]
   (let [candidate (assoc partition :portals (candidate-portals partition counts))
         idx (count (:levels coord))
@@ -186,6 +195,7 @@
                    (assoc :levels (conj (:levels coord) lvl))
                    (update-in [:stats :dormant-ticks] assoc idx 0)
                    (levels/bump-stat :spawns 1)
+                   (register-level-goal idx lvl)
                    (assoc-in [:spawn :pending-candidate] nil)
                    (assoc-in [:spawn :pending-count] 0)
                    (assoc-in [:spawn :last-result]
@@ -251,6 +261,10 @@
       (let [idx (dec n)]
         {:idx idx :top (nth levels idx) :child (nth levels (dec idx))}))))
 
+(defn- archive-option-goals [coord old-level lvl]
+  (update coord :goal-ids goals/archive-retired
+          (map :id (:options old-level)) (map :id (:options lvl))))
+
 (defn- accept-repartition [coord {:keys [idx top]} candidate tick]
   (let [cfg (:config coord)
         lvl (transfer/transfer-level top candidate {:config cfg})
@@ -259,6 +273,7 @@
         splits (long (get stats :split 0))
         merges (long (get stats :merge 0))]
     (-> coord
+        (archive-option-goals top lvl)
         (assoc-in [:levels idx] lvl)
         (assoc-in [:levels idx :consolidation :pending-transfer] nil)
         (update-in [:stats :splits] (fnil + 0) splits)
@@ -361,13 +376,15 @@
 
 (defn- level1-transfer-accept [coord part lvl]
   (let [cfg (:config coord)
-        old-part (:basin-map (get-in coord [:levels 1]))
+        old-level (get-in coord [:levels 1])
+        old-part (:basin-map old-level)
         stats (transfer-stats
                (transfer-descriptors-for old-part (:partition part) cfg))
         splits (long (get stats :split 0))
         merges (long (get stats :merge 0))
         tick (long (get-in coord [:clock :tick] 0))]
     (-> coord
+        (archive-option-goals old-level lvl)
         (assoc-in [:levels 1] lvl)
         (assoc-in [:levels 1 :consolidation :evidence-count]
                   (long (:evidence-count part 0)))

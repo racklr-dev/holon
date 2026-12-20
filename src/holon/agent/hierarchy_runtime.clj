@@ -2,10 +2,12 @@
   "Runtime integration helpers for the opt-in hierarchy stage: config block
   creation, EFE top-down merge opts, hierarchy step-data projection and
   derived telemetry attachment."
-  (:require [holon.agent.grounding :as grounding]
+  (:require [clojure.string :as str]
+            [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-telemetry :as htelemetry]
-            [holon.agent.hierarchy-validation :as hv]))
+            [holon.agent.hierarchy-validation :as hv]
+            [holon.sensorimotor :as sm]))
 
 (set! *unchecked-math* true)
 
@@ -121,9 +123,9 @@
     (h/step state sd)))
 
 (defn collab [collab0 opts ecfg]
-  (if-let [hcfg (enabled-block opts ecfg)]
-    (assoc collab0 :hierarchy
-           (fn [state ctx] (step-coordinator state ctx)))
+  (if (enabled-block opts ecfg)
+    (assoc collab0
+           :hierarchy (fn [state ctx] (step-coordinator state ctx)))
     collab0))
 
 (defn- result-state [x]
@@ -141,7 +143,181 @@
                         {:error :invalid-runtime :collaborator :hierarchy})))
       (result-state (h-fn state ctx)))))
 
+(defn goal-block-id [level]
+  (keyword "goal" (str "level-" (long level))))
+
+(defn goal-block-descriptors [hcfg]
+  (let [cfg (hv/check-config (hv/merge-config hcfg))
+        width (long (:goal-block-width cfg 64))]
+    (vec (for [l (range 0 (inc (long (:max-levels cfg 4))))]
+           {:id (goal-block-id l) :kind :bits :width width
+            :modality :goal}))))
+
+(defn- descriptor-block-list [descriptor]
+  (vec (for [b (sort-by :offset (vals (:blocks descriptor)))]
+         {:id (:id b) :kind (or (:kind b) :bits) :width (:width b)
+          :modality (or (:modality b) :unspecified)})))
+
+(defn augment-descriptor [descriptor hcfg]
+  (if (nil? hcfg)
+    descriptor
+    (let [existing (set (keys (:blocks descriptor)))
+          extra (remove #(contains? existing (:id %))
+                        (goal-block-descriptors hcfg))]
+      (if (empty? extra)
+        descriptor
+        (sm/feature-space-descriptor
+         (vec (concat (descriptor-block-list descriptor) extra)))))))
+
+(defn- space-end-offset [space]
+  (long (or (:offset space)
+            (reduce max 0
+                    (map #(+ (long (:offset % 0)) (long (:width % 0)))
+                         (vals (:blocks space {})))))))
+
+(defn- append-space-blocks [blocks off extra]
+  (loop [bs blocks o (long off) xs (seq extra)]
+    (if-let [b (first xs)]
+      (recur (assoc bs (:id b) (assoc b :offset o))
+             (+ o (long (:width b))) (next xs))
+      [bs o])))
+
+(defn augment-space [space hcfg]
+  (if (or (nil? space) (nil? hcfg))
+    space
+    (let [existing (:blocks space)
+          extra (remove #(contains? existing (:id %))
+                        (goal-block-descriptors hcfg))]
+      (if (empty? extra)
+        space
+        (let [[blocks' off'] (append-space-blocks existing
+                                                   (space-end-offset space)
+                                                   extra)]
+          (assoc space :blocks blocks' :offset off' :n off'))))))
+
+(defn effective-layout [opts descriptor space]
+  (if-let [hcfg (enabled-block opts (:config opts))]
+    (let [cfg (hv/check-config (hv/merge-config hcfg))]
+      {:descriptor (augment-descriptor descriptor cfg)
+       :space (augment-space space cfg)})
+    {:descriptor descriptor :space space}))
+
+(defn widen-habitual [habitual descriptor]
+  (if (and habitual descriptor
+           (> (long (:n descriptor 0)) (long (:n-inputs habitual 0))))
+    (assoc habitual :n-inputs (long (:n descriptor)))
+    habitual))
+
+(defn widen-arbiter [arbiter descriptor]
+  (cond-> arbiter
+    (and arbiter descriptor
+         (> (long (:n descriptor 0)) (long (:feature-width arbiter 0))))
+    (assoc :feature-width (long (:n descriptor)))))
+
+(defn- goal-level [bid]
+  (let [nm (name bid)]
+    (when (str/starts-with? nm "level-")
+      (parse-long (subs nm 6)))))
+
+(defn goal-block-bits [hierarchy bid width]
+  (let [lvl (goal-level bid)
+        bits (if (some? lvl)
+               (get (:goal-sdrs hierarchy) lvl [])
+               [])
+        w (long width)]
+    (vec (filter #(and (>= (long %) 0) (< (long %) w))
+                 (map long bits)))))
+
+(defn active-option-info [hierarchy]
+  (let [levels (:levels hierarchy [])
+        idx (long (or (:top-level (:active hierarchy)) 0))
+        level (get levels idx)
+        option (get-in level [:current :option])]
+    (when option
+      {:level idx :option option
+       :target (get-in level [:current :target])
+       :basin (get-in level [:current :basin])
+       :margin (double (get-in level [:confidence :efe-margin] 0.0))
+       :confidence (double (get-in level [:confidence :efe-confidence] 0.0))
+       :visits (long (get-in level [:confidence :visits] 0))})))
+
+(defn agenda-concern [{:keys [drive-features runtime]}]
+  (when-let [hierarchy (:hierarchy runtime)]
+    (when-let [{:keys [level option target margin confidence]}
+               (active-option-info hierarchy)]
+      (let [residual (double (or (:total-drive drive-features) 0.0))]
+        {:id :hierarchy/goal :kind :hierarchy
+         :level level :option option :target target
+         :goal-block (goal-block-id level)
+         :drive (max 0.0 confidence)
+         :magnitude (max 0.0 margin residual)
+         :confidence confidence :margin margin :residual residual
+         :surprise 0.0 :curiosity 0.0 :cost 0.0}))))
+
+(defn- agenda-candidate-wrapper [base]
+  (fn [args]
+    (let [user (when base (base args))
+          hc (agenda-concern args)]
+      (cond-> (or user {})
+        hc (assoc (:id hc) hc)))))
+
+(defn augment-config [cfg]
+  (if (enabled-block cfg (:config cfg))
+    (assoc cfg :agenda-candidates-fn
+           (agenda-candidate-wrapper (:agenda-candidates-fn cfg)))
+    cfg))
+
+(defn attention-salience [hierarchy]
+  (if-let [{:keys [level option confidence margin]}
+           (active-option-info hierarchy)]
+    (let [v (max 0.05 (+ confidence margin))]
+      {:hierarchy/goal v
+       option v
+       (goal-block-id level) v})
+    {}))
+
+(defn- apical-bits [hierarchy apical-size]
+  (let [w (max 0 (long apical-size))]
+    (if (pos? w)
+      (vec (sort (distinct
+                  (for [[_ bits] (:goal-sdrs hierarchy {})
+                        b bits]
+                    (mod (long b) w)))))
+      [])))
+
+(defn efference-apical-input [tm-state ctx]
+  (long-array
+   (if-let [hierarchy (:hierarchy ctx)]
+     (apical-bits hierarchy
+                  (get-in tm-state [:params :apical-input-size] 0))
+     [])))
+
+(defn- habitual-summary [state]
+  (let [dec (:decision state)
+        sel (:selection dec)
+        prop (or (:habitual-proposal dec) (:habitual dec))
+        confidence (double (or (get-in sel [:weights :habitual]) 0.0))]
+    {:habitual-step (long (get-in state [:habitual :step] 0))
+     :habitual-confidence confidence
+     :habitual-proposal (when (map? prop)
+                          (select-keys prop [:action :greedy-action :scores]))
+     :habitual-weight confidence
+     :planning-uncertainty (:planning-uncertainty sel)
+     :planning-mode (:planning-mode sel)}))
+
 (defn attach-telemetry [tel state]
   (if-let [h (:hierarchy state)]
-    (assoc tel :hierarchy (htelemetry/telemetry-summary h))
+    (let [habit (habitual-summary state)
+          htel (merge (htelemetry/telemetry-summary h) habit
+                      {:habitual {:confidence (:habitual-confidence habit)
+                                  :proposal (:habitual-proposal habit)
+                                  :step (:habitual-step habit)
+                                  :weight (:habitual-weight habit)
+                                  :planning-uncertainty
+                                  (:planning-uncertainty habit)
+                                  :planning-mode (:planning-mode habit)}})]
+      (-> tel
+          (assoc :hierarchy htel)
+          (assoc :habitual-confidence (:habitual-confidence habit)
+                 :habitual-proposal (:habitual-proposal habit))))
     tel))

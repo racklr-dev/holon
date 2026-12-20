@@ -10,6 +10,7 @@
             [holon.agent.skill :as skill]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
             [holon.columns.checkpoint :as ck]
             [holon.columns.spatial-pooler :as sp]
@@ -1653,3 +1654,160 @@
            (dissoc r5 :holon.sensorimotor.runtime/config
                    :holon.sensorimotor.runtime/collaborators)))
       (is (= (:hierarchy r5) (:hierarchy (rt/restore (rt/snapshot r5))))))))
+
+
+(deftest runtime-hierarchy-goal-blocks-habitual-and-default-off-parity
+  (let [base (synthetic-opts)
+        env (:env (hierarchy-runtime-opts))
+        opts (assoc-in (hierarchy-runtime-opts) [:env]
+                       (assoc env :step
+                              (fn [e action-ctx]
+                                (assoc ((:step env) e action-ctx)
+                                       :reward 1.0))))
+        r10 (rt/advance (rt/make-runtime opts) 10)
+        cfg (get-in r10 [:holon.sensorimotor.runtime/config])
+        desc (:descriptor cfg)
+        space (:feature-space cfg)
+        goal1 (get-in desc [:blocks :goal/level-1])
+        goal2 (get-in desc [:blocks :goal/level-2])
+        phi (vec (get-in r10 [:decision :phi]))
+        block-bits (fn [b]
+                     (filter #(and (>= (long %) (long (:offset b)))
+                                   (< (long %) (+ (long (:offset b))
+                                                  (long (:width b)))))
+                             phi))
+        off (rt/make-runtime base)
+        off-cfg (get-in off [:holon.sensorimotor.runtime/config])]
+    (testing "default-off descriptor, feature space and state widths unchanged"
+      (is (= (:descriptor base) (:descriptor off-cfg)))
+      (is (= (:feature-space base) (:feature-space off-cfg)))
+      (is (= (:n-inputs (get-in base [:initial :habitual]))
+             (:n-inputs (:habitual off))))
+      (is (= (:feature-width (get-in base [:initial :arbiter]))
+             (:feature-width (:arbiter off))))
+      (is (not (contains? (:blocks (:descriptor off-cfg))
+                          (hierarchy-runtime/goal-block-id 0)))))
+    (testing "hierarchy-enabled shared descriptor/space goal blocks and widths"
+      (is (= :goal (:modality goal1)))
+      (is (= 64 (long (:width goal1))))
+      (is (= 64 (long (:width goal2))))
+      (doseq [lvl [0 1 2]]
+        (let [bid (hierarchy-runtime/goal-block-id lvl)]
+          (is (= 64 (long (get-in desc [:blocks bid :width]))))
+          (is (= 64 (long (get-in space [:blocks bid :width]))))
+          (is (= :goal (get-in desc [:blocks bid :modality])))))
+      (is (= (long (:n desc)) (long (:n-inputs (:habitual r10)))))
+      (is (= (long (:n desc)) (long (:feature-width (:arbiter r10)))))
+      (is (every? #(contains? (:blocks space) %)
+                  [(hierarchy-runtime/goal-block-id 0)
+                   (hierarchy-runtime/goal-block-id 1)
+                   (hierarchy-runtime/goal-block-id 2)])
+          "shared observation feature space adds matching goal blocks")
+      (is (seq (block-bits goal1))
+          "joint SDR includes sparse active goal block bits"))
+    (testing "goal-conditioned habitual learns goal-block feature weights"
+      (let [goal-feature? (fn [f] (and (>= (long f) (long (:offset goal1)))
+                                       (< (long f) (+ (long (:offset goal1))
+                                                      (long (:width goal1))))))]
+        (is (some (fn [[_ row]] (some goal-feature? (keys row)))
+                  (get-in r10 [:habitual :weights]))
+            "Q(lambda) weights accumulate on option/goal block features")
+        (is (= (long (:n desc)) (long (:n-inputs (:habitual r10)))))))
+    (testing "telemetry exposes goal SDRs, active option and habitual info"
+      (let [tel (:telemetry r10)
+            htel (:hierarchy tel)]
+        (is (= (get-in r10 [:hierarchy :goal-sdrs]) (:goal-sdrs htel)))
+        (is (= (get-in r10 [:hierarchy :active :option])
+               (:active-option htel)))
+        (is (contains? htel :habitual-confidence))
+        (is (contains? htel :habitual-proposal))
+        (is (contains? tel :habitual-confidence))
+        (is (contains? tel :habitual-proposal))))
+    (testing "snapshot/restore preserves widened learner and goal context"
+      (let [snap (rt/snapshot r10)
+            restored (rt/restore snap)]
+        (is (= (:habitual r10) (:habitual restored)))
+        (is (= (:feature-width (:arbiter r10))
+               (:feature-width (:arbiter restored))))
+        (is (= (:active (:arbiter r10)) (:active (:arbiter restored))))
+        (is (= (vec (:rng (:arbiter r10)))
+               (vec (:rng (:arbiter restored)))))
+        (is (= (:hierarchy r10) (:hierarchy restored)))
+        (is (= (:telemetry r10) (:telemetry restored)))
+        (is (= (:n-inputs (:habitual restored))
+               (long (:n desc))))))))
+
+(defn- hierarchy-apical-opts []
+  (let [base (hierarchy-runtime-opts)
+        as (:action-space base)
+        tm0 (tm/sequence-memory
+             {:column-count 16 :cells-per-column 1
+              :min-threshold 4 :activation-threshold 4
+              :reduced-basal-threshold 4 :sample-size 4
+              :initial-permanence 0.5 :connected-permanence 0.6
+              :permanence-increment 0.1 :permanence-decrement 0.02
+              :basal-predicted-segment-decrement 0.05
+              :apical-input-size 8 :action-input-size (:n as) :seed 42})]
+    (assoc-in base [:initial :htm] tm0)))
+
+(deftest runtime-hierarchy-feeds-goal-sdr-into-tm-apical-input
+  (let [opts (hierarchy-apical-opts)
+        r5 (rt/advance (rt/make-runtime opts) 5)
+        h5 (:hierarchy r5)
+        ap (vec (get-in r5 [:htm :prev-apical-input]))
+        flat (mapcat val (:goal-sdrs h5))
+        want (vec (sort (distinct (map #(mod (long %) 8) flat))))]
+    (is (seq (:goal-sdrs h5)))
+    (is (seq ap))
+    (is (= want ap) "active goal SDR bits mapped into TM apical range")
+    (is (every? #(and (>= (long %) 0) (< (long %) 8)) ap))
+    (is (empty? (vec (get-in opts [:initial :htm :prev-apical-input])))
+        "TM starts without apical context")
+    (testing "changing active goal SDR changes the fed apical input next step"
+      (let [r4 (rt/advance (rt/make-runtime opts) 4)
+            changed (assoc-in r4 [:hierarchy :goal-sdrs 1] [4 5 6 7])
+            r5b (rt/step changed)]
+        (is (= [4 5 6 7] (vec (get-in r5b [:htm :prev-apical-input]))))
+        (is (not= ap (vec (get-in r5b [:htm :prev-apical-input]))))))
+    (testing "snapshot/restore preserves TM apical context and hierarchy"
+      (let [restored (rt/restore (rt/snapshot r5))]
+        (is (= (vec (get-in r5 [:htm :prev-apical-input]))
+               (vec (get-in restored [:htm :prev-apical-input]))))
+        (is (= (:hierarchy r5) (:hierarchy restored)))))))
+
+(deftest runtime-hierarchy-agenda-and-attention-goal-concern
+  (let [agenda-cfg {:max-entries 8 :floor 0.001 :decay-rate 0.0
+                    :aging-rate 0.0 :hysteresis 0.0
+                    :weights {:drive 1.0 :magnitude 1.0 :surprise 0.0
+                              :assoc 0.0 :curiosity 0.0 :cost 0.0}}
+        opts (assoc-in (hierarchy-runtime-opts) [:config :agenda] agenda-cfg)
+        r (rt/advance (rt/make-runtime opts) 6)
+        ag (:agenda r)
+        focus (:agenda-focus (:telemetry r))
+        attn-focus (vec (get-in r [:attention :prev-focus]))]
+    (is (contains? (:entries ag) :hierarchy/goal))
+    (is (contains? #{:hierarchy/goal} (:active ag)))
+    (is (some #{:hierarchy/goal} focus))
+    (is (contains? (:items (:attention r)) :hierarchy/goal))
+    (is (some #{:hierarchy/goal} attn-focus))
+    (is (= :hierarchy (get-in ag [:entries :hierarchy/goal :kind])))
+    (is (pos? (double (get-in ag [:entries :hierarchy/goal :confidence]))))
+    (is (contains? (get-in r [:telemetry :hierarchy]) :active-option))
+    (is (some #(and (vector? %) (= :option (first %)))
+              (keys (:items (:attention r))))
+        "attention items include active goal option context")
+    (testing "focus gating via goal concern keeps sensory features usable"
+      (let [opts2 (-> opts
+                      (assoc-in [:config :focus-gating?] true)
+                      (update :env
+                              (fn [env]
+                                (update env :observe
+                                        (fn [f]
+                                          (fn [e]
+                                            (assoc (f e)
+                                                   :attention
+                                                   {:focus [:hierarchy/goal]})))))))
+            r2 (rt/step (rt/make-runtime opts2))]
+        (is (sm/validate-state
+             (dissoc r2 :holon.sensorimotor.runtime/config
+                     :holon.sensorimotor.runtime/collaborators)))))))

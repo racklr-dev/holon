@@ -135,6 +135,8 @@
                                         (default-region-bits (:regions ctx) width)
                                         (= :drive mod) (default-drive-bits (:drives ctx) width)
                                         (= :sensory mod) (vec (take width (:features ctx)))
+                                        (= :goal mod) (hierarchy-runtime/goal-block-bits
+                                                       (:hierarchy ctx) bid width)
                                         :else [])]]
                        [bid bits]))]
     (habitual/joint-sdr descriptor blocks)))
@@ -367,7 +369,9 @@
 (defn- focus-direct-block-match? [focus-set bid]
   (let [ns-kw (when-let [n (namespace bid)] (keyword n))]
     (or (contains? focus-set bid)
-        (and ns-kw (contains? focus-set ns-kw)))))
+        (and ns-kw (contains? focus-set ns-kw))
+        (and (contains? focus-set :hierarchy/goal)
+             (= "goal" (namespace bid))))))
 
 (defn- bit-in-block? [b blk]
   (let [lo (long (:offset blk))]
@@ -384,7 +388,11 @@
     ;; the shared descriptor/drive-features path).
     (if (empty? direct)
       features
-      (filter (fn [bit] (some #(bit-in-block? bit %) direct)) features))))
+      (let [filtered (filter (fn [bit] (some #(bit-in-block? bit %) direct))
+                             features)]
+        (if (and (contains? fs :hierarchy/goal) (empty? filtered))
+          features
+          filtered)))))
 
 (defn- gate-features [space features focus config]
   (let [raw (cond
@@ -509,9 +517,12 @@
 
 (defn- default-attention-opts [{:keys [ctx env-result reward credited
                                        curiosity? outcome-goals]}]
-  {:salience (cond-> {:reward (Math/abs reward)}
-               (number? (:prediction-error env-result))
-               (assoc :surprise (Math/abs (double (:prediction-error env-result)))))
+  {:salience (merge
+              (cond-> {:reward (Math/abs reward)}
+                (number? (:prediction-error env-result))
+                (assoc :surprise
+                       (Math/abs (double (:prediction-error env-result)))))
+              (hierarchy-runtime/attention-salience (:hierarchy ctx)))
    :novelty {:action (if curiosity?
                        (double (or (:raw-novelty ctx) 0.0))
                        1.0)}
@@ -648,7 +659,7 @@
                 tm-state
                 {:action-sdr (when-let [av (:action-vector ctx)]
                                (sm/encode-action-sdr action-space av))
-                 :apical-input (long-array 0)
+                 :apical-input (hierarchy-runtime/efference-apical-input tm-state ctx)
                  :learn? learn?}))))))
 
 ;; --- telemetry --------------------------------------------------------------
@@ -745,18 +756,21 @@
   (when-not (map? opts)
     (fail! "make-runtime expects an options map" {:opts opts}))
   (let [aspace (:action-space opts)
-        space (:feature-space opts)
-        descriptor (:descriptor opts)
+        layout (hierarchy-runtime/effective-layout
+                opts (:descriptor opts) (:feature-space opts))
+        space (:space layout)
+        descriptor (:descriptor layout)
         env-spec (:env opts)
         env0 (clone-state (env-initial env-spec))
         initial (or (:initial opts) {})
-        cfg (merge {:validate? false}
-                   (or (:config opts) {})
-                   (select-keys opts [:needs :grounding :agenda :curiosity :skill
-                                      :preferences :preferences-fn :efe-opts :combine
-                                      :regions-event-fn :regions-entity-fn
-                                      :scope-observation-fn :joint-features :needs-config
-                                      :hierarchy :validate? :validate-state?]))
+        cfg (hierarchy-runtime/augment-config
+             (merge {:validate? false}
+                    (or (:config opts) {})
+                    (select-keys opts [:needs :grounding :agenda :curiosity :skill
+                                       :preferences :preferences-fn :efe-opts :combine
+                                       :regions-event-fn :regions-entity-fn
+                                       :scope-observation-fn :joint-features :needs-config
+                                       :hierarchy :validate? :validate-state?])))
         pipeline0 (make-pipeline-from opts)
         [pipeline obs0 obs-spec]
         (if-let [obs (:observation initial)]
@@ -838,8 +852,10 @@
                 :regions regions0
                 :beliefs beliefs0
                 :decision decision0
-                :habitual (clone-state (or (:habitual initial)
-                                           (fail! "runtime :initial needs :habitual" {})))
+                :habitual (hierarchy-runtime/widen-habitual
+                           (clone-state (or (:habitual initial)
+                                            (fail! "runtime :initial needs :habitual" {})))
+                           descriptor)
                 :habitual-pending nil
                 :attention (clone-state (or (:attention initial)
                                             (attention/make-attention [])))
@@ -850,7 +866,8 @@
                                                  (fail! "runtime :initial needs :spatial-pooler" {})))
                 :scope (clone-state (or (:scope initial)
                                         (fail! "runtime :initial needs :scope" {})))
-                :arbiter (clone-state (:arbiter initial))
+                :arbiter (hierarchy-runtime/widen-arbiter
+                          (clone-state (:arbiter initial)) descriptor)
                 :env env0
                 :needs (or (:needs obs-spec) {})
                 :drives (or (:drives obs-spec) {})
@@ -875,7 +892,9 @@
                  curiosity0 (assoc :curiosity curiosity0 :curiosity-context nil)
                  grounding0 (assoc :grounding grounding0) hierarchy0 (assoc :hierarchy hierarchy0))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
-        rt (attach-internals s0 (assoc opts :config cfg) collab)]
+        rt (attach-internals s0 (assoc opts :config cfg
+                                       :descriptor descriptor
+                                       :feature-space space) collab)]
     (sm/validate-state (dissoc rt ::config ::collaborators))
     (assoc rt :telemetry (telemetry rt))))
 
