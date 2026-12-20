@@ -1120,7 +1120,61 @@ artifacts. Hierarchy remains opt-in/default-off.
   (`e13be9b2...`, `57600413...`, `f496e54e...`); provenance in
   `QUALITY-BASELINE-REVIEW.md`.
 
-## 8. Opt-in Doom adapter and separate evaluation (`holon-e7h.9`)
+## 8. Review-6 batch (`holon-9vq`): hierarchy model preservation, costs, terminal learning, lifecycle
+
+This batch closes the review-6 hierarchy findings without changing engine
+defaults, domain-generic layout or accepted v5/v5-post-remediation/tuning-r1/
+rfn/S1b-2 artifacts. Hierarchy remains opt-in/default-off.
+
+- **Transfer/sync model preservation + single portal remap (`9vq.1`,
+  `25fe2ad`):** `transferred-level-model` returns the old sparse model only
+  when both `:micro->basin` and `:adjacency` match; membership shifts between
+  existing basin IDs now run `transfer-model` instead of wiping counts/
+  outcomes/durations/failures/damage to a fresh base model. In
+  `hierarchy-sync`, higher-level portals are remapped once with lower-transfer
+  when transferred from old-model portal rows; when old-model portals are
+  empty, the already-projected base-model portals from the new partition are
+  kept without a second exit remap.
+- **Option costs read planning context (`9vq.2`, `485289b`):**
+  `option-step-opts` unwraps `(:ctx ctx)` before `option-cost`, so `:costs`
+  map/vector/scalar supplied by callers actually enter root/continuation EFE
+  terms and option selection instead of always evaluating to zero.
+- **Terminal learning, confidence preservation and terminal state (`9vq.3`,
+  `f568ad3`):** terminal ticks accumulate final reward/need-deltas/events/
+  damage, close active relational options into the sparse Semi-Markov model
+  with outcome/duration/failure/damage (positive terminal damage records
+  failure against the active option via the single-decay failed-option path),
+  record a terminal termination event, then reset transient episode state.
+  `:confidence`/`:visits` are preserved across episode boundaries so top-down
+  precision matures across episodes. Runtime grounding `:last-grounded` keeps
+  external `:state-id`/`:next-state-id`; `hierarchy-runtime/next-external-id`
+  falls back to those after terminal `:current-id` clearing instead of
+  `prev-external-id`. Fresh episode frames still skip phantom partitioner/
+  boundary/portal transitions.
+- **Goal-SDR sync on repartition (`9vq.4`, `79180d7`):** after option goal
+  archiving in Level1 transfer and top-level repartition acceptance, the
+  repartitioned level's `:goal-sdrs` block is refreshed from its current
+  valid option (or cleared), so retired option bits stop broadcasting to TM
+  apical input and goal feature blocks.
+- **Cumulative registry capacity (`9vq.5`, `7657b48`):**
+  `grounding/registry-capacity` shares cumulative basin-ID capacity
+  (`:max-basin-ids` or max(4096, 64×`:max-basins`) headroom) between the
+  metastable partitioner and all relational levels (including spawned/
+  resynced levels), while active basins remain capped by `:max-basins`.
+- **Chained initialization from Level1 (`9vq.6`, `01e8e57`):** when Level1
+  starts from `:basin nil`, affected uninitialized higher levels initialize in
+  a mapped chain and select top-down from the highest affected level so parent
+  top-down priors apply immediately; already-initialized higher levels are not
+  reset.
+- **Tests and verification:** added/updated tests in `hierarchy-planner-test`,
+  `hierarchy-consolidation-test`, `hierarchy-test`, `sensorimotor.runtime-test`
+  covering membership-shift model preservation, single portal remap, option
+  costs, terminal outcome/damage/sojourn learning, confidence/visits
+  preservation, terminal external state, goal-SDR refresh, cumulative registry
+  capacity and chained initialization. Clean-archive verification and baseline
+  provenance are recorded in `QUALITY-BASELINE-REVIEW.md`.
+
+## 9. Opt-in Doom adapter and separate evaluation (`holon-e7h.9`)
 
 `e7h.9` stays entirely under `demos/doom`; engine code remains domain-generic
 and default-off parity is unchanged.
@@ -1156,7 +1210,7 @@ and default-off parity is unchanged.
   15 committed shards also re-ran byte-identically in the clean archive.
   Details in `docs/DOOM-RESULTS.md` and `QUALITY-BASELINE-REVIEW.md`.
 
-## 9. Research references (URLs)
+## 10. Research references (URLs)
 
 1. Sutton, Precup, Singh (1999). *Between MDPs and semi-MDPs: A Framework for
    Temporal Abstraction in Reinforcement Learning*. Artificial Intelligence

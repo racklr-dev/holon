@@ -637,6 +637,34 @@ v5/v5-post-remediation/tuning-r1/S1b-2 artifacts:
   `f496e54e...`). See `QUALITY-BASELINE-REVIEW.md` and
   `HIERARCHICAL-PLANNING.md` §7 for provenance.
 
+## Review-6 batch (`holon-9vq`): hierarchy transfer/cost/terminal/goal-SDR/lifecycle
+
+Without changing engine defaults, domain-generic layout or accepted
+v5/v5-post-remediation/tuning-r1/rfn/S1b-2 artifacts:
+
+- **Transfer/sync preservation & portal remap (`9vq.1`):** hierarchy level
+  transfer preserves/transfers learned Semi-Markov rows when membership shifts
+  between existing basin IDs (old model returned unchanged only when both
+  `:micro->basin` and `:adjacency` match); sync remaps higher-level portals
+  exactly once even when old-model portals were empty and partition-projected
+  portals were already remapped by lower-transfer.
+- **Planning option costs (`9vq.2`):** hierarchy option EFE unwraps the
+  planning context before reading `:costs`, so map/vector/scalar costs affect
+  root and continuation scoring/selection.
+- **Terminal learning & confidence (`9vq.3`):** terminal frames accumulate
+  final reward/need-deltas/events/damage, close active relational options into
+  semi-Markov transitions/outcomes/durations/failure/damage before transient
+  reset, preserve `:confidence`/`:visits` across episodes, and record terminal
+  `:last-grounded` external state IDs so `next-external-id` does not fall back
+  to the previous state after terminal `:current-id` clearing.
+- **Goal-SDR sync (`9vq.4`):** repartition option archiving refreshes/clears
+  `:goal-sdrs` for the repartitioned level from its current valid option.
+- **Cumulative registry capacity & init chain (`9vq.5`/`.6`):** shared
+  `grounding/registry-capacity` gives relational level registries cumulative
+  ID headroom (or explicit `:max-basin-ids` bound) while active basins stay
+  capped; initializing Level1 from nil chains through uninitialized higher
+  levels and selects top-down without resetting already-initialized levels.
+
 ## `holon-e7h.9` opt-in hierarchy Doom adapter and separate evaluation
 
 All Doom mapping/config stays under `demos/doom`; engine defaults and
