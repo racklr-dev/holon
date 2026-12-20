@@ -200,11 +200,14 @@
         rw (double (or (:risk-weight opts) 1.0))
         iw (double (or (:info-gain-weight opts) 1.0))
         cw (double (or (:cost-weight opts) 1.0))
+        intw (double (or (:intrinsic-weight opts) 1.0))
         pw (double (or (:parameter-novelty-weight opts)
                        default-parameter-novelty-weight))
         _ (when-not (and (finite-number? rw) (finite-number? iw)
-                         (finite-number? cw) (finite-number? pw)
-                         (>= rw 0.0) (>= iw 0.0) (>= cw 0.0) (>= pw 0.0))
+                         (finite-number? cw) (finite-number? intw)
+                         (finite-number? pw)
+                         (>= rw 0.0) (>= iw 0.0) (>= cw 0.0)
+                         (>= intw 0.0) (>= pw 0.0))
             (throw (ex-info "EFE term weights must be finite non-negative"
                             {:error :invalid-efe-input})))
         cost (cost-of-action (:costs opts) a A)
@@ -232,7 +235,7 @@
                                   (* (double (nth b s))
                                      (double (nth novs s))))))
         total-efe (+ latent-efe (* cw cost) (- (* pw param-novelty))
-                      (- (* cw intrinsic)))
+                      (- (* intw intrinsic)))
         method (if fallback? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
         b-next (vec (for [sp (range S)]
@@ -265,8 +268,8 @@
 (defn step-efe
   "One-step EFE terms for `action` under current state belief. Options:
   :preferences (log-preference vector C_g), :beta, :risk-weight,
-  :info-gain-weight, :parameter-novelty-weight, :cost-weight, :costs,
-  :action-space. Returns {:action :terms {:expected-utility
+  :info-gain-weight, :parameter-novelty-weight, :cost-weight,
+  :intrinsic-weight (default 1.0), :costs, :action-space. Returns {:action :terms {:expected-utility
   :pragmatic-cost :risk :ambiguity :info-gain :parameter-novelty :kl
   :entropy :cost :efe :total-efe} ...} where :efe is the latent-state
   risk+ambiguity decomposition and :total-efe includes cost minus the
@@ -329,8 +332,9 @@
   :actions (candidate root actions; default all), :continuation-actions
   (default all), :horizon (2..5, default 3), :gamma (default 0.95),
   :preferences (log-preference vector C_g), :beta, :costs, :cost-weight,
+  :intrinsic-weight, :intrinsic-bonus,
   :risk-weight, :info-gain-weight, :parameter-novelty-weight,
-  :planning-temperature, :beam-width (default 4; larger is more exact).
+  :intrinsic-weight, :intrinsic-bonus, :planning-temperature, :beam-width (default 4; larger is more exact).
   Returns scored candidates, chosen action, traces, entropy-based
   :uncertainty, score margin, :beam-width and :evaluated-steps."
   [model opts]

@@ -145,7 +145,8 @@
                                        [:action :state :next-state :outcome]))]
     (cond-> base
       valid-transition?
-      (assoc :action-transition (select-keys tr [:action :state :next-state :outcome]))
+      (assoc :action-transition
+             (select-keys tr [:action :state :next-state :outcome :region-id]))
       (and (map? tr) (contains? tr :action))
       (assoc :actions {:option (:action tr) :reward (:reward tr 0.0)}))))
 

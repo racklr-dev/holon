@@ -200,3 +200,27 @@
         (is (some? (:chosen res)))
         (is (thrown? Exception (efe/rollout m6 {:state 0 :preferences [0 0]
                                                 :horizon 2 :beam-width 0})))))))
+
+
+(deftest efe-intrinsic-weight-is-independent-of-cost-weight
+  (let [m (informative-model)
+        base {:state 1 :preferences [0.0 0.0] :horizon 2 :gamma 0.95
+              :costs [0.0 0.0] :cost-weight 0.0}
+        d-none (efe/step-efe m 0 [1.0 0.0] [0.0 0.0] base)
+        d-bonus (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                              (assoc base :intrinsic-bonus {0 0.5}))
+        d-zero (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                             (assoc base :intrinsic-bonus {0 0.5}
+                                    :intrinsic-weight 0.0))
+        d-half (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                             (assoc base :intrinsic-bonus {0 0.5}
+                                    :intrinsic-weight 0.5))
+        base-efe (double (get-in d-none [:terms :total-efe]))]
+    (is (approx= (- base-efe 0.5) (get-in d-bonus [:terms :total-efe]))
+        "intrinsic bonus is weighted by intrinsic-weight even when cost-weight is zero")
+    (is (approx= base-efe (get-in d-zero [:terms :total-efe])))
+    (is (approx= (- base-efe 0.25) (get-in d-half [:terms :total-efe])))
+    (is (thrown? Exception
+                 (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
+                               (assoc base :intrinsic-bonus 0.5
+                                      :intrinsic-weight -1.0))))))

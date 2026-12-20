@@ -774,3 +774,24 @@
     (is (some? (get-in r1 [:decision :selection :proposal-scores :skill]))
         "reward skill participates in decision combination")
     (is (contains? (get-in r1 [:decision :selection :proposal-distributions]) :skill))))
+
+
+(deftest runtime-preserves-region-id-in-action-transitions
+  (let [base (synthetic-opts)
+        env (:env base)
+        env' (update env :step
+                     (fn [f]
+                       (fn [e a]
+                         (let [r (f e a)]
+                           (assoc r :transition
+                                  (assoc (:transition r) :region-id :region:custom))))))
+        opts (assoc base :env env')
+        r1 (rt/step (rt/make-runtime opts))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        last-transitions (:region-last-transitions (:regions r2))]
+    (is (= :region:custom (:region-id (:pending-transition r1)))
+        "pending action transition keeps region-id")
+    (is (contains? last-transitions :region:custom)
+        "region shock lookup state keys the transition by region-id")
+    (is (not (contains? last-transitions :holon.region.state/default))
+        "multi-region fallback key is not used when region-id is present")))
