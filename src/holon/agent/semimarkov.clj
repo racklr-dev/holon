@@ -354,6 +354,8 @@
     (-> model
         (decay-counts-if-present :transition-counts k factor)
         (decay-counts-if-present :outcome-counts k factor)
+        (update :failure-counts scale-entry k factor pos?)
+        (update :damage-totals scale-entry k factor nonzero-number?)
         (decay-duration-if-present (first k) (second k) factor))))
 
 (defn- bump-transition [model k next-state]
@@ -375,8 +377,9 @@
 (defn observe-option
   "Observe one terminated/observed option step: decay the (state, option) row
   by :forget, increment transition to next-state and shared outcome index, and
-  update the Gamma-Poisson duration node with tau (default 1). Does not touch
-  portals/failure stats (use update-portal/record-failure)."
+  update the Gamma-Poisson duration node with tau (default 1). Does not
+  increment failure stats, but decays existing failure/damage rows with the
+  row (use update-portal/record-failure to record new portals/failures)."
   [model & args]
   (let [[state oid next-state outcome tau :as parsed] (parse-observe-args args)]
     (validate-observe! model parsed)

@@ -266,3 +266,50 @@
     (is (thrown? Exception (sm/restore (assoc m :schema-version 99))))
     (is (thrown? Exception (sm/validate-model (assoc m :outcomes 0))))
     (is (thrown? Exception (sm/validate-model (assoc m :prior -1.0))))))
+
+
+(deftest observe-option-decays-failure-and-damage-rows
+  (let [m (assoc (base-model) :forget 0.5)
+        stay (sm/stay-option-id :a)
+        reach-b (sm/reach-option-id :a :b)
+        m0 (-> m
+               (sm/record-failure :a stay 2.0)
+               (sm/record-failure :a reach-b 3.0))
+        successes (reduce (fn [mm _]
+                            (sm/observe-option mm :a stay :a 0 1))
+                          m0 (range 8))
+        forget-one (assoc (base-model) :forget 1.0)
+        f1 (-> forget-one
+               (sm/record-failure :a stay 2.0)
+               (sm/observe-option :a stay :a 0 1))
+        zero (assoc (base-model) :forget 0.0)
+        fz (-> zero
+               (sm/record-failure :a stay 2.0)
+               (sm/observe-option :a stay :a 0 1))
+        decayed (-> m0
+                    (sm/observe-option :a stay :a 0 1)
+                    (sm/observe-option :a stay :a 0 1)
+                    (sm/forget-row :a stay 0.5)
+                    (sm/shock-discount-row :a stay 0.5))]
+    (is (approx= (/ 1.0 256.0)
+                 (get-in successes [:failure-counts [:a stay]] 0.0))
+        "repeated successes decay existing failure counts")
+    (is (approx= (/ 2.0 256.0)
+                 (get-in successes [:damage-totals [:a stay]] 0.0))
+        "repeated successes decay existing damage totals")
+    (is (= 1.0 (get-in successes [:failure-counts [:a reach-b]]))
+        "unrelated option failure rows are not decayed")
+    (is (= 3.0 (get-in successes [:damage-totals [:a reach-b]])))
+    (is (= 1.0 (get-in f1 [:failure-counts [:a stay]]))
+        "forget=1 keeps failure count unchanged")
+    (is (= 2.0 (get-in f1 [:damage-totals [:a stay]])))
+    (is (not (contains? (:failure-counts fz) [:a stay]))
+        "zero forget factor drops failure row")
+    (is (not (contains? (:damage-totals fz) [:a stay]))
+        "zero forget factor drops damage row")
+    (is (approx= (/ 1.0 16.0) (get-in decayed [:failure-counts [:a stay]]))
+        "no double decay across observe/forget-row/shock")
+    (is (approx= (/ 2.0 16.0) (get-in decayed [:damage-totals [:a stay]])))
+    (is (= successes (edn/read-string (pr-str successes)))
+        "model with decayed failure/damage rows remains EDN-safe")
+    (is (= successes (sm/restore (sm/snapshot successes))))))
