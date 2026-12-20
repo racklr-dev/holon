@@ -39,10 +39,13 @@
    :apical-input-size 0
    :cells-per-column 32
    :activation-threshold 13
+   :apical-activation-threshold 3
    :reduced-basal-threshold 13
    :initial-permanence 0.21
    :connected-permanence 0.50
    :min-threshold 10
+   :apical-min-threshold 2
+   :action-min-threshold 1
    :sample-size 20
    :permanence-increment 0.1
    :permanence-decrement 0.1
@@ -69,6 +72,15 @@
    :basal-potential-overlaps (long-array 0)
    :apical-potential-overlaps (long-array 0)})
 
+(defn- validate-threshold-params! [p]
+  (doseq [k [:action-min-threshold :apical-activation-threshold
+             :apical-min-threshold]]
+    (let [v (get p k)]
+      (when-not (and (integer? v) (not (neg? (long v))))
+        (throw (ex-info (str "TM " k " must be a non-negative integer")
+                        {k v})))))
+  p)
+
 (defn- init-tm [mode opts]
   (let [action-size (long (or (:action-input-size opts) 0))
         _ (when-not (and (integer? (:action-input-size opts 0)) (>= action-size 0))
@@ -89,6 +101,7 @@
         p (assoc p :sensory-basal-input-size sensory-basal
                  :basal-input-size basal-size
                  :apical-input-size (long (or (:apical-input-size p) 0)))
+        _ (validate-threshold-params! p)
         tm (merge
             {:params p
              :rng (rng/make-rng (:seed p))
@@ -221,7 +234,9 @@
 (defn- col-of [tm cell]
   (quot (long cell) (long (get-in tm [:params :cells-per-column]))))
 
-(defn- param [tm k] (get-in tm [:params k]))
+(defn- param
+  ([tm k] (get-in tm [:params k]))
+  ([tm k default] (get-in tm [:params k] default)))
 
 (defn- normalize-action-input
   ^longs [tm action-sdr]
@@ -627,6 +642,46 @@
                 (recur (inc i) fi fci k)))
             (java.util.Arrays/copyOf out (int k))))))))
 
+(defn- action-input-slice ^longs [tm input]
+  (let [offset (long (param tm :sensory-basal-input-size))
+        ^longs arr (as-arr input)
+        n (alength arr)
+        out (long-array n)
+        k (loop [i 0 j 0]
+            (if (< i n)
+              (let [v (aget arr i)]
+                (if (>= v offset)
+                  (do (aset out j v) (recur (inc i) (inc j)))
+                  (recur (inc i) j)))
+              j))]
+    (if (= k n) out (java.util.Arrays/copyOf out (int k)))))
+
+(defn- action-overlap-result [tm basal-in cp]
+  (let [amin (long (param tm :action-min-threshold 1))
+        asz (long (param tm :action-input-size 0))]
+    (when (and (pos? asz) (pos? amin))
+      (let [slice (action-input-slice tm basal-in)]
+        (when (pos? (alength slice))
+          {:min amin :activity (conn/activity (:basal tm) slice cp)})))))
+
+(defn- filter-by-overlap ^longs [seg-ids ^longs overlaps ^long threshold]
+  (let [n (alength seg-ids)
+        out (long-array n)
+        k (loop [i 0 k 0]
+            (if (< i n)
+              (let [id (aget seg-ids i)]
+                (if (>= (aget overlaps id) threshold)
+                  (do (aset out k id) (recur (inc i) (inc k)))
+                  (recur (inc i) k)))
+              k))]
+    (if (= k n) seg-ids (java.util.Arrays/copyOf out (int k)))))
+
+(defn- apply-action-min ^longs [seg-ids action-res kind]
+  (if action-res
+    (filter-by-overlap seg-ids (get-in action-res [:activity kind])
+                       (:min action-res))
+    seg-ids))
+
 (defn depolarize-cells
   "Calculate predictions from `basal-input` and `apical-input` (collections or
   sorted long-arrays), as ApicalTiebreakTemporalMemory.depolarizeCells."
@@ -639,15 +694,18 @@
         at (long (param tm :activation-threshold))
         rbt (long (param tm :reduced-basal-threshold))
         mt (long (param tm :min-threshold))
+        ap-at (long (or (param tm :apical-activation-threshold) at))
+        ap-mt (long (or (param tm :apical-min-threshold) mt))
         use-tiebreak (boolean (param tm :use-apical-tiebreak))
         use-mod (boolean (param tm :use-apical-modulation-basal-threshold))
         bas-act (conn/activity (:basal tm) basal-in cp)
         bas-con ^longs (:connected bas-act)
         bas-pot ^longs (:potential bas-act)
+        action-res (action-overlap-result tm basal-in cp)
         ap-act (conn/activity (:apical tm) apical-in cp)
         ap-pot ^longs (:potential ap-act)
-        active-ap (conn/indices-where ^longs (:connected ap-act) at)
-        matching-ap (conn/indices-where ap-pot mt)
+        active-ap (conn/indices-where ^longs (:connected ap-act) ap-at)
+        matching-ap (conn/indices-where ap-pot ap-mt)
         reduced-cells (if (or learn? (not use-mod) (zero? (alength active-ap)))
                         (long-array 0)
                         (conn/map-segments-to-cells (:apical tm) active-ap))
@@ -670,7 +728,9 @@
                       k))]
             (merge-sorted-unique outright (java.util.Arrays/copyOf cond-ids (int k))))
           outright)
-        matching-bas (conn/indices-where bas-pot mt)
+        active-bas (apply-action-min active-bas action-res :connected)
+        matching-bas (apply-action-min (conn/indices-where bas-pot mt)
+                                       action-res :potential)
         cells-for-basal (conn/map-segments-to-cells (:basal tm) active-bas)
         cells-for-apical (conn/map-segments-to-cells (:apical tm) active-ap)
         dead ^longs (if-let [d (:dead-sorted tm)] d (long-array 0))
@@ -686,37 +746,6 @@
            :apical-potential-overlaps ap-pot)))
 
 ;; --- learning helpers -----------------------------------------------------------------------
-
-(defn- learn-existing-segments
-  "ApicalTiebreakTemporalMemory._learn: adjust permanences and grow synapses
-  on existing learning segments up to sample-size / max-synapses-per-segment."
-  [tm conn-key seg-ids reinforce-input growth-input overlaps learn?]
-  (if (or (not learn?) (zero? (asize seg-ids)))
-    tm
-    (let [conn (get tm conn-key)
-          inc (double (param tm :permanence-increment))
-          dec (double (param tm :permanence-decrement))
-          sample-size (long (param tm :sample-size))
-          max-syn (long (param tm :max-synapses-per-segment))
-          initial (double (param tm :initial-permanence))
-          n-growth (if (nil? growth-input) 0 (alength ^longs growth-input))
-          ;; adjust first: destroyed zero-permanence synapses free capacity for
-          ;; growth in the same learning step (as in SparseMatrixConnections)
-          conn (conn/adjust-synapses conn seg-ids reinforce-input inc (- dec))
-          ^longs seg-syn-count (:seg-syn-count conn)
-          max-news (fn [id]
-                     (let [id (long id)
-                           pot (agetl overlaps id)
-                           base (if (= sample-size -1)
-                                  n-growth
-                                  (- sample-size pot))
-                           cnt (aget seg-syn-count id)
-                           reach (if (= max-syn -1)
-                                   base
-                                   (min base (- max-syn cnt)))]
-                       (max 0 (long reach))))
-          conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input max-news initial)]
-      (assoc tm conn-key conn))))
 
 (defn- prune-before-new [tm conn-key new-cells cap]
   (let [conn0 (get tm conn-key)
@@ -743,6 +772,7 @@
         n-act (max 0 (long n-act))
         n-ctx (max 0 (long n-ctx))]
     (cond
+      (zero? budget) [0 0]
       (or (zero? n-act) (zero? n-ctx))
       [(min budget n-act) (min budget n-ctx)]
       :else
@@ -755,6 +785,56 @@
             final-a (+ base-a extra-a)
             final-c (min n-ctx (max 0 (- budget final-a)))]
         [final-a final-c]))))
+
+(defn- existing-growth-budgets
+  [{:keys [seg-ids overlaps seg-syn-count sample-size max-syn n-growth]}]
+  (into {}
+        (for [id (vec seg-ids)]
+          (let [id (long id)
+                pot (agetl overlaps id)
+                base (if (= sample-size -1) n-growth (- sample-size pot))
+                cnt (aget seg-syn-count id)
+                reach (if (= max-syn -1) base (min base (- max-syn cnt)))]
+            [id (max 0 (long reach))]))))
+
+(defn- split-existing-budgets [budgets n-act n-ctx]
+  (reduce-kv (fn [[am cm] id budget]
+               (let [[a c] (split-synapse-budgets budget n-act n-ctx)]
+                 [(assoc am id a) (assoc cm id c)]))
+             [{} {}] budgets))
+
+(defn- grow-existing-split
+  [{:keys [tm conn-key conn seg-ids growth-input budgets initial]}]
+  (if (and (= conn-key :basal) (pos? (long (param tm :action-input-size))))
+    (let [[act ctx] (split-growth-candidates tm conn-key growth-input)
+          [ab cb] (split-existing-budgets budgets (alength ^longs act)
+                                          (alength ^longs ctx))
+          conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids act ab initial)]
+      (conn/grow-synapses-to-sample conn (:rng tm) seg-ids ctx cb initial))
+    (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input budgets initial)))
+
+(defn- learn-existing-segments
+  "Adjust permanences and grow existing learning segments while preserving the
+  basal action/sensory synapse budget split."
+  [tm conn-key seg-ids reinforce-input growth-input overlaps learn?]
+  (if (or (not learn?) (zero? (asize seg-ids)))
+    tm
+    (let [conn (get tm conn-key)
+          initial (double (param tm :initial-permanence))
+          conn (conn/adjust-synapses conn seg-ids reinforce-input
+                                     (double (param tm :permanence-increment))
+                                     (- (double (param tm :permanence-decrement))))
+          budgets (existing-growth-budgets
+                   {:seg-ids seg-ids :overlaps overlaps
+                    :seg-syn-count (:seg-syn-count conn)
+                    :sample-size (long (param tm :sample-size))
+                    :max-syn (long (param tm :max-synapses-per-segment))
+                    :n-growth (if (nil? growth-input) 0
+                                  (alength ^longs growth-input))})
+          conn (grow-existing-split
+                {:tm tm :conn-key conn-key :conn conn :seg-ids seg-ids
+                 :growth-input growth-input :budgets budgets :initial initial})]
+      (assoc tm conn-key conn))))
 
 (defn- create-split-segments [tm conn-key {:keys [conn new-cells act ctx num-new initial]}]
   (let [[action-n ctx-n] (split-synapse-budgets num-new

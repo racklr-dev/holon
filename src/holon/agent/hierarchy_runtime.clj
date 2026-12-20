@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
+            [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
             [holon.sensorimotor :as sm]))
@@ -288,10 +289,11 @@
 (defn- apical-bits [hierarchy apical-size]
   (let [w (max 0 (long apical-size))]
     (if (pos? w)
-      (vec (sort (distinct
-                  (for [[_ bits] (:goal-sdrs hierarchy {})
-                        b bits]
-                    (mod (long b) w)))))
+      (let [reg (:goal-ids hierarchy {})]
+        (vec (sort (distinct
+                    (mapcat (fn [[lvl bits]]
+                              (goals/level-apical-bits reg lvl bits w))
+                            (:goal-sdrs hierarchy {}))))))
       [])))
 
 (defn efference-apical-input [tm-state ctx]

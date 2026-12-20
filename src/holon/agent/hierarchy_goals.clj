@@ -70,6 +70,17 @@
   (let [[reg' slot] (ensure-slot reg id)]
     [reg' (encode-slot-bits reg' slot)]))
 
+(defn level-apical-bits
+  "Map a level's goal SDR bits into the TM apical input range with a per-level
+  offset of level * active-bits modulo apical-size."
+  [registry level bits apical-size]
+  (let [w (long apical-size)]
+    (if (pos? w)
+      (let [ab (long (:active-bits registry 4))
+            off (* (long level) ab)]
+        (vec (distinct (sort (map #(mod (+ off (long %)) w) bits)))))
+      [])))
+
 
 (defn archive-retired
   "Archive each old goal ID that is no longer present in new IDs, keeping its

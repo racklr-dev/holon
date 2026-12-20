@@ -928,7 +928,7 @@
         r2 (rng/make-rng 123)
         extra (mapv (fn [_] (long-array (vec (sort (rng/sample-indices r2 2048 40))))) (range 5))
         final (reduce (fn [m p] (tm/compute m p nil nil true)) trained extra)]
-    (is (= "00000000a6840dd5" (model-state-digest final))
+    (is (= "0000000067ef1fc1" (model-state-digest final))
         "learning activation keeps RNG, activity, segments, synapses and scratch arrays bit-identical")))
 
 (deftest learning-activate-normalizes-unsorted-active-columns

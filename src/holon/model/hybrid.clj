@@ -323,7 +323,9 @@
                      p))
         tm-model (tm/sequence-memory
                   {:column-count n :cells-per-column cpc
-                   :min-threshold mat :activation-threshold 6 :reduced-basal-threshold rbt
+                   :min-threshold mat :activation-threshold 6
+                   :apical-min-threshold mat :apical-activation-threshold 6
+                   :reduced-basal-threshold rbt
                    :sample-size 8 :initial-permanence 0.5 :connected-permanence 0.6
                    :permanence-increment 0.1 :permanence-decrement 0.02
                    :seed (inc (long seed)) :apical-input-size apo})]

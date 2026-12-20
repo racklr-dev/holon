@@ -301,8 +301,24 @@ blocks plus optional luminance `:tile-*` blocks (`:luminance-channels`
 configurable; no color-opponent or semantic rules) and encodes tile scalars
 with overlapping sliding-window multi-bit codes (`:active-bits`, default
 min(2, buckets-1)); tests cover wrong-action gating/preservation, apical
-boundaries and channel/overlap decode. (TM default threshold 13/sample 20 are
-unchanged and validated against multi-bit action blocks.)
+boundaries and channel/overlap decode. (TM basal defaults threshold 13/sample
+20 are unchanged and validated against multi-bit action blocks.)
+
+`holon-eow.5` fixes action-conditioned basal learning and apical goals:
+`learn-existing-segments` now applies the same action-vs-sensory synapse
+budget split as `learn-on-new-segments` (so existing segments cannot fill with
+sensory-only synapses), and matching/active basal segments require an
+action-bit minimum overlap (`:action-min-threshold`, default 1; set 0 to
+disable) when action bits are present, so taking Action B in the same sensory
+room allocates a separate cell/prediction instead of mutating Action A's
+segment. TM adds dedicated `:apical-activation-threshold` (default 3) and
+`:apical-min-threshold` (default 2) separate from basal defaults so sparse
+4-bit hierarchy option encodings can match and activate apical segments;
+legacy params/checkpoints missing those keys fall back to the basal
+thresholds. `efference-apical-input` maps each level's goal SDR bits with a
+per-level offset (`level * active-bits` modulo apical width via
+`hierarchy-goals/level-apical-bits`) so levels remain distinct. Checkpoints
+validate and preserve the optional new integer params.
 
 `holon.sensorimotor.runtime` is the generic closed-loop runtime wrapper over
 the schema-v1 state so Doom wiring only supplies sensory mapping, env

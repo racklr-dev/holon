@@ -720,9 +720,14 @@ When enabled, hierarchy is part of the single loop:
    code ever returns or injects a primitive action in place of the decision.
 4. **TM apical/goal context:** runtime `:efference-copy` standard
    collaborator passes `:apical-input` = active goal/option SDR bits (mapped
-   to the configured TM `:apical-input-size`, empty when no active goal or
-   hierarchy off) to `tm/depolarize-step` alongside selected action SDR. Next
-   tick's `activate-step` uses the stored `:prev-apical-input` for apical
+   to the configured TM `:apical-input-size` with per-level offsets
+   `level * goal-active-bits` modulo apical width, empty when no active goal
+   or hierarchy off) to `tm/depolarize-step` alongside selected action SDR.
+   TM uses dedicated `:apical-activation-threshold` (default 3) and
+   `:apical-min-threshold` (default 2) separate from basal thresholds so
+   4-bit option encodings can match/activate apical segments; older params
+   without those keys fall back to basal thresholds. Next tick's
+   `activate-step` uses the stored `:prev-apical-input` for apical
    tiebreak/context; tests verify apical goal context changes prediction/
    winner cells on ambiguous cues without an action-lag regression.
 5. **Habitual Q(lambda):** goal/option block is part of the habitual

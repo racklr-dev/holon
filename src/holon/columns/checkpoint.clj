@@ -94,7 +94,9 @@
       (let [v (get params k)]
         (when-not (integral? v)
           (bad! "checkpoint param must be an integer" {:key k :value v}))))
-    (doseq [k [:action-input-size :sensory-basal-input-size :lru-step]]
+    (doseq [k [:action-input-size :sensory-basal-input-size :lru-step
+               :action-min-threshold :apical-activation-threshold
+               :apical-min-threshold]]
       (let [v (or (get params k) (get meta k))]
         (when (and (some? v) (not (integral? v)))
           (bad! "checkpoint param must be an integer" {:key k :value v})))

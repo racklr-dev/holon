@@ -2,6 +2,7 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.hierarchy-runtime :as hr]
+            [holon.columns.checkpoint :as ck]
             [holon.columns.temporal-memory :as tm]
             [holon.sensorimotor :as sm]))
 
@@ -101,7 +102,7 @@
                                                 (< (long %) (+ sensory-size 24)))
                                           (:pres %))
                                    rows-before)))
-        pred-after-a0 (next-predicted trained-a cols-a bits-a0)
+        pred-after-a0 (next-predicted trained-b cols-a bits-a0)
         pred-after-a1 (next-predicted trained-b cols-a bits-a1)
         a1-rows (filter #(some #(and (>= (long %) (+ sensory-size 12))
                                      (< (long %) (+ sensory-size 24)))
@@ -109,11 +110,12 @@
                         rows-before)]
     (is (seq a0-cells) "action A branch learned action synapses")
     (is (seq a0-segs-before))
-    (is (every? #(and (pos? (:a0 %)) (pos? (:sensory %)) (<= (:total %) 20))
+    (is (every? #(and (pos? (:a0 %)) (pos? (:sensory %))
+                      (<= (:a0 %) 12) (<= (:sensory %) 12))
                 rows-a)
-        "new action-conditioned segments reserve action and sensory synapses")
-    (is (seq wrong-match)
-        "sanity: sensory overlap alone reaches min threshold (precondition)")
+        "action-conditioned segments reserve action and sensory synapses")
+    (is (empty? wrong-match)
+        "sensory-only overlap does not match an action-conditioned segment")
     (is (empty? (set/intersection (set (keys a0-segs-before))
                                   (set (map :seg (filter #(some (fn [b]
                                                                  (and (>= (long b)
@@ -133,13 +135,8 @@
     (is (seq pred-after-a1) "action B predicts its branch from its own cell")
     (is (not= pred-after-a0 pred-after-a1)
         "different action branches predict different cells")
-    (is (not-any? #(contains? wrong-match (:seg %))
-                  (filter (fn [row] (some #(and (>= (long %) sensory-size)
-                                                (< (long %) (+ sensory-size 12)))
-                                          (:pres row)))
-                          (segment-rows trained-a)))
-        "sensory-only overlap does not match an action-conditioned segment")
-    (is (every? #(and (pos? (:a1 %)) (pos? (:sensory %)) (<= (:total %) 20))
+    (is (every? #(and (pos? (:a1 %)) (pos? (:sensory %))
+                      (<= (:a1 %) 12) (<= (:sensory %) 12))
                 (action-counts (vec a1-rows) sensory-size 12)))
     (testing "negative action-min threshold rejected"
       (is (thrown? Exception
@@ -213,3 +210,33 @@
            (vec (hr/efference-apical-input tm-state
                                            (assoc-in ctx [:hierarchy :goal-sdrs]
                                                      {0 [0 1 2 3]})))))))
+
+(deftest tm-new-params-legacy-fallback-and-checkpoint
+  (let [params {:column-count 4 :cells-per-column 2
+                :basal-input-size 16 :apical-input-size 8
+                :min-threshold 2 :activation-threshold 2
+                :reduced-basal-threshold 2 :sample-size 8
+                :initial-permanence 0.5 :connected-permanence 0.6
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.0
+                :apical-predicted-segment-decrement 0.0
+                :action-input-size 4 :action-min-threshold 2
+                :apical-min-threshold 2 :apical-activation-threshold 3
+                :seed 7}
+        m (tm/sequence-memory params)
+        block (ck/encode-tm m)
+        back (ck/decode-tm (:meta block) (:data block))
+        legacy (update m :params dissoc :action-min-threshold
+                       :apical-min-threshold :apical-activation-threshold)
+        legacy-block (ck/encode-tm legacy)
+        legacy-back (ck/decode-tm (:meta legacy-block)
+                                  (:data legacy-block))]
+    (is (= 2 (long (get-in back [:params :action-min-threshold]))))
+    (is (= 2 (long (get-in back [:params :apical-min-threshold]))))
+    (is (= 3 (long (get-in back [:params :apical-activation-threshold]))))
+    (is (nil? (get-in legacy-back [:params :action-min-threshold])))
+    (is (nil? (get-in legacy-back [:params :apical-min-threshold])))
+    (is (nil? (get-in legacy-back [:params :apical-activation-threshold])))
+    (is (= (vec (:basal-potential-overlaps legacy))
+           (vec (:basal-potential-overlaps legacy-back)))
+        "legacy params without new keys still round-trip through checkpoint")))

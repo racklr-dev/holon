@@ -1775,8 +1775,11 @@
         r5 (rt/advance (rt/make-runtime opts) 5)
         h5 (:hierarchy r5)
         ap (vec (get-in r5 [:htm :prev-apical-input]))
-        flat (mapcat val (:goal-sdrs h5))
-        want (vec (sort (distinct (map #(mod (long %) 8) flat))))]
+        mapped (fn [sdrs]
+                 (vec (sort (distinct
+                             (for [[lvl bits] sdrs b bits]
+                               (mod (+ (* 4 (long lvl)) (long b)) 8))))))
+        want (mapped (:goal-sdrs h5))]
     (is (seq (:goal-sdrs h5)))
     (is (seq ap))
     (is (= want ap) "active goal SDR bits mapped into TM apical range")
@@ -1787,7 +1790,8 @@
       (let [r4 (rt/advance (rt/make-runtime opts) 4)
             changed (assoc-in r4 [:hierarchy :goal-sdrs 1] [4 5 6 7])
             r5b (rt/step changed)]
-        (is (= [4 5 6 7] (vec (get-in r5b [:htm :prev-apical-input]))))
+        (is (= (mapped (:goal-sdrs (:hierarchy r5b)))
+               (vec (get-in r5b [:htm :prev-apical-input]))))
         (is (not= ap (vec (get-in r5b [:htm :prev-apical-input]))))))
     (testing "snapshot/restore preserves TM apical context and hierarchy"
       (let [restored (rt/restore (rt/snapshot r5))]
