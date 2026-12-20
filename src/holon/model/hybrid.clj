@@ -32,6 +32,7 @@
             [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
             [holon.experts.blend :as blend]
+            [holon.features.providers :as providers]
             [holon.lattice.calibrate :as cal]
             [holon.memory.delta :as delta]
             [holon.memory.gla :as gla]
@@ -280,14 +281,18 @@
   the existing random-SDR paths bit-identical. When :spatial-pooler is set,
   choose :activation-level so column-count * activation-level reaches the TM
   activation threshold (6 here), e.g. 64 columns at 0.2 or 128 at 0.1; the
-  comportex default 0.02 gives too few active columns at small widths."
-  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source spatial-pooler]
+  comportex default 0.02 gives too few active columns at small widths.
+  Optional :feature-providers is a sequence of holon.features.providers maps;
+  default nil/off. Provider bits are merged into apical input when
+  :apical-input-size > 0 and reported in step info."
+  [{:keys [vocab column-count sym-width cells-per-column seed temp readout-lr delta-beta gla controller calibrator burst-temperature? pool-temper pool-discount apical-input-size apical-source spatial-pooler feature-providers]
     :or {vocab 6 column-count 128 sym-width 12 cells-per-column 8 seed 61
          temp 4.0 readout-lr 0.15 delta-beta 0.8}}]
   (let [V (long vocab)
         n (long column-count)
         w (long sym-width)
         cpc (long cells-per-column)
+        fps (providers/validate-providers feature-providers)
         apo (long (or apical-input-size default-apical-input-size))
         source (or apical-source default-apical-source)
         _ (when (< apo 0)
@@ -322,7 +327,7 @@
                    :sample-size 8 :initial-permanence 0.5 :connected-permanence 0.6
                    :permanence-increment 0.1 :permanence-decrement 0.02
                    :seed (inc (long seed)) :apical-input-size apo})]
-    {:vocab V
+    (cond-> {:vocab V
      :symbols symbols
      :tm tm-model
      :readout (ro/make-readout V (* n cpc))
@@ -341,7 +346,8 @@
      :temp (double temp)
      :readout-lr (double readout-lr)
      :delta-beta (double delta-beta)
-     :spatial-pooler-state sp-state}))
+     :spatial-pooler-state sp-state}
+      (seq fps) (assoc :feature-providers fps))))
 
 (defn- delta-forecast ^doubles [{:keys [^long vocab ^double temp] :as h} prev]
   (if (nil? prev)
@@ -367,7 +373,17 @@
    (let [V (long vocab)
          x (long x)
          apo (long (or (:apical-input-size h) 0))
-         apical (when (pos? apo) (apical-input-sdr h prev ctx opts))
+         fps (:feature-providers h)
+         prov-res (when (seq fps)
+                    (providers/collect-features
+                     fps
+                     {:prev prev :ctx ctx :tokens (vec ctx) :gla gla
+                      :gla-state (:gla-state h)}
+                     (if (pos? apo) apo (long (:width (first fps))))))
+         apical0 (when (pos? apo) (apical-input-sdr h prev ctx opts))
+         apical (if (and prov-res (pos? apo))
+                  (providers/merge-bits apical0 (:bits prov-res))
+                  apical0)
          n-exp (long (:n-experts h))
          pred-cells (tm/get-next-predicted-cells (:tm h))
          prev-burst (metrics/burst-rate (:tm h))
@@ -462,6 +478,11 @@
                         shared-top1? (assoc :routing-mode :shared-top1
                                             :shared-expert (:shared sel-res)
                                             :specialist (:specialist sel-res)))
+                      info)
+               info (if prov-res
+                      (assoc info :feature-sources (:sources prov-res)
+                                  :feature-provider-diagnostics (:diagnostics prov-res)
+                                  :feature-bits (vec (:bits prov-res)))
                       info)
                info (if sp-pair (assoc info :spatial-columns sym) info)]
           (if (pos? apo) (assoc info :apical-input (vec apical)) info))])))

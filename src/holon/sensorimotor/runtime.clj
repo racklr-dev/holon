@@ -709,7 +709,7 @@
         model (or (get-in state [:beliefs :action-model])
                   (:action-model (:regions state)))
         tr (:pending-transition state)]
-    {:source :state-snapshot
+    (cond-> {:source :state-snapshot
      :step (long (:step state 0))
      :action (get-in dec [:action])
      :action-vector (get-in dec [:action-vector])
@@ -739,7 +739,10 @@
      :credit-channels (:credit-channels state)
      :credit-reward (double (or (:credit-reward state) 0.0))
      :skill-proposal (boolean (some? (get-in state [:decision :skill-proposal])))
-     :terminal? (boolean (:terminal? state))}))
+     :terminal? (boolean (:terminal? state))}
+      (get-in state [:stage-info :feature-providers])
+      (assoc :feature-providers (get-in state [:stage-info :feature-providers])
+             :feature-sources (get-in state [:stage-info :feature-sources])))))
 
 (defn telemetry
   "Derive telemetry fresh from the current runtime state snapshot; applies an
@@ -806,7 +809,11 @@
                                        :preferences :preferences-fn :efe-opts :combine
                                        :regions-event-fn :regions-entity-fn
                                        :scope-observation-fn :joint-features :needs-config
-                                       :hierarchy :validate? :validate-state?])))
+                                       :hierarchy :validate? :validate-state?
+                                       :feature-providers])))
+        fps ((requiring-resolve 'holon.features.providers/validate-providers)
+             (:feature-providers cfg))
+        cfg (cond-> cfg fps (assoc :feature-providers fps))
         pipeline0 (make-pipeline-from opts)
         [pipeline obs0 obs-spec]
         (if-let [obs (:observation initial)]
@@ -1051,6 +1058,20 @@
                                 (sensory/observation->features
                                  (:sensory sm-obs) space {:validated? true})
                                 gate-focus ecfg)
+        feature-providers (:feature-providers ecfg)
+        prov-res (when (seq feature-providers)
+                   ((requiring-resolve 'holon.features.providers/collect-features)
+                    feature-providers
+                    {:step step-no :runtime runtime :env env0
+                     :env-observation env-obs :observation sm-obs
+                     :sensory-observation (:sensory sm-obs)
+                     :features features :needs needs :drives drives
+                     :drive-features drive-features}
+                    (long (:n space))))
+        features (if prov-res
+                   ((requiring-resolve 'holon.features.providers/merge-bits)
+                    features (:bits prov-res))
+                   features)
         skill-cfg (or (:skill ecfg) (:skill cfg))
         skill-tables (:skill runtime)
         skill-cues (when (and skill-cfg (seq skill-tables))
@@ -1304,10 +1325,12 @@
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
                       :terminal? terminal?
-                      :stage-info (assoc (:stage-info ctx3)
-                                         :decision (select-keys dec-res [:phi])
-                                         :learn (select-keys learn-res [:credit-reward])
-                                         :efference-copy eff-info))
+                      :stage-info (cond-> (assoc (:stage-info ctx3)
+                                                 :decision (select-keys dec-res [:phi])
+                                                 :learn (select-keys learn-res [:credit-reward])
+                                                 :efference-copy eff-info)
+                                    prov-res (assoc :feature-providers (:diagnostics prov-res)
+                                                    :feature-sources (:sources prov-res))))
                       curiosity-state (assoc :curiosity-context
                                              (when-not terminal? {:key curiosity-key :action action-id}))
                       hierarchy' (assoc :hierarchy hierarchy'))]

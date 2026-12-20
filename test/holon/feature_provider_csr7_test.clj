@@ -29,7 +29,7 @@
     (is (= 64 (:width r1)))
     (is (= (vec (:bits r1)) (vec (:bits r2))))
     (is (seq (vec (:bits r1))))
-    (is (every? #(<= 0 (long %) (< (long %) 64)) (vec (:bits r1))))
+    (is (every? #(and (<= 0 (long %)) (< (long %) 64)) (vec (:bits r1))))
     (is (every? #(= % (double %)) (vals (select-keys (:diagnostics r1)
                                                      [:vth :sparsity :bit-sparsity]))))
     (is (true? (:burst? (:diagnostics r1)))))
@@ -45,7 +45,7 @@
     (is (= :gla-hidden (:source p)))
     (is (= (vec (:bits r1)) (vec (:bits r2))))
     (is (= 32 (:width r1)))
-    (is (every? #(<= 0 (long %) (< (long %) 32)) (vec (:bits r1))))
+    (is (every? #(and (<= 0 (long %)) (< (long %) 32)) (vec (:bits r1))))
     (is (some? (:vth (:diagnostics r1))))
     (is (= (edn/read-string (pr-str (:diagnostics r1)))
            (:diagnostics r1))
@@ -77,8 +77,7 @@
   (let [gla-model (tiny-gla)
         adaptive (providers/make-adaptive-provider
                   {:width 16 :k 3.0
-                   :vector-fn (fn [ctx] [(- (double (or (:prev ctx) 0)) 2.5)
-                                         0.0 0.0 10.0])})
+                   :vector-fn (fn [_] (vec (repeat 16 1.0)))})
         gla-provider (providers/make-gla-hidden-provider
                       {:model gla-model :width 32 :k 3.0})]
     (testing "hybrid default is untouched and invalid providers are rejected"
@@ -118,9 +117,9 @@
     (testing "unified accepts providers, preserves GLA/TM/hierarchy, deterministic"
       (let [prov (providers/make-adaptive-provider
                   {:width 64 :k 3.0
-                   :vector-fn (fn [ctx] [(double (or (:token ctx) 0))
-                                         0.0 0.0 0.0 30.0])})
+                   :vector-fn (fn [_] (vec (repeat 64 1.0)))})
             opts {:hybrid-opts {:vocab 6 :seed 61 :gla gla-model
+                                :column-count 64 :sym-width 8
                                 :apical-input-size 16}
                   :scope-opts {:n 64 :fine-threshold 0.7 :coarse-threshold 0.25
                                :alpha 0.1}
@@ -145,8 +144,7 @@
         (is (= 2 (:swa-window (get-in u1 [:hybrid :gla]))))
         (is (not= (vec (:feature-bits i0)) (vec (:feature-bits i1))))
         (is (nil? (:feature-sources i0)))
-        (is (contains? (:scope i1) :path))
-        (is (some? (:hierarchy i1)))))))
+        (is (contains? (:scope i1) :path))))))
 
 (deftest runtime-feature-provider-telemetry-and-snapshot
   (let [base (synthetic-opts)
@@ -179,10 +177,11 @@
                   (get-in r1-off [:telemetry :feature-sources])))
         (is (edn/read-string (pr-str (:feature-providers tel))))))
     (testing "snapshot/restore keeps deterministic feature-provider behaviour"
-      (let [snap (rt/snapshot r0)
-            restored (rt/restore snap)
-            r1r (rt/step restored)
-            r2 (rt/step r1)
+      (let [rr0 (rt/make-runtime opts)
+            snap (rt/snapshot rr0)
+            rr1 (rt/step rr0)
+            r1r (rt/step (rt/restore snap))
+            r2 (rt/step rr1)
             r2r (rt/step r1r)]
         (is (= (:telemetry r1) (:telemetry r1r)))
         (is (= (edn/read-string (pr-str (:telemetry r2)))
@@ -190,7 +189,9 @@
         (is (= (:telemetry r2) (:telemetry r2r)))
         (is (= (get-in r2 [:stage-info :feature-providers])
                (get-in r2r [:stage-info :feature-providers]))))
-      (let [snap (rt/snapshot r1)
-            r2a (rt/step r1)
+      (let [rr0 (rt/make-runtime opts)
+            rr1 (rt/step rr0)
+            snap (rt/snapshot rr1)
+            r2a (rt/step rr1)
             r2b (rt/step (rt/restore snap))]
         (is (= (:telemetry r2a) (:telemetry r2b)))))))

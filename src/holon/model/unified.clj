@@ -34,6 +34,7 @@
   calibrator and ledger persist across sequences."
   (:require [holon.columns.temporal-memory :as tm]
             [holon.controller :as ctl]
+            [holon.features.providers :as providers]
             [holon.lattice.calibrate :as cal]
             [holon.lattice.ledger :as ledger]
             [holon.lattice.model :as lat]
@@ -59,10 +60,14 @@
   default nil leaves the random-SDR path bit-identical). When the TM apical
   width is positive, the unified loop supplies a compact SDR derived from the
   previous token and its scope/lattice path before processing the current
-  token; it is reset per sequence."
+  token; it is reset per sequence. Optional :feature-providers is a sequence
+  of holon.features.providers maps (default nil/off); provider bits augment
+  scope/lattice SDR features and are forwarded to the hybrid apical path."
   [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active
-           apical-input-size spatial-pooler forecast-sims-per-sweep growth-mode]}]
+           apical-input-size spatial-pooler forecast-sims-per-sweep growth-mode
+           feature-providers]}]
   (let [gm (or growth-mode :fresh)
+        fps0 (providers/validate-providers feature-providers)
         _ (when-not (contains? #{:fresh :scale-preserving} gm)
             (throw (ex-info "unified :growth-mode must be :fresh or :scale-preserving"
                             {:growth-mode growth-mode})))
@@ -73,14 +78,16 @@
         sps (long fsp)
         hopts (cond-> (or hybrid-opts {})
                 (some? apical-input-size) (assoc :apical-input-size apical-input-size)
-                (some? spatial-pooler) (assoc :spatial-pooler spatial-pooler))
+                (some? spatial-pooler) (assoc :spatial-pooler spatial-pooler)
+                (seq fps0) (assoc :feature-providers fps0))
         ctrl (or controller (:controller hopts) (ctl/make-controller {}))
         calib (or calibrator (:calibrator hopts) (cal/make-calibrator {}))
         hybrid (hybrid/make-hybrid (assoc hopts
                                          :controller ctrl
                                          :calibrator calib
-                                         :burst-temperature? true))]
-    {:hybrid hybrid
+                                         :burst-temperature? true))
+        fps (:feature-providers hybrid)]
+    (cond-> {:hybrid hybrid
      :runtime (srt/make-runtime scope-opts lattice-cfg)
      :controller ctrl
      :calibrator calib
@@ -95,7 +102,8 @@
      :pending-forecasts {}
      :step 0
      :forecast-covered 0
-     :forecast-total 0}))
+     :forecast-total 0}
+      (seq fps) (assoc :feature-providers fps))))
 
 (defn reset-sequence [u]
   (let [h (get-in u [:hybrid])]
@@ -182,9 +190,19 @@
         calibrated-confidence (double (:calibrated-confidence info))
         burst (double (:burst-rate info))
         spatial-columns (:spatial-columns info)
-        sdr (if (seq spatial-columns)
-              spatial-columns
-              (nth (:symbols h') (long x)))
+        scope-width (long (or (get-in u [:runtime :scope :n]) 1))
+        fps (:feature-providers u)
+        prov-res (when (seq fps)
+                   (providers/collect-features
+                    fps
+                    {:prev (:prev u) :ctx (:ctx u) :token (long x)
+                     :tokens (conj (vec (:ctx u)) (long x))
+                     :gla (get-in u [:hybrid :gla]) :step step}
+                    scope-width))
+        base-sdr (if (seq spatial-columns)
+                   spatial-columns
+                   (nth (:symbols h') (long x)))
+        sdr (if prov-res (providers/merge-bits base-sdr (:bits prov-res)) base-sdr)
         st
         (if learn?
           (let [[_ preview-info] (srt/preview! runtime sdr)
@@ -283,7 +301,7 @@
                   :step (inc (long step))
                   :forecast-covered fc-covered
                   :forecast-total fc-total)]
-    [u' (assoc info
+    [u' (cond-> (assoc info
                :scope info2
                :normalized-surprise norm-surprise
                :lattice-surprise lattice-surprise
@@ -303,7 +321,10 @@
                                 :total (:total resolved)
                                 :errors (:errors resolved)
                                 :pending (count pending)}
-               :ledger-id id)]))
+               :ledger-id id)
+          prov-res (assoc :feature-sources (:sources prov-res)
+                          :feature-provider-diagnostics (:diagnostics prov-res)
+                          :feature-bits (vec (:bits prov-res))))]))
 
 (defn run
   "Train the unified loop online for `epochs` passes over `sequences`.
