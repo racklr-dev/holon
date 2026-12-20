@@ -373,19 +373,62 @@
    :outcome-goals (or (:outcome-goals env-result) {})
    :reward credited})
 
+(defn- explicit-next-phi [config ctx env-result]
+  (cond
+    (:next-phi-fn config)
+    {:supplied? true :value (or ((:next-phi-fn config) ctx) [])}
+    (contains? env-result :next-phi)
+    {:supplied? true :value (or (:next-phi env-result) [])}
+    :else {:supplied? false :value nil}))
+
+(defn- strictly-suboptimal-selection? [proposal selected]
+  (let [scores (:scores proposal)]
+    (and (map? scores)
+         (contains? scores (long selected))
+         (let [chosen (double (get scores (long selected) 0.0))
+               best (reduce max 0.0 (map double (vals scores)))]
+           (< chosen best)))))
+
+(defn- learn-update-opts [ctx action]
+  (let [prop (:habitual-proposal ctx)]
+    {:selected-action (long action)
+     :greedy-action (:greedy-action prop)
+     :cut-traces? (boolean (strictly-suboptimal-selection? prop action))}))
+
 (defn- standard-learn [config ctx]
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        next-phi (if-let [f (:next-phi-fn config)]
-                   (f ctx)
-                   (or (:next-phi env-result) []))
         curiosity-reward (double (or (:curiosity-reward ctx)
                                      (:curiosity-reward env-result) 0.0))
         signals (assoc (base-credit-signals env-result reward)
                        :curiosity curiosity-reward)
         [credit' credited] (credit/compose (:credit ctx) signals)
-        hab' (habitual/learn (:habitual ctx) phi action credited next-phi done?)
+        habitual0 (:habitual ctx)
+        pending (:habitual-pending ctx)
+        action (long action)
+        habitual1 (if pending
+                    (habitual/learn habitual0 (:phi pending) (:action pending)
+                                    (:reward pending) phi false
+                                    {:selected-action (:action pending)
+                                     :greedy-action (:greedy-action pending)
+                                     :cut-traces? (boolean (:cut-traces? pending))})
+                    habitual0)
+        custom (explicit-next-phi config ctx env-result)
+        opts (learn-update-opts ctx action)
+        [hab' pending']
+        (cond
+          done?
+          [(habitual/learn habitual1 phi action credited [] true opts) nil]
+          (:supplied? custom)
+          [(habitual/learn habitual1 phi action credited (:value custom) false opts)
+           nil]
+          :else
+          [habitual1 {:phi (vec phi)
+                      :action action
+                      :reward credited
+                      :greedy-action (:greedy-action opts)
+                      :cut-traces? (:cut-traces? opts)}])
         attn-opts (if-let [f (:attention-input-fn config)]
                     (f (assoc ctx :credited-reward credited))
                     (default-attention-opts
@@ -393,6 +436,7 @@
                       :credited credited :curiosity? (some? (:curiosity ctx))}))
         [attn' _] (attention/cycle (:attention ctx) attn-opts)]
     {:habitual hab'
+     :habitual-pending pending'
      :attention attn'
      :credit credit'
      :credit-reward credited}))
@@ -628,6 +672,7 @@
                 :decision decision0
                 :habitual (clone-state (or (:habitual initial)
                                            (fail! "runtime :initial needs :habitual" {})))
+                :habitual-pending nil
                 :attention (clone-state (or (:attention initial)
                                             (attention/make-attention [])))
                 :credit (clone-state (or (:credit initial) (credit/make-credit {})))
@@ -795,6 +840,7 @@
               :htm (:htm runtime)
               :decision (:decision runtime)
               :habitual (:habitual runtime)
+              :habitual-pending (:habitual-pending runtime)
               :attention (:attention runtime)
               :credit (:credit runtime)
               :arbiter (:arbiter runtime)
@@ -901,6 +947,8 @@
                     :action-vector action-vector
                     :action-sdr action-sdr
                     :phi (:phi decision')
+                    :habitual-proposal (:habitual-proposal decision')
+                    :habitual-pending (:habitual-pending runtime)
                     :env-result env-result
                     :reward reward
                     :outcome (:outcome env-result)
@@ -951,6 +999,9 @@
                                  (:beliefs dec-res) beliefs')
                       :decision decision'
                       :habitual habitual'
+                      :habitual-pending (if (contains? learn-res :habitual-pending)
+                                          (:habitual-pending learn-res)
+                                          (:habitual-pending runtime))
                       :attention attention'
                       :credit credit'
                       :arbiter arbiter'

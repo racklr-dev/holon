@@ -8,6 +8,7 @@
   one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
   by trace-cap/prune; all state is plain EDN-safe maps/vectors."
   (:require [holon.agent.arbiter :as arbiter]
+            [holon.agent.q :as q]
             [holon.numeric :as numeric]
             [holon.sdr :as sdr]))
 
@@ -144,85 +145,100 @@
         :values (vec (map double vals))
         :phi (vec phi)}))))
 
-(defn- add-weight [m k delta]
-  (let [old (double (get m k 0.0))
-        nv (+ old (double delta))]
-    (if (< (Math/abs nv) 1.0e-15)
-      (dissoc m k)
-      (assoc m k nv))))
+(defn- weights->dense ^doubles [weights ^long actions ^long n-inputs]
+  (let [w (double-array (* actions n-inputs))]
+    (doseq [[a row] (or weights {})
+            :let [a (long a)]]
+      (when-not (and (>= a 0) (< a actions))
+        (throw (ex-info "habitual weight action out of range"
+                        {:error :invalid-habitual :action a :actions actions})))
+      (doseq [[f v] row
+              :let [f (long f)]]
+        (when-not (and (>= f 0) (< f n-inputs) (finite-number? v))
+          (throw (ex-info "habitual weight entry invalid"
+                          {:error :invalid-habitual :action a :feature f :value v})))
+        (aset w (+ (* a n-inputs) f) (double v))))
+    w))
 
-(defn- decay-traces [habitual factor]
-  (let [prune (double (:trace-prune habitual 1.0e-8))
-        cap (long (:trace-cap habitual 4096))
-        decay-row (fn [row]
-                    (into {} (for [[f v] row
-                                   :let [nv (* factor (double v))]
-                                   :when (> (Math/abs nv) prune)]
-                               [f nv])))
-        rows (into {} (for [[a row] (:traces habitual)
-                            :let [r (decay-row row)]
-                            :when (seq r)]
-                        [a r]))
-        total (reduce + 0 (map count (vals rows)))
-        rows (if (> total cap)
-               (let [flat (vec (for [[a row] rows [f v] row] [a f v]))
-                     kept (take cap (sort-by (fn [[a f v]] [(- (Math/abs (double v))) a f]) flat))
-                     out (reduce (fn [m [a f v]] (assoc-in m [a f] v)) {} kept)]
-                 out)
-               rows)]
-    (assoc habitual :traces rows)))
+(defn- dense->weights [^doubles w ^long actions ^long n-inputs]
+  (loop [a 0 out {}]
+    (if (< a actions)
+      (let [off (* a n-inputs)
+            row (loop [f 0 m {}]
+                  (if (< f n-inputs)
+                    (let [v (aget w (+ off f))]
+                      (recur (inc f)
+                             (if (< (Math/abs v) 1.0e-15)
+                               m
+                               (assoc m f v))))
+                    m))]
+        (recur (inc a) (if (seq row) (assoc out a row) out)))
+      out)))
 
 (defn learn
-  "Apply one normalized Q(lambda) trace-enabled TD update for `action` with
-  `reward` from `phi` to `next-phi` (terminal done? eliminates bootstrap).
-  Sparse eligibility traces carry delayed credit across multiple frames within
-  trace-cap/prune bounds; state remains EDN-safe."
-  [habitual phi action reward next-phi done?]
-  (let [phi (check-phi habitual phi)
-        next-phi (check-phi habitual next-phi)
-        A (long (:actions habitual))
-        a (long action)
-        _ (when-not (and (>= a 0) (< a A))
-            (throw (ex-info "habitual action out of range"
-                            {:error :invalid-habitual :action action :actions A})))
-        _ (when-not (finite-number? reward)
-            (throw (ex-info "habitual reward must be finite"
-                            {:error :invalid-habitual :reward reward})))
-        gamma (double (:gamma habitual))
-        eta (double (:eta habitual))
-        lambda (double (:lambda habitual 0.9))
-        norm (max 1.0 (double (count phi)))
-        next-vals (action-values habitual next-phi)
-        next-max (if done? 0.0 (double (apply max next-vals)))
-        q-sa (action-value habitual phi a)
-        td (- (+ (double reward) (* gamma next-max)) q-sa)
-        h1 (decay-traces habitual (* gamma lambda))
-        row0 (get (:traces h1) a {})
-        row1 (reduce (fn [m f] (add-weight m (long f) 1.0)) row0 phi)
-        h1 (assoc h1 :traces (assoc (:traces h1) a row1))
-        weights' (reduce
-                  (fn [wmap [act row]]
-                    (let [cur (get wmap (long act) {})
-                          upd (reduce (fn [m [f tr]]
-                                        (add-weight m (long f)
-                                                    (* (/ eta norm) td (double tr))))
-                                      cur row)
-                          wmap' (if (empty? upd) (dissoc wmap (long act))
-                                    (assoc wmap (long act) upd))]
-                      wmap'))
-                  (:weights h1) (:traces h1))
-        weight-rows (into {} (for [[act row] weights']
-                                [act (into {} (for [[f v] row
-                                                    :when (> (Math/abs (double v)) 1.0e-15)]
-                                                [f v]))]))
-        weight-rows (into {} (filter (comp seq val) weight-rows))]
-    (-> h1
-        (assoc :weights weight-rows
-               :step (inc (long (:step habitual)))
-               :last-td (double td)
-               :last-q-delta (double td)
-               :last-v-delta (double td))
-        (dissoc :critic))))
+  "Apply one normalized Q(lambda) trace-enabled Watkins TD update for
+  `action` with `reward` from `phi` to `next-phi` (terminal done? eliminates
+  bootstrap and clears eligibility traces). Optional opts map: :selected-action
+  (defaults to action), :greedy-action (validated behavior greedy action),
+  :cut-traces? (force Watkins trace cut when selected action was strictly
+  suboptimal at decision time). Strictly suboptimal actions cut traces before
+  adding current features; tied actions do not. Sparse eligibility state is
+  stored with the shared primitive sparse-table update in holon.agent.q and
+  returned as EDN-safe maps; trace-cap/prune stay bounded."
+  ([habitual phi action reward next-phi done?]
+   (learn habitual phi action reward next-phi done? nil))
+  ([habitual phi action reward next-phi done? opts]
+   (let [phi (check-phi habitual phi)
+         next-phi (check-phi habitual next-phi)
+         A (long (:actions habitual))
+         n (long (:n-inputs habitual))
+         opts (or opts {})
+         _ (when-not (map? opts)
+             (throw (ex-info "habitual learn opts must be a map"
+                             {:error :invalid-habitual :opts opts})))
+         selected (long (or (:selected-action opts) action))
+         _ (when-not (and (integer? action) (integer? selected)
+                          (>= selected 0) (< selected A))
+             (throw (ex-info "habitual action out of range"
+                             {:error :invalid-habitual :action action :actions A})))
+         _ (when (contains? opts :greedy-action)
+             (let [g (:greedy-action opts)]
+               (when-not (and (integer? g) (>= (long g) 0) (< (long g) A))
+                 (throw (ex-info "habitual greedy action out of range"
+                                 {:error :invalid-habitual :greedy-action g
+                                  :actions A})))))
+         _ (when-not (finite-number? reward)
+             (throw (ex-info "habitual reward must be finite"
+                             {:error :invalid-habitual :reward reward})))
+         gamma (double (:gamma habitual))
+         eta (double (:eta habitual))
+         norm (max 1.0 (double (count phi)))
+         eta-eff (if (== norm 1.0) eta (/ eta norm))
+         t (inc (long (:step habitual)))
+         w (weights->dense (:weights habitual) A n)
+         table (q/trace-map->table (:traces habitual) A n (dec t))
+         res (q/update-group-sparse!
+              {:w w :table table :phi phi :active (q/distinct-features phi)
+               :next-phi next-phi :action selected :reward reward :done? done?
+               :gamma gamma :lambda (double (:lambda habitual 0.9))
+               :eta eta-eff :n n :na A :t t
+               :prune (double (:trace-prune habitual 1.0e-8))
+               :cap (long (:trace-cap habitual 4096))
+               :force-cut? (boolean (:cut-traces? opts))})
+         weights' (dense->weights w A n)
+         traces' (if done?
+                   {}
+                   (q/table->trace-map (:table res) n
+                                       (double (:trace-prune habitual 1.0e-8))))
+         td (double (:delta res))]
+     (-> habitual
+         (assoc :weights weights'
+                :traces traces'
+                :step t
+                :last-td td
+                :last-q-delta td
+                :last-v-delta td)
+         (dissoc :critic)))))
 
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features

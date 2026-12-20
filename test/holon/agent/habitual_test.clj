@@ -128,3 +128,31 @@
     (is (= acts (:action-vector combined)))
     (is (= acts (sm/decode-action-sdr as (:action-sdr combined))))
     (is (thrown? Exception (sm/decode-joint-action as 6)))))
+
+
+(deftest habitual-next-max-terminal-traces-and-watkins-cut
+  (let [base (habitual/make-habitual {:actions 2 :n-inputs 4 :gamma 0.5
+                                      :eta 0.5 :lambda 0.9 :alpha 0.5})
+        seeded (assoc base :weights {0 {2 1.0}})
+        with-bootstrap (habitual/learn seeded [0] 0 0.0 [2] false)
+        without-bootstrap (habitual/learn seeded [0] 0 0.0 [] false)
+        h1 (habitual/learn base [0] 0 0.0 [1] false)
+        terminal (habitual/learn h1 [1] 1 1.0 [] true)
+        cut-h (assoc base :weights {0 {0 0.0} 1 {0 1.0}}
+                     :traces {0 {0 1.0} 1 {1 1.0}})
+        off-policy (habitual/learn cut-h [0] 0 0.0 [0] false)
+        tied-h (assoc base :weights {0 {0 1.0} 1 {0 1.0}}
+                      :traces {0 {0 1.0} 1 {1 1.0}})
+        tied (habitual/learn tied-h [0] 0 0.0 [0] false)]
+    (is (> (double (get-in with-bootstrap [:weights 0 0] 0.0))
+           (double (get-in without-bootstrap [:weights 0 0] 0.0)))
+        "nonzero next-max bootstraps the deferred TD target")
+    (is (> (double (get-in terminal [:weights 0 0] 0.0)) 0.0)
+        "terminal update still applies learned credit")
+    (is (= {} (:traces terminal))
+        "done? clears eligibility traces at episode boundary")
+    (is (= {0 {0 1.0}} (:traces off-policy))
+        "strictly suboptimal chosen action cuts all prior traces before adding itself")
+    (is (contains? (:traces tied) 1)
+        "tied greedy actions do not cut traces")
+    (is (= terminal (edn/read-string (pr-str terminal))))))

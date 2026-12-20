@@ -369,6 +369,14 @@
       (when-not (and (map? tables) (every? valid-skill-table? (vals tables)))
         (fail! "state :skill tables malformed" {:skill tables})))))
 
+(defn- check-habitual-pending! [state]
+  (when (some? (:habitual-pending state))
+    (let [p (:habitual-pending state)]
+      (when-not (and (map? p) (sequential? (:phi p))
+                     (integer? (:action p))
+                     (finite-number? (:reward p)))
+        (fail! "state :habitual-pending malformed" {:habitual-pending p})))))
+
 (defn- check-credit! [state]
   (when (some? (:credit-channels state))
     (let [ch (:credit-channels state)]
@@ -382,7 +390,8 @@
 
 (defn- validate-integrated-state [state]
   (doseq [check [check-need-values! check-drive-features! check-agenda!
-                 check-curiosity! check-grounding! check-skill! check-credit!]]
+                 check-curiosity! check-grounding! check-skill! check-credit!
+                 check-habitual-pending!]]
     (check state)))
 
 (defn validate-state
