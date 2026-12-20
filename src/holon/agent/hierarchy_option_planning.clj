@@ -152,7 +152,7 @@
              (double (or (:state-prior-precision ctx) 0.0))))))
 
 (defn- option-step-opts [common row ctx]
-  (let [cost (option-cost ctx row (:root-index ctx))
+  (let [cost (option-cost (:ctx ctx) row (:root-index ctx))
         opts (assoc common
                     :action-durations {0 (:duration row)}
                     :costs {0 cost})]

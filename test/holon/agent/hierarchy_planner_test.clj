@@ -409,3 +409,32 @@
     (is (thrown? Exception
                  (planner/select-option lvl (ctx [0.0 0.0 4.0] {})
                                         (:config lvl))))))
+
+
+(deftest planner-option-costs-read-from-planning-context
+  (let [level (seed-multihop (make-level {:level-horizon 3}))
+        cfg (:config level)
+        base-ctx (ctx [0.0 0.0 4.0] {})
+        rAB (sm/reach-option-id A B)
+        stayA (sm/stay-option-id A)
+        r0 (planner/select-option level base-ctx cfg)
+        r-map (planner/select-option level
+                                     (ctx [0.0 0.0 4.0] {:costs {rAB 100.0}})
+                                     cfg)
+        r-seq (planner/select-option level
+                                     (ctx [0.0 0.0 4.0] {:costs [0.0 100.0]})
+                                     cfg)
+        r-scalar (planner/select-option level
+                                        (ctx [0.0 0.0 4.0] {:costs 5.0})
+                                        cfg)]
+    (is (= rAB (:option r0)))
+    (is (= stayA (:option r-map))
+        "map costs keyed by option id actually penalize the expensive reach")
+    (is (= stayA (:option r-seq))
+        "sequential costs keyed by root index penalize the expensive reach")
+    (is (= rAB (:option r-scalar)))
+    (is (> (double (get-in r-map [:efe :candidate-scores 1 :terms :cost]))
+           50.0)
+        "root reach candidate reports the supplied cost")
+    (is (= 0.0 (double (get-in r0 [:efe :candidate-scores 1 :terms :cost])))
+        "absent costs stay zero")))
