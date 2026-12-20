@@ -1,0 +1,1 @@
+{:schema-version 1, :protocol :model-size-sweep, :phase :screening, :source-commit "f591822", :shard-commit "f591822", :frozen-v5-path "results/effectiveness-v5/summary.edn", :seeds [1 2 3], :episodes 24, :evidence :separate-model-size-sweep, :note "Run in a clean committed working tree; latency/run timings are informational."}
