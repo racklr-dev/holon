@@ -100,7 +100,8 @@
               :initial-permanence 0.5 :connected-permanence 0.6
               :permanence-increment 0.1 :permanence-decrement 0.02
               :basal-predicted-segment-decrement 0.05
-              :apical-input-size 0 :action-input-size 2 :seed 42})
+              :apical-input-size 0
+              :action-input-size (:n (:action-space base)) :seed 42})
         opts (assoc-in base [:initial :htm] tm4)
         r0 (rt/make-runtime opts)
         rs (->> (iterate rt/step r0) (take 5) rest)]
@@ -111,8 +112,7 @@
         (is (every? #(and (<= 0 (long %)) (< (long %) n)) phi)
             "habitual phi indices stay within descriptor width")
         (is (every? #(Double/isFinite (double %))
-                    (mapcat vals
-                            (mapcat #(vals %) (vals (:weights (:habitual r))))))
+                    (mapcat vals (vals (:weights (:habitual r)))))
             "habitual updates stay finite under bursts")
         (is (<= (count (filter #(and (>= (long %) htm-offset)
                                      (< (long %) (+ htm-offset htm-width))) phi))

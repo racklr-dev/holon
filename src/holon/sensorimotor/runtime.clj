@@ -85,17 +85,20 @@
 ;; --- standard collaborators -------------------------------------------------
 
 (defn- default-htm-bits [htm width]
-  (vec (take (long width)
-             (sort (distinct
-                    (concat (seq (when (map? htm) (:active-cells htm)))
-                            (seq (when (map? htm) (:winner-cells htm)))))))))
+  (let [w (long width)]
+    (if (and (map? htm) (pos? w))
+      (vec (sort (distinct (map #(mod (long %) w) (seq (:winner-cells htm))))))
+      [])))
 
 (defn- default-region-bits [regions width]
-  (vec (for [[i rid] (map-indexed vector (sort-by pr-str (keys (:regions regions {}))))
-             :let [h (get-in regions [:regions rid :decision-head])]
-             :when (and (< (long i) (long width))
-                        (pos? (long (:visits h 0))))]
-         (long i))))
+  (let [live (or (:regions regions) regions {})
+        archived (set (keys (:archived-regions regions {})))]
+    (vec (for [[i rid] (map-indexed vector (sort-by pr-str (keys live)))
+               :let [h (get-in live [rid :decision-head])]
+               :when (and (< (long i) (long width))
+                          (not (contains? archived rid))
+                          (pos? (long (:visits h 0))))]
+           (long i)))))
 
 (defn- default-drive-bits [drives width]
   (vec (for [[i [k v]] (map-indexed vector (sort-by (comp pr-str key) drives))
@@ -141,15 +144,23 @@
                        [bid bits]))]
     (habitual/joint-sdr descriptor blocks)))
 
+(defn- region-entity-id [config ctx]
+  (or (when-let [f (:regions-entity-fn config)] (f ctx))
+      (:entity-id (:env-observation ctx))
+      (when-let [fid (:scope-fine-id ctx)]
+        (keyword "scope" (str "entity-" fid)))
+      :scope))
+
 (defn- default-region-event [config ctx]
   (let [event (or (:regions-event-fn config)
                   (fn [ctx]
-                    (cond-> {:channels (or (:channels (:env-observation ctx)) {})}
-                      (some? (:regions-entity-fn config))
-                      (assoc :observations
-                             [{:entity-id ((:regions-entity-fn config) ctx)
-                               :features (vec (:features ctx))
-                               :value 1.0}]))))
+                    (let [eo (:env-observation ctx)
+                          eid (region-entity-id config ctx)]
+                      {:channels (or (:channels eo) {})
+                       :observations (or (:observations eo)
+                                         [{:entity-id eid
+                                           :features (vec (:features ctx))
+                                           :value 1.0}])})))
         base (event ctx)
         _ (when-not (map? base)
             (fail! "region-event-fn must return a map" {:event base}))
@@ -274,6 +285,7 @@
   (let [sid (or (get-in env-result [:transition :state-id])
                 (when state-fn (state-fn ctx))
                 (obs-state-id ctx)
+                (when-not state-fn (:scope-fine-id ctx))
                 (:current-id grounding))
         nsid (or (get-in env-result [:transition :next-state-id])
                  (when next-fn (next-fn ctx))
@@ -431,6 +443,12 @@
       (fail! "focus-gated features out of range" {:space-n n}))
     (sm/sorted-sdr xs)))
 
+(defn- grounding-default-id [ctx state-fn]
+  (or (when state-fn (state-fn ctx))
+      (when-not state-fn (get (:env-observation ctx) :state-id))
+      (when-not state-fn (get (:env-observation ctx) :decision-state))
+      (when-not state-fn (:scope-fine-id ctx))))
+
 (defn- resolve-current-ground-state
   "Resolve the current grounded state index before planning from the current
   observation/ctx via grounding :state-fn (with env-observation :state-id and
@@ -440,8 +458,7 @@
   (when-let [g (:grounding ctx)]
     (let [gcfg (:grounding config)
           state-fn (:state-fn gcfg)
-          ext-id (or (when state-fn (state-fn ctx))
-                     (get (:env-observation ctx) :state-id)
+          ext-id (or (grounding-default-id ctx state-fn)
                      (:current-id g))
           [reg idx] (if (some? ext-id)
                       (grounding/ensure-state (:registry g) ext-id)
@@ -450,6 +467,56 @@
                     (assoc g :registry reg :current-id ext-id)
                     g)
        :state-index (when (some? idx) (long idx))})))
+
+(defn- centroid-similarities [level bits]
+  (let [n (long (:n level)) cap (long (:cap level)) cnt (long (:count level))
+        ^doubles flat (:flat level)
+        bs (vec (distinct (filter #(and (integer? %)
+                                        (<= 0 (long %) (dec n)))
+                                  (vec bits))))
+        w (count bs)]
+    (if (or (zero? w) (zero? cnt))
+      []
+      (vec (for [i (range cnt)]
+             {:id i
+              :similarity (/ (reduce + 0.0
+                                     (map (fn [b] (aget flat (+ (* (long b) cap) i))) bs))
+                             (double w))})))))
+
+(defn- top-k-similarities [scope bits k]
+  (let [cs (sort (fn [a b]
+                   (let [d (compare (double (:similarity b)) (double (:similarity a)))]
+                     (if (zero? d) (compare (:id a) (:id b)) d)))
+                 (centroid-similarities (:fine scope) bits))]
+    (vec (take (max 0 (long k)) cs))))
+
+(defn- scope-soft-belief [cands ^long states]
+  (if (or (<= states 1) (empty? cands))
+    nil
+    (let [S (long states)
+          sums (reduce (fn [v c]
+                         (let [i (mod (long (or (:id c) 0)) S)
+                               w (max 0.0 (double (or (:similarity c) 0.0)))]
+                           (update v i + w)))
+                       (vec (repeat S 0.0))
+                       (take S cands))
+          total (reduce + 0.0 sums)]
+      (when (pos? total)
+        (mapv #(/ (double %) total) sums)))))
+
+(defn- decision-state-belief [config ctx model]
+  (cond
+    (:state-belief-fn config) ((:state-belief-fn config) ctx)
+    (= :scope-soft (:state-belief-mode config))
+    (scope-soft-belief (:scope-candidates ctx) (long (or (:states model) 2)))
+    :else nil))
+
+(defn- decision-efe-opts
+  [{:keys [state belief prefs action-space bonus]}]
+  (cond-> {:preferences prefs :action-space action-space
+           :intrinsic-bonus bonus}
+    (some? belief) (assoc :state-belief belief)
+    (nil? belief) (assoc :state state)))
 
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model (or (:action-model (:regions ctx))
@@ -481,10 +548,12 @@
               (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
                                       :drive total-drive :uncertainty unc
                                       :candidates candidates}))
+          belief (decision-state-belief config ctx model)
           opts (hierarchy-runtime/merge-decision-opts
                 config ctx (:grounding ground-res)
-                {:state state :preferences prefs :action-space action-space
-                 :intrinsic-bonus intrinsic-bonuses})
+                (decision-efe-opts
+                 {:state state :belief belief :prefs prefs
+                  :action-space action-space :bonus intrinsic-bonuses}))
           arb-features (into {} (map (fn [a] [(long a) phi]) candidates))
           res (decision/decide
                {:head (get-in ctx [:decision :head])
@@ -810,7 +879,8 @@
                                        :regions-event-fn :regions-entity-fn
                                        :scope-observation-fn :joint-features :needs-config
                                        :hierarchy :validate? :validate-state?
-                                       :feature-providers])))
+                                       :feature-providers :state-belief-mode
+                                       :state-belief-fn])))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1124,7 +1194,28 @@
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
+        scope-path (:path scope-info)
+        scope-fine-id (second scope-path)
+        scope-coarse-id (first scope-path)
+        scope-candidates (when (= :scope-soft (:state-belief-mode ecfg))
+                           (let [model (or (:action-model (:regions runtime))
+                                           (get-in runtime [:beliefs :action-model]))
+                                 scope-bits (sm/sorted-sdr
+                                             (or (:spatial-columns ctx2)
+                                                 (:features ctx2)))
+                                 states (long (or (:states model) 2))]
+                             (top-k-similarities (get-in scope' [:scope])
+                                                 scope-bits states)))
         ctx3 (assoc ctx2 :scope scope'
+                    :scope-info scope-info
+                    :scope-path scope-path
+                    :scope-fine-id scope-fine-id
+                    :scope-coarse-id scope-coarse-id
+                    :scope-node (:node scope-info)
+                    :scope-coarse-node (:coarse-node scope-info)
+                    :scope-fine-similarity (:fine-similarity scope-info)
+                    :scope-coarse-similarity (:coarse-similarity scope-info)
+                    :scope-candidates scope-candidates
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
         regions-fn (require-collab collab :regions)
         regions' (result-state (regions-fn (:regions runtime) ctx3))

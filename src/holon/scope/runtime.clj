@@ -38,6 +38,20 @@
     model
     (lat/add-node model spec)))
 
+(defn- scope-info-map [res created-c? created-f?]
+  (let [[c-id f-id] (:path res)]
+    (cond-> {:path [c-id f-id]
+             :node (str "scope/f" f-id)
+             :coarse-node (str "scope/c" c-id)
+             :created [created-c? created-f?]
+             :forced? (boolean (:forced? res))
+             :fine-similarity (:fine-similarity res)
+             :coarse-similarity (:coarse-similarity res)
+             :capped (:capped res)}
+      (:growth-mode res) (assoc :growth-mode (:growth-mode res)
+                                :split-alpha (:split-alpha res)
+                                :split-alphas (:split-alphas res)))))
+
 (defn- attach!
   "Create/link lattice nodes for a scope result and build its info map."
   [{:keys [model] :as rt} res]
@@ -54,14 +68,7 @@
         ;; childless after it gains an existing fine scope.
         model (lat/link-child! model c-node f-node)]
     [(assoc rt :model model)
-     (cond-> {:path [c-id f-id]
-              :node f-node
-              :coarse-node c-node
-              :created [created-c? created-f?]
-              :forced? (boolean (:forced? res))}
-       (:growth-mode res) (assoc :growth-mode (:growth-mode res)
-                                 :split-alpha (:split-alpha res)
-                                 :split-alphas (:split-alphas res)))]))
+     (scope-info-map res created-c? created-f?)]))
 
 (defn prepare!
   "Assign `sdr` to scopes, creating/linking any new lattice nodes, without
