@@ -66,17 +66,70 @@
                       (if (pos? W) (+ lv sv) lv)))))
     out))
 
+(defn- qk-row-vals [ctx j]
+  (let [{:keys [di e Wq Wk Wg bg tied?]} ctx
+        off (* (long j) (long di))]
+    (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
+      (if (< i di)
+        (let [ei (aget e i)]
+          (recur (inc i)
+                 (+ aq (* (aget Wq (+ off i)) ei))
+                 (+ ak (* (aget Wk (+ off i)) ei))
+                 (if tied? aw (+ aw (* (aget Wg (+ off i)) ei)))))
+        [aq ak aw]))))
+
+(defn- write-qk-row! [ctx j]
+  (let [{:keys [q kk z g tied? kmode qkmode bg]} ctx
+        [aq ak aw] (qk-row-vals ctx j)
+        kv (if tied? (qk-activate ak kmode) (qk-activate ak qkmode))]
+    (aset q j (qk-activate aq qkmode))
+    (aset kk j kv)
+    (if tied?
+      (do (aset z j ak) (aset g j (- 1.0 kv)))
+      (let [zv (+ aw (aget bg j))]
+        (aset z j zv)
+        (aset g j (sigmoid zv))))))
+
+(defn- write-qk! [ctx]
+  (dotimes [j (:dk ctx)] (write-qk-row! ctx j)))
+
+(defn- vr-row-vals [ctx l]
+  (let [{:keys [di e Wv Wz Wr tied?]} ctx
+        off (* (long l) (long di))]
+    (loop [i 0 av 0.0 az 0.0 ar 0.0]
+      (if (< i di)
+        (let [ei (aget e i)]
+          (recur (inc i)
+                 (+ av (* (aget Wv (+ off i)) ei))
+                 (+ az (* (aget Wz (+ off i)) ei))
+                 (if tied? ar (+ ar (* (aget Wr (+ off i)) ei)))))
+        [av az ar]))))
+
+(defn- write-vr-row! [ctx l]
+  (let [{:keys [v zg sil rgate bz br tied?]} ctx
+        [av az ar] (vr-row-vals ctx l)
+        zl (+ az (aget bz l))]
+    (aset v l av)
+    (aset zg l zl)
+    (aset sil l (* zl (sigmoid zl)))
+    (aset rgate l (if tied? 1.0 (sigmoid (+ ar (aget br l)))))))
+
+(defn- write-vr! [ctx]
+  (dotimes [l (:dv ctx)] (write-vr-row! ctx l)))
+
 (defn forward
   "Pure-Jolt forward pass. Returns the same {:cache :loss :n-pred
   :final-state} shape as holon.memory.gla/forward."
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation params]} tokens]
+           branch-norm qk-activation gate-mode tied-gate-activation params]} tokens]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
         bnorm? (boolean branch-norm)
+        tied? (= :tied (or gate-mode :independent))
+        kmode (if (= :relu (or tied-gate-activation :sigmoid)) 1 2)
         qkmode (case (or qk-activation :none) :none 0 :relu 1 :sigmoid 2
                  (throw (ex-info "invalid qk-activation"
                                  {:qk-activation qk-activation})))
@@ -86,9 +139,11 @@
         T (alength toks)
         ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles bg (:bg params)
+        ^doubles Wg (when-not tied? (:Wg params))
+        ^doubles bg (when-not tied? (:bg params))
         ^doubles Wz (:Wz params) ^doubles bz (:bz params)
-        ^doubles Wr (:Wr params) ^doubles br (:br params)
+        ^doubles Wr (when-not tied? (:Wr params))
+        ^doubles br (when-not tied? (:br params))
         ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params) ^doubles bo (:bo params)
         ^doubles Wup (when (pos? dff) (:Wup params))
         ^doubles bup (when (pos? dff) (:bup params))
@@ -126,43 +181,20 @@
                       z (double-array dk) g (double-array dk)
                       zg (double-array dv) sil (double-array dv)
                       rgate (double-array dv)]
-                  (dotimes [j dk]
-                    (let [off (* (long j) di)]
-                      (loop [i 0 aq 0.0 ak 0.0 aw 0.0]
-                        (if (< i di)
-                          (let [ei (aget e i)]
-                            (recur (inc i)
-                                   (+ aq (* (aget Wq (+ off i)) ei))
-                                   (+ ak (* (aget Wk (+ off i)) ei))
-                                   (+ aw (* (aget Wg (+ off i)) ei))))
-                          (do
-                            (aset q j (qk-activate aq qkmode))
-                            (aset kk j (qk-activate ak qkmode))
-                            (let [zval (+ aw (aget bg j))]
-                              (aset z j zval)
-                              (aset g j (sigmoid zval))))))))
-                  (dotimes [l dv]
-                    (let [off (* (long l) di)]
-                      (loop [i 0 av 0.0 az 0.0 ar 0.0]
-                        (if (< i di)
-                          (let [ei (aget e i)]
-                            (recur (inc i)
-                                   (+ av (* (aget Wv (+ off i)) ei))
-                                   (+ az (* (aget Wz (+ off i)) ei))
-                                   (+ ar (* (aget Wr (+ off i)) ei))))
-                          (do
-                            (aset v l av)
-                            (let [zl (+ az (aget bz l))
-                                  sg (sigmoid zl)]
-                              (aset zg l zl)
-                              (aset sil l (* zl sg))
-                              (aset rgate l (sigmoid (+ ar (aget br l))))))))))
+                  (let [pctx {:di di :dk dk :dv dv :e e :q q :kk kk :v v
+                              :z z :g g :zg zg :sil sil :rgate rgate
+                              :Wq Wq :Wk Wk :Wv Wv :Wg Wg :bg bg
+                              :Wz Wz :bz bz :Wr Wr :br br
+                              :tied? tied? :kmode kmode :qkmode qkmode}]
+                    (write-qk! pctx)
+                    (write-vr! pctx))
                   (let [Snew (zeros (* dk dv))]
                     (dotimes [j dk]
                       (let [gj (aget g j) kj (aget kk j) off (* (long j) dv)]
                         (dotimes [l dv]
                           (aset Snew (+ off l)
-                                (+ (* gj (aget rgate l) (aget S (+ off l)))
+                                (+ (* gj (if tied? 1.0 (aget rgate l))
+                                        (aget S (+ off l)))
                                    (* kj (aget v l)))))))
                     (let [o-pre (double-array dv)
                           o (double-array dv)
@@ -300,13 +332,15 @@
 (defn backward
   "Pure-Jolt gradients of the mean cross-entropy loss w.r.t. every parameter."
   [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation params]} fwd]
+           branch-norm qk-activation gate-mode tied-gate-activation params]} fwd]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
         bnorm? (boolean branch-norm)
+        tied? (= :tied (or gate-mode :independent))
+        kmode (if (= :relu (or tied-gate-activation :sigmoid)) 1 2)
         qkmode (case (or qk-activation :none) :none 0 :relu 1 :sigmoid 2
                  (throw (ex-info "invalid qk-activation"
                                  {:qk-activation qk-activation})))
@@ -315,7 +349,8 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         ^doubles E (:E params) ^doubles conv-k (:conv-k params)
         ^doubles Wq (:Wq params) ^doubles Wk (:Wk params) ^doubles Wv (:Wv params)
-        ^doubles Wg (:Wg params) ^doubles Wz (:Wz params) ^doubles Wr (:Wr params)
+        ^doubles Wg (when-not tied? (:Wg params)) ^doubles Wz (:Wz params)
+        ^doubles Wr (when-not tied? (:Wr params))
         ^doubles rms-g (:rms-g params) ^doubles Wo (:Wo params)
         ^doubles Wup (when (pos? dff) (:Wup params))
         ^doubles bup (when (pos? dff) (:bup params))
@@ -331,9 +366,11 @@
                          [k (zeros (alength ^doubles (get params k)))]))
         ^doubles dE (:E grads) ^doubles dConvK (:conv-k grads) ^doubles dConvB (:conv-b grads)
         ^doubles dWq (:Wq grads) ^doubles dWk (:Wk grads) ^doubles dWv (:Wv grads)
-        ^doubles dWg (:Wg grads) ^doubles dbg (:bg grads)
+        ^doubles dWg (when-not tied? (:Wg grads))
+        ^doubles dbg (when-not tied? (:bg grads))
         ^doubles dWz (:Wz grads) ^doubles dbz (:bz grads)
-        ^doubles dWr (:Wr grads) ^doubles dbr (:br grads) ^doubles drms (:rms-g grads)
+        ^doubles dWr (when-not tied? (:Wr grads))
+        ^doubles dbr (when-not tied? (:br grads)) ^doubles drms (:rms-g grads)
         ^doubles dWo (:Wo grads) ^doubles dbo (:bo grads)
         ^doubles dWup (if (pos? dff) (:Wup grads) (double-array 0))
         ^doubles dbup (if (pos? dff) (:bup grads) (double-array 0))
@@ -625,34 +662,41 @@
               ^doubles dv-vec (double-array dv)
               ^doubles dr (double-array dv)
               _ (dotimes [j dk]
-                  (let [off (* (long j) dv) gj (aget g j)]
+                  (let [off (* (long j) dv) gj (aget g j) kj (aget kk j)]
                     (loop [l 0 a-g 0.0 a-k 0.0]
                       (if (< l dv)
                         (let [ds (aget dS (+ off l))
                               rl (aget rgate l)
                               sp (aget Sprev (+ off l))]
-                          (aset dv-vec l (+ (aget dv-vec l) (* ds (aget kk j))))
-                          (aset dr l (+ (aget dr l) (* ds gj sp)))
-                          (recur (inc l)
-                                 (+ a-g (* ds rl sp))
-                                 (+ a-k (* ds (aget v l)))))
+                          (aset dv-vec l (+ (aget dv-vec l) (* ds kj)))
+                          (if tied?
+                            (recur (inc l) a-g (+ a-k (* ds (- (aget v l) sp))))
+                            (do
+                              (aset dr l (+ (aget dr l) (* ds gj sp)))
+                              (recur (inc l)
+                                     (+ a-g (* ds rl sp))
+                                     (+ a-k (* ds (aget v l)))))))
                         (do (aset dg j a-g)
                             (aset dk-vec j a-k))))))
               ^doubles dS-prev (zeros (* dk dv))
               _ (dotimes [j dk]
-                  (let [off (* (long j) dv) gj (aget g j)]
+                  (let [off (* (long j) dv) gj (aget g j) kj (aget kk j)]
                     (dotimes [l dv]
-                      (aset dS-prev (+ off l) (* gj (aget rgate l) (aget dS (+ off l)))))))
+                      (aset dS-prev (+ off l)
+                            (* (if tied? (- 1.0 kj) (* gj (aget rgate l)))
+                               (aget dS (+ off l)))))))
               ^doubles dz (double-array dk)
-              _ (dotimes [j dk]
-                  (let [gj (aget g j)]
-                    (aset dz j (* (aget dg j) gj (- 1.0 gj)))
-                    (aset dbg j (+ (aget dbg j) (aget dz j)))))
+              _ (when-not tied?
+                  (dotimes [j dk]
+                    (let [gj (aget g j)]
+                      (aset dz j (* (aget dg j) gj (- 1.0 gj)))
+                      (aset dbg j (+ (aget dbg j) (aget dz j))))))
               ^doubles dzr (double-array dv)
-              _ (dotimes [l dv]
-                  (let [rl (aget rgate l)]
-                    (aset dzr l (* (aget dr l) rl (- 1.0 rl)))
-                    (aset dbr l (+ (aget dbr l) (aget dzr l)))))
+              _ (when-not tied?
+                  (dotimes [l dv]
+                    (let [rl (aget rgate l)]
+                      (aset dzr l (* (aget dr l) rl (- 1.0 rl)))
+                      (aset dbr l (+ (aget dbr l) (aget dzr l))))))
               ^doubles d-e (double-array di)]
           (dotimes [j dk]
             (let [off (* (long j) di)
@@ -664,34 +708,41 @@
                                       (if (> qv 0.0) 1.0 0.0)
                                       (* qv (- 1.0 qv)))]
                             (* dqj0 dvq)))
-                  dkj (if (= qkmode 0) dkj0
+                  km (if tied? kmode qkmode)
+                  dkj (if (= km 0) dkj0
                           (let [kv (aget kk j)
-                                dvk (if (= qkmode 1)
+                                dvk (if (= km 1)
                                       (if (> kv 0.0) 1.0 0.0)
                                       (* kv (- 1.0 kv)))]
                             (* dkj0 dvk)))
                   dzj (aget dz j)]
               (dotimes [i di]
-                (let [ei (aget e i)]
+                (let [ei (aget e i)
+                      pre (+ (aget d-e i)
+                             (* (aget Wq (+ off i)) dqj)
+                             (* (aget Wk (+ off i)) dkj))]
                   (aset dWq (+ off i) (+ (aget dWq (+ off i)) (* dqj ei)))
                   (aset dWk (+ off i) (+ (aget dWk (+ off i)) (* dkj ei)))
-                  (aset dWg (+ off i) (+ (aget dWg (+ off i)) (* dzj ei)))
-                  (aset d-e i (+ (aget d-e i)
-                                 (* (aget Wq (+ off i)) dqj)
-                                 (* (aget Wk (+ off i)) dkj)
-                                 (* (aget Wg (+ off i)) dzj)))))))
+                  (if tied?
+                    (aset d-e i pre)
+                    (do
+                      (aset dWg (+ off i) (+ (aget dWg (+ off i)) (* dzj ei)))
+                      (aset d-e i (+ pre (* (aget Wg (+ off i)) dzj)))))))))
           (dotimes [l dv]
             (let [off (* (long l) di) dvl (aget dv-vec l)
                   dzl (aget dgate-z l) dzrl (aget dzr l)]
               (dotimes [i di]
-                (let [ei (aget e i)]
+                (let [ei (aget e i)
+                      pre (+ (aget d-e i)
+                             (* (aget Wv (+ off i)) dvl)
+                             (* (aget Wz (+ off i)) dzl))]
                   (aset dWv (+ off i) (+ (aget dWv (+ off i)) (* dvl ei)))
                   (aset dWz (+ off i) (+ (aget dWz (+ off i)) (* dzl ei)))
-                  (aset dWr (+ off i) (+ (aget dWr (+ off i)) (* dzrl ei)))
-                  (aset d-e i (+ (aget d-e i)
-                                 (* (aget Wv (+ off i)) dvl)
-                                 (* (aget Wz (+ off i)) dzl)
-                                 (* (aget Wr (+ off i)) dzrl)))))))
+                  (if tied?
+                    (aset d-e i pre)
+                    (do
+                      (aset dWr (+ off i) (+ (aget dWr (+ off i)) (* dzrl ei)))
+                      (aset d-e i (+ pre (* (aget Wr (+ off i)) dzrl)))))))))
           (let [^doubles dextra (when (pos? W) (nth de-extra t))
                 ^doubles emb (double-array di)
                 _ (System/arraycopy ^doubles (:emb step) 0 emb 0 di)]

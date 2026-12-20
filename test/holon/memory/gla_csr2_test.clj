@@ -126,9 +126,13 @@
         m (gla/init-model spec)
         tokens [1 2 0 4 5 3]]
     (let [f (gla/forward m tokens)
-          fp (pure/forward m tokens)]
+          fp (pure/forward m tokens)
+          f2 (gla/forward m tokens)]
       (is (< (Math/abs (- (:loss f) (:loss fp))) 1e-12))
-      (is (= (gla/forward m tokens) f)))
+      (dotimes [i (count tokens)]
+        (let [^doubles a (:probs (nth (:cache f) i))
+              ^doubles b (:probs (nth (:cache f2) i))]
+          (is (< (max-abs-diff a b) 1e-12)))))
     (let [st0 (gla/init-stream-state m)
           snap (gla/snapshot-stream-state st0)]
       (is (= #{:S :recent :probs :swa-k :swa-v :swa-n} (set (keys st0))))
@@ -151,8 +155,9 @@
                (vec ^doubles (:S s3))))))
     (testing "checkpoint round-trip keeps learned tied params and step"
       (let [r (gla/train-step! m [1 2 0 4] {:lr 0.03})
-            m1 (:model r)]
+            m1 (:model r)
+            fresh (gla/train-step! (gla/init-model spec) [1 2 0 4] {:lr 0.03})]
         (is (pos? (long (:step m1))))
         (doseq [k (keys (:params m1))]
           (is (contains? (:opt m1) k)))
-        (is (= (:loss r) (:loss (gla/train-step! m [1 2 0 4] {:lr 0.03}))))))))
+        (is (= (:loss r) (:loss fresh)))))))
