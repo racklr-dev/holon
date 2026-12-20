@@ -311,7 +311,7 @@
             ", skill-proposal " (format "%.3f" (double (get-in d [:runtime :skill-proposal-rate] 0.0)))))
      ["" "No defaults or accepted artifacts were changed; adoption is not automatic." ""])))
 
-(defn- normalize-diagnostic-row
+(defn normalize-diagnostic-row
   "Lift episode capacity/telemetry diagnostics to top level for
   holon.telemetry/learning-diagnostics while retaining nested diagnostics."
   [row]

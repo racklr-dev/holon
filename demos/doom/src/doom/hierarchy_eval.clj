@@ -26,10 +26,15 @@
 (def frozen-path common/frozen-path)
 
 (defn make-runtime
-  "Construct the pre-registered hierarchy runtime for a scenario/session."
-  [scenario session {:keys [seed] :or {seed 1}}]
-  (hier/make-runtime scenario session
-                     {:seed seed :hierarchy true :episode-reset? true}))
+  "Construct the pre-registered hierarchy runtime for a scenario/session.
+  Optional :hierarchy and :episode-reset? options default to true for the
+  original hierarchy protocol."
+  ([scenario session] (make-runtime scenario session {}))
+  ([scenario session {:keys [seed hierarchy episode-reset?]
+                      :or {seed 1 hierarchy true episode-reset? true}}]
+   (hier/make-runtime scenario session
+                      {:seed seed :hierarchy hierarchy
+                       :episode-reset? episode-reset?})))
 
 (defn- inc-map [m k]
   (update m k (fnil inc 0)))
@@ -277,14 +282,29 @@
         (let [r' (rt/step r)]
           (recur r' (inc n) (step-acc acc r')))))))
 
-(defn- episode-row [scenario seed episode ctx]
-  (let [{:keys [final acc steps start end]} ctx
-        fs (long (or (:frame-skip scenario) 4))
+(defn- row-hierarchy-diag [{:keys [acc start end final opts]}]
+  (let [hdiag (merge (step-diag acc) (end-diag start end))]
+    (cond-> hdiag
+      (:goal-blocks? opts)
+      (assoc :goal-blocks (hier/goal-block-summary (:hierarchy final))))))
+
+(defn- row-diagnostics [{:keys [acc final start end opts]}]
+  (let [base (rfn/episode-diagnostics acc final)]
+    (if (get opts :include-hierarchy? true)
+      (assoc base :hierarchy
+             (row-hierarchy-diag {:acc acc :start start :end end
+                                  :final final :opts opts}))
+      base)))
+
+(defn- episode-row [scenario seed episode
+                    {:keys [final acc steps start end opts]}]
+  (let [fs (long (or (:frame-skip scenario) 4))
         raw (double (get-in final [:env :episode-raw-reward] 0.0))
-        hdiag (merge (step-diag acc) (end-diag start end))
-        diag (merge (rfn/episode-diagnostics acc final) {:hierarchy hdiag})]
+        diag (row-diagnostics {:acc acc :final final :start start
+                               :end end :opts opts})]
     {:scenario (:id scenario)
-     :arm arm :policy :sensorimotor-hierarchy
+     :arm (or (:arm opts) arm)
+     :policy (or (:policy opts) :sensorimotor-hierarchy)
      :seed seed :episode episode :config-hash (:config-hash scenario)
      :reward raw :shaped-reward (double (:shaped-reward acc))
      :steps (long steps) :frames (* (long steps) fs)
@@ -293,34 +313,43 @@
      :block (* (long block-size) (quot (long episode) (long block-size)))
      :diagnostics diag}))
 
-(defn run-episode
-  "Run one episode on an existing hierarchy runtime. Returns {:final :row}."
-  [scenario r0 seed episode]
+(defn run-episode-opts [{:keys [scenario r0 seed episode opts]}]
   (let [start (h-snapshot r0)
         {:keys [final acc steps]} (episode-outcome scenario r0)
         end (h-snapshot final)
         row (episode-row scenario seed episode
                          {:final final :acc acc :steps steps
-                          :start start :end end})]
+                          :start start :end end :opts opts})]
     {:final final :row row}))
+
+(defn run-episode
+  "Run one episode on an existing hierarchy runtime. Returns {:final :row}."
+  [scenario r0 seed episode]
+  (run-episode-opts {:scenario scenario :r0 r0 :seed seed
+                     :episode episode :opts {}}))
 
 (defn run-shard
   "Run episodes 0..(dec episodes) for one scenario/seed on a persistent
-  hierarchy runtime. Returns shard map."
-  [scenario-id seed episodes-n]
-  (let [scenario (sc/load-scenario scenario-id)
-        session (sm/sidecar-session scenario seed)]
-    (try
-      (let [r0 (make-runtime scenario session {:seed seed})
-            eps (long episodes-n)]
-        (loop [r r0 ep 0 rows []]
-          (if (>= ep eps)
-            {:scenario (:id scenario)
-             :config-hash (:config-hash scenario)
-             :seed seed :arm arm :episodes eps :rows rows}
-            (let [{:keys [final row]} (run-episode scenario r seed ep)]
-              (recur final (inc ep) (conj rows row))))))
-      (finally ((:close! session))))))
+  runtime. Options :arm/:policy/:hierarchy/:episode-reset?/:include-hierarchy?/
+  :goal-blocks? default to the original hierarchy protocol."
+  ([scenario-id seed episodes-n] (run-shard scenario-id seed episodes-n {}))
+  ([scenario-id seed episodes-n opts]
+   (let [scenario (sc/load-scenario scenario-id)
+         session (sm/sidecar-session scenario seed)]
+     (try
+       (let [r0 (make-runtime scenario session (assoc opts :seed seed))
+             eps (long episodes-n)]
+         (loop [r r0 ep 0 rows []]
+           (if (>= ep eps)
+             {:scenario (:id scenario)
+              :config-hash (:config-hash scenario)
+              :seed seed :arm (or (:arm opts) arm)
+              :episodes eps :rows rows}
+             (let [{:keys [final row]}
+                   (run-episode-opts {:scenario scenario :r0 r :seed seed
+                                      :episode ep :opts opts})]
+               (recur final (inc ep) (conj rows row))))))
+       (finally ((:close! session)))))))
 
 ;; --- latency ---------------------------------------------------------------
 
@@ -345,24 +374,27 @@
                  (if boundary? (conj bnd dt) bnd)))))))
 
 (defn measure-latency
-  "Measure persistent hierarchy runtime step and episode-boundary wall times
-  until `decisions` total steps are collected."
-  [scenario-id seed decisions]
-  (let [scenario (sc/load-scenario scenario-id)
-        session (sm/sidecar-session scenario seed)
-        max-steps (long (or (:max-steps scenario) 200))]
-    (try
-      (let [t0 (System/nanoTime)
-            r0 (make-runtime scenario session {:seed seed})
-            init-ms (/ (double (- (System/nanoTime) t0)) 1.0e6)
-            {:keys [times bnd]} (collect-latency r0 max-steps
-                                                 (long decisions))]
-        {:scenario (keyword scenario-id) :seed seed
-         :decisions (count times) :episodes (count bnd)
-         :runtime-init-ms init-ms
-         :runtime-step (ms-stats times)
-         :episode-boundary (ms-stats bnd)})
-      (finally ((:close! session))))))
+  "Measure persistent runtime step and episode-boundary wall times until
+  `decisions` total steps are collected. Optional runtime options match
+  `make-runtime` (:hierarchy/:episode-reset?)."
+  ([scenario-id seed decisions]
+   (measure-latency scenario-id seed decisions {}))
+  ([scenario-id seed decisions opts]
+   (let [scenario (sc/load-scenario scenario-id)
+         session (sm/sidecar-session scenario seed)
+         max-steps (long (or (:max-steps scenario) 200))]
+     (try
+       (let [t0 (System/nanoTime)
+             r0 (make-runtime scenario session (assoc opts :seed seed))
+             init-ms (/ (double (- (System/nanoTime) t0)) 1.0e6)
+             {:keys [times bnd]} (collect-latency r0 max-steps
+                                                  (long decisions))]
+         {:scenario (keyword scenario-id) :seed seed
+          :decisions (count times) :episodes (count bnd)
+          :runtime-init-ms init-ms
+          :runtime-step (ms-stats times)
+          :episode-boundary (ms-stats bnd)})
+       (finally ((:close! session)))))))
 
 ;; --- CLI -------------------------------------------------------------------
 

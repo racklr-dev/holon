@@ -1,5 +1,6 @@
 (ns doom.hierarchy-eval-test
   (:require [clojure.test :refer [deftest is testing]]
+            [doom.hierarchy :as hier]
             [doom.hierarchy-aggregate :as agg]
             [doom.hierarchy-eval :as heval]
             [doom.scenarios :as sc]
@@ -61,6 +62,52 @@
     (is (contains? hd :stats-delta))
     (is (contains? hd :failures))
     (is (contains? (:indicators (:diagnostics row)) :temporal-memory))))
+
+(deftest goal-block-summary-counts-registry-and-sdr-bits
+  (let [s (hier/goal-block-summary
+           {:goal-ids {:width 64 :active-bits 4 :next-slot 3
+                       :id->slot {:a 0 :b 1} :archived {:c 2}}
+            :goal-sdrs {1 [0 1 2 3] 2 []}})]
+    (is (= 64 (:width s)))
+    (is (= 4 (:active-bits s)))
+    (is (= 3 (:next-slot s)))
+    (is (= 2 (:active-ids s)))
+    (is (= 1 (:archived-ids s)))
+    (is (= 1 (:goal-levels s)))
+    (is (= 4 (:sdr-bits-total s)))
+    (is (= {1 4 2 0} (:sdr-bits-by-level s))))
+  (is (nil? (hier/goal-block-summary nil))))
+
+(deftest learning-arm-options-control-hierarchy-row-diagnostics
+  (let [scenario (assoc (sc/load-scenario :basic) :max-steps 3 :seed 1)
+        flat-opts {:arm "sensorimotor-flat" :policy :sensorimotor-flat
+                   :include-hierarchy? false :hierarchy false
+                   :episode-reset? true}
+        flat-r0 (heval/make-runtime scenario (fake-session)
+                                    (assoc flat-opts :seed 1))
+        {:keys [row]} (heval/run-episode-opts
+                       {:scenario scenario :r0 flat-r0 :seed 1 :episode 0
+                        :opts flat-opts})]
+    (is (= "sensorimotor-flat" (:arm row)))
+    (is (= :sensorimotor-flat (:policy row)))
+    (is (not (contains? (:diagnostics row) :hierarchy)))
+    (is (contains? (:diagnostics row) :indicators)))
+  (let [scenario (assoc (sc/load-scenario :basic) :max-steps 3 :seed 1)
+        hier-opts {:arm "sensorimotor-hierarchy"
+                   :policy :sensorimotor-hierarchy
+                   :include-hierarchy? true :goal-blocks? true
+                   :hierarchy true :episode-reset? true}
+        r0 (heval/make-runtime scenario (fake-session)
+                               (assoc hier-opts :seed 1))
+        {:keys [row]} (heval/run-episode-opts
+                       {:scenario scenario :r0 r0 :seed 1 :episode 0
+                        :opts hier-opts})
+        hd (get-in row [:diagnostics :hierarchy])]
+    (is (= "sensorimotor-hierarchy" (:arm row)))
+    (is (= :sensorimotor-hierarchy (:policy row)))
+    (is (contains? hd :goal-blocks))
+    (is (= 64 (get-in hd [:goal-blocks :width])))
+    (is (contains? hd :precision))))
 
 (defn- sample-hrow []
   {:steps 10 :level-count-sum 15 :max-level-count 2

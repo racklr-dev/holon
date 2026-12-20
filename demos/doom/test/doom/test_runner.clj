@@ -21,6 +21,7 @@
             [doom.sensorimotor-test]
             [doom.hierarchy-test]
             [doom.hierarchy-eval-test]
+            [doom.learning-eval-test]
             [doom.telemetry-test]))
 
 (def unit-namespaces
@@ -42,6 +43,7 @@
     doom.sensorimotor-test
     doom.hierarchy-test
     doom.hierarchy-eval-test
+    doom.learning-eval-test
     doom.telemetry-test])
 
 (defn sidecar-configured? []

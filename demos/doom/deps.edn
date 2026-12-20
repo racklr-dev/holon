@@ -14,4 +14,6 @@
                  :main-opts ["-m" "doom.rfn-eval"]}
            :hierarchy {:extra-paths ["src"]
                        :main-opts ["-m" "doom.hierarchy-eval"]}
+           :learning {:extra-paths ["src"]
+                      :main-opts ["-m" "doom.learning-eval"]}
            :doom {:extra-paths ["src" "test"]}}}

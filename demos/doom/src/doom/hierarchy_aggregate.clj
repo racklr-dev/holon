@@ -263,7 +263,7 @@
                            :tm-prediction-accuracy :sp-used-columns])
            row)))
 
-(defn- read-frozen []
+(defn read-frozen []
   (let [path (or (let [f (io/file common/frozen-path)]
                    (when (.exists f) f))
                  (io/file "demos/doom/results/effectiveness-v5/summary.edn"))]

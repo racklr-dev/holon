@@ -15,7 +15,7 @@
    "| Scenario | n | Mean reward | SD | Mean steps | Reached |"
    "|---|---:|---:|---:|---:|---:|"])
 
-(defn- result-lines [summary sids]
+(defn result-lines [summary sids]
   (for [sid sids
         :let [s (get-in summary [:arms common/arm sid] {})]]
     (format "| %s | %d | %.3f | %.3f | %.1f | %d |"
@@ -23,7 +23,7 @@
             (double (:mean-reward s 0.0)) (double (:sd-reward s 0.0))
             (double (:mean-steps s 0.0)) (long (:reached s 0)))))
 
-(defn- frozen-lines [summary sids]
+(defn frozen-lines [summary sids]
   (for [sid sids
         [policy cmp] (get-in summary [:frozen-comparisons sid] {})]
     (format "- %s vs `%s`: new %.3f vs frozen %.3f (diff %.3f, paired 95%% CI %.3f..%.3f, reached %d vs %s)"
@@ -33,7 +33,7 @@
             (double (or (:ci-hi cmp) 0.0))
             (long (:new-reached cmp 0)) (str (:frozen-reached cmp)))))
 
-(defn- structure-line [sid h]
+(defn structure-line [sid h]
   (let [lv (:levels h {}) spawn (:spawn h {}) st (:stats h {})]
     (format "- %s structure: max-levels %d, final-level-counts %s, relational-step-fraction %.3f, level-2+-fraction %.3f, active-level-fractions %s, final-levels %s; spawns %d splits %d merges %d consolidations %d; spawn-criteria evals %d statuses %s reasons %s candidate-means %s"
             (name sid) (long (:max-level-count lv 0))
@@ -49,7 +49,7 @@
             (pr-str (:reason-counts spawn {}))
             (pr-str (:candidate-means spawn {})))))
 
-(defn- precision-line [sid h]
+(defn precision-line [sid h]
   (let [pr (:precision h {}) cf (:confidence h {})
         opts (:options h {})]
     (format "- %s precision: raw %.3f effective %.3f gate %.3f positive-fraction %.3f attenuation %s; confidence margin %.3f efe %.3f uncertainty %.3f; active-option-kind-fractions %s selected-option-kinds %s"
@@ -64,7 +64,7 @@
             (pr-str (:active-option-kind-fractions opts {}))
             (pr-str (:selected-option-kinds opts {})))))
 
-(defn- dynamics-line [sid h]
+(defn dynamics-line [sid h]
   (let [inter (:interrupts h {}) rel (:relabels h {})
         fail (:failures h {}) soj (:sojourn h {})
         dur (get-in h [:levels :final :durations] {})
@@ -92,7 +92,7 @@
                (dynamics-line sid h)]))
           sids))
 
-(defn- runtime-lines [diagnostics sids]
+(defn runtime-lines [diagnostics sids]
   (for [sid sids
         :let [d (get diagnostics sid {})]]
     (str "- " (name sid) ": progress `"

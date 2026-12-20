@@ -147,6 +147,25 @@
      :spawn (spawn-summary h)
      :shock (select-keys (:shock h {}) [:shock-count :cusum-state])}))
 
+(defn goal-block-summary
+  "Read-only summary of hierarchy goal-ID registry and active goal-block SDRs
+  for learning diagnostics."
+  [h]
+  (when h
+    (let [gids (:goal-ids h {})
+          sdrs (:goal-sdrs h {})
+          by-level (into (sorted-map)
+                         (for [[lvl bits] sdrs]
+                           [(long lvl) (count bits)]))]
+      {:width (long (:width gids 0))
+       :active-bits (long (:active-bits gids 0))
+       :next-slot (long (:next-slot gids 0))
+       :active-ids (count (:id->slot gids {}))
+       :archived-ids (count (:archived gids {}))
+       :goal-levels (count (filter pos? (vals by-level)))
+       :sdr-bits-total (reduce + 0 (vals by-level))
+       :sdr-bits-by-level by-level})))
+
 (defn habitual-stats
   "Habitual confidence, selectivity and greedy/chosen agreement from a
   decision map (runtime :decision)."
