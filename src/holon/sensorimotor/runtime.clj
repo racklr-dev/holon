@@ -361,9 +361,10 @@
   (let [fs (set focus)
         direct (filter #(focus-direct-block-match? fs (:id %))
                        (vals (:blocks space)))]
-    ;; Agenda need ids (e.g. :health) map to related drive blocks for context
-    ;; but never hard-filter unrelated sensory modalities/tiles. Only explicit
-    ;; block/namespace focus keys perform opt-in subset gating.
+    ;; Focus gating is opt-in and only explicit block/namespace focus keys
+    ;; perform subset gating; agenda need ids such as :health never filter
+    ;; unrelated sensory modalities/tiles (they still bias drive blocks via
+    ;; the shared descriptor/drive-features path).
     (if (empty? direct)
       features
       (filter (fn [bit] (some #(bit-in-block? bit %) direct)) features))))
@@ -382,6 +383,26 @@
       (fail! "focus-gated features out of range" {:space-n n}))
     (sdr/sdr xs)))
 
+(defn- resolve-current-ground-state
+  "Resolve the current grounded state index before planning from the current
+  observation/ctx via grounding :state-fn (with env-observation :state-id and
+  prior :current-id fallbacks). Returns {:grounding .. :state-index idx} or
+  nil when grounding is disabled."
+  [config ctx]
+  (when-let [g (:grounding ctx)]
+    (let [gcfg (:grounding config)
+          state-fn (:state-fn gcfg)
+          ext-id (or (when state-fn (state-fn ctx))
+                     (get (:env-observation ctx) :state-id)
+                     (:current-id g))
+          [reg idx] (if (some? ext-id)
+                      (grounding/ensure-state (:registry g) ext-id)
+                      [(:registry g) nil])]
+      {:grounding (if (some? ext-id)
+                    (assoc g :registry reg :current-id ext-id)
+                    g)
+       :state-index (when (some? idx) (long idx))})))
+
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model (or (:action-model (:regions ctx))
                   (get-in ctx [:beliefs :action-model]))]
@@ -395,9 +416,8 @@
                   (:preferences-fn config) ((:preferences-fn config) ctx)
                   grounded-prefs grounded-prefs
                   :else (:preferences config))
-          ground-state (when-let [g (:grounding ctx)]
-                         (when-let [cid (:current-id g)]
-                           (get-in g [:registry :id->state cid])))
+          ground-res (resolve-current-ground-state config ctx)
+          ground-state (:state-index ground-res)
           state (cond
                   (:decision-state-fn config) ((:decision-state-fn config) ctx)
                   (some? ground-state) (long ground-state)
@@ -430,17 +450,18 @@
                 :arbiter-features arb-features
                 :skill-proposal (:skill-proposal ctx)
                 :combine (:combine config)})]
-      {:head (:head res)
-       :selection (:selection res)
-       :efe (:efe res)
-       :action (:action res)
-       :action-vector (:action-vector res)
-       :action-sdr (:action-sdr res)
-       :habitual-proposal (:habitual res)
-       :skill-proposal (:skill-proposal res)
-       :arbiter-proposal (:arbiter-proposal res)
-       :phi phi
-       :arbiter (:arbiter res)})))
+      (cond-> {:head (:head res)
+               :selection (:selection res)
+               :efe (:efe res)
+               :action (:action res)
+               :action-vector (:action-vector res)
+               :action-sdr (:action-sdr res)
+               :habitual-proposal (:habitual res)
+               :skill-proposal (:skill-proposal res)
+               :arbiter-proposal (:arbiter-proposal res)
+               :phi phi
+               :arbiter (:arbiter res)}
+        (:grounding ground-res) (assoc :grounding (:grounding ground-res))))))
 
 (defn- base-credit-signals [env-result reward]
   (or (:signals env-result)
@@ -1056,7 +1077,7 @@
                                     :let [id (:id n)]]
                                 [id (- (double (get next-values id 0.0))
                                        (double (get need-values id 0.0)))]))))
-        grounding0 (:grounding runtime)
+        grounding0 (or (:grounding dec-res) (:grounding runtime))
         grounding-cfg (or (:grounding ecfg) (:grounding cfg))
         grounding' (update-grounding {:grounding grounding0
                                       :config grounding-cfg :deltas deltas

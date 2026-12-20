@@ -1262,3 +1262,107 @@
         "full runtime reset still wipes learned weights")
     (is (= 0 (long (get-in reset0 [:htm :basal :seg-count])))
         "full runtime reset still wipes TM learned connections")))
+
+
+(defn- grounding-state-env
+  [{:keys [room health ammo step]}]
+  {:room room :health health :ammo ammo :step step})
+
+(deftest runtime-resolves-current-grounded-state-before-planning
+  (testing "step 0 resolves observation-derived state instead of prior index 0"
+    (let [base (integration-opts)
+          [reg0 _] (grounding/ensure-state
+                    (grounding/make-state-registry {:max-active 2})
+                    :scope/other)
+          cfg (assoc-in (:config base) [:grounding :registry] reg0)
+          env (:env base)
+          step (fn [env _]
+                 (let [h0 (double (:health env 0.1))
+                       a0 (double (:ammo env 0.6))
+                       h1 (min 1.0 (+ h0 0.4))]
+                   {:env (assoc env :health h1 :ammo a0 :step (inc (long (:step env 0))))
+                    :reward 0.0 :terminal? false
+                    :need-values {:health h1 :ammo a0}
+                    :need-deltas {:health (- h1 h0) :ammo 0.0}
+                    :outcome-signals {:health 0.4 :ammo 0.0}
+                    :drive-reduction 0.4
+                    :signals {:drive-reduction 0.4 :env-reward 0.0
+                              :feedback 0.0 :curiosity 0.0}
+                    :transition {:action 0 :state 0 :next-state 0 :outcome 0
+                                 :state-id :scope/a :next-state-id :scope/a
+                                 :reward 0.0}}))
+          env' (assoc env
+                      :initial {:room :scope/a :health 0.1 :ammo 0.6 :step 0}
+                      :observe (fn [{:keys [room health ammo]}]
+                                 {:inputs {:cam (slice-frame :a)}
+                                  :need-values {:health health :ammo ammo}
+                                  :curiosity-key :g
+                                  :decision-state 0
+                                  :needs {:energy 0.5} :drives {:drive 0.8}})
+                      :step step)
+          r1 (rt/step (rt/make-runtime (assoc base :env env' :config cfg)))]
+      (is (= [0.0 1.0] (get-in r1 [:decision :efe :state-belief]))
+          "EFE plans from grounded :scope/a index 1, not stale index 0")
+      (is (= 1 (get-in r1 [:grounding :registry :id->state :scope/a])))
+      (is (= 0 (get-in r1 [:grounding :registry :id->state :scope/other])))
+      (is (= :scope/a (get-in r1 [:grounding :current-id])))))
+
+  (testing "state changes and post-soft-reset state are reflected in EFE state"
+    (let [base (integration-opts)
+          cfg (update-in (:config base) [:grounding]
+                         (fn [g] (dissoc g :next-state-fn)))
+          env (:env base)
+          step (fn [env {:keys [action]}]
+                 (let [t (inc (long (:step env 0)))
+                       terminal? (= t 2)
+                       room1 (cond (= t 1) :scope/b
+                                   terminal? :scope/a
+                                   :else :scope/a)
+                       h1 1.0 a1 1.0]
+                   {:env (assoc env :room room1 :health h1 :ammo a1 :step t)
+                    :reward (if terminal? 1.0 0.0)
+                    :terminal? terminal?
+                    :need-values {:health h1 :ammo a1}
+                    :need-deltas {:health 0.9 :ammo 0.0}
+                    :outcome-signals {:health (if terminal? 0.9 0.0) :ammo 0.0}
+                    :drive-reduction (if terminal? 0.9 0.0)
+                    :signals {:drive-reduction (if terminal? 0.9 0.0)
+                              :env-reward (if terminal? 1.0 0.0)
+                              :feedback 0.0 :curiosity 0.0}
+                    :transition {:action action :state 0 :next-state 0
+                                 :outcome 0 :state-id (:room env)
+                                 :reward (if terminal? 1.0 0.0)}}))
+          env' (assoc env
+                      :initial {:room :scope/a :health 0.1 :ammo 0.6 :step 0}
+                      :observe (fn [{:keys [room health ammo]}]
+                                 {:inputs {:cam (slice-frame :a)}
+                                  :need-values {:health health :ammo ammo}
+                                  :curiosity-key :g
+                                  :decision-state 0
+                                  :needs {:energy 0.5} :drives {:drive 0.8}})
+                      :step step)
+          r1 (rt/step (rt/make-runtime (assoc base :env env' :config cfg)))
+          r2 (rt/step (rt/restore (rt/snapshot r1)))
+          r3 (rt/step (rt/restore (rt/snapshot r2)))
+          r3b (rt/step (rt/restore (rt/snapshot r2)))]
+      (is (= 0 (get-in r1 [:grounding :registry :id->state :scope/a])))
+      (is (= [0.0 1.0] (get-in r2 [:decision :efe :state-belief]))
+          "tick 2 room :scope/b resolves to grounded index 1")
+      (is (= 1 (get-in r2 [:grounding :registry :id->state :scope/b])))
+      (is (= :scope/b (get-in r2 [:grounding :current-id])))
+      (is (true? (:terminal? r2)))
+      (is (= [1.0 0.0] (get-in r3 [:decision :efe :state-belief]))
+          "new episode after terminal reset resolves current spawn room :scope/a")
+      (is (= :scope/a (get-in r3 [:grounding :current-id])))
+      (is (= (runtime-key r3) (runtime-key r3b))
+          "snapshot/restore preserves grounding resolution parity")))
+
+  (testing "grounding disabled keeps decision-state fallback behavior"
+    (let [base (synthetic-opts)
+          env (:env base)
+          env' (update env :observe
+                       (fn [f] (fn [e] (assoc (f e) :decision-state 1))))
+          r (rt/step (rt/make-runtime (assoc base :env env')))]
+      (is (nil? (:grounding r)))
+      (is (= [0.0 1.0] (get-in r [:decision :efe :state-belief]))
+          "no grounding config uses env decision-state as before"))))
