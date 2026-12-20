@@ -664,6 +664,12 @@ v5/v5-post-remediation/tuning-r1/rfn/S1b-2 artifacts:
   ID headroom (or explicit `:max-basin-ids` bound) while active basins stay
   capped; initializing Level1 from nil chains through uninitialized higher
   levels and selects top-down without resetting already-initialized levels.
+- **Verification (`d0a7adc`):** clean-archive engine **848 / 203,186**, bench
+  **42 / 2,832**, Doom unit **93 / 3,783**, Doom full+sidecar **103 / 3,825**,
+  quality selftest **15 / 76**, quality gate PASS zero deltas against refreshed
+  baseline (`6b78f5b7...`), C0 PASS 20/20 with summary/rows/calibration
+  byte-identical; accepted artifacts and parked S1b-2 untouched. Provenance in
+  `QUALITY-BASELINE-REVIEW.md`.
 
 ## `holon-e7h.9` opt-in hierarchy Doom adapter and separate evaluation
 

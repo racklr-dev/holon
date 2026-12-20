@@ -1171,8 +1171,13 @@ rfn/S1b-2 artifacts. Hierarchy remains opt-in/default-off.
   covering membership-shift model preservation, single portal remap, option
   costs, terminal outcome/damage/sojourn learning, confidence/visits
   preservation, terminal external state, goal-SDR refresh, cumulative registry
-  capacity and chained initialization. Clean-archive verification and baseline
-  provenance are recorded in `QUALITY-BASELINE-REVIEW.md`.
+  capacity and chained initialization. Clean-archive verification at source
+  `d0a7adc` with refreshed baseline (`6b78f5b7...`): engine **848 / 203,186**,
+  bench **42 / 2,832**, Doom unit **93 / 3,783**, Doom full+sidecar
+  **103 / 3,825**, quality selftest **15 / 76**, quality gate PASS zero
+  deltas, C0 PASS 20/20 with summary/rows/calibration byte-identical; accepted
+  v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and parked S1b-2
+  files untouched. Provenance is recorded in `QUALITY-BASELINE-REVIEW.md`.
 
 ## 9. Opt-in Doom adapter and separate evaluation (`holon-e7h.9`)
 

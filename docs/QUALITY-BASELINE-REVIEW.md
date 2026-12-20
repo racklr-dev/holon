@@ -1,6 +1,60 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `ad6d6dd` (2026-12-20)
+## Current baseline: refreshed from clean commit `d0a7adc` (2026-12-20)
+
+Refreshed from a clean archive of commit `d0a7adc` (review-6 batch
+`holon-9vq`: transfer/sync model preservation and single portal remap,
+option-cost context unwrap, terminal outcome/damage/sojourn learning with
+confidence/visits preservation and terminal grounded state IDs, goal-SDR
+refresh on repartition/option archiving, shared cumulative grounding registry
+capacity, and chained Level1 initialization to uninitialized higher levels;
+helper refactoring kept the queue/lint/duplicate gates clean) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated in the clean archive (`git archive d0a7adc` extracted outside
+the working tree) and copied back unchanged; no dirty or uncommitted files
+were involved and no source code was changed for the baseline refresh. The
+refreshed `quality/metrics-baseline.edn` SHA-256 is
+`6b78f5b7ed2f643721a198fce4c04b80785836d77ff745637a507cce49e3f121`.
+
+- Clean analysis at `d0a7adc`: files=332, unreadable=0, functions=5689,
+  loc=114489, maintainability-avg=56.198, queue=939 (335 critical / 604
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`87c8c04`, source `ad6d6dd`): fixed=0,
+  improved=0, worse=0, new=0, unchanged=939, not-analyzed=0. The refreshed
+  baseline absorbs the review-6 helper functions (`hierarchy-interrupts`
+  interrupt helpers, `hierarchy-levels` `init-chain`/`chain-next-basin`/
+  `encode-outcome`, `runtime/grounding-*` helpers, etc.) and the resulting
+  file/function counts (5675->5689, loc 114200->114489) with identical queued
+  entry scores; review-6 helpers were factored/split to stay below queue
+  thresholds and the temporary duplicate pairs (`register-level-goal` <-> 
+  `sync-level-goal-sdr`, `terminal-level` <-> `termination-level`) were
+  deduplicated before refresh.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+- Behavior reviewed: review-6 hierarchy fixes are opt-in/default-off and
+  leave non-hierarchy runtime and engine/Doom defaults unchanged.
+  Transfer/sync preserves learned models across membership-shift repartition
+  and remaps portals once; option costs unwrap the planning context; terminal
+  frames learn final reward/need deltas/events/damage, close active
+  relational options with outcome/duration/failure/damage, record termination
+  events and preserve confidence/visits; grounding keeps terminal
+  `:last-grounded` external state IDs; repartition option archiving refreshes
+  goal SDRs; shared cumulative registry capacity bounds basin IDs across
+  levels; chained Level1 init initializes uninitialized higher levels. Engine
+  layout guard passes; accepted v5/v5-post-remediation/tuning-r1/rfn/hierarchy
+  artifacts and parked S1b-2 files are untouched.
+- Verification at source `d0a7adc` with refreshed baseline: engine
+  **848 tests / 203,186 assertions**, bench **42 / 2,832**, Doom unit
+  **93 / 3,783**, Doom full+sidecar **103 / 3,825**, quality selftest
+  **15 / 76**, quality gate PASS with zero deltas against the refreshed
+  baseline, C0 PASS 20/20 with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b2...`, `57600413...`, `f496e54e...`); only timing
+  fields vary. Clean-archive shards and accepted artifacts are unchanged.
+
+## Previous baseline: refreshed from clean commit `ad6d6dd` (2026-12-20)
 
 Refreshed from a clean archive of commit `ad6d6dd` (opt-in hierarchy Doom
 adapter `0e8702c`, pre-registered separate hierarchy evaluation protocol/
