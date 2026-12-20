@@ -1,6 +1,31 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `baaf575` (2026-12-20)
+## Current baseline: refreshed from clean commit `93fdca5` (2026-12-20)
+
+Refreshed from a clean archive of commit `93fdca5` (after the SpikingBrain
+epic csr.1-csr.7 implementation, tests and docs) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated outside the working tree and copied back unchanged; no source
+code was changed for the refresh. The refreshed `quality/metrics-baseline.edn`
+SHA-256 is
+`ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`.
+
+- Clean analysis at `93fdca5`: files=354, unreadable=0, functions=5980,
+  loc=119497, maintainability-avg=56.293, queue=939 (334 critical /
+  605 warning), lints=91 (new-or-worse warning/error=0, new-info=0),
+  duplicate families=128, duplicate-top-level-defs=0.
+- Relative to previous baseline `baaf575`: queue delta fixed=0 improved=0
+  worse=0 new=0 unchanged=939; lint delta new-or-worse warning/error=0,
+  new-info=1 (information-only lint baseline); duplicate-family delta new=0,
+  fixed=1 (the `force-observe!`/`observe!` family became sufficiently
+  distinct when scale-preserving growth opts were added), unchanged=128.
+- New opt-in options are default-off and preserve accepted C0/v5/Doom
+  artifacts; clean-archive verification at the final commit is recorded in
+  the `holon-csr.8` bead evidence. Older baseline details below are retained
+  for history.
+
+## Previous baseline: refreshed from clean commit `baaf575` (2026-12-20)
 
 Refreshed from a clean archive of commit `baaf575` (post-review-6 Doom
 learning evaluation, pre-registered model-size sweep, diagnosis-r1
