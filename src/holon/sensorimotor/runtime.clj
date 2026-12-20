@@ -38,6 +38,14 @@
 (defn- fail! [msg data]
   (throw (ex-info msg (merge {:error :invalid-runtime} data))))
 
+(defn- validate-state? [runtime]
+  (let [cfg (or (::config runtime) {})]
+    (boolean (or (:validate? cfg) (:validate-state? cfg)))))
+
+(defn- maybe-validate-state! [runtime]
+  (when (validate-state? runtime)
+    (sm/validate-state (dissoc runtime ::config ::collaborators))))
+
 (defn- env-initial [env-spec]
   (when-not (map? env-spec)
     (fail! "runtime :env must be a map with :initial :observe :step" {:env env-spec}))
@@ -59,17 +67,20 @@
     (fail! "runtime needs :adapters or :pipeline" {:opts (keys opts)})))
 
 (defn- encode-observation
+  "Runtime observation encoder. `raw` always comes from sensory/pipeline-observe
+  (a canonical fused observation), so the shared encoder skips re-canonicalizing
+  it while still validating numeric option maps/action encodings."
   ([raw aspace prev-action needs drives attention]
    (encode-observation raw aspace prev-action needs drives attention nil))
   ([raw aspace prev-action needs drives attention drive-features]
-   (-> (sm/encode-observation raw
-                              {:action-space aspace
-                               :previous-action prev-action
-                               :needs (or needs {})
-                               :drives (or drives {})
-                               :drive-features drive-features
-                               :attention (or attention {:focus []})})
-       (sm/validate-observation))))
+   (sm/encode-observation raw
+                          {:action-space aspace
+                           :previous-action prev-action
+                           :needs (or needs {})
+                           :drives (or drives {})
+                           :drive-features drive-features
+                           :attention (or attention {:focus []})
+                           :sensory-validated? true})))
 
 ;; --- standard collaborators -------------------------------------------------
 
@@ -93,6 +104,7 @@
          (long i))))
 
 (def ^:private region-modality (keyword "region"))
+(def ^:private region-id-key (keyword "region-id"))
 
 (defn- drive-feature-block-bits [df bid width]
   (let [nm (name bid)
@@ -146,7 +158,7 @@
     (cond-> base
       valid-transition?
       (assoc :action-transition
-             (select-keys tr [:action :state :next-state :outcome :region-id]))
+             (select-keys tr [:action :state :next-state :outcome region-id-key]))
       (and (map? tr) (contains? tr :action))
       (assoc :actions {:option (:action tr) :reward (:reward tr 0.0)}))))
 
@@ -692,7 +704,10 @@
      :beta :threshold :events :max-active :outcome-schema :registry}),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
-     top-level.
+     top-level. Debug flag :validate? (default false; alias
+     :validate-state?) enables full sm/validate-state on step/snapshot/restore
+     for development and tests; production keeps the low-overhead path and
+     reuses canonical pipeline observations/features.
   :collaborators optional stage collaborator overrides merged over
      standard-collaborators."
   [opts]
@@ -704,11 +719,13 @@
         env-spec (:env opts)
         env0 (clone-state (env-initial env-spec))
         initial (or (:initial opts) {})
-        cfg (merge (or (:config opts) {})
+        cfg (merge {:validate? false}
+                   (or (:config opts) {})
                    (select-keys opts [:needs :grounding :agenda :curiosity :skill
                                       :preferences :preferences-fn :efe-opts :combine
                                       :regions-event-fn :regions-entity-fn
-                                      :scope-observation-fn :joint-features :needs-config]))
+                                      :scope-observation-fn :joint-features :needs-config
+                                      :validate? :validate-state?]))
         pipeline0 (make-pipeline-from opts)
         [pipeline obs0 obs-spec]
         (if-let [obs (:observation initial)]
@@ -833,7 +850,9 @@
   [runtime]
   (let [cfg (::config runtime)
         collab (::collaborators runtime)
-        state (sm/snapshot-state (dissoc runtime ::config ::collaborators))]
+        state (if (validate-state? runtime)
+                (sm/snapshot-state (dissoc runtime ::config ::collaborators))
+                (arrays/clone-value (dissoc runtime ::config ::collaborators)))]
     (assoc state ::config cfg ::collaborators collab)))
 
 (defn restore
@@ -841,7 +860,9 @@
   [snapshot]
   (let [cfg (::config snapshot)
         collab (::collaborators snapshot)
-        state (sm/restore-state (dissoc snapshot ::config ::collaborators))]
+        state (if (validate-state? snapshot)
+                (sm/restore-state (dissoc snapshot ::config ::collaborators))
+                (arrays/clone-value (dissoc snapshot ::config ::collaborators)))]
     (assoc state ::config cfg ::collaborators collab)))
 
 (defn reset
@@ -874,7 +895,8 @@
   [runtime]
   (when-not (map? runtime)
     (fail! "step expects a runtime map" {:runtime runtime}))
-  (sm/validate-state (dissoc runtime ::config ::collaborators))
+  (sm/validate-observation (:observation runtime))
+  (maybe-validate-state! runtime)
   (let [cfg (::config runtime)
         collab (::collaborators runtime)
         aspace (:action-space cfg)
@@ -933,7 +955,8 @@
         sm-obs (encode-observation raw aspace (:prev-action runtime)
                                    needs drives {:focus focus} drive-features)
         features (gate-features space
-                                (sensory/observation->features (:sensory sm-obs) space)
+                                (sensory/observation->features
+                                 (:sensory sm-obs) space {:validated? true})
                                 gate-focus ecfg)
         skill-cfg (or (:skill ecfg) (:skill cfg))
         skill-tables (:skill runtime)
@@ -1157,11 +1180,11 @@
                                          :decision (select-keys dec-res [:phi])
                                          :learn (select-keys learn-res [:credit-reward])
                                          :efference-copy eff-info))]
-    (sm/validate-state (dissoc state1 ::config ::collaborators))
+    (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)
           state2 (assoc state1 :telemetry tel)]
-      (sm/validate-state (dissoc state2 ::config ::collaborators))
+      (maybe-validate-state! state2)
       state2)))
 
 (defn advance

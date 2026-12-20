@@ -941,3 +941,74 @@
     (is (seq fs))
     (is (every? #(and (>= (long %) lo) (< (long %) hi)) fs)
         "agenda need focus keeps only the related drive-health block features")))
+
+
+(deftest runtime-validation-flag-gates-state-validation
+  (let [base (synthetic-opts)
+        unvalidated (rt/make-runtime base)
+        validated (rt/make-runtime (assoc base :validate? true))
+        calls (atom 0)
+        orig sm/validate-state
+        wrapped (fn [state] (swap! calls inc) (orig state))]
+    (let [r-unval (rt/restore (rt/snapshot unvalidated))
+          r-val (rt/restore (rt/snapshot validated))]
+      (reset! calls 0)
+      (with-redefs [sm/validate-state wrapped]
+        (rt/step r-unval))
+      (is (= 0 @calls)
+          "default production path skips full state validation per tick")
+      (reset! calls 0)
+      (with-redefs [sm/validate-state wrapped]
+        (rt/step r-val))
+      (is (= 3 @calls)
+          "debug :validate? runtime validates input and output states each tick"))
+    (testing "public step contract errors stay deterministic with validation"
+      (is (thrown? Exception (rt/step (assoc (rt/restore (rt/snapshot validated))
+                                             :observation {:schema-version 99})))))
+    (testing "validation flag survives snapshot/restore/reset"
+      (let [snap (rt/snapshot validated)
+            restored (rt/restore snap)
+            reset (rt/reset validated)]
+        (is (true? (get-in restored [:holon.sensorimotor.runtime/config :validate?])))
+        (is (true? (get-in reset [:holon.sensorimotor.runtime/config :validate?])))
+        (let [r-restored (rt/restore (rt/snapshot restored))]
+          (reset! calls 0)
+          (with-redefs [sm/validate-state wrapped]
+            (rt/step r-restored))
+          (is (= 3 @calls)))))))
+
+(deftest runtime-reuses-canonical-observation-without-revalidation
+  (let [base (synthetic-opts)
+        runtime (rt/make-runtime base)
+        calls (atom 0)
+        orig sensory/canonical-observation
+        wrapped (fn [& args] (swap! calls inc) (apply orig args))]
+    (reset! calls 0)
+    (with-redefs [sensory/canonical-observation wrapped]
+      (rt/step (rt/restore (rt/snapshot runtime))))
+    (is (= 2 @calls)
+        "one step canonicalizes only the sensor observation and fused observation")
+    (let [r (rt/step (rt/restore (rt/snapshot runtime)))]
+      (is (= sm/observation-schema-version (get-in r [:observation :schema-version])))
+      (is (vector? (get-in r [:observation :sensory :block-order])))
+      (is (every? keyword? (vec (:features (:telemetry r))))))))
+
+
+(deftest runtime-step-perf-hook
+  (let [base (synthetic-opts)
+        n 40
+        measure (fn [opts]
+                  (let [r0 (rt/make-runtime opts)
+                        r1 (rt/advance r0 5)
+                        t0 (System/nanoTime)
+                        _ (rt/advance r1 n)]
+                    (/ (- (System/nanoTime) t0) 1.0e6 (double n))))
+        unvalidated (measure base)
+        validated (measure (assoc base :validate? true))]
+    (println (format "runtime step: %.3f ms/step (validate? false), %.3f ms/step (validate? true)"
+                     (double unvalidated) (double validated)))
+    (when (= "1" (System/getenv "HOLON_PERF_ASSERT"))
+      (is (< unvalidated 50.0)
+          (str "unvalidated runtime step should stay under 50ms, was " unvalidated))
+      (is (< validated 60.0)
+          (str "validated runtime step should stay under 60ms, was " validated)))))

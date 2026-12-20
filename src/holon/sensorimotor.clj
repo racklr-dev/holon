@@ -257,11 +257,15 @@
 (defn encode-observation
   "Combine a canonical sensory observation with previous-action efference
   copy, need/drive scalars and attention focus into the versioned shared
-  sensorimotor observation schema."
+  sensorimotor observation schema. Optional opts key :sensory-validated? true
+  is an internal fast path when the caller already holds a canonical sensory
+  observation from the pipeline; public callers keep default validation."
   [sensory-obs {:keys [action-space previous-action needs drives attention
-                       drive-features]
+                       drive-features sensory-validated?]
                 :or {needs {} drives {} attention {}}}]
-  (let [obs (sensory/validate-observation sensory-obs)]
+  (let [obs (if sensory-validated?
+              sensory-obs
+              (sensory/validate-observation sensory-obs))]
     (check-numeric-map :needs needs)
     (check-numeric-map :drives drives)
     (when-not (and (map? attention)

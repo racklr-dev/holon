@@ -381,16 +381,19 @@
 
 (defn observation->features
   "Encode observation block SDRs (and matching scalar blocks present in
-  `space`) into one validated sorted long-array feature vector."
-  [obs space]
-  (let [obs (validate-observation obs)
-        sdr-parts (for [id (:block-order obs)]
-                    (features/encode-bits space id (:sdr (get-in obs [:blocks id]))))
-        scalar-parts (for [[k v] (:scalars obs)
-                           :when (and (contains? (:blocks space) k)
-                                      (= :scalar (get-in space [:blocks k :kind])))]
-                       (features/encode-scalar space k v))]
-    (features/union (vec (concat sdr-parts scalar-parts)))))
+  `space`) into one validated sorted long-array feature vector. Optional opts
+  {:validated? true} trusts a canonical observation from the sensory pipeline
+  and skips redundant re-canonicalization."
+  ([obs space] (observation->features obs space nil))
+  ([obs space {:keys [validated?]}]
+   (let [obs (if validated? obs (validate-observation obs))
+         sdr-parts (for [id (:block-order obs)]
+                     (features/encode-bits space id (:sdr (get-in obs [:blocks id]))))
+         scalar-parts (for [[k v] (:scalars obs)
+                            :when (and (contains? (:blocks space) k)
+                                       (= :scalar (get-in space [:blocks k :kind])))]
+                        (features/encode-scalar space k v))]
+     (features/union (vec (concat sdr-parts scalar-parts))))))
 
 (defn observation->flat-sdr
   "Compact all observation SDR blocks into disjoint offsets: returns
