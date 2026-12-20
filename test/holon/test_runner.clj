@@ -33,6 +33,7 @@
             [holon.scope.runtime-test]
             [holon.model.unified-test]
             [holon.controller-test]
+            [holon.controller-csr4-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -119,6 +120,7 @@
     holon.scope.runtime-test
     holon.model.unified-test
     holon.controller-test
+    holon.controller-csr4-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
