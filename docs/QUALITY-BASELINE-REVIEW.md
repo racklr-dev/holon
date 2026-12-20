@@ -1,6 +1,57 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `87a1347` (2026-12-20)
+## Current baseline: refreshed from clean commit `6a81642` (2026-12-20)
+
+Refreshed from a clean archive of commit `6a81642` (review-5 batch
+`holon-907`: option-aware sparse multi-hop hierarchy planning and failure/
+damage risk, terminal episode reset and cross-episode transition skip,
+runtime region-shock/top-down-config/outcome-schema fallback wiring,
+top-down boundary/interrupt cascade and active top-level preservation,
+Level1 split/merge higher-level resync and cache clearing, single-decay
+failure/reach-only timeouts/learned-option cap, metastable registry capacity/
+additive portal transfer/disconnected-component gap, and domain-neutrality
+wording/guard) using `jolt -M:quality baseline` with pinned jolt-metrics
+v0.9.0 and the deterministic static profile (`:git false :abstractions false`).
+The baseline was generated in the clean archive (`git archive 6a81642`
+extracted outside the working tree) and copied back unchanged; no dirty or
+uncommitted files were involved and no source code was changed for the
+baseline refresh. The refreshed `quality/metrics-baseline.edn` SHA-256 is
+`3f97452e6a606ca350a580501410ea7c8b835b88fca50cb472f45ccd0792d3ec`.
+
+- Clean analysis at `6a81642`: files=325, unreadable=0, functions=5557,
+  loc=112739, maintainability-avg=56.092, queue=939 (335 critical / 604
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`87a1347`): fixed=1, improved=3,
+  worse=0, new=0, unchanged=936, not-analyzed=0. Review-5 helpers were split
+  into focused namespaces (`hierarchy-model`, `hierarchy-option-planning`,
+  `hierarchy-risk`, `hierarchy-sync`, `efe-math`, `semimarkov-failure`) and
+  touched shared helpers (`runtime/update-grounding` and EFE step assembly)
+  were refactored so no new queue entries, worsened scores, or duplicate
+  families were baselined.
+- Lint delta: **new-or-worse warning/error = 0**, new-info=0, fixed=0.
+  Duplicate-family delta: **new=0**, fixed=0, unchanged=129;
+  duplicate-top-level-defs=0.
+- Behavior reviewed: hierarchy remains opt-in/default-off with no
+  non-hierarchy runtime/EFE changes; multi-hop relational planning uses
+  sparse state-dependent local options/counts/durations/novelty and bounded
+  failure/damage risk penalties; terminal frames reset transient hierarchy
+  state and fresh episode frames skip cross-episode partition/boundary/portal
+  updates while clearing grounding `:current-id`; region shock regimes,
+  coordinator top-down config, needs-schema fallback, top-down cascades,
+  active top-level, partition sync, single-decay interrupts, reach timeouts,
+  learned-option protection, metastable capacity/portal/gap semantics and
+  domain-neutrality guard are covered. Engine defaults, Doom
+  tuning/adoption artifacts, accepted v5/v5-post-remediation/tuning-r1
+  results and parked S1b-2 files are untouched.
+- Clean-archive verification at `6a81642` with refreshed baseline: engine
+  **843 tests / 203,140 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom full+sidecar **98 / 3,714**, quality selftest
+  **15 / 76**, clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (SHA-256
+  `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing varies.
+
+## Previous baseline: refreshed from clean commit `87a1347` (2026-12-20)
 
 Refreshed from a clean archive of commit `87a1347` (hierarchy epic
 `holon-e7h.2`–`e7h.7`: sparse semi-Markov options, metastable partitioner,

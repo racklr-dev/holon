@@ -628,6 +628,10 @@ v5/v5-post-remediation/tuning-r1/S1b-2 artifacts:
   episode-start/terminal/need wording; layout scan rejects game/adapter tokens,
   env-state keywords and death/spawn-frame phrases while allowing generic
   region `:death`, hierarchy `:spawn` and system health-assessment terms.
-- **Final verification:** see `QUALITY-BASELINE-REVIEW.md` and
-  `HIERARCHICAL-PLANNING.md` §7 for review-5 baseline provenance and
-  clean-archive verification.
+- **Final verification:** clean-archive verification at source commit
+  `6a81642` with refreshed baseline (`3f97452e...`): engine **843 / 203,140**,
+  bench **42 / 2,832**, Doom unit **88 / 3,672**, Doom full+sidecar
+  **98 / 3,714**, quality selftest **15 / 76**, clean quality gate PASS zero
+  deltas, C0 PASS 20/20 byte-identical (`e13be9b2...`, `57600413...`,
+  `f496e54e...`). See `QUALITY-BASELINE-REVIEW.md` and
+  `HIERARCHICAL-PLANNING.md` §7 for provenance.

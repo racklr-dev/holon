@@ -1108,11 +1108,17 @@ artifacts. Hierarchy remains opt-in/default-off.
   game/adapter tokens, env-state keywords and death/spawn-frame phrases while
   allowing generic region `:death`, hierarchy `:spawn` and system
   health-assessment terminology.
-- **Tests:** `hierarchy-planner-test`, `hierarchy-interrupts-test`, expanded
-  `hierarchy-test`/`hierarchy-consolidation-test`/`metastable-test`/
-  `runtime-test` and layout guard tests; target/full engine green; quality
-  gate zero new/worse queue, lint or duplicate deltas before final baseline
-  refresh (provenance recorded in `QUALITY-BASELINE-REVIEW.md`).
+- **Tests and verification:** `hierarchy-planner-test`,
+  `hierarchy-interrupts-test`, expanded `hierarchy-test`/
+  `hierarchy-consolidation-test`/`metastable-test`/`runtime-test` and layout
+  guard tests; clean-archive verification at source commit `6a81642` with
+  refreshed baseline (`3f97452e...`): engine **843 / 203,140**, bench
+  **42 / 2,832**, Doom unit **88 / 3,672**, Doom full+sidecar **98 / 3,714**,
+  quality selftest **15 / 76**, clean quality gate PASS zero deltas, C0 PASS
+  20/20 with `summary.edn`/`rows.edn`/`calibration.edn` byte-identical
+  (`e13be9b2...`, `57600413...`, `f496e54e...`); provenance in
+  `QUALITY-BASELINE-REVIEW.md`. `holon-e7h.9` remains deferred pending user
+  confirmation.
 
 ## 8. Research references (URLs)
 
