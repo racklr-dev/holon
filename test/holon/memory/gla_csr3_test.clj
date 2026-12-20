@@ -127,7 +127,8 @@
       (is (= (vec ^doubles (get (:params m0) k))
              (vec ^doubles (get (:params m1) k)))
           (str "enabling sinks shifted existing param " k)))
-    (is (= [0.0 0.0 0.0 0.0] (vec ^doubles (get-in m4 [:params :swa-sink-k]))))
+    (is (= [0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0]
+           (vec ^doubles (get-in m4 [:params :swa-sink-k]))))
     (is (thrown? Exception (gla/init-model (assoc base :swa-sinks -1))))
     (is (thrown? Exception (gla/init-model (assoc base :swa-sinks 5))))
     (is (thrown? Exception (gla/init-model (assoc base :swa-sinks 1.5))))

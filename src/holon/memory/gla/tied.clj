@@ -84,23 +84,37 @@
 
 (defn- swa-scores [ctx qa ks]
   (let [W (:W ctx) n (:swa-n ctx) dswa (:dswa ctx)
+        ns (long (:ns ctx))
         nwin (if (>= (inc n) W) W (inc n))
+        ntot (+ nwin ns)
         inv (/ 1.0 (Math/sqrt (double dswa)))
         b-lag ^doubles (:b_lag (:params ctx))
-        out (zeros nwin)]
+        ^doubles sink-k (:sink-k ctx)
+        out (zeros ntot)]
     (dotimes [lag nwin]
       (let [row ^doubles (nth ks (mod (- (long n) lag) W))]
         (aset out lag (+ (* (dot-row qa 0 row dswa) inv) (aget b-lag lag)))))
-    (softmax-inplace out nwin)
+    (dotimes [s ns]
+      (aset out (+ nwin s)
+            (* (dot-row sink-k (* s dswa) qa dswa) inv)))
+    (softmax-inplace out ntot)
     out))
 
 (defn- swa-value [ctx scores l]
-  (let [W (:W ctx) n (:swa-n ctx) vs (:vs ctx)
-        nwin (alength ^doubles scores)]
-    (loop [lag 0 acc 0.0]
-      (if (< lag nwin)
-        (let [row ^doubles (nth vs (mod (- (long n) lag) W))]
-          (recur (inc lag) (+ acc (* (aget ^doubles scores lag) (aget row l)))))
+  (let [W (:W ctx) n (:swa-n ctx) vs (:vs ctx) dv (:dv ctx)
+        ns (long (:ns ctx))
+        nwin (if (>= (inc n) W) W (inc n))
+        ntot (+ nwin ns)
+        ^doubles sink-v (:sink-v ctx)]
+    (loop [i 0 acc 0.0]
+      (if (< i ntot)
+        (if (< i nwin)
+          (let [row ^doubles (nth vs (mod (- (long n) i) W))]
+            (recur (inc i) (+ acc (* (aget ^doubles scores i) (aget row l)))))
+          (let [si (- i nwin)]
+            (recur (inc i)
+                   (+ acc (* (aget ^doubles scores i)
+                             (aget sink-v (+ (* si dv) l)))))))
         acc))))
 
 (defn- swa-values [ctx scores]
@@ -245,20 +259,30 @@
      :W (long (or (:swa-window model) 0))
      :dswa (long (or (:d-swa model) dv))}))
 
+(defn- sink-fields [model state ^long W]
+  (let [ns (long (or (:swa-sinks model) 0))
+        params (:params model)
+        use? (and (pos? W) (pos? ns))]
+    (cond-> {:ns ns}
+      use? (assoc :sink-k (or (:swa-sink-k state) (:swa-sink-k params))
+                  :sink-v (or (:swa-sink-v state) (:swa-sink-v params))))))
+
 (defn- stream-ctx [model state tok]
   (let [{:keys [V di dk dv K dff W dswa]} (model-dims model)
         recent (vec (or (:recent state) []))
         n (long (or (:swa-n state) 0))]
-    {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
-     :params (:params model) :hist (conj recent tok)
-     :S (or (:S state) (zeros (* dk dv)))
-     :ks (when (pos? W) (ring-rows (:swa-k state) W dswa))
-     :vs (when (pos? W) (ring-rows (:swa-v state) W dv))
-     :swa-n n
-     :qk-mode (or (:qk-activation model) :none)
-     :kmode (or (:tied-gate-activation model) :sigmoid)
-     :bnorm? (boolean (:branch-norm model))
-     :tok tok :recent recent}))
+    (merge
+     {:V V :di di :dk dk :dv dv :K K :dff dff :W W :dswa dswa
+      :params (:params model) :hist (conj recent tok)
+      :S (or (:S state) (zeros (* dk dv)))
+      :ks (when (pos? W) (ring-rows (:swa-k state) W dswa))
+      :vs (when (pos? W) (ring-rows (:swa-v state) W dv))
+      :swa-n n
+      :qk-mode (or (:qk-activation model) :none)
+      :kmode (or (:tied-gate-activation model) :sigmoid)
+      :bnorm? (boolean (:branch-norm model))
+      :tok tok :recent recent}
+     (sink-fields model state W))))
 
 (defn- next-recent [recent K tok]
   (if (> K 1)
@@ -269,11 +293,16 @@
   (let [ctx (stream-ctx model state tok)
         out (token-forward ctx)
         W (:W ctx)
+        ns (long (:ns ctx))
         state' (cond-> {:S (:S out)
                         :recent (next-recent (:recent ctx) (:K ctx) tok)
                         :probs (:probs out)}
                  (pos? W) (assoc :swa-k (:ks out) :swa-v (:vs out)
-                                 :swa-n (:swa-n out)))]
+                                 :swa-n (:swa-n out))
+                 (and (pos? W) (pos? ns))
+                 (assoc :swa-sinks ns
+                        :swa-sink-k (:sink-k ctx)
+                        :swa-sink-v (:sink-v ctx)))]
     (with-meta state' (meta state))))
 
 (defn- pure-forward [model tokens]
