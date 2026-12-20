@@ -161,6 +161,8 @@
   (check-config-ranges cfg)
   (check-top-down cfg)
   (check-duration-prior cfg)
+  (when (contains? cfg :max-basin-ids)
+    (check-number! :max-basin-ids (:max-basin-ids cfg) :positive-int))
   cfg)
 
 (defn- check-coordinator-core! [c]

@@ -28,13 +28,22 @@
                            new-members)]
             [ob hits]))))
 
+(defn- add-portal-weights [row exits]
+  (reduce-kv (fn [m exit w]
+               (update m exit (fnil + 0.0) (double w)))
+             (or row {}) exits))
+
+(defn- add-portal-entry [m [u' v'] exits]
+  (if (= u' v') m (update m [u' v'] add-portal-weights exits)))
+
 (defn- portal-transfer-map [old-portals old->new]
-  (into {}
-        (for [[[u v] row] old-portals
-              u' (get old->new u [])
-              v' (get old->new v [])
-              :when (not= u' v')]
-          [[u' v'] row])))
+  (reduce-kv
+   (fn [m [u v] row]
+     (reduce (fn [m2 u']
+               (reduce (fn [m3 v'] (add-portal-entry m3 [u' v'] row))
+                       m2 (get old->new v [])))
+             m (get old->new u [])))
+   {} old-portals))
 
 (defn- descriptor [event old new old->new]
   (merge event
@@ -236,12 +245,16 @@
       (consolidate c (or evidence {:counts (:counts c)}))
       c)))
 
+(defn- registry-capacity [cfg]
+  (long (or (:max-basin-ids cfg)
+            (max 4096 (* 64 (long (:max-basins cfg 8)))))))
+
 (defn- new-partitioner-state [cfg]
   {:schema-version schema-version :type :metastable-partitioner :config cfg
    :tick 0 :next-due-tick (long (:consolidation-interval cfg 64))
    :evidence-count 0 :counts {} :partition nil
    :registry (grounding/make-state-registry
-              {:max-active (long (:max-basins cfg 8))})
+              {:max-active (registry-capacity cfg)})
    :pending-candidate nil :pending-count 0
    :history [] :transfers [] :last-transfer nil :last-result nil})
 

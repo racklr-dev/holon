@@ -157,7 +157,10 @@ balance; empirical action-marginal transition counts need not be reversible.
 We therefore build an action-marginal weighted graph, prune low-count edges,
 compute the stationary distribution, stationary-weighted symmetrize the
 transition matrix (or symmetric normalized Laplacian) before spectral
-analysis, and handle isolated/disconnected states explicitly. Cluster count is
+analysis, and handle isolated/disconnected states explicitly: multiple weak
+components contribute strong inter-component timescale separation (near-unit
+component modes are skipped when measuring the reported spectral gap, so a
+disconnected graph never collapses the gap to zero). Cluster count is
 chosen from eigenvalue/implied-timescale gaps `t_i = -tau / ln |lambda_i|`
 (configurable `:min-timescale-separation`, default `1.5`), not a fixed `k`.
 The existing `holon.spatial` spectral helpers are A5/affinity-layout-specific
@@ -428,7 +431,10 @@ A5/layout spectral code; not forcing `holon.spatial` reuse) produces:
   stationary-weighted symmetrize and build symmetric normalized
   Laplacian/transition matrix for deterministic Jacobi/power eigen-solve.
   Disconnected components/isolated states are handled explicitly (no division
-  by zero; singleton basins or `:no-partition` for flat/degenerate graphs).
+  by zero; weak components are clustered per component, their near-unit modes
+  are accounted for in `:spectral-gap`, and multiple components report strong
+  timescale separation; singleton basins or `:no-partition` for
+  flat/degenerate graphs).
 - **Cluster count selection:** compute top eigenvalues and implied timescales
   `t_i = -tau / ln |lambda_i|` (`tau` configurable lift/lag, default `1`);
   select `k` from `:min-clusters 2`..`:max-clusters 8` where the gap between
@@ -448,8 +454,10 @@ A5/layout spectral code; not forcing `holon.spatial` reuse) produces:
   criterion). `:status` is `:flat` when the graph/evidence is complete/flat.
 - **Portals:** from the observed transition stream, `update-portals` records
   `last-microstate -> target-basin` crossings to fill portal counts keyed by
-  source/target basin; `portal-probs` normalizes. Portals are also available
-  via semimarkov model hooks and combine/forget/shock/merge.
+  source/target basin; `portal-probs` normalizes. Portal transfer maps merge
+  counts additively when distinct old sources/targets collapse onto the same
+  new basin pair (exit micro keys preserved, split routes copied). Portals are
+  also available via semimarkov model hooks and combine/forget/shock/merge.
 - **Consolidation cadence/hysteresis:** explicit `:consolidation-interval`
   (default 64 primitive ticks), `:min-evidence-observations` (default 20),
   `:partition-hysteresis` (default 2 consecutive cadences / overlap
@@ -457,7 +465,11 @@ A5/layout spectral code; not forcing `holon.spatial` reuse) produces:
   detection compares new partition to previous by member Jaccard/overlap with
   hysteresis; births/splits/merges route through `holon.agent.grounding`
   registry semantics (`ensure-state` bounded by `max-active`, `archive-state`,
-  `merge-states` folding) and emit transfer descriptors
+  `merge-states` folding). The partitioner separates the active basin cap
+  (`:max-basins`) from cumulative ID allocation capacity (default bounded
+  headroom; optional `:max-basin-ids` sets a true hard ID bound and rejects
+  with `:registry-capacity`), preserving unchanged learned basin IDs across
+  many splits/merges and snapshot/restore. It emits transfer descriptors
   `{:kind :birth|:split|:merge :retired-ids [...] :survivor-id ..
   :new-ids [...] :micro->basin ... :counts-transfer .. :portal-transfer ..
   :duration-transfer .. :option-remap ..}` consumed by the coordinator's

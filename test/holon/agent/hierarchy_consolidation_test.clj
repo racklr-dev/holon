@@ -714,3 +714,39 @@
     (is (contains? (:options m2) (get-in l2 [:current :option])))
     (is (h/validate-coordinator c3))
     (is (= c3 (h/restore (h/snapshot c3))))))
+
+
+(deftest hierarchy-spawns-from-disconnected-weak-components
+  (let [micros [:a1 :a2 :a3 :a4 :b1 :b2 :b3 :b4]
+        a1 [:basin :a1] a2 [:basin :a2] a3 [:basin :a3] a4 [:basin :a4]
+        b1 [:basin :b1] b2 [:basin :b2] b3 [:basin :b3] b4 [:basin :b4]
+        basins [a1 a2 a3 a4 b1 b2 b3 b4]
+        adj {a1 #{a2} a2 #{a1 a3} a3 #{a2 a4} a4 #{a3}
+             b1 #{b2} b2 #{b1 b3} b3 #{b2 b4} b4 #{b3}}
+        part (singleton-partition micros basins adj)
+        c0 (spawn-coord)
+        c1 (h/attach-partition c0 part {:current-micro :a1})
+        edges [[a1 a2] [a2 a3] [a3 a4] [b1 b2] [b2 b3] [b3 b4]]
+        c2 (with-level1-model
+            c1 (fn [m]
+                 (reduce (fn [m2 [u v]]
+                           (-> m2 (seed-stay-row u v 0 10)
+                               (seed-stay-row v u 0 10)))
+                         m edges)))
+        c3 (reduce (fn [c _]
+                     (h/step c (assoc (step-data :a1 :a1 0.0 {} [])
+                                      :drive-residual 1.0)))
+                   c2 (range 4))
+        cand-res (cons/candidate-partition (get-in c3 [:levels 1])
+                                           (:config c3))
+        cand (:metrics (:partition cand-res))
+        c4 (h/consolidate c3)]
+    (is (= :partition (:status (:partition cand-res))))
+    (is (pos? (double (:spectral-gap cand)))
+        "two disconnected weak components retain positive spectral gap")
+    (is (>= (double (:timescale-separation cand)) 1.2))
+    (is (= 3 (count (:levels c4))) "disconnected components spawn level 2")
+    (is (= :spawned (get-in c4 [:spawn :last-result :status])))
+    (is (= 4 (get-in c4 [:levels 2 :basin-map :metrics :n-basins])))
+    (is (h/validate-coordinator c4))
+    (is (= c4 (h/restore (h/snapshot c4))))))

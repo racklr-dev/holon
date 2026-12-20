@@ -56,6 +56,8 @@
     (lim (name k) (get cfg k)))
   (when (> (long (:min-clusters cfg)) (long (:max-clusters cfg)))
     (invalid! "min-clusters exceeds max-clusters" {:config cfg}))
+  (when (contains? cfg :max-basin-ids)
+    (check-positive-int! "max-basin-ids" (:max-basin-ids cfg)))
   (check-unit-num! "min-dwell-ratio" (:min-dwell-ratio cfg))
   (check-unit-num! "max-boundary-flux" (:max-boundary-flux cfg))
   cfg)
@@ -238,14 +240,20 @@
          {:id id :members members :size (count members)
           :confidence (basin-confidence (:rows ctx) (:pi ctx) members)})))
 
+(defn- spectral-gap-metric [values components]
+  (let [n (count values)
+        c (max 1 (long components))]
+    (cond
+      (< (long n) 2) 0.0
+      (>= (long c) (long n)) 1.0
+      :else (- 1.0 (Math/abs (double (nth values (long c))))))))
+
 (defn- build-metrics [ctx micro->basin n-basins timescale-sep]
   (let [values (:values ctx)
         dwell-flux-v (dwell-flux (:rows ctx) (:pi ctx) micro->basin)
         adj (basin-adjacency (:counts ctx) micro->basin
                              (set (vals micro->basin)))]
-    {:spectral-gap (if (>= (count values) 2)
-                     (- 1.0 (Math/abs (double (nth values 1))))
-                     0.0)
+    {:spectral-gap (spectral-gap-metric values (:components ctx 1))
      :eigenvalues (vec values)
      :implied-timescales (vec (:timescales ctx))
      :internal-dwell-ratio (double (first dwell-flux-v))
@@ -294,12 +302,15 @@
                  (:values (graph/symmetric-eigen
                            (graph/symmetric-lazy-matrix rows pi states))))
         timescales (implied-timescales values (double (:likelihood-tau cfg)))
-        results (mapv #(discover-component rows pi % cfg)
-                      (graph/weak-components rows states))]
+        components (graph/weak-components rows states)
+        results (mapv #(discover-component rows pi % cfg) components)
+        base-gap (reduce max 1.0 (map :gap results))
+        gap (if (> (count components) 1) (max 1.0e6 base-gap) base-gap)]
     {:states states :counts counts :rows rows :pi pi :values values
+     :components (count components)
      :timescales timescales :micro-adj (:adjacency tg)
      :clusters (vec (mapcat :clusters results))
-     :gap (reduce max 1.0 (map :gap results))}))
+     :gap gap}))
 
 (defn- choose-partition [cfg ctx clusters gap]
   (let [cand (partition-map ctx clusters :partition gap)

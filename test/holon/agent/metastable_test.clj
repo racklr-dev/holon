@@ -244,3 +244,99 @@
     (is (= (get-in p [:metrics :n-micro]) 2))
     (is (= :accepted (get-in c1 [:last-result :status])))
     (is (= c1 (m/restore (m/snapshot c1))))))
+
+
+(deftest metastable-portal-transfer-merges-counts-additively
+  (let [opts {:consolidation-interval 4 :min-evidence-observations 4
+              :min-edge-count 1.0 :min-clusters 2 :max-clusters 4
+              :min-basin-size 2 :min-timescale-separation 1.5
+              :min-dwell-ratio 0.75 :max-boundary-flux 0.25
+              :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+              :max-basins 8}
+        c0 (m/make-partitioner opts)
+        c1 (m/consolidate c0 (three-cluster-evidence))
+        p1 (:partition c1)
+        p1 (-> p1
+               (m/update-portals :a1 :b1 2.0)
+               (m/update-portals :a1 :c1 3.0)
+               (m/update-portals :b1 :a1 4.0)
+               (m/update-portals :c1 :a1 5.0))
+        c2 (assoc c1 :partition p1)
+        c3 (m/consolidate c2 (merged-cluster-evidence))
+        c4 (m/consolidate c3 (merged-cluster-evidence))
+        p2 (:partition c4)
+        a (basin-of p2 :a1)
+        merged (basin-of p2 :b1)
+        same (basin-of p2 :c1)
+        back (m/portal-probs p2 merged a)
+        fwd (m/portal-probs p2 a merged)]
+    (is (= :merge (:kind (:last-transfer c4))))
+    (is (= merged same) "old B and C merge into one basin")
+    (is (= 5.0 (get-in p2 [:portals [a merged] :a1])))
+    (is (= 4.0 (get-in p2 [:portals [merged a] :b1])))
+    (is (= 5.0 (get-in p2 [:portals [merged a] :c1]))
+        "distinct exit micro keys are preserved")
+    (is (= {:a1 1.0} fwd))
+    (is (< (Math/abs (- (/ 4.0 9.0) (double (get back :b1)))) 1.0e-9))
+    (is (< (Math/abs (- (/ 5.0 9.0) (double (get back :c1)))) 1.0e-9))
+    (is (== 1.0 (reduce + 0.0 (vals back))))
+    (is (= c4 (m/restore (m/snapshot c4))))
+    (is (= c4 (edn/read-string (pr-str c4))))))
+
+(deftest metastable-disconnected-weak-components-have-positive-gap
+  (let [opts {:min-edge-count 1.0 :min-clusters 2 :max-clusters 4
+              :min-basin-size 2 :min-timescale-separation 1.5
+              :min-dwell-ratio 0.75 :max-boundary-flux 0.25
+              :likelihood-tau 1.0}
+        ev {:states [:a1 :a2 :b1 :b2]
+            :edges (group-edges [[:a1 :a2] [:b1 :b2]] 20.0 20.0 0.0)}
+        p (m/discover-partition ev opts)
+        members (members-by-basin p)
+        m (:metrics p)]
+    (is (= :partition (:status p)))
+    (is (= 2 (:n-basins m)))
+    (is (pos? (double (:spectral-gap m)))
+        "disconnected components do not collapse spectral gap to zero")
+    (is (>= (double (:timescale-separation m)) 1.5)
+        "separate weak components imply strong timescale separation")
+    (is (= #{:a1 :a2} (get members (basin-of p :a1))))
+    (is (= #{:b1 :b2} (get members (basin-of p :b1))))
+    (is (= p (edn/read-string (pr-str p))))
+    (is (= p (m/restore (m/snapshot p))))))
+
+(deftest metastable-registry-supports-many-cumulative-repartitions
+  (let [opts {:consolidation-interval 4 :min-evidence-observations 4
+              :min-edge-count 1.0 :min-clusters 2 :max-clusters 4
+              :min-basin-size 2 :min-timescale-separation 1.5
+              :min-dwell-ratio 0.75 :max-boundary-flux 0.25
+              :partition-hysteresis {:cadences 1 :min-overlap 0.5}
+              :max-basins 3}
+        cycle (fn [c]
+                (let [c1 (m/consolidate c (three-cluster-evidence))
+                      c2 (m/consolidate c1 (merged-cluster-evidence))]
+                  (if (= :accepted (get-in c2 [:last-result :status]))
+                    c2
+                    c2)))
+        c0 (m/make-partitioner opts)
+        c1 (m/consolidate c0 (three-cluster-evidence))
+        c2 (m/consolidate c1 (merged-cluster-evidence))
+        c3 (m/consolidate c2 (three-cluster-evidence))
+        c4 (m/consolidate c3 (merged-cluster-evidence))
+        c5 (m/consolidate c4 (three-cluster-evidence))
+        c6 (m/consolidate c5 (merged-cluster-evidence))
+        final (reduce (fn [c _] (cycle c)) c0 (range 4))
+        reg (:registry final)]
+    (doseq [c [c1 c2 c3 c4 c5 c6 final]]
+      (is (= :partition (:status (:partition c)))
+          (str "unexpected status " (:last-result c))))
+    (is (> (long (:next-index reg)) 3)
+        "cumulative basin IDs exceed max-basins over repartitions")
+    (is (<= (count (:active reg)) 3)
+        "active basin count remains bounded by max-basins")
+    (is (= final (m/restore (m/snapshot final))))
+    (testing "explicit hard bound rejects with clear registry-capacity reason"
+      (let [hard (m/make-partitioner (assoc opts :max-basin-ids 2))
+            res (m/consolidate hard (three-cluster-evidence))]
+        (is (nil? (:partition res)))
+        (is (= :rejected (get-in res [:last-result :status])))
+        (is (= :registry-capacity (get-in res [:last-result :reason])))))))
