@@ -36,6 +36,11 @@
 
 (defn- zeros ^doubles [^long n] (double-array n))
 
+(defn- ones ^doubles [^long n]
+  (let [a (double-array n)]
+    (dotimes [i n] (aset a i 1.0))
+    a))
+
 (def ^:private double-array-class (Class/forName "[D"))
 (def ^:private long-array-class (Class/forName "[J"))
 
@@ -49,13 +54,18 @@
   (causal depthwise conv width, default 3; 1 disables the conv), :d-ff
   (SwiGLU FFN hidden width, default 0 disables the FFN), :swa-window
   (causal sliding-window width, default 0 disables SWA), :d-swa (query/key
-  width of the SWA branch, default d-v)."
-  [{:keys [vocab d-in d-k d-v seed conv-kernel d-ff swa-window d-swa]
-    :or {vocab 8 d-in 8 d-k 6 d-v 4 seed 42 conv-kernel 3 d-ff 0 swa-window 0}}]
+  width of the SWA branch, default d-v), :branch-norm (default false; RMS
+  normalize linear-attention and SWA branches separately with learnable gains
+  before combining), :qk-activation (:none default, :relu or :sigmoid)."
+  [{:keys [vocab d-in d-k d-v seed conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation]
+    :or {vocab 8 d-in 8 d-k 6 d-v 4 seed 42 conv-kernel 3 d-ff 0 swa-window 0
+         qk-activation :none}}]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long d-ff)
         W (long swa-window)
-        dswa (long (or d-swa dv))]
+        dswa (long (or d-swa dv))
+        bnorm? (boolean branch-norm)]
     (when-not (and (pos? V) (pos? di) (pos? dk) (pos? dv))
       (throw (ex-info "GLA dimensions must be positive"
                       {:vocab V :d-in di :d-k dk :d-v dv})))
@@ -67,6 +77,11 @@
       (throw (ex-info "swa-window must be non-negative" {:swa-window W})))
     (when (< dswa 1)
       (throw (ex-info "d-swa must be positive" {:d-swa dswa})))
+    (when-not (contains? #{:none :relu :sigmoid} qk-activation)
+      (throw (ex-info "qk-activation must be :none, :relu or :sigmoid"
+                      {:qk-activation qk-activation})))
+    (when (and (some? branch-norm) (not (boolean? branch-norm)))
+      (throw (ex-info "branch-norm must be boolean" {:branch-norm branch-norm})))
     (let [r (rng/make-rng seed)
           sc-in (/ 1.0 (Math/sqrt (double di)))
           sc-o (/ 1.0 (Math/sqrt (double dv)))
@@ -117,9 +132,12 @@
                                        :Wgate Wgate :bgate (zeros dff)
                                        :Wdown Wdown :bdown (zeros dv))
                      (pos? W) (assoc :Wqa Wqa :Wka Wka :Wva Wva
-                                     :b_lag (zeros W)))]
+                                     :b_lag (zeros W))
+                     bnorm? (assoc :norm-gla-g (ones dv))
+                     (and bnorm? (pos? W)) (assoc :norm-swa-g (ones dv)))]
         {:vocab V :d-in di :d-k dk :d-v dv :conv-kernel K :d-ff dff
-         :swa-window W :d-swa dswa :params params
+         :swa-window W :d-swa dswa :branch-norm bnorm?
+         :qk-activation qk-activation :params params
          :opt (into {} (for [k (keys params)]
                          [k {:m (zeros (alength ^doubles (get params k)))
                              :v (zeros (alength ^doubles (get params k)))}]))
@@ -152,6 +170,13 @@
             (+ acc (alength ^doubles (get params k))))
           0 (keys params)))
 
+(defn- qk-mode ^long [qk]
+  (case (or qk :none)
+    :none 0
+    :relu 1
+    :sigmoid 2
+    (throw (ex-info "invalid qk-activation" {:qk-activation qk}))))
+
 (defnative native-sigmoid [x]
   (if (not= x x)
     x
@@ -169,10 +194,12 @@
 (def ^:private swa-param-keys
   [:Wqa :Wka :Wva :b_lag])
 
-(defn- param-keys-for [^long dff ^long W]
+(defn- param-keys-for [^long dff ^long W bnorm?]
   (cond-> base-param-keys
     (pos? dff) (into ffn-param-keys)
-    (pos? W) (into swa-param-keys)))
+    (pos? W) (into swa-param-keys)
+    bnorm? (into [:norm-gla-g])
+    (and bnorm? (pos? W)) (into [:norm-swa-g])))
 
 (def ^:private base-buf-keys
   [:emb :e :q :k :v :z :g :zg :sil :S :rgate :o-pre :o-gated :o :rms :logits :probs])
@@ -210,10 +237,12 @@
     :Wqa (* dswa di)
     :Wka (* dswa di)
     :Wva (* dv di)
-    :b_lag W))
+    :b_lag W
+    :norm-gla-g dv
+    :norm-swa-g dv))
 
-(defn- param-layout [V di dk dv K dff dswa W]
-  (loop [ks (param-keys-for dff W) offs {} off 0]
+(defn- param-layout [V di dk dv K dff dswa W bnorm?]
+  (loop [ks (param-keys-for dff W bnorm?) offs {} off 0]
     (if (seq ks)
       (let [k (first ks)
             sz (param-size k V di dk dv K dff dswa W)]
@@ -263,11 +292,11 @@
   "Flat-buffer GLA forward over tokens. Reads packed parameters P and writes
   activations (including logits) into B."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long T
-   ^long W ^long dswa
+   ^long W ^long dswa ^long bnorm ^long qkmode
    ^longs toks ^longs tgts ^doubles P ^doubles B]
   (native ^{:specialize [V di dk dv K T] :max-variants 16}
            [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long T
-            ^long W ^long dswa
+            ^long W ^long dswa ^long bnorm ^long qkmode
             ^longs toks ^longs tgts ^doubles P ^doubles B]
     (let [dkdv (* dk dv)
           oE 0
@@ -295,6 +324,9 @@
           oWka (+ oWqa (* dswa di))
           oWva (+ oWka (* dswa di))
           oBLag (+ oWva (* dv di))
+          oAfterSwa (if (> W 0) (+ oBLag W) oWqa)
+          oNormGla oAfterSwa
+          oNormSwa (+ oNormGla dv)
           bEmb 0
           bE (+ bEmb (* T di))
           bQ (+ bE (* T di))
@@ -320,7 +352,8 @@
           ffn-h (double-array (if (> dff 0) dff 1))
           ffn-o (double-array dv)
           swa-out (double-array (if (> W 0) dv 1))
-          swa-scores (double-array (if (> W 0) W 1))]
+          swa-scores (double-array (if (> W 0) W 1))
+          lin-tmp (double-array dv)]
       (loop [t 0]
         (if (< t T)
           (let [tok (aget toks t)
@@ -417,9 +450,13 @@
                              (+ aq (* (aget P (+ oWq off i)) ei))
                              (+ ak (* (aget P (+ oWk off i)) ei))
                              (+ aw (* (aget P (+ oWg off i)) ei))))
-                    (let [zval (+ aw (aget P (+ oBg j)))]
-                      (aset B (+ bQ dkoff j) aq)
-                      (aset B (+ bK dkoff j) ak)
+                    (let [zval (+ aw (aget P (+ oBg j)))
+                          aq2 (if (= qkmode 1) (if (< aq 0.0) 0.0 aq)
+                                  (if (= qkmode 2) (native-sigmoid aq) aq))
+                          ak2 (if (= qkmode 1) (if (< ak 0.0) 0.0 ak)
+                                  (if (= qkmode 2) (native-sigmoid ak) ak))]
+                      (aset B (+ bQ dkoff j) aq2)
+                      (aset B (+ bK dkoff j) ak2)
                       (aset B (+ bZ dkoff j) zval)
                       (aset B (+ bG dkoff j) (native-sigmoid zval)))))))
             (dotimes [l dv]
@@ -451,15 +488,41 @@
                           (+ (* (* gj rl) old)
                              (* kj (aget B (+ bV dvoff l)))))))))
             (dotimes [l dv]
-              (let [val (loop [j 0 acc 0.0]
-                          (if (< j dk)
-                            (recur (inc j)
-                                   (+ acc (* (aget B (+ bQ dkoff j))
-                                             (aget B (+ bS dkdvoff (* j dv) l)))))
-                            acc))
-                    val (if (> W 0) (+ val (aget swa-out l)) val)]
-                (aset B (+ bOPre dvoff l) val)
-                (aset B (+ bOGated dvoff l) (* val (aget B (+ bSil dvoff l))))))
+              (aset lin-tmp l
+                    (loop [j 0 acc 0.0]
+                      (if (< j dk)
+                        (recur (inc j)
+                               (+ acc (* (aget B (+ bQ dkoff j))
+                                         (aget B (+ bS dkdvoff (* j dv) l)))))
+                        acc))))
+            (let [rlin (if (= bnorm 1)
+                         (let [sq (loop [l 0 s 0.0]
+                                    (if (< l dv)
+                                      (let [vv (aget lin-tmp l)]
+                                        (recur (inc l) (+ s (* vv vv))))
+                                      s))]
+                           (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
+                         1.0)
+                  rswa (if (and (= bnorm 1) (> W 0))
+                         (let [sq (loop [l 0 s 0.0]
+                                    (if (< l dv)
+                                      (let [vv (aget swa-out l)]
+                                        (recur (inc l) (+ s (* vv vv))))
+                                      s))]
+                           (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
+                         1.0)]
+              (dotimes [l dv]
+                (let [lin (aget lin-tmp l)
+                      swav (if (> W 0) (aget swa-out l) 0.0)
+                      val (if (= bnorm 1)
+                            (+ (* lin (/ 1.0 rlin) (aget P (+ oNormGla l)))
+                               (if (> W 0)
+                                 (* swav (/ 1.0 rswa) (aget P (+ oNormSwa l)))
+                                 0.0))
+                            (if (> W 0) (+ lin swav) lin))]
+                  (aset B (+ bOPre dvoff l) val)
+                  (aset B (+ bOGated dvoff l)
+                        (* val (aget B (+ bSil dvoff l)))))))
             (if (> dff 0)
               (do
                 (dotimes [h dff]
@@ -537,12 +600,13 @@
 
 (defn- packed-params
   "Pack a model's parameter arrays into the flat native layout."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params]}]
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm params]}]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
-        [poffs ptotal] (param-layout V di dk dv K dff dswa W)]
+        [poffs ptotal] (param-layout V di dk dv K dff dswa W (boolean branch-norm))]
     [poffs ptotal (pack-params poffs ptotal params)]))
 
 (defn- make-targets ^longs [^longs toks ^long T]
@@ -602,12 +666,13 @@
   minimal per-sequence result (raw flat buffer B, token/target arrays, loss
   and [correct n] stats); no per-timestep cache slices are materialized."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^longs toks ^doubles P poffs ^long ptotal]
+   ^long bnorm ^long qkmode ^longs toks ^doubles P poffs ^long ptotal]
   (let [T (alength toks)
         [boffs btotal] (buf-layout V di dk dv T W dswa)
         B (zeros btotal)
         targets (make-targets toks T)
-        _ (forward-region V di dk dv K dff T W dswa toks targets P B)
+        _ (forward-region V di dk dv K dff T W dswa bnorm qkmode
+                          toks targets P B)
         stats (long-array 2)
         loss (softmax-loss-region V T (long (:logits boffs)) (long (:probs boffs))
                                   targets B stats)]
@@ -624,14 +689,18 @@
 
 (defn- forward-flat-packed
   "Validate/coerce tokens and run the flat forward with packed params P."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa]} tokens
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation]} tokens
    ^doubles P poffs ^long ptotal]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm (if branch-norm 1 0)
+        qkmode (qk-mode qk-activation)
         toks (as-tokens tokens V)]
-    (forward-flat-buffer V di dk dv K dff W dswa toks P poffs ptotal)))
+    (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
+                         toks P poffs ptotal)))
 
 (defn- flat-metrics [flat]
   (let [^longs stats (:stats flat)
@@ -684,14 +753,18 @@
   "Forward pass over a token sequence. Returns {:cache :loss :n-pred
   :final-state} where :loss is the sum of next-token cross-entropies
   (t -> t+1) over the sequence."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params] :as model} tokens]
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation params] :as model} tokens]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm (if branch-norm 1 0)
+        qkmode (qk-mode qk-activation)
         toks (as-tokens tokens V)
         [poffs ptotal P] (packed-params model)
-        flat (forward-flat-buffer V di dk dv K dff W dswa toks P poffs ptotal)
+        flat (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
+                                  toks P poffs ptotal)
         ^doubles B (:B flat)
         boffs (:boffs flat)
         T (long (:T flat))
@@ -726,7 +799,9 @@
             ^doubles Wq ^doubles Wk ^doubles Wv ^doubles Wg ^doubles bg
             ^doubles Wz ^doubles bz ^doubles Wr ^doubles br
             ^doubles scratch]
-    (let [sE 0
+    (let [qkmode (quot nrec 65536)
+          nrec2 (mod nrec 65536)
+          sE 0
           sQ (+ sE di)
           sK (+ sQ dk)
           sG (+ sK dk)
@@ -743,8 +818,8 @@
               (let [acc (if (= l 0)
                           (+ acc (* (aget conv-k (+ base l))
                                     (aget E (+ toff i))))
-                          (if (<= l nrec)
-                            (let [pt (aget rec (- nrec l))]
+                          (if (<= l nrec2)
+                            (let [pt (aget rec (- nrec2 l))]
                               (+ acc (* (aget conv-k (+ base l))
                                         (aget E (+ (* pt di) i)))))
                             acc))]
@@ -761,8 +836,12 @@
                        (+ ak (* (aget Wk (+ off i)) ei))
                        (+ aw (* (aget Wg (+ off i)) ei))))
               (do
-                (aset scratch (+ sQ j) aq)
-                (aset scratch (+ sK j) ak)
+                (let [aq2 (if (= qkmode 1) (if (< aq 0.0) 0.0 aq)
+                              (if (= qkmode 2) (native-sigmoid aq) aq))
+                      ak2 (if (= qkmode 1) (if (< ak 0.0) 0.0 ak)
+                              (if (= qkmode 2) (native-sigmoid ak) ak))]
+                  (aset scratch (+ sQ j) aq2)
+                  (aset scratch (+ sK j) ak2))
                 (aset scratch (+ sG j) (native-sigmoid (+ aw (aget bg j)))))))))
       (dotimes [l dv]
         (let [off (* l di)]
@@ -785,9 +864,11 @@
 (defn- stream-mix-plain-region
   "Streaming recurrence and gated write when SWA is disabled (W=0). Keeps the
   SWA parameter arrays out of the hot call entirely."
-  [^long di ^long dk ^long dv ^doubles scratch ^doubles Sold ^doubles Snew]
+  [^long di ^long dk ^long dv ^long bnorm ^doubles norm-gla-g
+   ^doubles scratch ^doubles Sold ^doubles Snew]
   (native ^{:hold-gc true :specialize [di dk dv] :max-variants 16}
-           [^long di ^long dk ^long dv ^doubles scratch ^doubles Sold ^doubles Snew]
+           [^long di ^long dk ^long dv ^long bnorm ^doubles norm-gla-g
+            ^doubles scratch ^doubles Sold ^doubles Snew]
     (let [sQ di
           sK (+ sQ dk)
           sG (+ sK dk)
@@ -805,24 +886,42 @@
                         (aget Sold (+ off l)))
                      (* kj (aget scratch (+ sV l))))))))
       (dotimes [l dv]
-        (let [val (loop [j 0 acc 0.0]
-                    (if (< j dk)
-                      (recur (inc j)
-                             (+ acc (* (aget scratch (+ sQ j))
-                                       (aget Snew (+ (* j dv) l)))))
-                      acc))]
-          (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
+        (aset scratch (+ sOGated l)
+              (loop [j 0 acc 0.0]
+                (if (< j dk)
+                  (recur (inc j)
+                         (+ acc (* (aget scratch (+ sQ j))
+                                   (aget Snew (+ (* j dv) l)))))
+                  acc))))
+      (if (= bnorm 1)
+        (let [sq (loop [l 0 s 0.0]
+                   (if (< l dv)
+                     (let [vv (aget scratch (+ sOGated l))]
+                       (recur (inc l) (+ s (* vv vv))))
+                     s))
+              r (Math/sqrt (+ 1e-5 (/ sq (double dv))))]
+          (dotimes [l dv]
+            (let [val (* (aget scratch (+ sOGated l)) (/ 1.0 r)
+                         (aget norm-gla-g l))]
+              (aset scratch (+ sOGated l)
+                    (* val (aget scratch (+ sSil l)))))))
+        (dotimes [l dv]
+          (aset scratch (+ sOGated l)
+                (* (aget scratch (+ sOGated l))
+                   (aget scratch (+ sSil l))))))
       nil)))
 
 (defn- stream-mix-region
   "Streaming recurrence, optional causal sliding-window attention, and the
   gated write into scratch. Reads raw parameter arrays."
   [^long di ^long dk ^long dv ^long W ^long dswa ^long dff ^long n
+   ^long bnorm ^doubles norm-gla-g ^doubles norm-swa-g
    ^doubles scratch ^doubles Sold ^doubles Snew
    ^doubles ring-k ^doubles ring-v
    ^doubles Wqa ^doubles Wka ^doubles Wva ^doubles b_lag]
   (native ^{:hold-gc true :specialize [di dk dv] :max-variants 16}
            [^long di ^long dk ^long dv ^long W ^long dswa ^long dff ^long n
+            ^long bnorm ^doubles norm-gla-g ^doubles norm-swa-g
             ^doubles scratch ^doubles Sold ^doubles Snew
             ^doubles ring-k ^doubles ring-v
             ^doubles Wqa ^doubles Wka ^doubles Wva ^doubles b_lag]
@@ -916,14 +1015,47 @@
                 (aset scratch (+ sSwaOut l) acc)))))
         nil)
       (dotimes [l dv]
-        (let [val (loop [j 0 acc 0.0]
-                    (if (< j dk)
-                      (recur (inc j)
-                             (+ acc (* (aget scratch (+ sQ j))
-                                       (aget Snew (+ (* j dv) l)))))
-                      acc))
-              val (if (> W 0) (+ val (aget scratch (+ sSwaOut l))) val)]
-          (aset scratch (+ sOGated l) (* val (aget scratch (+ sSil l))))))
+        (aset scratch (+ sOGated l)
+              (loop [j 0 acc 0.0]
+                (if (< j dk)
+                  (recur (inc j)
+                         (+ acc (* (aget scratch (+ sQ j))
+                                   (aget Snew (+ (* j dv) l)))))
+                  acc))))
+      (if (= bnorm 1)
+        (let [sq-lin (loop [l 0 s 0.0]
+                       (if (< l dv)
+                         (let [vv (aget scratch (+ sOGated l))]
+                           (recur (inc l) (+ s (* vv vv))))
+                         s))
+              sq-swa (if (> W 0)
+                       (loop [l 0 s 0.0]
+                         (if (< l dv)
+                           (let [vv (aget scratch (+ sSwaOut l))]
+                             (recur (inc l) (+ s (* vv vv))))
+                           s))
+                       0.0)
+              rlin (Math/sqrt (+ 1e-5 (/ sq-lin (double dv))))
+              rswa (if (> W 0)
+                     (Math/sqrt (+ 1e-5 (/ sq-swa (double dv))))
+                     1.0)]
+          (dotimes [l dv]
+            (let [lin (* (aget scratch (+ sOGated l)) (/ 1.0 rlin)
+                         (aget norm-gla-g l))
+                  swa (if (> W 0)
+                        (* (aget scratch (+ sSwaOut l)) (/ 1.0 rswa)
+                           (aget norm-swa-g l))
+                        0.0)
+                  val (+ lin swa)]
+              (aset scratch (+ sOGated l)
+                    (* val (aget scratch (+ sSil l)))))))
+        (dotimes [l dv]
+          (let [val (if (> W 0)
+                      (+ (aget scratch (+ sOGated l))
+                         (aget scratch (+ sSwaOut l)))
+                      (aget scratch (+ sOGated l)))]
+            (aset scratch (+ sOGated l)
+                  (* val (aget scratch (+ sSil l)))))))
       nil)))
 
 (defn- stream-out-region
@@ -1098,12 +1230,14 @@
 
 (defn- stream-advance*
   [{:keys [^long vocab ^long d-in ^long d-k ^long d-v ^long conv-kernel params d-ff
-           swa-window d-swa]}
+           swa-window d-swa branch-norm qk-activation]}
    state ^long tok]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm (if branch-norm 1 0)
+        qkmode (qk-mode qk-activation)
         _ (validate-token! tok V)
         meta-map (meta state)
         holder (::workspace meta-map)
@@ -1176,18 +1310,26 @@
         ^doubles Wka (if swa? (:Wka params) ^doubles (:Wka dummies))
         ^doubles Wva (if swa? (:Wva params) ^doubles (:Wva dummies))
         ^doubles b_lag (if swa? (:b_lag params) ^doubles (:b_lag dummies))
+        ^doubles norm-gla-g (if (= bnorm 1)
+                              ^doubles (:norm-gla-g params)
+                              ^doubles rms-g)
+        ^doubles norm-swa-g (if (and (= bnorm 1) swa?)
+                              ^doubles (:norm-swa-g params)
+                              ^doubles rms-g)
         ^doubles scratch (:scratch ws)
         Snew (zeros (* dk dv))
         probs (zeros V)
         ^long slot (if swa? (mod n W) 0)
         ^doubles k-row (when swa? (double-array dswa))
         ^doubles v-row (when swa? (double-array dv))]
-    (stream-proj-region di dk dv K tok nrec rec E conv-k conv-b
+    (stream-proj-region di dk dv K tok (+ nrec (* 65536 qkmode))
+                        rec E conv-k conv-b
                         Wq Wk Wv Wg bg Wz bz Wr br scratch)
     (if swa?
-      (stream-mix-region di dk dv W dswa dff n scratch S Snew ring-k ring-v
+      (stream-mix-region di dk dv W dswa dff n bnorm norm-gla-g norm-swa-g
+                         scratch S Snew ring-k ring-v
                          Wqa Wka Wva b_lag)
-      (stream-mix-plain-region di dk dv scratch S Snew))
+      (stream-mix-plain-region di dk dv bnorm norm-gla-g scratch S Snew))
     (when swa?
       (System/arraycopy ring-k (* slot dswa) k-row 0 dswa)
       (System/arraycopy ring-v (* slot dv) v-row 0 dv))
@@ -1226,12 +1368,12 @@
   the packed gradient array G; dsA/dsB are alternating scratch buffers for
   the recurrent state gradient carry."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long T ^double inv-n
+   ^long bnorm ^long qkmode ^long T ^double inv-n
    ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
    ^doubles swa-de]
   (native ^{:specialize [V di dk dv K T] :max-variants 16}
            [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-            ^long T ^double inv-n
+            ^long bnorm ^long qkmode ^long T ^double inv-n
             ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
             ^doubles swa-de]
     (let [dkdv (* dk dv)
@@ -1260,6 +1402,9 @@
           oWka (+ oWqa (* dswa di))
           oWva (+ oWka (* dswa di))
           oBLag (+ oWva (* dv di))
+          oAfterSwa (if (> W 0) (+ oBLag W) oWqa)
+          oNormGla oAfterSwa
+          oNormSwa (+ oNormGla dv)
           bEmb 0
           bE (+ bEmb (* T di))
           bQ (+ bE (* T di))
@@ -1304,6 +1449,10 @@
           swa-scores (double-array (if (> W 0) W 1))
           swa-dalpha (double-array (if (> W 0) W 1))
           swa-dq (double-array (if (> W 0) dswa 1))
+          lin-raw (double-array dv)
+          swa-raw (double-array dv)
+          d-lin (double-array dv)
+          d-swa (double-array dv)
           has-targetless?
           (loop [i 0 b false]
             (if (< i T)
@@ -1460,6 +1609,41 @@
                              (+ 1.0 (* zl (- 1.0 sg))))]
                   (aset dgate-z l dzl)
                   (aset G (+ oBz l) (+ (aget G (+ oBz l)) dzl)))))
+            ;; branch norm backward (separate RMS normalization with gains)
+            (if (= bnorm 1)
+              (do
+                (dotimes [l dv]
+                  (aset lin-raw l
+                        (loop [j 0 acc 0.0]
+                          (if (< j dk)
+                            (recur (inc j)
+                                   (+ acc (* (aget B (+ bQ dkoff j))
+                                             (aget B (+ bS dkdvoff (* j dv) l)))))
+                            acc))))
+                (let [sq (loop [l 0 s 0.0]
+                           (if (< l dv)
+                             (let [vv (aget lin-raw l)]
+                               (recur (inc l) (+ s (* vv vv))))
+                             s))
+                      r (Math/sqrt (+ 1e-5 (/ sq (double dv))))
+                      dot (loop [l 0 s 0.0]
+                            (if (< l dv)
+                              (recur (inc l)
+                                     (+ s (* (aget do-pre l)
+                                             (aget P (+ oNormGla l))
+                                             (aget lin-raw l))))
+                              s))]
+                  (dotimes [l dv]
+                    (let [dy (aget do-pre l)
+                          gain (aget P (+ oNormGla l))
+                          x (aget lin-raw l)]
+                      (aset G (+ oNormGla l)
+                            (+ (aget G (+ oNormGla l))
+                               (* dy x (/ 1.0 r))))
+                      (aset d-lin l
+                            (- (* gain (/ 1.0 r) dy)
+                               (/ (* x dot) (* (double dv) r r r))))))))
+              (dotimes [l dv] (aset d-lin l (aget do-pre l))))
             ;; causal SWA backward
             (if (> W 0)
               (let [inv (/ 1.0 (Math/sqrt (double dswa)))
@@ -1489,6 +1673,42 @@
                                 s))]
                   (dotimes [lag nwin]
                     (aset swa-scores lag (/ (aget swa-scores lag) total))))
+                (if (= bnorm 1)
+                  (do
+                    (dotimes [l dv]
+                      (aset swa-raw l
+                            (loop [lag 0 s 0.0]
+                              (if (< lag nwin)
+                                (let [s-tok (- t lag)
+                                      vbase (* s-tok dv)]
+                                  (recur (inc lag)
+                                         (+ s (* (aget swa-scores lag)
+                                                 (aget B (+ bVswa (+ vbase l)))))))
+                                s))))
+                    (let [sq (loop [l 0 s 0.0]
+                               (if (< l dv)
+                                 (let [vv (aget swa-raw l)]
+                                   (recur (inc l) (+ s (* vv vv))))
+                                 s))
+                          r (Math/sqrt (+ 1e-5 (/ sq (double dv))))
+                          dot (loop [l 0 s 0.0]
+                                (if (< l dv)
+                                  (recur (inc l)
+                                         (+ s (* (aget do-pre l)
+                                                 (aget P (+ oNormSwa l))
+                                                 (aget swa-raw l))))
+                                  s))]
+                      (dotimes [l dv]
+                        (let [dy (aget do-pre l)
+                              gain (aget P (+ oNormSwa l))
+                              x (aget swa-raw l)]
+                          (aset G (+ oNormSwa l)
+                                (+ (aget G (+ oNormSwa l))
+                                   (* dy x (/ 1.0 r))))
+                          (aset d-swa l
+                                (- (* gain (/ 1.0 r) dy)
+                                   (/ (* x dot) (* (double dv) r r r))))))))
+                  (dotimes [l dv] (aset d-swa l (aget do-pre l))))
                 (let [sum (loop [lag 0 s 0.0]
                             (if (< lag nwin)
                               (let [s-tok (- t lag)
@@ -1496,7 +1716,7 @@
                                     da (loop [l 0 acc 0.0]
                                          (if (< l dv)
                                            (recur (inc l)
-                                                  (+ acc (* (aget do-pre l)
+                                                  (+ acc (* (aget d-swa l)
                                                             (aget B (+ bVswa (+ vbase l))))))
                                            acc))]
                                 (aset swa-dalpha lag da)
@@ -1530,7 +1750,7 @@
                                            (* (aget P goff) dkj))))))
                             nil)))
                       (dotimes [l dv]
-                        (let [dvl (* alpha (aget do-pre l))
+                        (let [dvl (* alpha (aget d-swa l))
                               off (* l di)]
                           (if (not= dvl 0.0)
                             (let [goff0 (+ oWva off)]
@@ -1564,7 +1784,7 @@
                   (loop [l 0 acc 0.0]
                     (if (< l dv)
                       (let [sl (aget B (+ soff off l))
-                            dp (aget do-pre l)]
+                            dp (aget d-lin l)]
                         (aset dS (+ off l)
                               (+ (aget dS-carry (+ off l)) (* qj dp)))
                         (recur (inc l) (+ acc (* dp sl))))
@@ -1604,11 +1824,23 @@
                     dzrl (* (* (aget dr l) rl) (- 1.0 rl))]
                 (aset dzr l dzrl)
                 (aset G (+ oBr l) (+ (aget G (+ oBr l)) dzrl))))
-            ;; input projections backward
+            ;; input projections backward (including q/k activation derivative)
             (dotimes [j dk]
               (let [off (* j di)
-                    dqj (aget dq j)
-                    dkj (aget dk-vec j)
+                    dqj0 (aget dq j)
+                    dkj0 (aget dk-vec j)
+                    dqj (if (= qkmode 0) dqj0
+                            (let [qv (aget B (+ bQ dkoff j))
+                                  dvq (if (= qkmode 1)
+                                        (if (> qv 0.0) 1.0 0.0)
+                                        (* qv (- 1.0 qv)))]
+                              (* dqj0 dvq)))
+                    dkj (if (= qkmode 0) dkj0
+                            (let [kv (aget B (+ bK dkoff j))
+                                  dvk (if (= qkmode 1)
+                                        (if (> kv 0.0) 1.0 0.0)
+                                        (* kv (- 1.0 kv)))]
+                              (* dkj0 dvk)))
                     dzj (aget dz j)]
                 (dotimes [i di]
                   (let [ei (aget B (+ bE eoff i))]
@@ -1696,20 +1928,25 @@
 
 (defn- backward-into!
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long T ^double inv-n ^longs toks ^longs tgts ^doubles P ^doubles B
-   ^doubles rms-g ^doubles G]
+   ^long bnorm ^long qkmode ^long T ^double inv-n
+   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles rms-g ^doubles G]
   (let [dS-carry (zeros (* dk dv))
         swa-de (zeros (* T di))]
-    (backward-region V di dk dv K dff W dswa T inv-n toks tgts P B G rms-g dS-carry swa-de)
+    (backward-region V di dk dv K dff W dswa bnorm qkmode T inv-n
+                     toks tgts P B G rms-g dS-carry swa-de)
     G))
 
 (defn backward
   "Gradients of the mean cross-entropy loss w.r.t. every parameter."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params] :as model} fwd]
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation params] :as model} fwd]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm? (boolean branch-norm)
+        bnorm (if bnorm? 1 0)
+        qkmode (qk-mode qk-activation)
         cache (:cache fwd)
         T (count cache)
         toks (long-array T)
@@ -1728,9 +1965,10 @@
         [poffs ptotal P] (packed-params model)
         G (zeros ptotal)
         rms-g (:rms-g params)]
-    (backward-into! V di dk dv K dff W dswa T inv-n toks tgts P B rms-g G)
+    (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
+                    toks tgts P B rms-g G)
     (let [grads (transient {})]
-      (doseq [k (param-keys-for dff W)]
+      (doseq [k (param-keys-for dff W bnorm?)]
         (let [sz (param-size k V di dk dv K dff dswa W)
               off (long (get poffs k))
               a (zeros sz)]
@@ -1761,7 +1999,7 @@
               (aset p i p1))))))))
 
 (defn- adam-step!
-  [{:keys [params opt d-ff swa-window] :as model} grads poffs
+  [{:keys [params opt d-ff swa-window branch-norm] :as model} grads poffs
    {:keys [lr beta1 beta2 eps weight-decay]
     :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
   (let [t (inc (long (:step model)))
@@ -1773,8 +2011,9 @@
                      :Wqa :Wka :Wva}
         flat? (instance? double-array-class grads)
         dff (long (or d-ff 0))
-        W (long (or swa-window 0))]
-    (doseq [k (param-keys-for dff W)]
+        W (long (or swa-window 0))
+        bnorm? (boolean branch-norm)]
+    (doseq [k (param-keys-for dff W bnorm?)]
       (let [^doubles p (get params k)
             ^doubles gr (if flat? ^doubles grads ^doubles (get grads k))
             goff (if flat? (long (get poffs k)) 0)
@@ -1789,11 +2028,14 @@
   Adam. Returns {:model :loss :accuracy}."
   ([model tokens] (train-step! model tokens {}))
   ([model tokens opts]
-   (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params]} model
+   (let [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+                 branch-norm qk-activation params]} model
          V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
          dff (long (or d-ff 0))
          W (long (or swa-window 0))
          dswa (long (or d-swa dv))
+         bnorm (if branch-norm 1 0)
+         qkmode (qk-mode qk-activation)
          [poffs ptotal P] (packed-params model)
          flat (forward-flat-packed model tokens P poffs ptotal)
          ^longs toks (:toks flat)
@@ -1802,8 +2044,8 @@
          T (long (:T flat))
          inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
          G (zeros ptotal)
-         _ (backward-into! V di dk dv K dff W dswa T inv-n toks tgts P B
-                           ^doubles (:rms-g params) G)
+         _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
+                           toks tgts P B ^doubles (:rms-g params) G)
          model (adam-step! model G poffs opts)
          m (flat-metrics flat)]
      {:model model :loss (:loss m) :accuracy (:accuracy m)})))

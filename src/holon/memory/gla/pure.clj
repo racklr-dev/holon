@@ -31,12 +31,19 @@
 (defn forward
   "Pure-Jolt forward pass. Returns the same {:cache :loss :n-pred
   :final-state} shape as holon.memory.gla/forward."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params]} tokens]
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation params]} tokens]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm? (boolean branch-norm)
+        qkmode (case (or qk-activation :none) :none 0 :relu 1 :sigmoid 2
+                 (throw (ex-info "invalid qk-activation"
+                                 {:qk-activation qk-activation})))
+        ^doubles norm-gla-g (when bnorm? (:norm-gla-g params))
+        ^doubles norm-swa-g (when (and bnorm? (pos? W)) (:norm-swa-g params))
         toks (if (instance? (Class/forName "[J") tokens) tokens (long-array (map long tokens)))
         T (alength toks)
         ^doubles E (:E params) ^doubles conv-k (:conv-k params) ^doubles conv-b (:conv-b params)
@@ -91,8 +98,10 @@
                                    (+ ak (* (aget Wk (+ off i)) ei))
                                    (+ aw (* (aget Wg (+ off i)) ei))))
                           (do
-                            (aset q j aq)
-                            (aset kk j ak)
+                            (aset q j (if (= qkmode 1) (max 0.0 aq)
+                                          (if (= qkmode 2) (sigmoid aq) aq)))
+                            (aset kk j (if (= qkmode 1) (max 0.0 ak)
+                                           (if (= qkmode 2) (sigmoid ak) ak)))
                             (let [zval (+ aw (aget bg j))]
                               (aset z j zval)
                               (aset g j (sigmoid zval))))))))
@@ -183,15 +192,42 @@
                                                    (+ s (* (aget scores lag) (aget v-s l)))))
                                           s))]
                               (aset o-swa l acc)))))
-                      (dotimes [l dv]
-                        (let [val (loop [j 0 acc 0.0]
-                                    (if (< j dk)
-                                      (recur (inc j)
-                                             (+ acc (* (aget q j) (aget Snew (+ (* (long j) dv) l)))))
-                                      acc))
-                              val (if (pos? W) (+ val (aget o-swa l)) val)]
-                          (aset o-pre l val)
-                          (aset o l (* val (aget sil l)))))
+                      (let [lin-raw (double-array dv)]
+                        (dotimes [l dv]
+                          (aset lin-raw l
+                                (loop [j 0 acc 0.0]
+                                  (if (< j dk)
+                                    (recur (inc j)
+                                           (+ acc (* (aget q j)
+                                                     (aget Snew (+ (* (long j) dv) l)))))
+                                    acc))))
+                        (let [rlin (if bnorm?
+                                     (let [sq (loop [l 0 s 0.0]
+                                                (if (< l dv)
+                                                  (let [vv (aget lin-raw l)]
+                                                    (recur (inc l) (+ s (* vv vv))))
+                                                  s))]
+                                       (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
+                                     1.0)
+                              rswa (if (and bnorm? (pos? W))
+                                     (let [sq (loop [l 0 s 0.0]
+                                                (if (< l dv)
+                                                  (let [vv (aget o-swa l)]
+                                                    (recur (inc l) (+ s (* vv vv))))
+                                                  s))]
+                                       (Math/sqrt (+ 1e-5 (/ sq (double dv)))))
+                                     1.0)]
+                          (dotimes [l dv]
+                            (let [lin (aget lin-raw l)
+                                  swav (if (pos? W) (aget o-swa l) 0.0)
+                                  val (if bnorm?
+                                        (+ (* lin (/ 1.0 rlin) (aget norm-gla-g l))
+                                           (if (pos? W)
+                                             (* swav (/ 1.0 rswa) (aget norm-swa-g l))
+                                             0.0))
+                                        (if (pos? W) (+ lin swav) lin))]
+                              (aset o-pre l val)
+                              (aset o l (* val (aget sil l)))))))
                       (let [^doubles ffn-o
                             (if (pos? dff)
                               (let [up (double-array dff)
@@ -254,12 +290,17 @@
 
 (defn backward
   "Pure-Jolt gradients of the mean cross-entropy loss w.r.t. every parameter."
-  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa params]} fwd]
+  [{:keys [vocab d-in d-k d-v conv-kernel d-ff swa-window d-swa
+           branch-norm qk-activation params]} fwd]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v)
         K (long conv-kernel)
         dff (long (or d-ff 0))
         W (long (or swa-window 0))
         dswa (long (or d-swa dv))
+        bnorm? (boolean branch-norm)
+        qkmode (case (or qk-activation :none) :none 0 :relu 1 :sigmoid 2
+                 (throw (ex-info "invalid qk-activation"
+                                 {:qk-activation qk-activation})))
         cache (:cache fwd)
         T (count cache)
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
@@ -295,6 +336,10 @@
         ^doubles dWka (if (pos? W) (:Wka grads) (double-array 0))
         ^doubles dWva (if (pos? W) (:Wva grads) (double-array 0))
         ^doubles dblag (if (pos? W) (:b_lag grads) (double-array 0))
+        ^doubles dnormgla (when bnorm? (:norm-gla-g grads))
+        ^doubles dnormswa (when (and bnorm? (pos? W)) (:norm-swa-g grads))
+        ^doubles norm-gla-g (when bnorm? (:norm-gla-g params))
+        ^doubles norm-swa-g (when (and bnorm? (pos? W)) (:norm-swa-g params))
         zero-state (zeros (* dk dv))
         de-extra (when (pos? W)
                    (vec (for [_ (range T)] (double-array di))))]
@@ -414,6 +459,41 @@
                     (aset do-pre l (* (aget do l) (aget sil l)))
                     (aset dgate-z l (* (aget do l) (aget o-pre l) sg (+ 1.0 (* zl (- 1.0 sg))))))
                   (aset dbz l (+ (aget dbz l) (aget dgate-z l))))
+              ^doubles d-lin (double-array dv)
+              ^doubles d-swa (double-array dv)
+              _ (if bnorm?
+                  (let [lin-raw (double-array dv)]
+                    (dotimes [l dv]
+                      (aset lin-raw l
+                            (loop [j 0 acc 0.0]
+                              (if (< j dk)
+                                (recur (inc j)
+                                       (+ acc (* (aget q j)
+                                                 (aget S (+ (* (long j) dv) l)))))
+                                acc))))
+                    (let [sq (loop [l 0 s 0.0]
+                               (if (< l dv)
+                                 (let [vv (aget lin-raw l)]
+                                   (recur (inc l) (+ s (* vv vv))))
+                                 s))
+                          r (Math/sqrt (+ 1e-5 (/ sq (double dv))))
+                          dot (loop [l 0 s 0.0]
+                                (if (< l dv)
+                                  (recur (inc l)
+                                         (+ s (* (aget do-pre l)
+                                                 (aget norm-gla-g l)
+                                                 (aget lin-raw l))))
+                                  s))]
+                      (dotimes [l dv]
+                        (let [dy (aget do-pre l)
+                              gain (aget norm-gla-g l)
+                              x (aget lin-raw l)]
+                          (aset dnormgla l (+ (aget dnormgla l)
+                                              (* dy x (/ 1.0 r))))
+                          (aset d-lin l
+                                (- (* gain (/ 1.0 r) dy)
+                                   (/ (* x dot) (* (double dv) r r r))))))))
+                  (System/arraycopy do-pre 0 d-lin 0 dv))
               ;; SWA backward
               _ (when (pos? W)
                   (let [^doubles qa (:q-swa step)
@@ -440,7 +520,41 @@
                                       (recur (inc lag) (+ s ev)))
                                     s))]
                       (dotimes [lag nwin]
-                        (aset scores lag (/ (aget scores lag) total))))
+                        (aset scores lag (/ (aget scores lag) total)))
+                      (if bnorm?
+                        (let [swa-raw (double-array dv)]
+                          (dotimes [l dv]
+                            (aset swa-raw l
+                                  (loop [lag 0 s 0.0]
+                                    (if (< lag nwin)
+                                      (let [s-idx (- (long t) (long lag))
+                                            ^doubles v-s (:v-swa (nth cache s-idx))]
+                                        (recur (inc lag)
+                                               (+ s (* (aget scores lag) (aget v-s l)))))
+                                      s))))
+                          (let [sq (loop [l 0 s 0.0]
+                                     (if (< l dv)
+                                       (let [vv (aget swa-raw l)]
+                                         (recur (inc l) (+ s (* vv vv))))
+                                       s))
+                                r (Math/sqrt (+ 1e-5 (/ sq (double dv))))
+                                dot (loop [l 0 s 0.0]
+                                      (if (< l dv)
+                                        (recur (inc l)
+                                               (+ s (* (aget do-pre l)
+                                                       (aget norm-swa-g l)
+                                                       (aget swa-raw l))))
+                                        s))]
+                            (dotimes [l dv]
+                              (let [dy (aget do-pre l)
+                                    gain (aget norm-swa-g l)
+                                    x (aget swa-raw l)]
+                                (aset dnormswa l (+ (aget dnormswa l)
+                                                    (* dy x (/ 1.0 r))))
+                                (aset d-swa l
+                                      (- (* gain (/ 1.0 r) dy)
+                                         (/ (* x dot) (* (double dv) r r r))))))))
+                        (System/arraycopy do-pre 0 d-swa 0 dv)))
                     (let [dalpha (double-array nwin)
                           sum (loop [lag 0 s 0.0]
                                 (if (< lag nwin)
@@ -449,7 +563,7 @@
                                         da (loop [l 0 acc 0.0]
                                              (if (< l dv)
                                                (recur (inc l)
-                                                      (+ acc (* (aget do-pre l) (aget v-s l))))
+                                                      (+ acc (* (aget d-swa l) (aget v-s l))))
                                                acc))]
                                     (aset dalpha lag da)
                                     (recur (inc lag) (+ s (* (aget scores lag) da))))
@@ -475,7 +589,7 @@
                                   (aset dWka (+ off i) (+ (aget dWka (+ off i)) (* dkj esi)))
                                   (aset dextra-s i (+ (aget dextra-s i) (* (aget Wka (+ off i)) dkj)))))))
                           (dotimes [l dv]
-                            (let [dvl (* alpha (aget do-pre l))
+                            (let [dvl (* alpha (aget d-swa l))
                                   off (* (long l) di)]
                               (dotimes [i di]
                                 (let [esi (aget es i)]
@@ -494,8 +608,8 @@
                     (loop [l 0 acc 0.0]
                       (if (< l dv)
                         (let [sl (aget S (+ off l))]
-                          (aset dS (+ off l) (+ (aget dS-carry (+ off l)) (* qj (aget do-pre l))))
-                          (recur (inc l) (+ acc (* (aget do-pre l) sl))))
+                          (aset dS (+ off l) (+ (aget dS-carry (+ off l)) (* qj (aget d-lin l))))
+                          (recur (inc l) (+ acc (* (aget d-lin l) sl))))
                         (aset dq j acc)))))
               ^doubles dg (double-array dk)
               ^doubles dk-vec (double-array dk)
@@ -533,7 +647,21 @@
               ^doubles d-e (double-array di)]
           (dotimes [j dk]
             (let [off (* (long j) di)
-                  dqj (aget dq j) dkj (aget dk-vec j) dzj (aget dz j)]
+                  dqj0 (aget dq j)
+                  dkj0 (aget dk-vec j)
+                  dqj (if (= qkmode 0) dqj0
+                          (let [qv (aget q j)
+                                dvq (if (= qkmode 1)
+                                      (if (> qv 0.0) 1.0 0.0)
+                                      (* qv (- 1.0 qv)))]
+                            (* dqj0 dvq)))
+                  dkj (if (= qkmode 0) dkj0
+                          (let [kv (aget kk j)
+                                dvk (if (= qkmode 1)
+                                      (if (> kv 0.0) 1.0 0.0)
+                                      (* kv (- 1.0 kv)))]
+                            (* dkj0 dvk)))
+                  dzj (aget dz j)]
               (dotimes [i di]
                 (let [ei (aget e i)]
                   (aset dWq (+ off i) (+ (aget dWq (+ off i)) (* dqj ei)))
@@ -578,7 +706,7 @@
         grads))))
 
 (defn- adam-step!
-  [{:keys [params opt] :as model} grads
+  [{:keys [params opt branch-norm] :as model} grads
    {:keys [lr beta1 beta2 eps weight-decay]
     :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
   (let [t (inc (long (:step model)))
