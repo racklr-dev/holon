@@ -29,11 +29,11 @@
         :action-space aspace
         :needs needs}))))
 
-(defn decision-opts [ctx config grounding]
+(defn decision-opts [ctx _config grounding]
   (when-let [state (:hierarchy ctx)]
     (h/top-down-efe-opts
      state
-     {:config config
+     {:config (:config state)
       :grounding grounding
       :drive-features (:drive-features ctx)
       :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
@@ -42,10 +42,14 @@
 (defn merge-decision-opts [config ctx grounding base-opts]
   (merge base-opts (decision-opts ctx config grounding)))
 
-(defn- prefs-for [ctx]
+(defn- outcome-schema-of [state ctx]
+  (or (get-in ctx [:grounding :outcome-schema])
+      (get-in state [:levels 0 :outcome-schema])))
+
+(defn- prefs-for [state ctx]
   (let [cfg (:config ctx)
         gcfg (:grounding cfg)
-        schema (get-in ctx [:grounding :outcome-schema])
+        schema (outcome-schema-of state ctx)
         needs (or (:needs cfg) (:needs-config cfg))
         nv (:next-need-values ctx)]
     (cond
@@ -83,9 +87,12 @@
       {}))
 
 (defn- region-shock-now? [ctx]
-  (let [now (set (:action-model-shock-regions (:regions ctx)))
-        prev (set (get-in ctx [:runtime :regions :action-model-shock-regions]))]
-    (boolean (seq (remove prev now)))))
+  (let [now (:channel-calibration (:regions ctx) {})
+        prev (get-in ctx [:runtime :regions :channel-calibration] {})]
+    (boolean (some (fn [[k cal]]
+                     (and (= :shock (:regime cal))
+                          (not= cal (get prev k))))
+                   now))))
 
 (defn- shock-flags [ctx]
   (let [er (:env-result ctx)
@@ -116,9 +123,9 @@
              (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
              :damage (double (or (:damage (:env-result ctx)) 0.0))
              :terminal? (boolean (:terminal? ctx))
-             :preferences (prefs-for ctx)
+             :preferences (prefs-for state ctx)
              :grounding (:grounding ctx)
-             :outcome-schema (get-in ctx [:grounding :outcome-schema])}
+             :outcome-schema (outcome-schema-of state ctx)}
             (step-signals ctx))]
     (h/step state sd)))
 

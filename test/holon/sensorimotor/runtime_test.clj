@@ -10,6 +10,7 @@
             [holon.agent.skill :as skill]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
             [holon.columns.checkpoint :as ck]
@@ -1883,3 +1884,125 @@
            (dissoc r6 :holon.sensorimotor.runtime/config
                    :holon.sensorimotor.runtime/collaborators)))
       (is (= (runtime-key r6) (runtime-key (rt/restore (rt/snapshot r6))))))))
+
+
+(defn- hierarchy-region-shock-opts []
+  (let [base (hierarchy-runtime-opts)
+        base-observe (:observe (:env base))]
+    (-> base
+        (update :config dissoc :regions-event-fn)
+        (update :env
+                (fn [env]
+                  (assoc env
+                         :observe
+                         (fn [e]
+                           (let [obs (base-observe e)
+                                 t (inc (long (:tick e 0)))]
+                             (assoc obs :channels
+                                    {:reward (case t 1 2.0 2 1.0 5 1000.0 1.0)})))))))))
+
+(deftest runtime-hierarchy-region-action-model-shock-propagates
+  (let [opts (hierarchy-region-shock-opts)
+        r4 (rt/advance (rt/make-runtime opts) 4)
+        h4 (:hierarchy r4)]
+    (is (= 2 (count (:levels h4))))
+    (let [r5 (rt/step r4)
+          h5 (:hierarchy r5)
+          cal (:channel-calibration (:regions r5))
+          intr (first (filter #(= :option-interrupted (:kind %))
+                              (:events h5)))]
+      (is (some #(= :shock (:regime %)) (vals cal))
+          "region channel calibration persists a shock regime")
+      (is (= 1 (long (get-in h5 [:shock :shock-count])))
+          "persistent region shock reaches hierarchy CUSUM")
+      (is (= :shock (:cause intr)))
+      (is (>= (long (get-in h5 [:stats :interrupts])) 1))
+      (is (= 1 (long (get-in r5 [:telemetry :hierarchy :shock :shock-count]))))
+      (is (sm/validate-state
+           (dissoc r5 :holon.sensorimotor.runtime/config
+                   :holon.sensorimotor.runtime/collaborators)))
+      (is (= (runtime-key r5) (runtime-key (rt/restore (rt/snapshot r5))))))))
+
+(deftest runtime-hierarchy-decision-opts-use-coordinator-topdown-config
+  (let [opts (-> (hierarchy-runtime-opts)
+                 (assoc-in [:config :hierarchy :top-down :surprise-scale] 0.5)
+                 (update :env
+                         (fn [env]
+                           (update env :observe
+                                   (fn [f]
+                                     (fn [e]
+                                       (assoc (f e) :uncertainty 0.5)))))))
+        r4 (rt/advance (rt/make-runtime opts) 4)
+        r5 (rt/step r4)
+        h5 (:hierarchy r5)
+        raw (double (get-in h5 [:top-down :precision-raw]))
+        eff (double (get-in h5 [:top-down :precision-effective]))
+        tel (double (get-in r5 [:telemetry :hierarchy :top-down
+                                :precision-effective]))
+        cands (vals (get-in r5 [:decision :efe :candidate-scores]))
+        cand (first (filter #(not (zero? (double (get-in % [:terms
+                                                            :state-prior-scalar] 0.0))))
+                            cands))
+        scalar (double (get-in cand [:terms :state-prior-scalar]))
+        actual (- (/ (double (get-in cand [:terms :top-down])) scalar))]
+    (is (= 2 (count (:levels h5))))
+    (is (pos? raw))
+    (is (< (Math/abs (- eff (* raw (Math/exp -1.0)))) 1.0e-8)
+        "configured surprise-scale 0.5 governs effective precision")
+    (is (< (Math/abs (- eff actual)) 1.0e-8)
+        "EFE state-prior precision equals coordinator effective precision")
+    (is (< (Math/abs (- eff tel)) 1.0e-8)
+        "telemetry reports the same effective top-down precision")))
+
+(deftest hierarchy-runtime-prefs-fallback-to-level0-outcome-schema
+  (let [need {:id :energy :setpoint 1.0 :range [0.7 1.0]
+              :weight 1.0 :exponent 1.0}
+        A [:basin :a] B [:basin :b]
+        part {:schema-version 1 :type :partition
+              :micro->basin {0 A 1 B}
+              :basin->micros {A [0] B [1]}
+              :basins {A {:id A :members [0] :size 1 :confidence 1.0}
+                       B {:id B :members [1] :size 1 :confidence 1.0}}
+              :adjacency {A #{B} B #{A}}
+              :portals {}
+              :metrics {:n-micro 2 :n-basins 2 :micro-diameter 1
+                        :basin-diameter 1 :internal-dwell-ratio 0.9
+                        :boundary-flux 0.1 :spectral-gap 0.2
+                        :timescale-separation 2.0}
+              :status :partition :canonical-order [0 1]}
+        schema (grounding/make-outcome-schema [need] [])
+        hcfg {:enabled? true :max-levels 2 :max-basins 4
+              :min-basin-size 1 :min-clusters 2 :max-clusters 2
+              :min-timescale-separation 1.2 :min-dwell-ratio 0.4
+              :max-boundary-flux 0.65 :min-edge-count 1.0
+              :consolidation-interval 100 :level-horizon 2 :forget 1.0}
+        coord (-> (h/make-coordinator
+                   {:config hcfg :outcome-schema schema
+                    :registry (grounding/make-state-registry {:max-active 4})
+                    :actions 2 :needs [need]})
+                  (h/attach-partition part {:current-micro 0}))
+        ctx {:config {:needs [need]}
+             :next-need-values {:energy 0.6}
+             :grounding nil :runtime nil
+             :env-observation {:state-id 0}
+             :env-result {:reward 0.0
+                          :transition {:state-id 0 :next-state-id 1}}
+             :action 0 :terminal? false
+             :drive-features nil :uncertainty 0.0}
+        next (hierarchy-runtime/step-coordinator coord ctx)
+        prefs (get-in next [:levels 1 :cache :efe :preferences])
+        expected-p (grounding/preferences-from-needs
+                    schema [need] {:energy 0.6} 1.0)
+        expected (mapv #(Math/log (max 1.0e-12 (double %))) expected-p)]
+    (is (= 3 (long (:size schema))))
+    (is (= 3 (count prefs)))
+    (is (> (count (set (map double prefs))) 1)
+        "preferences are grounded, not flat zero defaults")
+    (is (every? true?
+                (map (fn [a b] (< (Math/abs (- (double a) (double b)))
+                                  1.0e-8))
+                     prefs expected))
+        "preferences match level0 need-derived schema utilities")
+    (is (some? (get-in next [:levels 1 :current :option])))
+    (is (h/validate-coordinator next))
+    (is (= next (h/restore (h/snapshot next))))))
