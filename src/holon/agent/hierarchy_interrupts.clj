@@ -3,6 +3,7 @@
   detector update, duration-bound timeout detection, failed-option model
   updates and unexpected-exit hindsight relabeling."
   (:require [holon.agent.semimarkov :as sm]
+            [holon.agent.semimarkov-failure :as smf]
             [holon.region.calibration :as calibration]))
 
 (set! *unchecked-math* true)
@@ -48,8 +49,9 @@
 (defn- duration-upper [level cfg]
   (let [cur (:current level)
         basin (:basin cur)
-        oid (:option cur)]
-    (when (and basin oid)
+        oid (:option cur)
+        opt (get-in level [:semimarkov :options oid])]
+    (when (and basin oid (= :reach (:kind opt)))
       (sm/duration-upper-bound
        (sm/duration-node (:semimarkov level) basin oid)
        (double (:interrupt-quantile cfg 2.0))))))
@@ -76,10 +78,17 @@
                  (:target opt)))
              (:options model))))
 
-(defn- ensure-reach-option [model source target]
+(defn- ensure-reach-option
+  "Ensure reach source->target exists when degree capacity allows. At
+  max-degree, skip new unexpected-exit targets rather than evicting existing
+  learned options; relabeling is left unchanged and the model stays valid."
+  [model source target]
   (let [oid (sm/reach-option-id source target)]
-    (if (contains? (:options model) oid)
-      model
+    (cond
+      (contains? (:options model) oid) model
+      (>= (count (sm/available-options model source))
+          (long (:max-degree model 8))) model
+      :else
       (sm/validate-model
        (sm/set-local-options model source
                              (conj (reach-targets model source) target))))))
@@ -90,20 +99,19 @@
   [level {:keys [basin oid outcome tau damage]}]
   (let [model (:semimarkov level)]
     (if (and basin oid (contains? (:options model) oid))
-      (let [m1 (sm/observe-option model basin oid basin outcome tau)
-            m2 (sm/record-failure m1 basin oid (double damage))]
-        (sm/validate-model m2))
+      (sm/validate-model
+       (smf/observe-failed-option
+        model {:state basin :oid oid :next-state basin :outcome outcome
+               :tau tau :damage (double damage)}))
       model)))
 
-(defn- observe-boundary [model spec]
-  (let [{:keys [prev-basin oid next-basin outcome tau]} spec]
-    (sm/observe-option model prev-basin oid next-basin outcome tau)))
-
-(defn- failure-row [model spec failure?]
-  (if failure?
-    (sm/record-failure model (:prev-basin spec) (:oid spec)
-                       (double (:damage spec 0.0)))
-    model))
+(defn- observe-boundary [model spec failure?]
+  (let [{:keys [prev-basin oid next-basin outcome tau damage]} spec]
+    (if failure?
+      (smf/observe-failed-option
+       model {:state prev-basin :oid oid :next-state next-basin
+              :outcome outcome :tau tau :damage (double (or damage 0.0))})
+      (sm/observe-option model prev-basin oid next-basin outcome tau))))
 
 (defn- relabel-option-id [source next-basin oid]
   (let [rid (sm/reach-option-id source next-basin)]
@@ -170,11 +178,10 @@
         opt (get-in model [:options oid])]
     (if-not (and opt (contains? (:options model) oid))
       {:model model :failure? false :relabel? false :damage 0.0}
-      (let [m0 (observe-boundary model spec)
-            failure? (and (= :reach (:kind opt)) (some? (:target opt))
+      (let [failure? (and (= :reach (:kind opt)) (some? (:target opt))
                           (not= (:target opt) (:next-basin spec)))
-            m1 (failure-row m0 spec failure?)
-            [m2 rid] (relabel-update m1 spec failure?)
+            m0 (observe-boundary model spec failure?)
+            [m2 rid] (relabel-update m0 spec failure?)
             m3 (apply-portal-update m2 spec)]
         {:model (sm/validate-model m3)
          :failure? failure?

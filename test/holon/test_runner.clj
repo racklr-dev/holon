@@ -61,6 +61,7 @@
             [holon.agent.hierarchy-test]
             [holon.agent.hierarchy-consolidation-test]
             [holon.agent.hierarchy-planner-test]
+            [holon.agent.hierarchy-interrupts-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -143,6 +144,7 @@
     holon.agent.hierarchy-test
     holon.agent.hierarchy-consolidation-test
     holon.agent.hierarchy-planner-test
+    holon.agent.hierarchy-interrupts-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test
