@@ -54,11 +54,14 @@
         ;; childless after it gains an existing fine scope.
         model (lat/link-child! model c-node f-node)]
     [(assoc rt :model model)
-     {:path [c-id f-id]
-      :node f-node
-      :coarse-node c-node
-      :created [created-c? created-f?]
-      :forced? (boolean (:forced? res))}]))
+     (cond-> {:path [c-id f-id]
+              :node f-node
+              :coarse-node c-node
+              :created [created-c? created-f?]
+              :forced? (boolean (:forced? res))}
+       (:growth-mode res) (assoc :growth-mode (:growth-mode res)
+                                 :split-alpha (:split-alpha res)
+                                 :split-alphas (:split-alphas res)))]))
 
 (defn prepare!
   "Assign `sdr` to scopes, creating/linking any new lattice nodes, without
@@ -84,12 +87,24 @@
          :coarse-similarity (:coarse-similarity res)
          :forced? false}]))
 
+(def ^:private growth-modes #{:fresh :scale-preserving})
+
+(defn- validate-growth-opts! [opts]
+  (let [mode (:growth-mode opts)]
+    (when-not (or (nil? mode) (contains? growth-modes mode))
+      (throw (ex-info "growth-mode must be :fresh or :scale-preserving"
+                      {:growth-mode mode})))))
+
 (defn force-grow!
   "Force a fresh fine/coarse scope pair for `sdr` (surprise growth), creating
-  and linking its lattice nodes. Returns [runtime' info]."
-  [{:keys [scope] :as rt} sdr]
-  (let [[scope' res] (scope/force-observe! scope sdr)]
-    (attach! (assoc rt :scope scope') res)))
+  and linking its lattice nodes. Optional opts :growth-mode :fresh (default)
+  or :scale-preserving clones and rescales the nearest existing centroid via
+  holon.growth/split-scale. Returns [runtime' info]."
+  ([rt sdr] (force-grow! rt sdr nil))
+  ([{:keys [scope] :as rt} sdr opts]
+   (validate-growth-opts! opts)
+   (let [[scope' res] (scope/force-observe! scope sdr opts)]
+     (attach! (assoc rt :scope scope') res))))
 
 (defn observe-model!
   "Feed `observation` to the lattice nodes in `info` (fine node and coarse
@@ -119,7 +134,7 @@
   ([rt sdr observation] (observe! rt sdr observation nil))
   ([rt sdr observation opts]
    (let [[rt1 info] (if (:force-new? opts)
-                      (force-grow! rt sdr)
+                      (force-grow! rt sdr (select-keys opts [:growth-mode :scale-base :k]))
                       (prepare! rt sdr))
          rt2 (observe-model! rt1 info observation opts)]
      [rt2 info])))

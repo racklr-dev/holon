@@ -11,6 +11,7 @@
   coarse level (low threshold: similar variants merge), giving an online
   two-level scope path [coarse fine] without a batch clustering pass."
   (:require [holon.arrays :as arrays]
+            [holon.growth :as growth]
             [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
@@ -225,11 +226,30 @@
       [(add-centroid level bits)
        {:id id :similarity similarity :created? true}])))
 
+(defn- split-replace-centroid
+  "Overwrite freshly added centroid `id` with an alpha-scaled clone of
+  centroid `src` in both :centroids and :flat."
+  [level id src opts]
+  (let [^doubles source (nth (:centroids level) (long src))
+        ^doubles dst (nth (:centroids level) (long id))
+        ^doubles flat (:flat level)
+        cap (long (:cap level))
+        n (long (:n level))
+        alpha (growth/split-scale (double (or (:scale-base opts) 1.0))
+                                  (long (or (:k opts) 1))
+                                  (max 1 (dec (long (:count level)))))]
+    (dotimes [b n]
+      (let [v (* alpha (aget source b))]
+        (aset dst b v)
+        (aset flat (+ (* b cap) (long id)) v)))
+    [level alpha]))
+
 (defn- force-level
   "Allocate a new centroid for `bits` regardless of threshold (unless at
   capacity, in which case fold into the nearest). Used on persistent surprise
-  growth."
-  [{:keys [^long n :alpha :centroids :max] :as level} ^longs bits]
+  growth. With opts :growth-mode :scale-preserving, replace the fresh centroid
+  with a scaled clone of the nearest existing centroid."
+  [{:keys [^long n :alpha :centroids :max] :as level} ^longs bits opts]
   (let [nc (long (:count level))
         ^doubles flat (:flat level)
         cap (long (:cap level))
@@ -246,9 +266,15 @@
          {:id best-id :similarity (if (neg? best-sim) 0.0 best-sim)
           :created? false :capped? true}])
       :else
-      [(add-centroid level bits)
-       {:id nc :similarity (if (neg? best-sim) 0.0 best-sim)
-        :created? true :capped? false}])))
+      (let [level' (add-centroid level bits)
+            info {:id nc :similarity (if (neg? best-sim) 0.0 best-sim)
+                  :created? true :capped? false}]
+        (if (and (= :scale-preserving (:growth-mode opts))
+                 (pos? nc) (>= best-id 0))
+          (let [[level'' alpha] (split-replace-centroid level' nc best-id opts)]
+            [level'' (assoc info :growth-mode :scale-preserving
+                            :split-alpha alpha :cloned-from best-id)])
+          [level' info])))))
 
 (defn- finish-observe
   [scope fine' fres coarse' cres]
@@ -266,13 +292,21 @@
 (defn force-observe!
   "Like observe!, but allocates fresh fine and coarse centroids on surprise
   growth even if the SDR is above the similarity threshold. Returns
-  [scope' result] with the same shape as observe!."
-  [{:keys [fine coarse] :as scope} bits]
-  (let [^longs bits (normalize-bits bits)
-        [fine' fres] (force-level fine bits)
-        [coarse' cres] (force-level coarse bits)
-        [scope' res] (finish-observe scope fine' fres coarse' cres)]
-    [scope' (assoc res :forced? true)]))
+  [scope' result] with the same shape as observe!. Optional opts
+  :growth-mode :scale-preserving clones and rescales the nearest existing
+  centroid instead of initializing from bits."
+  ([scope bits] (force-observe! scope bits nil))
+  ([{:keys [fine coarse] :as scope} bits opts]
+   (let [^longs bits (normalize-bits bits)
+         [fine' fres] (force-level fine bits opts)
+         [coarse' cres] (force-level coarse bits opts)
+         [scope' res] (finish-observe scope fine' fres coarse' cres)]
+     [scope' (cond-> (assoc res :forced? true)
+               (= :scale-preserving (:growth-mode opts))
+               (assoc :growth-mode :scale-preserving
+                      :split-alpha (:split-alpha fres)
+                      :split-alphas {:fine (:split-alpha fres)
+                                     :coarse (:split-alpha cres)}))])))
 
 (defn observe!
   "Observe one SDR (sorted long-array of active bits). Returns [scope' result]

@@ -61,8 +61,12 @@
   previous token and its scope/lattice path before processing the current
   token; it is reset per sequence."
   [{:keys [hybrid-opts scope-opts lattice-cfg controller calibrator lattice-max-active
-           apical-input-size spatial-pooler forecast-sims-per-sweep]}]
-  (let [fsp (or forecast-sims-per-sweep 64)
+           apical-input-size spatial-pooler forecast-sims-per-sweep growth-mode]}]
+  (let [gm (or growth-mode :fresh)
+        _ (when-not (contains? #{:fresh :scale-preserving} gm)
+            (throw (ex-info "unified :growth-mode must be :fresh or :scale-preserving"
+                            {:growth-mode growth-mode})))
+        fsp (or forecast-sims-per-sweep 64)
         _ (when-not (and (integer? fsp) (pos? (long fsp)))
             (throw (ex-info "unified :forecast-sims-per-sweep must be a positive integer"
                             {:forecast-sims-per-sweep forecast-sims-per-sweep})))
@@ -82,6 +86,7 @@
      :calibrator calib
      :lattice-max-active (long (or lattice-max-active 1))
      :forecast-sims-per-sweep sps
+     :growth-mode gm
      :mix-temperature 1.0
      :prev nil
      :ctx []
@@ -194,7 +199,8 @@
                 grow? (boolean (and ctrl (ctl/should-grow? ctrl)))
                 ctrl (if grow? (ctl/grow! ctrl) ctrl)
                 [rt2 info2] (if grow?
-                              (srt/force-grow! runtime sdr)
+                              (srt/force-grow! runtime sdr
+                                               {:growth-mode (:growth-mode u :fresh)})
                               (srt/prepare! runtime sdr))
                 model (get-in rt2 [:model])
                 path-ids (vec (distinct [(:node info2) (:coarse-node info2)]))

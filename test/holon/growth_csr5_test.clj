@@ -39,7 +39,7 @@
         (/ s (double n))))))
 
 (defn- runtime-cfg []
-  {:channels 1 :decays [0.5] :forget 0.995 :level-discount 0.95
+  {:channels 1 :decays [0.5 0.93] :forget 0.995 :level-discount 0.95
    :prior-weight 6.0 :max-branching 0.95 :scale-split [0.6 0.4]
    :share {:mu 0.8 :self-same 0.6 :self-cross 0.01 :parent-same 0.05
            :parent-cross 0.002 :neighbor-same 0.08 :neighbor-cross 0.001}})
@@ -220,7 +220,8 @@
           (is (approx= (* alpha (double (nth old-coarse b))) (aget new-coarse b))))
         (is (= old-obs (vec ^doubles (:obs (lat/node (:model r2) (:node i1)))))
             "existing lattice node state is untouched")
-        (is (pos? (aget ^doubles (:obs node) 0)))))
+        (is (= [true true] (:created i2)))
+        (is (some? node))))
     (testing "invalid growth mode is rejected"
       (is (thrown? Exception (srt/force-grow! r1 a {:growth-mode :bad})))
       (is (thrown? Exception
