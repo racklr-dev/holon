@@ -414,6 +414,39 @@
           (fresh-conn conn))
       conn)))
 
+(defn- destroy-cell-chain! [conn ^longs spp ^longs csh ^longs scn ^long cell]
+  (let [head (aget csh cell)]
+    (when (>= head 0)
+      (loop [id (long head)]
+        (when (>= id 0)
+          (let [next-id (aget scn id)]
+            (destroy-segment-inplace! conn spp id)
+            (recur (long next-id)))))
+      true)))
+
+(defn- destroy-linked-dead! [conn ^longs spp ^longs csh ^longs scn dead]
+  (loop [cs (seq (sort dead)) changed? false]
+    (if cs
+      (let [cell (long (first cs))
+            changed (if (and (>= cell 0) (< cell (alength csh)))
+                      (if (destroy-cell-chain! conn spp csh scn cell)
+                        true changed?)
+                      changed?)]
+        (recur (next cs) changed))
+      changed?)))
+
+(defn- destroy-scan-dead! [conn ^longs spp dead]
+  (let [n (long (:seg-count conn))
+        ^longs sc (:seg-cell conn)]
+    (loop [i 0 changed? false]
+      (if (< i n)
+        (let [c (aget sc i)
+              ch (if (and (>= c 0) (contains? dead c))
+                   (do (destroy-segment-inplace! conn spp i) true)
+                   changed?)]
+          (recur (inc i) ch))
+        changed?))))
+
 (defn destroy-segments-for-cells
   "Destroy every segment belonging to a cell in `dead`. Uses per-cell segment
   links when available (visiting only segments of dead cells) and falls back
@@ -429,34 +462,9 @@
           dead (set (map long dead))
           ^longs csh (:cell-seg-head conn)
           ^longs scn (:seg-cell-next conn)
-          changed?
-          (if (and csh scn)
-            (loop [cs (seq (sort dead)) changed? false]
-              (if cs
-                (let [cell (long (first cs))]
-                  (if (and (>= cell 0) (< cell (alength csh)))
-                    (let [head (aget csh cell)]
-                      (if (>= head 0)
-                        (do
-                          (loop [id (long head)]
-                            (when (>= id 0)
-                              (let [next-id (aget scn id)]
-                                (destroy-segment-inplace! conn spp id)
-                                (recur (long next-id)))))
-                          (recur (next cs) true))
-                        (recur (next cs) changed?)))
-                    (recur (next cs) changed?)))
-                changed?))
-            (let [n (long (:seg-count conn))
-                  ^longs sc (:seg-cell conn)]
-              (loop [i 0 changed? false]
-                (if (< i n)
-                  (let [c (aget sc i)
-                        ch (if (and (>= c 0) (contains? dead c))
-                             (do (destroy-segment-inplace! conn spp i) true)
-                             changed?)]
-                    (recur (inc i) ch))
-                  changed?))))]
+          changed? (if (and csh scn)
+                     (destroy-linked-dead! conn spp csh scn dead)
+                     (destroy-scan-dead! conn spp dead))]
       (if changed?
         (finish-conn orig (assoc conn :gen-cell (long-array [1])))
         orig))))
@@ -1160,6 +1168,31 @@
                       [next-new head]))]
               [(assoc conn :syn-count next-new) k])))))))
 
+(defn- rebuild-cell-links! [^longs sc ^longs csh ^longs scp ^longs scn
+                            ^long seg-count ^long num-cells]
+  ;; Scanning ascending and pushing at the cell head yields the same head
+  ;; order as online creation (newest/highest id first).
+  (loop [i 0]
+    (when (< i seg-count)
+      (let [c (aget sc i)]
+        (when (and (>= c 0) (< c num-cells))
+          (let [head (aget csh c)]
+            (aset scp i -1)
+            (aset scn i head)
+            (when (>= head 0) (aset scp head i))
+            (aset csh c i))))
+      (recur (inc i)))))
+
+(defn- rebuild-free-list! [^longs sc ^longs sh ^longs fh ^long seg-count]
+  ;; Push dead ids in descending order so the LIFO free list pops lowest ids
+  ;; first, matching the pre-free-list ascending scan.
+  (loop [i (dec seg-count)]
+    (when (>= i 0)
+      (when (< (aget sc i) 0)
+        (aset sh i (aget fh 0))
+        (aset fh 0 i))
+      (recur (dec i)))))
+
 (defn rebuild-segment-links
   "Return `conn` with a fresh segment free list and per-cell segment links
   derived from seg-cell/seg-head/seg-count. Used when decoding legacy
@@ -1170,33 +1203,14 @@
         num-cells (long (:num-cells conn))
         seg-count (long (min (long (:seg-count conn)) seg-cap))
         ^longs sc (:seg-cell conn)
-        ^longs sh-in (:seg-head conn)
+        sh-in (:seg-head conn)
         sh (if sh-in (copy-longs sh-in seg-cap) (long-array seg-cap))
         csh (let [a (long-array num-cells)] (java.util.Arrays/fill a -1) a)
         scp (let [a (long-array seg-cap)] (java.util.Arrays/fill a -1) a)
         scn (let [a (long-array seg-cap)] (java.util.Arrays/fill a -1) a)
         fh (long-array [-1])]
-    ;; Live segments: build per-cell doubly linked lists. Scanning ascending
-    ;; and pushing at the cell head yields the same head order as online
-    ;; creation (newest/highest id first).
-    (loop [i 0]
-      (when (< i seg-count)
-        (let [c (aget sc i)]
-          (when (and (>= c 0) (< c num-cells))
-            (let [head (aget csh c)]
-              (aset scp i -1)
-              (aset scn i head)
-              (when (>= head 0) (aset scp head i))
-              (aset csh c i))))
-        (recur (inc i))))
-    ;; Free segments: push in descending id order so the LIFO free list pops
-    ;; lowest dead ids first, matching the pre-free-list ascending scan.
-    (loop [i (dec seg-count)]
-      (when (>= i 0)
-        (when (< (aget sc i) 0)
-          (aset sh i (aget fh 0))
-          (aset fh 0 i))
-        (recur (dec i))))
+    (rebuild-cell-links! sc csh scp scn seg-count num-cells)
+    (rebuild-free-list! sc sh fh seg-count)
     (assoc conn :seg-head sh :seg-free-head fh
            :cell-seg-head csh :seg-cell-prev scp :seg-cell-next scn)))
 
@@ -1211,6 +1225,31 @@
         (when (and (>= id 0) (< id (alength sc)) (>= (aget sc id) 0)) (aset slu id (long step)))))
     conn))
 
+(defn- linked-cell-segments [^longs csh ^longs scn ^longs sc ^long n ^long cell]
+  (loop [id (aget csh cell) out [] steps 0]
+    (if (and (>= id 0)
+             (< id (alength sc))
+             (>= (aget sc id) 0)
+             (< steps (inc n)))
+      (recur (aget scn id) (conj out id) (inc steps))
+      out)))
+
+(defn- scan-cell-segments [^longs sc ^long n cell-filter]
+  (loop [i 0 m {}]
+    (if (< i n)
+      (let [c (aget sc i)]
+        (if (and (>= c 0) (or (nil? cell-filter)
+                              (contains? cell-filter c)))
+          (recur (inc i) (update m c (fnil conj []) i))
+          (recur (inc i) m)))
+      m)))
+
+(defn- add-linked-cell [m ^longs csh ^longs scn ^longs sc ^long n ^long cell]
+  (if (and (>= cell 0) (< cell (alength csh)))
+    (let [segs (linked-cell-segments csh scn sc n cell)]
+      (if (seq segs) (assoc m cell segs) m))
+    m))
+
 (defn- collect-cell-segments
   "Map cell -> live segment ids. Traverses per-cell doubly linked lists (only
   the requested cells when `cell-filter` is given), with a fallback scan for
@@ -1224,28 +1263,10 @@
       (let [cells (if cell-filter
                     (sort (map long cell-filter))
                     (range (long (alength csh))))]
-        (reduce
-         (fn [m cell]
-           (if (and (>= (long cell) 0) (< (long cell) (long (alength csh))))
-             (let [segs (loop [id (aget csh (long cell)) out [] steps 0]
-                          (if (and (>= (long id) 0)
-                                   (< (long id) (long (alength sc)))
-                                   (>= (aget sc (long id)) 0)
-                                   (< (long steps) (inc n)))
-                            (recur (aget scn (long id)) (conj out (long id))
-                                   (inc steps))
-                            out))]
-               (if (seq segs) (assoc m (long cell) segs) m))
-             m))
-         {} cells))
-      (loop [i 0 m {}]
-        (if (< i n)
-          (let [c (aget sc i)]
-            (if (and (>= c 0) (or (nil? cell-filter)
-                                  (contains? cell-filter c)))
-              (recur (inc i) (update m c (fnil conj []) i))
-              (recur (inc i) m)))
-          m)))))
+        (reduce (fn [m cell]
+                  (add-linked-cell m csh scn sc n (long cell)))
+                {} cells))
+      (scan-cell-segments sc n cell-filter))))
 
 (defn- lru-victims [^longs slu by-cell cap]
   (vec (mapcat identity

@@ -160,20 +160,40 @@
         (aset w (+ (* a n-inputs) f) (double v))))
     w))
 
+(defn- dense-row->weights [^doubles w ^long off ^long n-inputs]
+  (loop [f 0 m {}]
+    (if (< f n-inputs)
+      (let [v (aget w (+ off f))]
+        (recur (inc f)
+               (if (< (Math/abs v) 1.0e-15)
+                 m
+                 (assoc m f v))))
+      m)))
+
 (defn- dense->weights [^doubles w ^long actions ^long n-inputs]
   (loop [a 0 out {}]
     (if (< a actions)
-      (let [off (* a n-inputs)
-            row (loop [f 0 m {}]
-                  (if (< f n-inputs)
-                    (let [v (aget w (+ off f))]
-                      (recur (inc f)
-                             (if (< (Math/abs v) 1.0e-15)
-                               m
-                               (assoc m f v))))
-                    m))]
+      (let [row (dense-row->weights w (* a n-inputs) n-inputs)]
         (recur (inc a) (if (seq row) (assoc out a row) out)))
       out)))
+
+(defn- validate-learn-args [habitual action opts]
+  (let [A (long (:actions habitual))]
+    (when-not (map? opts)
+      (throw (ex-info "habitual learn opts must be a map"
+                      {:error :invalid-habitual :opts opts})))
+    (let [selected (long (or (:selected-action opts) action))]
+      (when-not (and (integer? action) (integer? selected)
+                     (>= selected 0) (< selected A))
+        (throw (ex-info "habitual action out of range"
+                        {:error :invalid-habitual :action action :actions A})))
+      (when (contains? opts :greedy-action)
+        (let [g (:greedy-action opts)]
+          (when-not (and (integer? g) (>= (long g) 0) (< (long g) A))
+            (throw (ex-info "habitual greedy action out of range"
+                            {:error :invalid-habitual :greedy-action g
+                             :actions A})))))
+      selected)))
 
 (defn learn
   "Apply one normalized Q(lambda) trace-enabled Watkins TD update for
@@ -193,20 +213,7 @@
          A (long (:actions habitual))
          n (long (:n-inputs habitual))
          opts (or opts {})
-         _ (when-not (map? opts)
-             (throw (ex-info "habitual learn opts must be a map"
-                             {:error :invalid-habitual :opts opts})))
-         selected (long (or (:selected-action opts) action))
-         _ (when-not (and (integer? action) (integer? selected)
-                          (>= selected 0) (< selected A))
-             (throw (ex-info "habitual action out of range"
-                             {:error :invalid-habitual :action action :actions A})))
-         _ (when (contains? opts :greedy-action)
-             (let [g (:greedy-action opts)]
-               (when-not (and (integer? g) (>= (long g) 0) (< (long g) A))
-                 (throw (ex-info "habitual greedy action out of range"
-                                 {:error :invalid-habitual :greedy-action g
-                                  :actions A})))))
+         selected (validate-learn-args habitual action opts)
          _ (when-not (finite-number? reward)
              (throw (ex-info "habitual reward must be finite"
                              {:error :invalid-habitual :reward reward})))

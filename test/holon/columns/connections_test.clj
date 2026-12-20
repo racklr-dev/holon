@@ -466,19 +466,19 @@
     (when-not (and scp (= (alength ^longs scp) (alength ^longs sc))
                    scn (= (alength ^longs scn) (alength ^longs sc)))
       (err :cell-link-arrays (some-> scp alength)))
-    (let [dead (set (for [i (range n) :when (< (aget ^longs sc i) 0)] i))]
-      (let [free (loop [id (long (if fh (aget ^longs fh 0) -1))
-                        seen #{} steps 0]
-                   (cond
-                     (= id -1) {:seen seen :bad? false}
-                     (or (< id -1) (>= id n) (>= steps n) (contains? seen id))
-                     {:seen seen :bad? true :id id}
-                     (< (aget ^longs sc id) 0)
-                     (recur (long (aget ^longs sh id)) (conj seen id) (inc steps))
-                     :else {:seen seen :bad? true :live id}))]
+    (let [dead (set (for [i (range n) :when (< (aget ^longs sc i) 0)] i))
+          free (loop [id (long (if fh (aget ^longs fh 0) -1))
+                      seen #{} steps 0]
+                 (cond
+                   (= id -1) {:seen seen :bad? false}
+                   (or (< id -1) (>= id n) (>= steps n) (contains? seen id))
+                   {:seen seen :bad? true :id id}
+                   (< (aget ^longs sc id) 0)
+                   (recur (long (aget ^longs sh id)) (conj seen id) (inc steps))
+                   :else {:seen seen :bad? true :live id}))]
       (when (or (:bad? free) (not= dead (:seen free)))
         (err :free-list {:dead (sort dead) :free (sort (:seen free))
-                         :bad? (:bad? free)}))))
+                         :bad? (:bad? free)})))
     (let [live (set (for [i (range n) :when (>= (aget ^longs sc i) 0)] i))
           visited (atom #{})]
       (doseq [cell (range ncell)]

@@ -363,30 +363,32 @@
         (and ns-kw (contains? focus-set ns-kw))
         (some #(focus-need-matches-block? % bid) focus-set))))
 
+(defn- bit-in-block? [b blk]
+  (let [lo (long (:offset blk))]
+    (and (>= (long b) lo)
+         (< (long b) (+ lo (long (:width blk)))))))
+
+(defn- focused-block-features [space features focus]
+  (let [fs (set focus)
+        matched (filter #(focus-block-match? fs (:id %))
+                        (vals (:blocks space)))]
+    (if (empty? matched)
+      features
+      (filter (fn [bit] (some #(bit-in-block? bit %) matched)) features))))
+
 (defn- gate-features [space features focus config]
-  (let [raw (if-let [f (:focus-gate-fn config)]
-              (f {:features (vec features) :focus (vec focus)
-                  :space space :config config})
-              (if (or (false? (:focus-gating? config)) (empty? focus))
-                features
-                (let [fs (set focus)
-                      matched (filter #(focus-block-match? fs (:id %))
-                                      (vals (:blocks space)))]
-                  (if (empty? matched)
-                    features
-                    (filter (fn [bit]
-                              (let [b (long bit)]
-                                (some (fn [blk]
-                                        (and (>= b (long (:offset blk)))
-                                             (< b (+ (long (:offset blk))
-                                                     (long (:width blk))))))
-                                      matched)))
-                            features)))))]
-    (let [xs (mapv long raw)
-          n (long (or (:n space) 0))]
-      (when-not (every? #(and (>= (long %) 0) (< (long %) n)) xs)
-        (fail! "focus-gated features out of range" {:space-n n}))
-      (sdr/sdr xs))))
+  (let [raw (cond
+              (:focus-gate-fn config)
+              ((:focus-gate-fn config) {:features (vec features) :focus (vec focus)
+                                        :space space :config config})
+              (or (false? (:focus-gating? config)) (empty? focus))
+              features
+              :else (focused-block-features space features focus))
+        xs (mapv long raw)
+        n (long (or (:n space) 0))]
+    (when-not (every? #(and (>= (long %) 0) (< (long %) n)) xs)
+      (fail! "focus-gated features out of range" {:space-n n}))
+    (sdr/sdr xs)))
 
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model (or (:action-model (:regions ctx))
@@ -843,27 +845,29 @@
     (sm/validate-state (dissoc rt ::config ::collaborators))
     (assoc rt :telemetry (telemetry rt))))
 
+(defn- clone-runtime-state [runtime snapshot?]
+  (let [state (dissoc runtime ::config ::collaborators)
+        copied (cond
+                 (not (validate-state? runtime)) (arrays/clone-value state)
+                 snapshot? (sm/snapshot-state state)
+                 :else (sm/restore-state state))]
+    (assoc copied
+           ::config (::config runtime)
+           ::collaborators (::collaborators runtime))))
+
 (defn snapshot
   "Whole-loop deterministic snapshot: deep-copies adapters/env/HTM/SP/scope/
   region/belief/decision/habitual/arbiter/attention/credit state and RNGs;
   immutable config/callback specs are shared."
   [runtime]
-  (let [cfg (::config runtime)
-        collab (::collaborators runtime)
-        state (if (validate-state? runtime)
-                (sm/snapshot-state (dissoc runtime ::config ::collaborators))
-                (arrays/clone-value (dissoc runtime ::config ::collaborators)))]
-    (assoc state ::config cfg ::collaborators collab)))
+  (clone-runtime-state runtime true))
 
 (defn restore
   "Restore an independent runtime from snapshot output."
   [snapshot]
-  (let [cfg (::config snapshot)
-        collab (::collaborators snapshot)
-        state (if (validate-state? snapshot)
-                (sm/restore-state (dissoc snapshot ::config ::collaborators))
-                (arrays/clone-value (dissoc snapshot ::config ::collaborators)))]
-    (assoc state ::config cfg ::collaborators collab)))
+  (when-not (map? snapshot)
+    (fail! "restore expects a snapshot map" {:snapshot snapshot}))
+  (clone-runtime-state snapshot false))
 
 (defn reset
   "Deterministic whole-episode reset by rebuilding from the preserved initial

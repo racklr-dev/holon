@@ -714,7 +714,7 @@
         "missing env prediction-error defaults to TM burst-rate surprise")
     (is (< (Math/abs (- (double (or (:ema-error (:curiosity r1)) 0.0))
                         (* 0.1 (double tm-burst))))
-           1.0e-9)))
+           1.0e-9))))
 
 (deftest runtime-urgency-and-focus-gating
   (testing "urgency uses prior observed needs and changes across ticks"
@@ -758,8 +758,8 @@
             full-features (vec (sensory/observation->features
                                 (:sensory (:observation r-full))
                                 (:feature-space base)))]
-        (is (every? gated-set full-features)
-            "gated features are a subset of the full sensory features"))))))
+        (is (every? (set full-features) fs)
+            "gated features are a subset of the full sensory features")))))
 
 
 (deftest runtime-default-reward-skill-weight-is-active

@@ -370,6 +370,12 @@
                             write))]
               (if (zero? write) {} (assoc table :n write)))))))))
 
+(defn- feature-in-prefix? [^longs a ^long k ^long f]
+  (loop [j 0]
+    (if (< j k)
+      (if (= f (aget a j)) true (recur (inc j)))
+      false)))
+
 (defn distinct-features
   "Distinct active feature ids in first-occurrence order, primitive array."
   ^longs [^longs phi]
@@ -377,26 +383,31 @@
         a (long-array m)]
     (loop [i 0 k 0]
       (if (< i m)
-        (let [f (long (aget phi i))
-              seen? (loop [j 0]
-                      (if (< j k)
-                        (if (= f (aget a j)) true (recur (inc j)))
-                        false))]
-          (if seen?
+        (let [f (long (aget phi i))]
+          (if (feature-in-prefix? a k f)
             (recur (inc i) k)
             (do (aset a k f) (recur (inc i) (inc k)))))
         (if (= k m) a (java.util.Arrays/copyOf a (int k)))))))
+
+(defn- sorted-trace-entries [trace-map]
+  (vec (sort-by (fn [[a f _]] [(long a) (long f)])
+                (for [[a row] (or trace-map {})
+                      [f v] row
+                      :let [a (long a) f (long f) v (double v)]
+                      :when (not= 0.0 v)]
+                  [a f v]))))
+
+(defn- trace-key! [^long a ^long f ^long na ^long n-inputs]
+  (when-not (and (>= a 0) (< a na) (>= f 0) (< f n-inputs))
+    (throw (ex-info "trace map key out of range"
+                    {:action a :feature f :n-inputs n-inputs})))
+  (+ (* a n-inputs) f))
 
 (defn trace-map->table
   "Convert EDN-safe nested trace map {action {feature value}} into a flat
   primitive sparse trace table with timestamp `ts` on existing entries."
   [trace-map ^long na ^long n-inputs ^long ts]
-  (let [entries (vec (sort-by (fn [[a f _]] [(long a) (long f)])
-                              (for [[a row] (or trace-map {})
-                                    [f v] row
-                                    :let [a (long a) f (long f) v (double v)]
-                                    :when (not= 0.0 v)]
-                                [a f v])))
+  (let [entries (sorted-trace-entries trace-map)
         m (count entries)]
     (if (zero? m)
       {}
@@ -408,15 +419,12 @@
         (loop [i 0 xs entries]
           (if (seq xs)
             (let [[a f v] (first xs)
-                  _ (when-not (and (>= a 0) (< a na) (>= f 0) (< f n-inputs))
-                      (throw (ex-info "trace map key out of range"
-                                      {:action a :feature f :n-inputs n-inputs})))
-                  key (+ (* a n-inputs) f)]
+                  key (trace-key! a f na n-inputs)]
               (aset ids i key)
               (aset vals i v)
               (aset ts-arr i ts)
               (aset lookup key (inc i))
-              (recur (inc i) (rest xs)))
+              (recur (inc i) (next xs)))
             {:ids ids :lookup lookup :vals vals :ts ts-arr :n m}))))))
 
 (defn table->trace-map
@@ -430,15 +438,85 @@
       (loop [i 0 out {}]
         (if (< i m)
           (let [key (aget ids i)
-                v (aget vals i)]
-            (if (> (Math/abs v) prune)
-              (let [a (quot key n-inputs)
-                    f (mod key n-inputs)]
-                (let [row (get out a {})]
-                  (recur (inc i) (assoc out a (assoc row f v)))))
-              (recur (inc i) out)))
+                v (aget vals i)
+                out (if (> (Math/abs v) prune)
+                      (let [a (quot key n-inputs)
+                            f (mod key n-inputs)
+                            row (get out a {})]
+                        (assoc out a (assoc row f v)))
+                      out)]
+            (recur (inc i) out))
           out)))
     {}))
+
+(defn- decay-trace-table [table0 decay t prune]
+  (let [^longs ids (:ids table0)
+        ^doubles vals (:vals table0)
+        ^longs ts (:ts table0)
+        ^longs lookup (:lookup table0)
+        n0 (long (:n table0))
+        nw (loop [read 0 write 0]
+             (if (< read n0)
+               (let [key (aget ids read)
+                     gap (- (long t) (aget ts read))
+                     factor (if (zero? gap) 1.0
+                                (Math/pow decay (double gap)))
+                     v (* factor (aget vals read))]
+                 (if (> (Math/abs v) (double prune))
+                   (do
+                     (when (not= write read)
+                       (aset ids write key))
+                     (aset vals write v)
+                     (aset ts write (long t))
+                     (aset lookup key (inc write))
+                     (recur (inc read) (inc write)))
+                   (do
+                     (aset lookup key 0)
+                     (recur (inc read) write))))
+               write))]
+    (assoc table0 :n nw)))
+
+(defn- add-active-traces [table1 ^longs active ^long a ^long n ^long t]
+  (let [m (alength active)]
+    (loop [table table1 i 0]
+      (if (< i m)
+        (let [f (aget active i)
+              key (+ (* a n) f)
+              ^longs lookup (:lookup table)
+              lp (aget lookup key)]
+          (if (pos? lp)
+            (let [slot (dec lp)
+                  ^doubles vals (:vals table)
+                  ^longs ts (:ts table)]
+              (aset vals slot (+ 1.0 (aget vals slot)))
+              (aset ts slot (long t))
+              (recur table (inc i)))
+            (let [n0 (long (:n table))
+                  table (grow-table table (inc n0))
+                  slot n0
+                  ^longs ids (:ids table)
+                  ^longs lookup (:lookup table)
+                  ^doubles vals (:vals table)
+                  ^longs ts (:ts table)]
+              (aset ids slot key)
+              (aset lookup key (inc slot))
+              (aset vals slot 1.0)
+              (aset ts slot (long t))
+              (recur (assoc table :n (inc n0)) (inc i)))))
+        table))))
+
+(defn- apply-weight-delta! [^doubles w table ^double eta ^double delta]
+  (when (not= delta 0.0)
+    (let [step (* eta delta)
+          ^longs ids (:ids table)
+          ^doubles vals (:vals table)
+          m2 (long (:n table))]
+      (loop [i 0]
+        (if (< i m2)
+          (let [idx (aget ids i)]
+            (aset w idx (+ (aget w idx) (* step (aget vals i))))
+            (recur (inc i)))
+          nil)))))
 
 (defn update-group-sparse!
   "Shared primitive Watkins Q(lambda) update for one action group over dense
@@ -459,83 +537,15 @@
         next-max (if done? 0.0 (max-q-direct w next-phi n na))
         delta (+ (double reward) (* (double gamma) next-max) (- qsa))
         cut? (or (boolean force-cut?) (< qsa maxq))
-        old-tr (or table {})
-        table0 (if (table? old-tr) old-tr (new-table na n))
+        table0 (if (table? (or table {})) table (new-table na n))
         table1 (cond
                  cut? (clear-table! table0)
                  (== decay 1.0) table0
-                 :else
-                 (let [^longs ids (:ids table0)
-                       ^doubles vals (:vals table0)
-                       ^longs ts (:ts table0)
-                       ^longs lookup (:lookup table0)
-                       n0 (long (:n table0))
-                       nw (loop [read 0 write 0]
-                            (if (< read n0)
-                              (let [key (aget ids read)
-                                    gap (- (long t) (aget ts read))
-                                    factor (if (zero? gap) 1.0
-                                               (Math/pow decay (double gap)))
-                                    v (* factor (aget vals read))]
-                                (if (> (Math/abs v) (double prune))
-                                  (do
-                                    (when (not= write read)
-                                      (aset ids write key))
-                                    (aset vals write v)
-                                    (aset ts write (long t))
-                                    (aset lookup key (inc write))
-                                    (recur (inc read) (inc write)))
-                                  (do
-                                    (aset lookup key 0)
-                                    (recur (inc read) write))))
-                              write))]
-                   (assoc table0 :n nw)))
-        table2 (loop [table table1
-                      i 0]
-                 (if (< i (alength active))
-                   (let [f (aget active i)
-                         key (+ (* a n) f)
-                         ^longs lookup (:lookup table)
-                         lp (aget lookup key)]
-                     (if (pos? lp)
-                       (let [slot (dec lp)
-                             ^doubles vals (:vals table)
-                             ^longs ts (:ts table)]
-                         (aset vals slot (+ 1.0 (aget vals slot)))
-                         (aset ts slot (long t))
-                         (recur table (inc i)))
-                       (let [n0 (long (:n table))
-                             table (grow-table table (inc n0))
-                             slot n0
-                             ^longs ids (:ids table)
-                             ^longs lookup (:lookup table)
-                             ^doubles vals (:vals table)
-                             ^longs ts (:ts table)]
-                         (aset ids slot key)
-                         (aset lookup key (inc slot))
-                         (aset vals slot 1.0)
-                         (aset ts slot (long t))
-                         (recur (assoc table :n (inc n0))
-                                (inc i)))))
-                   table))
-        _ (when (not= delta 0.0)
-            (let [step (* (double eta) (double delta))
-                  ^longs ids (:ids table2)
-                  ^doubles vals (:vals table2)
-                  m2 (long (:n table2))]
-              (loop [i 0]
-                (if (< i m2)
-                  (let [idx (aget ids i)]
-                    (aset w idx (+ (aget w idx)
-                                   (* step (aget vals i))))
-                    (recur (inc i)))
-                  nil))))
-        stored (let [tbl table2]
-                 (if (zero? (long (:n tbl)))
-                   {}
-                   (cap-table tbl cap)))]
-    {:table stored :delta delta}))
-
+                 :else (decay-trace-table table0 decay t prune))
+        table2 (add-active-traces table1 active a n t)]
+    (apply-weight-delta! w table2 eta delta)
+    {:table (if (zero? (long (:n table2))) {} (cap-table table2 cap))
+     :delta delta}))
 (defn update
   "Watkins' Q(lambda) update: lazily decay sparse traces by gamma*lambda,
   cut all traces for a group only when the chosen action is strictly

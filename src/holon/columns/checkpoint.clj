@@ -244,6 +244,12 @@
                 {:length (alength d) :max action-in})))))
   arrays)
 
+(defn- ensure-decoded-links [conn]
+  (if (some #(nil? (get conn %))
+            [:seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next])
+    (conn/rebuild-segment-links conn)
+    conn))
+
 (defn- decode-side-conn [side scalars arrays]
   (let [base (get scalars side)
         with-longs (into base
@@ -261,10 +267,7 @@
                                      [k d]))
                                  conn-double-keys))
         conn (assoc with-doubles :gen-cell (long-array [1]))]
-    (if (some #(nil? (get conn %))
-              [:seg-free-head :cell-seg-head :seg-cell-prev :seg-cell-next])
-      (conn/rebuild-segment-links conn)
-      conn)))
+    (ensure-decoded-links conn)))
 
 (defn decode-tm
   "Rebuild a TM from `meta` and packed `data` produced by `encode-tm`.
