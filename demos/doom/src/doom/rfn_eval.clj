@@ -12,8 +12,9 @@
             [clojure.string :as str]
             [doom.scenarios :as sc]
             [doom.sensorimotor :as sm]
-            [doom.shared-util :refer [mean sd parse-args paired-bootstrap-diffs
-                                      threshold-hit? quantile]]
+            [doom.shared-util :as shared
+             :refer [mean sd parse-args paired-bootstrap-diffs
+                     threshold-hit? quantile]]
             [holon.sensorimotor.runtime :as rt]
             [holon.telemetry :as telemetry]))
 
@@ -258,9 +259,7 @@
                        {} rows)}))
 
 (defn- read-shards [dir]
-  (let [files (sort (filter #(str/ends-with? (.getName %) ".edn")
-                            (file-seq (io/file dir))))]
-    (vec (for [f files] (edn/read-string (slurp f))))))
+  (shared/read-edn-dir dir))
 
 (defn- write-edn! [path x]
   (io/make-parents path)

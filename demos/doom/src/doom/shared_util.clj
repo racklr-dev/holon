@@ -28,6 +28,7 @@
     are outside demos/doom ownership; the demo helpers here preserve the
     accepted demo outputs exactly."
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [doom.agent :as agent]
@@ -164,6 +165,15 @@
                     (first values))]
             (max 0 (.indexOf ^java.util.List (vec values) v))))
         groups))
+
+(defn read-edn-dir
+  "Read all .edn files under dir in sorted path order."
+  [dir]
+  (let [files (->> (file-seq (io/file dir))
+                   (filter #(and (.isFile ^java.io.File %)
+                                 (str/ends-with? (.getName ^java.io.File %) ".edn")))
+                   sort)]
+    (mapv #(edn/read-string (slurp %)) files)))
 
 (defn fixture-file
   "Locate fixture name under the first existing candidate directory."

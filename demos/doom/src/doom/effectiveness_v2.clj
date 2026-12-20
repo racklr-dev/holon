@@ -284,11 +284,7 @@
   (when (.exists (io/file p)) (edn/read-string (slurp p))))
 
 (defn collect-shards [dir]
-  (let [files (->> (file-seq (io/file dir))
-                   (filter #(and (.isFile ^java.io.File %)
-                                 (str/ends-with? (.getName ^java.io.File %) ".edn")))
-                   sort)]
-    (mapv #(edn/read-string (slurp %)) files)))
+  (shared/read-edn-dir dir))
 
 (defn adoption
   [long-summary arms-summary health-calibration]
