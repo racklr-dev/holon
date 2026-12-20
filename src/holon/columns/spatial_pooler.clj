@@ -985,6 +985,7 @@
     (let [expected-long {:seg-cell seg-cap
                          :seg-head seg-cap
                          :seg-syn-count seg-cap
+                         :seg-last-used seg-cap
                          :seg-cell-prev seg-cap
                          :seg-cell-next seg-cap
                          :syn-pre syn-cap

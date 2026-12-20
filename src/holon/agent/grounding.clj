@@ -98,8 +98,10 @@
   [model registry']."
   [model reg survivor retired]
   (let [si (state-index reg survivor)
-        ri (state-index reg retired)
-        model' (if (and si ri)
+        ri (state-index reg retired)]
+    (if (and (some? si) (some? ri) (= (long si) (long ri)))
+      [model reg]
+      (let [model' (if (and si ri)
                  (let [si (long si) ri (long ri)
                        A (long (:actions model)) S (long (:states model))
                        O (long (:outcomes model))
@@ -129,7 +131,7 @@
                           :outcome-counts (vec oc)))
                  model)
         reg' (if (some? ri) (archive-state reg retired) reg)]
-    [model' reg']))
+        [model' reg']))))
 
 (defn merge-region-maps
   "Update registry for region map lifecycle: new regions bind, retired regions

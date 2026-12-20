@@ -23,20 +23,34 @@
 
 (defn- touch-and-bound
   "Move key to the most-recent end of :key-order and deterministically evict
-  oldest keys beyond :max-keys from visits/errors/progress memory."
+  oldest keys beyond :max-keys from visits/errors/progress memory. Fast path
+  avoids rebuilding the three memory maps while the key count stays within
+  :max-keys."
   [curiosity cur-key]
   (let [max-k (max 1 (long (:max-keys curiosity 1024)))
-        order (vec (distinct (concat (remove #{cur-key} (or (:key-order curiosity) []))
-                                     [cur-key])))
-        order (if (> (count order) max-k)
-                (vec (take-last max-k order))
-                order)
-        keep? (set order)]
-    (assoc curiosity
-           :key-order order
-           :visits (into {} (filter (comp keep? key) (:visits curiosity)))
-           :errors (into {} (filter (comp keep? key) (:errors curiosity)))
-           :progress (into {} (filter (comp keep? key) (:progress curiosity))))))
+        order (vec (or (:key-order curiosity) []))
+        n (count order)
+        known? (some #(= cur-key %) order)
+        last? (and (pos? n) (= cur-key (peek order)))]
+    (cond
+      (and known? (<= n max-k))
+      (if last?
+        curiosity
+        (assoc curiosity :key-order
+               (conj (vec (remove #{cur-key} order)) cur-key)))
+      (and (not known?) (< n max-k))
+      (assoc curiosity :key-order (conj order cur-key))
+      :else
+      (let [order' (vec (distinct (concat (remove #{cur-key} order) [cur-key])))
+            order' (if (> (count order') max-k)
+                     (vec (take-last max-k order'))
+                     order')
+            keep? (set order')]
+        (assoc curiosity
+               :key-order order'
+               :visits (into {} (filter (comp keep? key) (:visits curiosity)))
+               :errors (into {} (filter (comp keep? key) (:errors curiosity)))
+               :progress (into {} (filter (comp keep? key) (:progress curiosity))))))))
 
 (defn count-novelty
   "UCB/count novelty for key: beta*sqrt(log(1+N_total)/(1+N_key)), untried

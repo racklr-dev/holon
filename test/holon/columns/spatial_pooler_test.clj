@@ -653,3 +653,24 @@
     (is (= (vec (:active-columns act-a)) (vec (:active-columns act-b))))
     (let [{m1 :meta d1 :data} (sp/encode-sp legacy)]
       (is (= m1 (:meta (sp/encode-sp (sp/decode-sp m1 d1))))))))
+
+
+(deftest decode-sp-validates-present-seg-last-used-length
+  (let [p (sp/make-sp (assoc params :input-size bit-width))
+        {:keys [meta data]} (sp/encode-sp p)
+        long-keys (set (map #(keyword (str "conn-" (name %))) sp/conn-long-keys))
+        arrays (store/decode-arrays-typed data long-keys)
+        short (store/encode-arrays-mixed
+               (assoc arrays :conn-seg-last-used (long-array 1)))
+        legacy (store/encode-arrays-mixed
+                (dissoc arrays :conn-seg-last-used))
+        decoded-legacy (sp/decode-sp meta legacy)
+        sg (:proximal-sg decoded-legacy)]
+    (is (thrown? Exception (sp/decode-sp meta short))
+        "present seg-last-used with wrong length is rejected")
+    (is (some? sg))
+    (is (= (long (:seg-cap sg)) (alength ^longs (:seg-last-used sg)))
+        "missing legacy seg-last-used defaults to seg-cap zeros")
+    (is (every? zero? (vec (:seg-last-used sg))))
+    (is (some? (sp/decode-sp meta data))
+        "valid roundtrip still decodes")))

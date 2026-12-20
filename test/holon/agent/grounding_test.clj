@@ -158,3 +158,24 @@
         "equal magnitude deltas resolve by schema need order, not keyword sort")
     (is (= (idx :z -1)
            (gr/encode-outcome schema {:z -0.2 :a -0.2} #{})))))
+
+
+(deftest grounding-self-merge-short-circuits
+  (let [reg0 (first (gr/ensure-state (gr/make-state-registry {:max-active 4}) :a))
+        reg1 (first (gr/ensure-state reg0 :b))
+        model (-> (gr/grounded-action-model reg1 {:actions 2 :outcomes 3})
+                  (gr/learn-grounded-transition reg1
+                    {:state :a :action 0 :next-state :b :outcome 1})
+                  first)
+        [m1 r1] (gr/merge-states model reg1 :a :a)
+        [m2 r2] (gr/merge-states model reg1 :b :b)]
+    (is (= model m1) "self-merge leaves model counts unchanged")
+    (is (= reg1 r1) "self-merge neither archives nor mutates survivor registry")
+    (is (= 0 (gr/state-index r1 :a)))
+    (is (= 1 (gr/state-index r1 :b)))
+    (is (not (contains? (:archived r1) :a)))
+    (is (identical? model m1))
+    (is (identical? reg1 r1))
+    (is (= model m2))
+    (is (= reg1 r2))
+    (is (not (contains? (:archived r2) :b)))))
