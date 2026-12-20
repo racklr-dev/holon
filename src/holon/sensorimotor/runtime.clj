@@ -176,30 +176,47 @@
             [a (curiosity/intrinsic-bonus curiosity-state [key a]
                                           {:drive drive :uncertainty uncertainty})]))))
 
+(defn- resolved-need-concern? [active-id drive-features]
+  (when (and active-id drive-features
+             (not= active-id :curiosity)
+             (contains? (:needs drive-features) active-id))
+    (let [m (get-in drive-features [:needs active-id])]
+      (and (<= (double (:drive m 0.0)) 0.0)
+           (<= (double (:floor-proximity m 0.0)) 0.0)))))
+
+(defn- need-concerns [drive-features]
+  (when drive-features
+    (into {}
+          (for [[id m] (:needs drive-features)
+                :when (or (pos? (double (:drive m 0.0)))
+                          (> (double (:floor-proximity m 0.0)) 0.0))]
+            [id {:id id :kind :need
+                 :drive (double (:drive m 0.0))
+                 :magnitude (+ (double (:deficit m 0.0))
+                               (double (:floor-proximity m 0.0)))
+                 :surprise (double (:urgency m 0.0))}]))))
+
+(defn- curiosity-stale? [agenda-state curiosity-bonus]
+  (and (not (pos? (double curiosity-bonus)))
+       (or (= :curiosity (:active agenda-state))
+           (contains? #{:pending :active}
+                      (get-in agenda-state [:entries :curiosity :status])))))
+
+(defn- resolve-stale-agenda [agenda-state drive-features curiosity-bonus]
+  (let [active-id (:active agenda-state)
+        a0 (if (resolved-need-concern? active-id drive-features)
+             (agenda/resolve-concern agenda-state active-id {:healthy true})
+             agenda-state)]
+    (if (curiosity-stale? a0 curiosity-bonus)
+      (agenda/resolve-concern a0 :curiosity {:gated true})
+      a0)))
+
 (defn- next-agenda [{:keys [agenda-state drive-features curiosity-state
-                             curiosity-bonus ecfg runtime]}]
+                            curiosity-bonus ecfg runtime]}]
   (when agenda-state
-    (let [active-id (:active agenda-state)
-          resolved-need? (when (and active-id drive-features
-                                    (not= active-id :curiosity)
-                                    (contains? (:needs drive-features) active-id))
-                           (let [m (get-in drive-features [:needs active-id])]
-                             (and (<= (double (:drive m 0.0)) 0.0)
-                                  (<= (double (:floor-proximity m 0.0)) 0.0))))
-          a0 (if resolved-need?
-               (agenda/resolve-concern agenda-state active-id {:healthy true})
-               agenda-state)
-          need-concerns (when drive-features
-                          (into {}
-                                (for [[id m] (:needs drive-features)
-                                      :when (or (pos? (double (:drive m 0.0)))
-                                                (> (double (:floor-proximity m 0.0)) 0.0))]
-                                  [id {:id id :kind :need
-                                       :drive (double (:drive m 0.0))
-                                       :magnitude (+ (double (:deficit m 0.0))
-                                                     (double (:floor-proximity m 0.0)))
-                                       :surprise (double (:urgency m 0.0))}])))
-          concerns (cond-> need-concerns
+    (let [a0 (resolve-stale-agenda agenda-state drive-features curiosity-bonus)
+          concerns (need-concerns drive-features)
+          concerns (cond-> concerns
                      (and curiosity-state (pos? (double curiosity-bonus)))
                      (assoc :curiosity {:id :curiosity :kind :curiosity
                                         :curiosity (double curiosity-bonus)}))

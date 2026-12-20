@@ -226,3 +226,36 @@
     (is (= (:tick a4)
            (long (get-in a4 [:entries :incumbent :age-base-tick])))
         "preempted incumbent starts waiting fresh")))
+
+
+(deftest agenda-active-below-floor-expires-before-ttl
+  (let [a0 (ag/make-agenda {:max-entries 8 :floor 0.1 :ttl 100
+                            :hysteresis 0.2 :decay-rate 0.0})
+        a1 (ag/update-agenda a0 {:health {:drive 0.5 :kind :health}})
+        a2 (ag/update-agenda a1 {:health {:drive 0.05 :kind :health}})
+        a3 (ag/update-agenda a2 {:health {:drive 0.05 :kind :health}})]
+    (is (= :health (:active a1)))
+    (is (= :expired (get-in a2 [:entries :health :status])))
+    (is (= :below-floor (get-in a2 [:entries :health :resolution-reason]))
+        "active concern below floor expires with below-floor reason")
+    (is (nil? (:active a2)))
+    (is (= 1 (count (filter #(and (= :health (:id %))
+                                  (= :expired (:kind %)))
+                            (:log a2))))
+        "active below-floor expiry is logged once")
+    (is (= 1 (count (filter #(= :expired (:kind %)) (:log a3))))
+        "lingering expired concern is not logged again")))
+
+(deftest agenda-deferred-blocked-protected-from-floor-expiry
+  (let [a0 (ag/make-agenda {:max-entries 8 :floor 0.1 :ttl 100
+                            :hysteresis 10.0 :decay-rate 0.0})
+        a1 (ag/update-agenda a0 {:health {:drive 0.5 :kind :health}})
+        parked {:id :parked :status :deferred :drive 0.02 :kind :need
+                :created-tick 1 :updated-tick 1 :age-base-tick 1}
+        blocked {:id :blocked :status :blocked :drive 0.02 :kind :need
+                 :created-tick 1 :updated-tick 1 :age-base-tick 1}
+        a2 (assoc a1 :entries
+                  (assoc (:entries a1) :deferred parked :blocked blocked))
+        a3 (ag/update-agenda a2 {})]
+    (is (= :deferred (get-in a3 [:entries :deferred :status])))
+    (is (= :blocked (get-in a3 [:entries :blocked :status])))))

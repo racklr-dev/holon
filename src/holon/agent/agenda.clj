@@ -80,6 +80,10 @@
    (double (:score e 0.0))
    (str id)])
 
+(defn- below-floor? [status score floor]
+  (and (contains? #{:pending :active} status)
+       (< (double score) (double floor))))
+
 (defn update-agenda
   "Advance agenda one tick with candidate updates map id -> fields (stable id
   required in fields when new). Candidates upsert status :pending (reopening
@@ -88,8 +92,9 @@
   :cooldown); only :pending waiting concerns accrue aging lift (active gets
   zero aging and its age base resets while active, and active -> pending
   starts a fresh waiting baseline); recurring candidate refresh preserves
-  waiting age (:age-base-tick) unless reopened or status/kind changes; entries
-  below floor or TTL expire with recorded reason; capacity
+  waiting age (:age-base-tick) unless reopened or status/kind changes; pending
+  and active entries below floor expire with :below-floor reason (deferred and
+  blocked are protected from floor expiry), TTL expiry records :ttl; capacity
   keeps total entries <= :max-entries (prefer expired/resolved/lowest score,
   never the active concern); log keeps the latest 128 transition events.
   Returns agenda'."
@@ -140,9 +145,7 @@
                                  status (cond
                                           (= :resolved (:status e)) :resolved
                                           expired? :expired
-                                          (and (= :pending (:status e))
-                                               (< s floor)) :expired
-                                          (< s floor) (:status e)
+                                          (below-floor? (:status e) s floor) :expired
                                           :else (:status e))
                                  reason (cond
                                           (= :resolved status) (:resolution-reason e)

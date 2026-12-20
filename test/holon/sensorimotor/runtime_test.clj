@@ -1366,3 +1366,48 @@
       (is (nil? (:grounding r)))
       (is (= [0.0 1.0] (get-in r [:decision :efe :state-belief]))
           "no grounding config uses env decision-state as before"))))
+
+
+(deftest runtime-survival-gating-clears-active-curiosity
+  (let [base (integration-opts)
+        env {:initial {:room :scope/a :health 1.0 :ammo 1.0 :tick 0}
+             :observe (fn [{:keys [health ammo]}]
+                        {:inputs {:cam (slice-frame :a)}
+                         :need-values {:health health :ammo ammo}
+                         :curiosity-key :gated
+                         :decision-state 0
+                         :needs {:energy 0.5} :drives {:drive 0.8}})
+             :step (fn [env _]
+                     (let [t (inc (long (:tick env 0)))
+                           h (if (= t 2) 0.05 1.0)
+                           am 1.0
+                           h0 (double (:health env 0.05))
+                           am0 (double (:ammo env 0.05))]
+                       {:env (assoc env :tick t :health h :ammo am)
+                        :reward 0.0 :terminal? false
+                        :need-values {:health h :ammo am}
+                        :need-deltas {:health (- h h0) :ammo (- am am0)}
+                        :outcome-signals {:health 0.0 :ammo 0.0}
+                        :drive-reduction 0.0
+                        :signals {:drive-reduction 0.0 :env-reward 0.0
+                                  :feedback 0.0 :curiosity 0.0}
+                        :transition {:action 0 :state 0 :next-state 0 :outcome 0
+                                     :state-id (:room env)
+                                     :next-state-id (:room env)
+                                     :reward 0.0}}))}
+        opts (assoc base :env env)
+        r1 (rt/step (rt/make-runtime opts))
+        r2 (rt/step (rt/restore (rt/snapshot r1)))
+        r3 (rt/step r2)
+        r4 (rt/step r3)
+        r5 (rt/step r4)]
+    (is (= :curiosity (:agenda-active (:telemetry r1))))
+    (is (= :curiosity (:agenda-active (:telemetry r2))))
+    (is (= :health (:agenda-active (:telemetry r3)))
+        "survival gating clears active curiosity and promotes health")
+    (is (= :resolved (get-in r3 [:agenda :entries :curiosity :status])))
+    (is (not= :curiosity (:agenda-active (:telemetry r4)))
+        "cooled curiosity does not block the agenda after gating")
+    (is (= :curiosity (:agenda-active (:telemetry r5)))
+        "curiosity reopens after gating and cooldown once bonus returns")
+    (is (pos? (double (:curiosity-bonus r5))))))
