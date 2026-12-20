@@ -1,5 +1,69 @@
 # Quality baseline review (schema 2)
 
+## Current baseline: refreshed from clean commit `cd509cd` (2026-12-20)
+
+Refreshed from a clean archive of commit `cd509cd` (review-2 batch:
+closed-loop timing/integration fixes, runtime validation/canonicalization
+gating, connections segment free list, docs updates and quality cleanup)
+using `jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated in the clean archive (`git archive cd509cd` extracted outside
+the working tree) and copied back unchanged; no dirty or uncommitted files
+were involved and no source code was changed for the baseline refresh.
+
+- Clean analysis at `cd509cd`: files=293, unreadable=0, functions=4656,
+  loc=101806, maintainability-avg=55.281, queue=946 (338 critical / 608
+  warning), lints=77 (new-or-worse warning/error=0, new-info=0), duplicate
+  families=129, duplicate-top-level-defs=0.
+- Queue delta vs previous baseline (`0407355`): fixed=2, improved=1,
+  worse=36, new=12, unchanged=897, not-analyzed=0. All 12 new entries are
+  warning-level helpers extracted for review-2 code: `agent.q`
+  `decay-trace-table`, `add-active-traces`, `update-group-sparse!`,
+  `trace-map->table`, `table->trace-map`; `columns.connections`
+  `rebuild-cell-links!`, `destroy-linked-dead!`, `linked-cell-segments`,
+  `add-linked-cell`, `destroy-cell-chain!`; `sensorimotor/encode-observation`;
+  and `agent.habitual/validate-learn-args`. No new critical queue entries.
+  The 36 worse entries are the expected review-2 behavior/edge growth:
+  `runtime/{step,standard-decision,standard-learn}` (TM action timing,
+  arbiter/drive/attention wiring, deferred habitual TD and validation/feature
+  reuse), `decision/resolve-proposal-weights` (absent-proposal zero-weight
+  normalization), `grounding/{merge-states,encode-outcome}` (retired
+  row/column collapse and deterministic outcome encoding), plus file line
+  counts for runtime/connections/TM and small reach/line metric shifts across
+  TM/connections/arbiter/goals/q as those helpers gained callers.
+- Quality cleanup before refresh: fixed new lint warnings (redundant lets,
+  missing-paren inline deftest) and two duplicate families (`check-need-values!`
+  vs `check-prev-need-values!` consolidated into one helper; runtime
+  `snapshot`/`restore` share one state-cloning helper); no duplicate families
+  added, no new duplicate top-level defs, and the old
+  `head-confidence`/`channel-head-confidence` duplicate was fixed. The
+  runtime curiosity test's missing paren was closed, which also exposed and
+  fixed a reversed focus-gating subset assertion; lint CI's `type-mismatch`
+  error in `grounding/nearest-state` was fixed with `compare`.
+- New behavior reviewed: sensorimotor runtime TM `activate-step` pre-decision /
+  `depolarize-step` post-decision via `:efference-copy`, deferred habitual TD
+  with terminal flush/trace clearing and Watkins cuts, arbiter observe/drive
+  reduction/attention goals wiring, agenda waiting-age preservation across
+  recurring refresh plus per-id cooldowns/capacity/log fixes, grounding
+  changed-need/event/stable-bin outcome mapping and registry/merge bounds,
+  stable/bounded curiosity keys and TM burst error fallback, graded drive
+  lanes and focus gating with need-to-drive block mapping, skill terminal
+  window flush and default reward weight, EFE intrinsic weight separated from
+  cost weight and region-id transition keying, TM multi-group action/sensory
+  synapse budget, absent-proposal weight normalization, multi-slot region
+  heads and legacy SP decode defaults, runtime validation gating/canonical
+  observation reuse, and connections segment free list/per-cell links with
+  checkpoint and legacy-decode support. Engine defaults and Doom
+  mapping/tuning/adoption artifacts are unchanged; accepted v5,
+  v5-post-remediation, tuning-r1 and parked S1b-2 files are untouched.
+- Clean-archive verification at `cd509cd` with refreshed baseline: engine
+  **760 tests / 202,110 assertions**, bench **42 / 2,832**, Doom unit
+  **88 / 3,672**, Doom+sidecar **98 / 3,714**, quality selftest **15 / 76**,
+  clean quality gate PASS with zero deltas, C0 PASS 20/20 with
+  `summary.edn`, `rows.edn`, `calibration.edn` byte-identical (SHA-256
+  `e13be9b2...`, `57600413...`, `f496e54e...`). Only `perf.edn` timing
+  varies.
+
 ## Current baseline: refreshed from clean commit `0407355` (2026-12-19)
 
 Refreshed from a clean archive of commit `0407355` (holon-rfn Doom adapter,
