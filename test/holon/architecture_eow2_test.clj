@@ -43,8 +43,12 @@
     (is (> active-mass 0.9))
     (is (> unseen-mass 0.0) "unseen-state novelty allowance must remain explicit")
     (is (< unseen-mass 0.1))
-    (is (approx= unseen-mass (/ (double (:novelty-prior m1)) 12.561792894488502))
-        "unseen mass matches the one-slot novelty allowance")
+    (let [row-sum (reduce + 0.0 (for [i (range S)]
+                                  (double (nth (:transition-counts m1) i))))]
+      (is (approx= unseen-mass (/ (double (:novelty-prior m1))
+                                  (+ (* 2.0 (double (:prior m1)))
+                                     (double (:novelty-prior m1)) row-sum)))
+          "unseen mass matches the one-slot novelty allowance"))
     (testing "allocating a third active state updates active indices"
       (let [[reg3 _] (gr/ensure-state reg0 :scope/c)
             [m2 _] (learn-n m1 reg3 :scope/c :scope/b 0 1 1)]

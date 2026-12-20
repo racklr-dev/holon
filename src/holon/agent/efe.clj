@@ -32,11 +32,7 @@
 (def preference-distribution math/preference-distribution)
 (def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
 
-(defn prepare-model
-  "Precompute transition matrices, outcome likelihood rows and Dirichlet
-  parameter-novelty rows once for an action model so rollouts do not rebuild
-  them at every node."
-  [model]
+(defn- build-prepared-model [model]
   (let [A (long (:actions model))
         S (long (:states model))
         O (long (:outcomes model))
@@ -51,6 +47,36 @@
      :transition-matrices tms
      :outcome-likelihoods rows
      :parameter-novelty novs}))
+
+(defn prepare-model
+  "Precompute transition matrices, outcome likelihood rows and Dirichlet
+  parameter-novelty rows once for an action model so rollouts do not rebuild
+  them at every node. Cached on the model's prepared-cache metadata and
+  refreshed incrementally by update-prepared-cache after row updates."
+  [model]
+  (let [holder (belief/prepared-cache-holder model)
+        cached (when holder @holder)]
+    (if (some? cached)
+      cached
+      (let [prep (build-prepared-model model)]
+        (when holder (vreset! holder prep))
+        prep))))
+
+(defn update-prepared-cache
+  "Incrementally refresh a cached prepared model after one action-model row
+  update, sharing unaffected action matrices and state rows."
+  [{:keys [model prep action state]}]
+  (let [a (long action)
+        s (long state)
+        prep' (-> prep
+                  (assoc-in [:transition-matrices a s]
+                            (vec (belief/transition-probs model a s)))
+                  (assoc-in [:outcome-likelihoods a s]
+                            (vec (belief/outcome-probs model a s)))
+                  (assoc-in [:parameter-novelty a s]
+                            (math/dirichlet-row-novelty model a s))
+                  (assoc :observations (long (:observations model 0))))]
+    (belief/with-prepared-cache model prep')))
 
 (defn- step-efe-prepared
   [prep action state-belief preferences opts]

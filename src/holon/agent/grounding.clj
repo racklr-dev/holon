@@ -120,6 +120,10 @@
                    (for [s0 ss d0 ds]
                      (double (nth counts (+ (* (+ (* a S) s0) D) d0)))))))))
 
+(defn- registry-state-indices [registry]
+  (vec (sort (distinct (keep #(get-in registry [:id->state %])
+                              (:active registry))))))
+
 (defn- merge-model-states [model si ri]
   (assoc model
          :transition-counts (merge-state-count-vector model si ri true)
@@ -137,8 +141,14 @@
         both? (and (some? si) (some? ri))]
     (cond
       (and both? (= (long si) (long ri))) [model reg]
-      both? [(merge-model-states model (long si) (long ri))
-             (archive-state reg retired)]
+      both? (let [reg' (archive-state reg retired)
+                  m1 (belief/reset-prepared-cache
+                      (merge-model-states model (long si) (long ri)))
+                  m2 (if (contains? m1 :active-state-indices)
+                       (belief/set-active-state-indices
+                        m1 (registry-state-indices reg'))
+                       m1)]
+              [m2 reg'])
       :else [model (if (some? ri) (archive-state reg retired) reg)])))
 
 (defn merge-region-maps
@@ -253,12 +263,17 @@
 (defn grounded-action-model
   "Create an action model sized for bounded registry states and fixed action
   count; unknown/unseen state resolves to prior rows (ensure-state on first
-  observed transition)."
-  [registry {:keys [actions outcomes prior forget]}]
-  (let [S (max 1 (long (:max-active registry 64)))]
+  observed transition). Tracks currently allocated registry state indices and
+  an explicit novelty-prior allowance for unallocated states so symmetric
+  prior mass does not dilute visited transition rows."
+  [registry {:keys [actions outcomes prior forget novelty-prior]}]
+  (let [S (max 1 (long (:max-active registry 64)))
+        p (or prior 1.0)]
     (belief/make-action-model
      {:actions actions :states S :outcomes outcomes
-      :prior (or prior 1.0) :forget (or forget 0.99)})))
+      :prior p :forget (or forget 0.99)
+      :active-state-indices (registry-state-indices registry)
+      :novelty-prior (or novelty-prior p)})))
 
 (defn learn-grounded-transition
   "Update registry/action-model from an observed external-ID transition:
@@ -269,6 +284,10 @@
         [reg2 si2 src2] (resolve-state reg1 next-state nil)
         _ (when (nil? si) (throw (ex-info "unseen state has no registry row" {:state state})))
         _ (when (nil? si2) (throw (ex-info "unseen next-state has no registry row" {:next-state next-state})))
-        model' (belief/action-model-update model action si si2 outcome)]
+        active (registry-state-indices reg2)
+        model0 (if (contains? model :active-state-indices)
+                 (belief/set-active-state-indices model active)
+                 model)
+        model' (belief/action-model-update model0 action si si2 outcome)]
     [model' reg2 {:state-index (long si) :next-state-index (long si2)
                   :sources [src1 src2]}]))
