@@ -116,7 +116,9 @@
                  :cells-per-column 2 :sp-activation-level 0.4
                  :efe-opts {:horizon 3 :beam-width 6
                             :planning-temperature 0.8}
-                 :habitual-opts {:alpha 0.1 :epsilon 0.1}}
+                 :habitual-opts {:alpha 0.1 :epsilon 0.1}
+                 :habitual-trace-cut :keep
+                 :habitual-trace-cut-decay 0.25}
         default-space (sm/space)
         small-space (sm/space profile)
         large-space (sm/space {:grid [4 4]})
@@ -149,7 +151,10 @@
     (is (= 0.1 (get-in ro [:initial :habitual :epsilon])))
     (is (= 3 (get-in ro [:config :efe-opts :horizon])))
     (is (= 6 (get-in ro [:config :efe-opts :beam-width])))
-    (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))))
+    (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))
+    (is (= :keep (get-in ro [:config :habitual-trace-cut])))
+    (is (== 0.25 (double (get-in ro [:config :habitual-trace-cut-decay]))))
+    (is (nil? (get-in default-ro [:config :habitual-trace-cut])))))
 
 (deftest rfn-summary-and-frozen-comparison
   (let [rows [{:scenario :basic :seed 1 :episode 0 :reward 10.0 :steps 5
@@ -170,3 +175,82 @@
                                       [k (double (:mean-reward v))]))))
     (is (= 5.0 (double (get-in cmp [:agent :diff]))))
     (is (= 120 (get-in cmp [:agent :frozen-n])))))
+
+(defn- outcome-index [schema pred]
+  (first (keep-indexed (fn [i e] (when (pred e) i)) (:entries schema))))
+
+(deftest utility-preferences-assign-event-and-in-range-need-values
+  (let [scenario (sc/load-scenario :basic)
+        schema (sm/outcome-schema (:needs scenario))
+        f (sm/utility-preferences-fn
+           {:event-utilities {:kill 5.0 :hit 1.0 :damage-taken -0.5
+                              :death -5.0 :enemy-sighted 0.1}
+            :need-shaping 0.25 :beta 1.0})
+        prefs (vec (f {:outcome-schema schema
+                       :need-values {:threat 0.0 :aim 0.0}
+                       :config {:needs (:needs scenario)}}))
+        p #(nth prefs %)
+        idx #(outcome-index schema %)
+        kill-i (idx #(= :kill (:event %)))
+        hit-i (idx #(= :hit (:event %)))
+        dmg-i (idx #(= :damage-taken (:event %)))
+        death-i (idx #(= :death (:event %)))
+        sighted-i (idx #(= :enemy-sighted (:event %)))
+        threat-loss-i (idx #(and (= :threat (:need %)) (= -1 (:bin %))))
+        threat-gain-i (idx #(and (= :threat (:need %)) (= 1 (:bin %))))
+        aim-loss-i (idx #(and (= :aim (:need %)) (= -1 (:bin %))))
+        aim-gain-i (idx #(and (= :aim (:need %)) (= 1 (:bin %))))]
+    (is (= (:size schema) (count prefs)))
+    (is (< (Math/abs (- 1.0 (reduce + (map #(Math/exp (double %)) prefs))))
+           1.0e-6))
+    (is (> (p kill-i) (p hit-i) (p dmg-i) (p death-i)))
+    (is (> (p hit-i) (p sighted-i)))
+    (is (> (p threat-loss-i) (p threat-gain-i))
+        "decreasing threat is preferred over increasing threat")
+    (is (> (p aim-loss-i) (p aim-gain-i))
+        "decreasing aim error is preferred over increasing aim error"))
+  (let [scenario (sc/load-scenario :health_gathering)
+        schema (sm/outcome-schema (:needs scenario))
+        f (sm/utility-preferences-fn
+           {:event-utilities {:health-pickup 1.0 :damage-taken -0.5
+                              :death -5.0}
+            :need-shaping 0.25 :beta 1.0})
+        prefs (vec (f {:outcome-schema schema
+                       :need-values {:health 100.0}
+                       :config {:needs (:needs scenario)}}))
+        p #(nth prefs %)
+        idx #(outcome-index schema %)
+        gain-i (idx #(and (= :health (:need %)) (= 1 (:bin %))))
+        loss-i (idx #(and (= :health (:need %)) (= -1 (:bin %))))
+        pickup-i (idx #(= :health-pickup (:event %)))
+        death-i (idx #(= :death (:event %)))]
+    (is (> (p gain-i) (p loss-i))
+        "in-range health gain is preferred over loss")
+    (is (> (p pickup-i) (p death-i)))))
+
+(deftest model-profile-tunes-arbiter-and-utility-preferences
+  (let [scenario (sc/load-scenario :basic)
+        session (toy-session scenario)
+        profile {:arbiter-opts {:prior-var 0.005 :sigma2 0.05 :tau 0.25}
+                 :combine {:proposal-temperature {:habitual 0.25
+                                                  :arbiter 0.5}}
+                 :preferences {:event-utilities {:kill 5.0 :death -5.0}
+                               :need-shaping 0.25 :beta 1.0}}
+        default-ro (sm/runtime-opts scenario session {:seed 1})
+        ro (sm/runtime-opts scenario session {:seed 1 :model profile})
+        prefs ((get-in ro [:config :preferences-fn])
+               {:outcome-schema (sm/outcome-schema (:needs scenario))
+                :need-values {:threat 0.0 :aim 0.0}
+                :config {:needs (:needs scenario)}})]
+    (is (== 0.04 (double (get-in default-ro [:initial :arbiter :prior-var]))))
+    (is (== 0.02 (double (get-in default-ro [:initial :arbiter :sigma2]))))
+    (is (== 1.0 (double (get-in default-ro [:initial :arbiter :tau]))))
+    (is (== 0.005 (double (get-in ro [:initial :arbiter :prior-var]))))
+    (is (== 0.05 (double (get-in ro [:initial :arbiter :sigma2]))))
+    (is (== 0.25 (double (get-in ro [:initial :arbiter :tau]))))
+    (is (== 0.25 (double (get-in ro [:config :combine
+                                     :proposal-temperature :habitual]))))
+    (is (nil? (get-in default-ro [:config :preferences-fn])))
+    (is (fn? (get-in ro [:config :preferences-fn])))
+    (is (= (count (:entries (sm/outcome-schema (:needs scenario))))
+           (count prefs)))))

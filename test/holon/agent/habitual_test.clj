@@ -332,3 +332,29 @@
     (is (= {1 {2 3.0}} (:weights emptied))
         "emptied touched action row is removed")
     (is (= learned (habitual/restore (habitual/snapshot learned))))))
+
+
+(deftest habitual-trace-cut-modes-preserve-or-soften-off-policy-traces
+  (let [base (habitual/make-habitual {:actions 2 :n-inputs 2 :gamma 1.0
+                                      :lambda 1.0 :eta 1.0})
+        seeded (assoc base :weights {0 {0 0.0} 1 {0 1.0}}
+                      :traces {0 {0 1.0} 1 {1 1.0}})
+        watkins (habitual/learn seeded [0] 0 0.0 [0] false)
+        keep (habitual/learn seeded [0] 0 0.0 [0] false
+                             {:trace-cut-mode :keep})
+        soft (habitual/learn seeded [0] 0 0.0 [0] false
+                             {:trace-cut-mode :soft :trace-cut-decay 0.5})
+        tied (habitual/learn seeded [0] 0 0.0 [] true
+                             {:trace-cut-mode :soft :trace-cut-decay 0.5
+                              :cut-traces? false})]
+    (is (= {0 {0 1.0}} (:traces watkins)))
+    (is (= {0 {0 2.0} 1 {1 1.0}} (:traces keep)))
+    (is (= {0 {0 1.5} 1 {1 0.5}} (:traces soft)))
+    (is (= {} (:traces tied))
+        "mode does not suppress terminal clearing")
+    (is (thrown? Exception
+                 (habitual/learn seeded [0] 0 0.0 [0] false
+                                 {:trace-cut-mode :bogus})))
+    (is (thrown? Exception
+                 (habitual/learn seeded [0] 0 0.0 [0] false
+                                 {:trace-cut-mode :soft :trace-cut-decay 0.0})))))

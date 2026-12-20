@@ -640,6 +640,19 @@
     (is (nil? (:habitual-pending rt-fn)))))
 
 
+(deftest runtime-propagates-habitual-trace-cut-config
+  (let [base (synthetic-opts)
+        keep-opts (-> base
+                      (assoc-in [:config :habitual-trace-cut] :keep)
+                      (assoc-in [:config :habitual-trace-cut-decay] 0.25))
+        r (rt/step (rt/make-runtime keep-opts))
+        pend (:habitual-pending r)]
+    (is (= :keep (:trace-cut-mode pend)))
+    (is (== 0.25 (double (:trace-cut-decay pend))))
+    (let [r0 (rt/step (rt/make-runtime base))]
+      (is (= :watkins (get-in r0 [:habitual-pending :trace-cut-mode])))
+      (is (== 0.5 (double (get-in r0 [:habitual-pending :trace-cut-decay])))))))
+
 (deftest runtime-wires-arbiter-drive-reduction-and-attention-goals
   (let [opts (synthetic-opts)
         r0 (rt/make-runtime opts)

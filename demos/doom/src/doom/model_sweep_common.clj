@@ -28,10 +28,52 @@
    {:model {:combine {:weights-high {:efe 0.2 :habitual 0.5 :arbiter 0.3
                                      :skill 0.0}
                       :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
-                                    :skill 0.0}}}}})
+                                    :skill 0.0}}}}
+   :flip
+   {:model {:combine {:weights-high {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                     :skill 0.0}
+                      :weights-low {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                    :skill 0.0}}}}
+   :sharp
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}
+                      :proposal-temperature {:habitual 0.25 :arbiter 0.5}}}}
+   :noarb
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.3 :arbiter 0.0
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.8 :arbiter 0.0
+                                    :skill 0.0}}}}
+   :soft
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}}
+            :habitual-trace-cut :soft :habitual-trace-cut-decay 0.5}}
+   :events
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}}
+            :preferences
+            {:event-utilities {:kill 5.0 :hit 1.0 :damage-taken -0.5
+                               :health-pickup 1.0 :ammo-pickup 0.5
+                               :shot -0.05 :enemy-sighted 0.1
+                               :enemy-lost 0.0 :death -5.0}
+             :need-shaping 0.25 :beta 1.0}}}
+   :calm
+   {:model {:combine {:weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1
+                                     :skill 0.0}
+                      :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3
+                                    :skill 0.0}}
+            :arbiter-opts {:prior-var 0.005 :tau 0.5}}}})
 (def variant-order [:small :medium :large :xlarge])
 (def diagnosis-variant-order [:medium :noskill :habit-major])
-(def all-variant-order (vec (distinct (concat variant-order diagnosis-variant-order))))
+(def diagnosis2-variant-order [:noskill :flip :sharp :noarb :soft :events :calm])
+(def all-variant-order (vec (distinct (concat variant-order
+                                              diagnosis-variant-order
+                                              diagnosis2-variant-order))))
 (def arm-kinds [:flat :hierarchy])
 (def screening-seeds [1 2 3])
 (def screening-episodes 24)

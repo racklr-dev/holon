@@ -284,6 +284,27 @@
                 m))
             {} capped)))
 
+(defn- trace-cut-settings [opts]
+  (let [mode (or (:trace-cut-mode opts) :watkins)
+        d (double (or (:trace-cut-decay opts) 0.5))]
+    (when-not (contains? #{:watkins :soft :keep} mode)
+      (throw (ex-info "habitual :trace-cut-mode must be :watkins, :soft or :keep"
+                      {:error :invalid-habitual :trace-cut-mode mode})))
+    (when-not (and (finite-number? d) (pos? d) (<= d 1.0))
+      (throw (ex-info "habitual :trace-cut-decay must be in (0,1]"
+                      {:error :invalid-habitual :trace-cut-decay d})))
+    [mode d]))
+
+(defn- trace-base [{:keys [traces-in cut? decay prune opts]}]
+  (let [[mode cut-decay] (trace-cut-settings opts)]
+    (if (and cut? (= mode :watkins))
+      {}
+      (let [d (if (and cut? (= mode :soft))
+                (* decay cut-decay) decay)]
+        (if (== d 1.0)
+          traces-in
+          (decay-sparse-traces traces-in d prune))))))
+
 (defn- validate-learn-args [habitual action opts]
   (let [A (long (:actions habitual))]
     (when-not (map? opts)
@@ -344,10 +365,8 @@
                       (double (max-sparse-action-value weights next-phi A)))
          td (+ (double reward) (* gamma next-max) (- qsa))
          cut? (or (boolean (:cut-traces? opts)) (< qsa maxq))
-         base-traces (cond
-                       cut? {}
-                       (== decay 1.0) traces-in
-                       :else (decay-sparse-traces traces-in decay prune))
+         base-traces (trace-base {:traces-in traces-in :cut? cut?
+                                  :decay decay :prune prune :opts opts})
          with-active (add-sparse-active-traces base-traces phi selected)
          step (* eta-eff td)
          weights' (apply-sparse-weight-delta weights with-active step)

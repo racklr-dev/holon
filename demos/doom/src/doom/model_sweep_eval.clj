@@ -59,7 +59,10 @@
                            :shard-commit (or (:shard-commit opts)
                                              (System/getenv "MODEL_SWEEP_SHARD_COMMIT"))
                            :seeds seeds
-                           :episodes (some-> (:episodes opts) parse-long))]
+                           :episodes (some-> (:episodes opts) parse-long)
+                           :phase (:phase opts)
+                           :title (:title opts)
+                           :baseline-variant (:baseline opts))]
     (println "aggregated" (:rows res) "rows to" out)
     (print-summary res)))
 

@@ -99,11 +99,15 @@
   (concat ["" (str "## " title) ""] lines))
 
 (defn- report-mid [summary diagnostics sids]
-  (concat
-   (result-rows summary sids)
-   (section-lines "Variant vs medium baseline (variant - medium, paired seeds)"
-                  (variant-delta-lines "vs-medium"
-                                       (:baseline-comparisons summary) sids))
+  (let [bv (or (:baseline-variant summary) :medium)
+        bname (name bv)]
+    (concat
+     (result-rows summary sids)
+     (section-lines (str "Variant vs " bname
+                         "-flat baseline (variant - " bname
+                         ", paired seeds)")
+                    (variant-delta-lines (str "vs-" bname)
+                                         (:baseline-comparisons summary) sids))
    (section-lines "Frozen v5 comparisons" (frozen-section summary sids))
    (section-lines "Hierarchy vs flat per variant"
                   (hf-delta-lines (:arm-comparisons summary) sids))
@@ -111,7 +115,7 @@
                   (diagnostics-section summary diagnostics sids))
    (when (seq (:arm-comparisons summary))
      (section-lines "Hierarchy diagnostics"
-                    (hierarchy-section diagnostics sids)))))
+                    (hierarchy-section diagnostics sids))))))
 
 (defn report-md [summary diagnostics commit]
   (let [label (first (ordered-labels summary))

@@ -129,6 +129,64 @@
 (defn outcome-schema [needs]
   (grounding/make-outcome-schema (vec needs) outcome-events {:threshold 0.05}))
 
+(defn- need-good-sign [need h]
+  (let [sp (double (:setpoint need 0.0))
+        [lo hi] (let [[a b] (or (:range need) [sp sp])]
+                  [(min (double a) (double b)) (max (double a) (double b))])
+        h (double h)]
+    (cond
+      (< h lo) 1.0
+      (> h hi) -1.0
+      (> sp (/ (+ lo hi) 2.0)) 1.0
+      :else -1.0)))
+
+(defn- log-softmax [utils beta]
+  (let [logits (mapv #(* (double beta) (double %)) utils)
+        mx (reduce max 0.0 logits)
+        z (reduce + 0.0 (map #(Math/exp (- (double %) mx)) logits))
+        logz (Math/log (if (pos? z) z 1.0))]
+    (mapv #(- (double %) mx logz) logits)))
+
+(defn- need-bin-utility [{:keys [need bin h shaping base]}]
+  (let [dir-u (if need (* shaping bin (need-good-sign need h)) 0.0)]
+    (if (or (zero? base) (< (* base dir-u) 0.0)) dir-u base)))
+
+(defn- outcome-utility [{:keys [by-id values event-utilities shaping]} e base]
+  (cond
+    (:event e)
+    (+ (double base) (double (get event-utilities (:event e) 0.0)))
+    (and (:need e) (not (zero? shaping))
+         (not (zero? (double (:bin e)))))
+    (need-bin-utility {:need (get by-id (:need e)) :bin (double (:bin e))
+                       :h (double (get values (:need e) 0.0))
+                       :shaping shaping :base (double base)})
+    :else (double base)))
+
+(defn utility-preferences-fn
+  "Build an opt-in adapter preferences-fn over the grounding outcome schema.
+  Base utility comes from grounding/outcome-utilities (drive reduction).
+  Event entries add :event-utilities, and zero-utility in-range need bins add
+  directional shaping toward the need setpoint (:need-shaping). Utilities are
+  softmaxed with :beta and returned as log-preferences."
+  [{:keys [event-utilities need-shaping beta]
+    :or {event-utilities {} need-shaping 0.0 beta 1.0}}]
+  (let [event-utilities (into {}
+                               (map (fn [[k v]] [(keyword k) (double v)]))
+                               event-utilities)
+        shaping (double need-shaping)
+        beta (double beta)]
+    (fn [ctx]
+      (when-let [schema (:outcome-schema ctx)]
+        (let [needs (vec (or (get-in ctx [:config :needs]) []))
+              by-id (into {} (map (fn [n] [(:id n) n]) needs))
+              values (or (:next-need-values ctx) (:need-values ctx) {})
+              base (grounding/outcome-utilities schema needs values)
+              uctx {:by-id by-id :values values
+                    :event-utilities event-utilities :shaping shaping}]
+          (log-softmax (mapv #(outcome-utility uctx %1 %2)
+                             (:entries schema) base)
+                       beta))))))
+
 (defn normalized-scalars [obs]
   (let [sc (:scalars obs {})]
     [(clamp01 (/ (double (:health sc 100.0)) 100.0))
@@ -341,9 +399,10 @@
       :credit (credit/make-credit credit-opts)
       :arbiter (reduce arbiter/add-candidate
                        (arbiter/make-arbiter
-                        {:feature-width (:n desc) :prior-var 0.04 :sigma2 0.02
-                         :forget 0.99 :explore :greedy :tau 1.0
-                         :seed (+ 1000 (long seed))})
+                        (merge {:feature-width (:n desc) :prior-var 0.04
+                                :sigma2 0.02 :forget 0.99 :explore :greedy
+                                :tau 1.0 :seed (+ 1000 (long seed))}
+                               (:arbiter-opts model)))
                        (range a-count))}}))
 
 (defn runtime-config [scenario as needs]
@@ -378,7 +437,13 @@
 (defn- apply-model-config [cfg model]
   (cond-> cfg
     (:efe-opts model) (update :efe-opts merge (:efe-opts model))
-    (:combine model) (update :combine merge (:combine model))))
+    (:combine model) (update :combine merge (:combine model))
+    (:habitual-trace-cut model)
+    (assoc :habitual-trace-cut (:habitual-trace-cut model))
+    (:habitual-trace-cut-decay model)
+    (assoc :habitual-trace-cut-decay (:habitual-trace-cut-decay model))
+    (:preferences model)
+    (assoc :preferences-fn (utility-preferences-fn (:preferences model)))))
 
 (defn runtime-opts
   "Build runtime options for one Doom scenario and session. Optional :model

@@ -61,9 +61,10 @@
      base-key (double (:mean-reward base 0.0))
      new-key (double (:mean-reward new 0.0))}))
 
-(defn- variant-baseline [summaries spec sids seeds]
+(defn- variant-baseline [summaries spec sids opts]
   (let [label (:label spec)
-        base-label (sc/arm-label :medium (:kind spec))
+        base-variant (:baseline-variant opts :medium)
+        base-label (sc/arm-label base-variant (:kind spec))
         base (get-in summaries [base-label])]
     (when base
       (into {}
@@ -73,15 +74,16 @@
                      :new (get-in summaries [label sid])
                      :base-key :baseline-mean
                      :new-key :variant-mean
-                     :seeds seeds})])))))
+                     :seeds (:seeds opts)})])))))
 
-(defn- baseline-comparisons [summaries specs sids seeds]
-  (into {}
-        (keep (fn [spec]
-                (when-not (= :medium (:variant spec))
-                  (when-let [d (variant-baseline summaries spec sids seeds)]
-                    [(:label spec) d]))))
-        specs))
+(defn- baseline-comparisons [summaries specs sids opts]
+  (let [base-variant (:baseline-variant opts :medium)]
+    (into {}
+          (keep (fn [spec]
+                  (when-not (= base-variant (:variant spec))
+                    (when-let [d (variant-baseline summaries spec sids opts)]
+                      [(:label spec) d]))))
+          specs)))
 
 (defn- hierarchy-flat-comparisons [summaries specs sids seeds]
   (into {}
@@ -136,6 +138,7 @@
    :runtime-mode
    "persistent per scenario/seed; terminal soft reset, sidecar reset on fresh episode"
    :learning-diagnostics-opts sc/diag-opts
+    :baseline-variant (:baseline-variant opts :medium)
     :scenario-hashes (into {} (for [s shards]
                                 [(:scenario s) (:config-hash s)]))
     :adoption adoption-map}
@@ -167,6 +170,7 @@
    :frozen-v5-path sc/frozen-path
    :frozen-comparisons frozen
     :baseline-comparisons baseline
+    :baseline-variant (:baseline-variant opts :medium)
     :arm-comparisons arm-cmp
     :adoption adoption-map}
    (:title opts) (assoc :title (:title opts))))
@@ -175,7 +179,7 @@
   (let [seeds (:seeds opts)
         summaries (all-summaries rows specs sids)
         frozen-cmp (frozen-all summaries specs sids frozen)
-        baseline (baseline-comparisons summaries specs sids seeds)
+        baseline (baseline-comparisons summaries specs sids opts)
         arm-cmp (hierarchy-flat-comparisons summaries specs sids seeds)
         diagnostics (all-diagnostics rows specs sids)]
     {:summary (summary-map {:summaries summaries :frozen frozen-cmp
@@ -188,7 +192,9 @@
         opts (assoc opts
                     :seeds (vec (or (:seeds opts) sc/screening-seeds))
                     :episodes (long (or (:episodes opts) sc/screening-episodes))
-                    :phase (or (:phase opts) :screening))
+                    :phase (or (:phase opts) :screening)
+                    :baseline-variant (keyword
+                                       (or (:baseline-variant opts) :medium)))
         specs (present-specs rows)
         sids (vec (sort-by name (distinct (map :scenario rows))))
         {:keys [summary diagnostics]}
@@ -199,11 +205,14 @@
      :provenance (provenance-map (:commit opts) (:shard-commit opts) opts)}))
 
 (defn aggregate
-  [shards-dir out-dir & {:keys [commit shard-commit seeds episodes phase]}]
+  [shards-dir out-dir & {:keys [commit shard-commit seeds episodes phase
+                                title baseline-variant]}]
   (let [res (aggregate-rows (shared/read-edn-dir shards-dir)
                             {:commit commit :shard-commit shard-commit
                              :seeds seeds :episodes episodes
-                             :phase (some-> phase keyword)})
+                             :phase (some-> phase keyword)
+                             :title title
+                             :baseline-variant (some-> baseline-variant keyword)})
         {:keys [rows summary diagnostics protocol provenance]} res]
     (common/write-eval-artifacts!
      out-dir

@@ -569,11 +569,29 @@
                best (reduce max (map double (vals scores)))]
            (< chosen best)))))
 
-(defn- learn-update-opts [ctx action]
+(defn- trace-cut-opts [config]
+  {:trace-cut-mode (or (:habitual-trace-cut config) :watkins)
+   :trace-cut-decay (double (or (:habitual-trace-cut-decay config) 0.5))})
+
+(defn- learn-update-opts [config ctx action]
   (let [prop (:habitual-proposal ctx)]
-    {:selected-action (long action)
-     :greedy-action (:greedy-action prop)
-     :cut-traces? (boolean (strictly-suboptimal-selection? prop action))}))
+    (merge (trace-cut-opts config)
+           {:selected-action (long action)
+            :greedy-action (:greedy-action prop)
+            :cut-traces? (boolean (strictly-suboptimal-selection? prop action))})))
+
+(defn- pending-learn-opts [pending trace-opts]
+  (merge trace-opts
+         {:selected-action (:action pending)
+          :greedy-action (:greedy-action pending)
+          :cut-traces? (boolean (:cut-traces? pending))}))
+
+(defn- next-habitual-pending [opts phi action reward]
+  {:phi (vec phi) :action action :reward reward
+   :greedy-action (:greedy-action opts)
+   :cut-traces? (:cut-traces? opts)
+   :trace-cut-mode (:trace-cut-mode opts)
+   :trace-cut-decay (:trace-cut-decay opts)})
 
 (defn- standard-learn [config ctx]
   (let [{:keys [env-result action phi]} ctx
@@ -597,15 +615,14 @@
         habitual0 (:habitual ctx)
         pending (:habitual-pending ctx)
         action (long action)
+        trace-opts (trace-cut-opts config)
         habitual1 (if pending
                     (habitual/learn habitual0 (:phi pending) (:action pending)
                                     (:reward pending) phi false
-                                    {:selected-action (:action pending)
-                                     :greedy-action (:greedy-action pending)
-                                     :cut-traces? (boolean (:cut-traces? pending))})
+                                    (pending-learn-opts pending trace-opts))
                     habitual0)
         custom (explicit-next-phi config ctx env-result)
-        opts (learn-update-opts ctx action)
+        opts (learn-update-opts config ctx action)
         [hab' pending']
         (cond
           done?
@@ -614,11 +631,7 @@
           [(habitual/learn habitual1 phi action credited (:value custom) false opts)
            nil]
           :else
-          [habitual1 {:phi (vec phi)
-                      :action action
-                      :reward credited
-                      :greedy-action (:greedy-action opts)
-                      :cut-traces? (:cut-traces? opts)}])
+          [habitual1 (next-habitual-pending opts phi action credited)])
         attn-opts (if-let [f (:attention-input-fn config)]
                     (f (assoc ctx :credited-reward credited))
                     (default-attention-opts

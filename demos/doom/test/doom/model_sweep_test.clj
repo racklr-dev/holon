@@ -146,3 +146,55 @@
       (is (str/includes? md "# Diagnosis r1"))
       (is (str/includes? md "noskill-flat"))
       (is (not (str/includes? md "Hierarchy diagnostics"))))))
+
+(deftest diagnosis-r2-variants-cover-tuning-knobs
+  (is (= [:noskill :flip :sharp :noarb :soft :events :calm]
+         sc/diagnosis2-variant-order))
+  (let [flip (sc/eval-opts :flip :flat)
+        sharp (sc/eval-opts :sharp :flat)
+        noarb (sc/eval-opts :noarb :flat)
+        soft (sc/eval-opts :soft :flat)
+        events (sc/eval-opts :events :flat)
+        calm (sc/eval-opts :calm :flat)]
+    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}
+           (get-in flip [:model :combine :weights-high])))
+    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}
+           (get-in flip [:model :combine :weights-low])))
+    (is (== 0.25 (double (get-in sharp [:model :combine
+                                        :proposal-temperature :habitual]))))
+    (is (== 0.5 (double (get-in sharp [:model :combine
+                                       :proposal-temperature :arbiter]))))
+    (is (= 0.0 (get-in noarb [:model :combine :weights-high :arbiter])))
+    (is (= 0.0 (get-in noarb [:model :combine :weights-low :arbiter])))
+    (is (= :soft (get-in soft [:model :habitual-trace-cut])))
+    (is (== 0.5 (double (get-in soft [:model :habitual-trace-cut-decay]))))
+    (is (= 5.0 (get-in events [:model :preferences
+                               :event-utilities :kill])))
+    (is (= 0.25 (get-in events [:model :preferences :need-shaping])))
+    (is (= 0.005 (get-in calm [:model :arbiter-opts :prior-var])))
+    (is (= 0.5 (get-in calm [:model :arbiter-opts :tau])))))
+
+(deftest aggregate-supports-custom-baseline-variant
+  (let [rows (vec (for [variant [:noskill :flip]
+                        seed [1 2]
+                        :let [label (sc/arm-label variant :flat)]]
+                    {:scenario :basic :arm label :seed seed :episode 0
+                     :steps 10
+                     :reward (if (= variant :flip) 3.0 1.0)
+                     :shaped-reward 1.0 :reached? true :block 0
+                     :diagnostics {:indicators {}}}))
+        res (agg/aggregate-rows [{:rows rows :scenario :basic
+                                  :config-hash "cfg"}]
+                                {:commit "c4" :shard-commit "c4"
+                                 :seeds [1 2] :episodes 1
+                                 :phase :diagnosis
+                                 :baseline-variant :noskill
+                                 :title "# Diagnosis r2"})
+        summary (:summary res)]
+    (is (= :noskill (:baseline-variant summary)))
+    (is (= :noskill (get-in res [:protocol :baseline-variant])))
+    (is (= 2.0 (get-in summary [:baseline-comparisons "flip-flat"
+                                :basic :diff])))
+    (is (str/includes? (doom.model-sweep-report/report-md
+                        summary (:diagnostics res) "c4")
+                       "vs noskill-flat baseline"))))
