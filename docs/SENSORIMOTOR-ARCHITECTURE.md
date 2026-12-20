@@ -24,8 +24,8 @@ than layer-local feature maps or re-encodings.
   `features/encode-bits` / `encode-scalar` / `union`.
 - **Action-space descriptor** (`holon.sensorimotor/action-space`): ordered
   action groups `{:id :actions :offset}` with total width `:n`; deterministic
-  efference-copy SDR via `encode-action-sdr` (one active bit per group at
-  `offset + action`) and `decode-action-sdr`. Policy, Q actor, arbiter,
+  efference-copy SDR via `encode-action-sdr` (one disjoint multi-bit block
+  per action, default 12 bits/action) and `decode-action-sdr`. Policy, Q actor, arbiter,
   habitual actor and TM action conditioning must use these indices/bits, not
   ad-hoc action one-hots.
 - **SDR pipe** (`holon.sdr`): sorted, deduplicated, bounds-validated
@@ -83,9 +83,12 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    through normalized RL updates (value/Q/policy scaled by `max(1,|phi|)`),
    clipped importance traces, belief/region updates, credit/attention
    (magnitude/salience sign split; policy/value carry sign) and modulators.
-10. **Efference copy** — store previous action efference copy into the next
-    step's TM context and reset episode-transient attention/belief/rollout
-    state at episode boundaries.
+10. **Efference copy** — runtime `:efference-copy` runs after learn and calls
+    `tm/depolarize-step` with the selected action SDR so the next tick's
+    prediction is conditioned on the action actually taken; the selected
+    action vector is also stored as `:prev-action` for the next tick's
+    `tm/activate-step` context. Episode-transient attention/belief/rollout
+    state resets at episode boundaries.
 
 Every stage consumes the documented output of the previous stage and produces
 the documented input to the next. Deterministic checkpoint/snapshot/restore
@@ -321,3 +324,83 @@ comparison and the separate `results/rfn/` artifacts with Doom mapping kept
 outside `src/holon`. Contract
 fields or stage APIs that conflict with implementations must be updated in
 this document and the relevant beads before building disconnected pieces.
+
+
+## Review-2 batch (`holon-7cl`): closed-loop timing, integration fixes and perf
+
+This batch aligns the opt-in closed-loop runtime and agent components without
+changing engine defaults or accepted Doom tuning/adoption artifacts. All
+changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
+
+- **TM action timing and efference copy** (`7cl.1`): `temporal-memory` exposes
+  separable `activate-step` (context uses the explicit previous action) and
+  `depolarize-step` (selected current action conditions next prediction).
+  Legacy `compute-action` combined semantics remain available. The runtime
+  standard collaborators run TM `activate-step` pre-decision, decision picks
+  one action, learn updates credit/habitual/attention/regions, and the new
+  `:efference-copy` collaborator runs `depolarize-step` post-decision/post-learn.
+  `:prev-action` stores the selected action vector for the next tick.
+- **Deferred habitual TD** (`7cl.2`): the runtime defers the habitual TD
+  update one tick through `:habitual-pending`
+  (`{:phi :action :reward :greedy-action :cut-traces?}`) so bootstrapping uses
+  the freshly built next joint SDR. Terminal steps and explicit `:next-phi`
+  overrides flush immediately; `habitual/learn` accepts an opts map, clears
+  traces on terminal transitions, cuts traces only for strictly suboptimal
+  actions (ties do not cut), and shares primitive sparse trace/weight update
+  helpers with `agent.q`.
+- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime observes
+  the arbiter on the selected action/features/credited reward, derives
+  homeostatic drive reduction via `goals/goal-reward` when env omits it, and
+  derives per-need outcome goals for attention (`:outcome-goals-fn`, env
+  override, or nil fallback).
+- **Agenda** (`7cl.4`): waiting age (`:age-base-tick`) accumulates across
+  recurring candidate refresh and resets only on new/reopened entries or
+  status/kind changes, while `:updated-tick` tracks refresh activity for TTL
+  and stale decay; cooldowns are keyed per candidate id; capacity bounds all
+  statuses while retaining the active concern; transition logs keep the latest
+  128 events once without duplicate expiry appends.
+- **Grounding** (`7cl.5`): outcome encoding maps changed needs by largest
+  absolute delta (ties by schema need order), then matching event category,
+  then stable bin; `ensure-state` bounds `:next-index` by registry/model
+  capacity; `merge-states` collapses retired transition rows/columns and
+  outcome rows; runtime EFE uses the grounded registry state index.
+- **Curiosity, drive features and focus gating** (`7cl.6`): missing
+  `:curiosity-key` falls back to a stable observation/config key; curiosity
+  key memory is bounded via `:max-keys`/`:key-order`; missing prediction error
+  defaults to post-step TM burst fraction; drive lanes use graded width-4
+  threshold blocks via `goals/drive-lane-bits`; urgency compares separate
+  `:prev-need-values`; runtime focus gating filters sensory features by
+  attention/agenda focus with `:focus-gate-fn`/`:sensory-focus-fn`/
+  `:focus-gating?`, and focused need ids map to `drive-<need>-*`/related
+  blocks so agenda focus is active without env block ids.
+- **Skills** (`7cl.7`): `skill/end-episode!` flushes pending event windows at
+  terminal boundaries (positive if any suffix signal is positive) and clears
+  pending; runtime default `:reward` skill weight is `1.0`
+  (`:default-reward-weight`, fallback `:default-outcome-weight` 0.0), plus
+  drive/curiosity/agenda weights.
+- **EFE and region shock keying** (`7cl.8`): `:intrinsic-weight` (default 1.0,
+  validated non-negative finite) independently weights intrinsic bonus from
+  action `:cost-weight` in total EFE/rollout/step calculations; runtime keeps
+  `:region-id` in action-transition records so per-region shock lookup rows
+  stay keyed correctly.
+- **TM action/sensory synapse budget** (`7cl.9`): new segments with multi-group
+  action SDRs split the synapse budget between action and sensory growth
+  candidates so wide action blocks cannot consume sample-size and leave
+  segments without sensory context.
+- **Decision/region/SP alignment** (`7cl.10`): absent proposals contribute zero
+  weight and effective proposal weights normalize to sum to one; region head
+  confidence and `combine-heads` support arbitrary option slot counts; SP
+  decode defaults missing legacy `:seg-last-used`/`:stamp`/`:syn-free-head`/
+  `:mask` arrays while rebuilding missing segment link arrays.
+- **Performance/alignment** (`7cl.11`): runtime `:validate?` debug flag (alias
+  `:validate-state?`, default false) gates per-tick full `sm/validate-state`
+  on step/snapshot/restore while keeping cheap observation contract checks;
+  runtime reuses canonical pipeline observations/features through
+  `:sensory-validated?` and `sensory/observation->features` `:validated?` fast
+  paths. Connections add an intrusive segment free list
+  (`:seg-free-head` linked through free slots' `seg-head`) and per-cell
+  doubly linked segment lists (`:cell-seg-head`, `:seg-cell-prev`,
+  `:seg-cell-next`) for O(1) slot reuse/unlink and flat per-cell LRU pruning;
+  new arrays round-trip through TM/SP checkpoints and snapshot/restore, with
+  legacy decode rebuilding them. Wall-clock assertions remain opt-in under
+  `HOLON_PERF_ASSERT=1`.

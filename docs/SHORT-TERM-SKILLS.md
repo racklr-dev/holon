@@ -38,7 +38,9 @@ and makes no changes to existing learning paths.
   `[0,width)` and actions in `[0,actions)`. Options:
   - `:mode :event` (default): after a complete `:horizon`-step window, records
     whether any observed signal in the window was positive. Missing steps use
-    signal `0`; `end-episode!` drops incomplete windows.
+    signal `0`; `end-episode!` flushes each remaining pending step with a
+    truncated suffix window (positive if any signal in its remaining suffix is
+    positive) and clears pending.
   - `:mode :lags`: records the signed signal at each delay `0..horizon-1`
     against the cue/action that occurred at that delay (moving window).
   - `:memory` caps effective sample count for a moving average (forgetting).
@@ -50,8 +52,10 @@ and makes no changes to existing learning paths.
   updated learner; `cues` is a sequence/long-array of active cue bits (sparse
   SDR or feature indices), empty cues advance time. Persistent EDN-safe maps
   and vectors only: the caller owns the returned state (rebind it).
-- `(end-episode! skill)` returns the learner with incomplete windows dropped
-  at a terminal boundary.
+- `(end-episode! skill)` returns the learner with pending event windows
+  flushed at a terminal boundary (positive if any signal in each suffix is
+  positive) and pending cleared; in `:lags` mode pending is simply cleared
+  because there are no future outcomes to attribute.
 - `(predict skill cues)` averages eligible cue tables and returns the delay
   with the largest action contrast (`{:lag :scores :spread}`), or `nil` when
   no cue has enough examples for every action.
@@ -87,5 +91,9 @@ and makes no changes to existing learning paths.
   and grounded drive-reduction/`outcome-signals` or env reward, weights
   outcome tables by drive/agenda/curiosity priorities, and passes a skill
   proposal into `holon.agent.decision` alongside EFE/habitual/arbiter over the
-  shared action space. Tables live in the runtime state schema and participate
-  in snapshot/restore/reset and telemetry (`:skill-proposal`).
+  shared action space. When configured, terminal env steps call
+  `end-episode!` on every table; default `:reward` outcome weight is `1.0`
+  (`:default-reward-weight`, with other outcome ids falling back to
+  `:default-outcome-weight` 0.0) alongside drive, curiosity and agenda score
+  contributions. Tables live in the runtime state schema and participate in
+  snapshot/restore/reset and telemetry (`:skill-proposal`).
