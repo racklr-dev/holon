@@ -547,6 +547,60 @@
     (some? belief) (assoc :state-belief belief)
     (nil? belief) (assoc :state state)))
 
+(defn- arbiter-bootstrap? [config]
+  (if (contains? config :arbiter-bootstrap?)
+    (boolean (:arbiter-bootstrap? config))
+    (if (contains? config :arbiter-td-bootstrap?)
+      (boolean (:arbiter-td-bootstrap? config))
+      true)))
+
+(defn- arbiter-gamma [config]
+  (double (or (:arbiter-gamma config)
+              (get-in config [:arbiter :gamma])
+              0.95)))
+
+(defn- arbiter-features-for [config ctx phi action]
+  (if-let [f (:arbiter-features-fn config)]
+    (vec (f {:ctx ctx :action (long action)
+             :phi (vec phi) :features (vec phi)}))
+    (vec phi)))
+
+(defn- arbiter-feature-map [config ctx arb phi]
+  (if (seq (:active arb))
+    (into {} (for [a (arbiter/active-candidates arb)]
+               [a (arbiter-features-for config ctx phi a)]))
+    {}))
+
+(defn- arbiter-observe [arb action features target]
+  ((requiring-resolve 'holon.agent.arbiter/observe)
+   arb action features target))
+
+(defn- arbiter-update-pending
+  [{:keys [arb config ctx phi pending]}]
+  (if (and arb (arbiter-bootstrap? config) (:arbiter-features pending))
+    (let [next-fm (arbiter-feature-map config ctx arb phi)
+          target (arbiter/td-target arb (:reward pending)
+                                    (arbiter-gamma config)
+                                    {:next-features-by-id next-fm})]
+      (arbiter-observe arb (:action pending)
+                       (:arbiter-features pending) target))
+    arb))
+
+(defn- arbiter-update-current
+  [{:keys [arb config ctx phi action credited done? supplied? next-phi]}]
+  (if-not arb
+    nil
+    (let [fs (arbiter-features-for config ctx phi action)]
+      (cond
+        done? (arbiter-observe arb action fs credited)
+        supplied?
+        (let [next-fm (arbiter-feature-map config ctx arb next-phi)
+              target (arbiter/td-target arb credited (arbiter-gamma config)
+                                        {:next-features-by-id next-fm})]
+          (arbiter-observe arb action fs target))
+        (arbiter-bootstrap? config) arb
+        :else (arbiter-observe arb action fs credited)))))
+
 (defn- sample-combine-mode? [combine-cfg]
   (or (= :sample (:selection-mode combine-cfg))
       (= :sample (:action-selection-mode combine-cfg))
@@ -629,7 +683,10 @@
                 (decision-efe-opts
                  {:state state :belief belief :prefs prefs
                   :action-space action-space :bonus intrinsic-bonuses}))
-          arb-features (into {} (map (fn [a] [(long a) phi]) candidates))
+          arb-features (into {}
+                             (map (fn [a] [(long a)
+                                           (arbiter-features-for config ctx phi a)])
+                                  candidates))
           res (decision/decide
                (decision-call-opts {:ctx ctx :config config :model model
                                     :opts opts :phi phi
@@ -647,6 +704,19 @@
            (seq prev-values) (seq next-values))
     (double (goals/goal-reward (vec needs) prev-values next-values))
     0.0))
+
+(defn- learn-signals [config ctx env-result reward]
+  (let [curiosity-reward (double (or (:curiosity-reward ctx)
+                                     (:curiosity-reward env-result) 0.0))
+        drive-red (double (or (:drive-reduction ctx)
+                              (:drive-reduction env-result)
+                              (drive-reduction-for (:needs config)
+                                                   (:need-values ctx)
+                                                   (or (:next-need-values ctx)
+                                                       (:need-values env-result)))))]
+    (assoc (base-credit-signals env-result reward)
+           :curiosity curiosity-reward
+           :drive-reduction drive-red)))
 
 (defn- outcome-goals-for [config ctx env-result]
   (let [needs (:needs config)
@@ -696,8 +766,12 @@
            (< chosen best)))))
 
 (defn- trace-cut-opts [config]
-  {:trace-cut-mode (or (:habitual-trace-cut config) :watkins)
-   :trace-cut-decay (double (or (:habitual-trace-cut-decay config) 0.5))})
+  (cond-> {:trace-cut-mode (or (:habitual-trace-cut config) :soft)
+           :trace-cut-decay (double (or (:habitual-trace-cut-decay config) 0.5))}
+    (contains? config :habitual-trace-update-mode)
+    (assoc :trace-update-mode (:habitual-trace-update-mode config))
+    (contains? config :habitual-trace-max)
+    (assoc :trace-max (:habitual-trace-max config))))
 
 (defn- learn-update-opts [config ctx action]
   (let [prop (:habitual-proposal ctx)]
@@ -717,38 +791,37 @@
    :greedy-action (:greedy-action opts)
    :cut-traces? (:cut-traces? opts)
    :trace-cut-mode (:trace-cut-mode opts)
-   :trace-cut-decay (:trace-cut-decay opts)})
+   :trace-cut-decay (:trace-cut-decay opts)
+   :arbiter-features (:arbiter-features opts)})
 
 (defn- standard-learn [config ctx]
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        curiosity-reward (double (or (:curiosity-reward ctx)
-                                     (:curiosity-reward env-result) 0.0))
-        drive-red (double (or (:drive-reduction ctx)
-                              (:drive-reduction env-result)
-                              (drive-reduction-for (:needs config)
-                                                   (:need-values ctx)
-                                                   (or (:next-need-values ctx)
-                                                       (:need-values env-result)))))
-        signals (assoc (base-credit-signals env-result reward)
-                       :curiosity curiosity-reward
-                       :drive-reduction drive-red)
-        [credit' credited] (credit/compose (:credit ctx) signals)
+        [credit' credited] (credit/compose (:credit ctx)
+                                            (learn-signals config ctx env-result reward))
         outcome-goals (outcome-goals-for config ctx env-result)
-        arb' (when-let [arb (:arbiter ctx)]
-               (arbiter/observe arb action phi credited))
-        habitual0 (:habitual ctx)
         pending (:habitual-pending ctx)
         action (long action)
+        custom (explicit-next-phi config ctx env-result)
+        arb-features (when (and (:arbiter ctx) (arbiter-bootstrap? config))
+                       (arbiter-features-for config ctx phi action))
+        arb0 (arbiter-update-pending
+              {:arb (:arbiter ctx) :config config :ctx ctx :phi phi
+               :pending pending})
+        arb' (arbiter-update-current
+              {:arb arb0 :config config :ctx ctx :phi phi :action action
+               :credited credited :done? done?
+               :supplied? (:supplied? custom) :next-phi (:value custom)})
+        habitual0 (:habitual ctx)
         trace-opts (trace-cut-opts config)
         habitual1 (if pending
                     (habitual/learn habitual0 (:phi pending) (:action pending)
                                     (:reward pending) phi false
                                     (pending-learn-opts pending trace-opts))
                     habitual0)
-        custom (explicit-next-phi config ctx env-result)
-        opts (learn-update-opts config ctx action)
+        opts (assoc (learn-update-opts config ctx action)
+                    :arbiter-features arb-features)
         [hab' pending']
         (cond
           done?

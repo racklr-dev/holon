@@ -708,9 +708,13 @@
                          (-> (f e)
                              (dissoc :curiosity-key :prediction-error)
                              (assoc :state-id :stable-state)))))
-        cfg (assoc (:config base)
-                   :curiosity {:beta 0.5 :max-bonus 1.0 :critical-drive 0.75
-                               :uncertainty-weight 0.0 :max-keys 8})
+        cfg (-> (:config base)
+                (assoc :curiosity {:beta 0.5 :max-bonus 1.0
+                                   :critical-drive 0.75
+                                   :uncertainty-weight 0.0 :max-keys 8})
+                (assoc :scope-observation-fn
+                       (fn [ctx]
+                         (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))))
         opts (assoc base :env env' :config cfg)
         r1 (rt/step (rt/make-runtime opts))
         r2 (rt/step (rt/restore (rt/snapshot r1)))

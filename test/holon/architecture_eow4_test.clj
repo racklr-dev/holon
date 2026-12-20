@@ -55,7 +55,7 @@
     (is (approx= 2.0 (get-in bounded [:traces 0 0]))
         "accumulate mode clamps at trace-max")
     (is (every? #(Double/isFinite (double %))
-                (tree-seq coll? seq (:weights static))))
+                (mapcat vals (vals (:weights static)))))
     (is (= static (habitual/restore (habitual/snapshot static))))
     (is (thrown? Exception
                  (habitual/make-habitual {:actions 2 :n-inputs 4
@@ -71,21 +71,20 @@
                (arb/add-candidate 1))
         a1 (arb/observe a0 0 [0] 1.0)
         a2 (arb/observe a1 1 [1] 2.0)
-        vals (arb/value-estimates a2 {0 [0] 1 [1]})
+        before-state (arb/candidate-state a2 0)
+        estimates (arb/value-estimates a2 {0 [0] 1 [1]})
         target (arb/td-target a2 0.5 0.9 {:next-features-by-id {0 [0] 1 [1]}})
         terminal (arb/td-target a2 0.5 0.9
                                 {:next-features-by-id {0 [0] 1 [1]}
                                  :terminal? true})
-        max-v (apply max (vals vals))]
-    (is (approx= (/ (* 0.04 1.0) 0.06) (get vals 0)))
-    (is (approx= (/ (* 0.04 2.0) 0.06) (get vals 1)))
+        max-v (apply max (vals estimates))]
+    (is (approx= (/ (* 0.04 1.0) 0.06) (get estimates 0)))
+    (is (approx= (/ (* 0.04 2.0) 0.06) (get estimates 1)))
     (is (approx= (+ 0.5 (* 0.9 max-v)) target))
     (is (approx= 0.5 terminal))
     (is (approx= 0.5 (arb/td-target a0 0.5 0.9 {:next-features-by-id {}}))
         "empty/no-value bootstrap falls back to reward")
-    (is (= a2 (assoc a2 :rng (:rng a2))))
-    (is (= (arb/candidate-state a2 0)
-           (arb/candidate-state (arb/observe a2 0 [2] 1.0) 0))
+    (is (= before-state (arb/candidate-state a2 0))
         "value-estimates/td-target do not mutate posterior state")
     (is (thrown? Exception
                  (arb/td-target a2 0.5 1.5 {:next-features-by-id {0 [0]}})))

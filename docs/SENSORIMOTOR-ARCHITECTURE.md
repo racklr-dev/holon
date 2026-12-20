@@ -379,17 +379,34 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   `:prev-action` stores the selected action vector for the next tick.
 - **Deferred habitual TD** (`7cl.2`): the runtime defers the habitual TD
   update one tick through `:habitual-pending`
-  (`{:phi :action :reward :greedy-action :cut-traces?}`) so bootstrapping uses
+  (`{:phi :action :reward :greedy-action :cut-traces?
+  :trace-cut-mode :trace-cut-decay :arbiter-features}`) so bootstrapping uses
   the freshly built next joint SDR. Terminal steps and explicit `:next-phi`
   overrides flush immediately; `habitual/learn` accepts an opts map, clears
-  traces on terminal transitions, cuts traces only for strictly suboptimal
-  actions (ties do not cut), and shares primitive sparse trace/weight update
-  helpers with `agent.q`.
-- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime observes
-  the arbiter on the selected action/features/credited reward, derives
-  homeostatic drive reduction via `goals/goal-reward` when env omits it, and
-  derives per-need outcome goals for attention (`:outcome-goals-fn`, env
-  override, or nil fallback).
+  traces on terminal transitions, and shares primitive sparse trace/weight
+  update helpers with `agent.q`. Default trace handling is soft decay
+  (`:trace-cut-mode :soft`, decay 0.5) on strictly suboptimal selections so
+  EFE/arbiter overrides do not wipe all other-action traces; opt in to the
+  legacy wipe with `:trace-cut-mode :watkins` (or `:habitual-trace-cut` in
+  runtime config). Eligibility traces default to bounded replacing updates
+  (`:trace-update-mode :replace` with `:trace-max 1.0`) so static visual
+  background features cannot accumulate unbounded traces; `:accumulate` with
+  a configurable/nil `:trace-max` restores legacy accumulation. Both settings
+  are EDN-safe on the learner and runtime config keys
+  `:habitual-trace-update-mode`/`:habitual-trace-max` override them.
+- **Arbiter, drive reduction and attention goals** (`7cl.3`): runtime returns
+  the arbiter's Thompson-advanced RNG state from `decision/decide`, persists it
+  in runtime state across snapshots, and trains the arbiter on bootstrapped
+  TD targets by default (`:arbiter-bootstrap? true`, opt out with false for
+  the legacy raw 1-step credited reward). Deferred updates use
+  `:habitual-pending` and `arbiter/td-target` (reward + `:arbiter-gamma`, default
+  0.95, times max greedy posterior value at next features; terminal steps and
+  explicit `:next-phi` flush immediately). `:arbiter-features-fn` optionally
+  maps `{:ctx :action :phi :features}` to the sparse candidate feature
+  representation used consistently by proposal selection and observation.
+  Runtime derives homeostatic drive reduction via `goals/goal-reward` when env
+  omits it and derives per-need outcome goals for attention
+  (`:outcome-goals-fn`, env override, or nil fallback).
 - **Agenda** (`7cl.4`): waiting age (`:age-base-tick`) accumulates across
   recurring candidate refresh and resets only on new/reopened entries or
   status/kind changes, while `:updated-tick` tracks refresh activity for TTL

@@ -400,6 +400,29 @@
         :precisions precisions*
         :scores scores*}])))
 
+(defn value-estimates
+  "Read-only greedy posterior mean value per active candidate for sparse
+  features-by-id using the same lazy forgetting as select; consumes no RNG."
+  [arb features-by-id]
+  (let [select-fn (requiring-resolve 'holon.agent.arbiter/select)
+        info (second (select-fn (assoc arb :explore :greedy) features-by-id))]
+    (:means info)))
+
+(defn td-target
+  "Bootstrapped TD target reward + gamma * max greedy posterior value on
+  next-features-by-id; terminal? opts return reward directly."
+  [arb reward gamma {:keys [next-features-by-id terminal?]}]
+  (let [r (double reward)
+        g (double gamma)]
+    (when-not (and (number? reward) (== r r)
+                   (< (Math/abs r) Double/POSITIVE_INFINITY))
+      (throw (ex-info "arbiter TD reward must be finite" {:reward reward})))
+    (when-not (and (number? gamma) (== g g) (<= 0.0 g 1.0))
+      (throw (ex-info "arbiter TD gamma must be in [0,1]" {:gamma gamma})))
+    (if (or terminal? (empty? (:active arb)) (empty? next-features-by-id))
+      r
+      (+ r (* g (reduce max (vals (value-estimates arb next-features-by-id))))))))
+
 (defn observe
   "Observe reward y for active candidate id on its sparse active features.
   If forget != 1, forgetting is applied lazily per feature in closed form only

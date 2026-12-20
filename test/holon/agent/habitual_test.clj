@@ -268,7 +268,8 @@
         subopt (assoc base
                       :weights {0 {0 -1.0} 1 {0 -2.0}}
                       :traces {0 {0 0.75} 1 {0 0.25}})
-        s1 (habitual/learn subopt [0] 1 0.0 [] false)
+        s1 (habitual/learn subopt [0] 1 0.0 [] false
+                            {:trace-cut-mode :watkins})
         td-h (assoc base
                     :weights {0 {0 -2.0} 1 {0 -1.0}})
         td1 (habitual/learn td-h [0] 0 0.0 [0] false)]
@@ -340,7 +341,8 @@
                                       :lambda 1.0 :eta 1.0})
         seeded (assoc base :weights {0 {0 0.0} 1 {0 1.0}}
                       :traces {0 {0 1.0} 1 {1 1.0}})
-        watkins (habitual/learn seeded [0] 0 0.0 [0] false)
+        watkins (habitual/learn seeded [0] 0 0.0 [0] false
+                                {:trace-cut-mode :watkins})
         keep (habitual/learn seeded [0] 0 0.0 [0] false
                              {:trace-cut-mode :keep})
         soft (habitual/learn seeded [0] 0 0.0 [0] false

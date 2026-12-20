@@ -18,21 +18,37 @@
 (def schema-version 1)
 (def defaults
   {:alpha 0.1 :gamma 0.9 :eta 0.05 :tau 1.0 :lambda 0.9
-   :epsilon 0.0 :trace-cap 4096 :trace-prune 1.0e-8 :seed 20261219})
+   :epsilon 0.0 :trace-cap 4096 :trace-prune 1.0e-8
+   :trace-update-mode :replace :trace-max 1.0 :seed 20261219})
 
 (defn- finite-number? [x]
   (and (number? x)
        (let [d (double x)]
          (and (== d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
 
+(defn- trace-update-settings [opts]
+  (let [mode (or (:trace-update-mode opts) :replace)
+        tmax (if (contains? opts :trace-max) (:trace-max opts) 1.0)
+        mx (when (some? tmax) (double tmax))]
+    (when-not (contains? #{:replace :accumulate} mode)
+      (throw (ex-info "habitual :trace-update-mode must be :replace or :accumulate"
+                      {:error :invalid-habitual :trace-update-mode mode})))
+    (when-not (or (nil? mx) (and (finite-number? mx) (pos? mx)))
+      (throw (ex-info "habitual :trace-max must be nil or positive finite"
+                      {:error :invalid-habitual :trace-max tmax})))
+    [mode mx]))
+
 (defn make-habitual
   "Create a habitual learner. Options: :actions, :n-inputs, :alpha (default
   0.1), :gamma (0.9), :eta (0.05), :tau (1.0), :lambda (0.9 eligibility
   trace decay), :epsilon (0.0 exploration probability), :trace-cap (4096),
-  :trace-prune (1e-8), :seed."
-  [{:keys [actions n-inputs alpha gamma eta tau lambda epsilon trace-cap trace-prune seed]
+  :trace-prune (1e-8), :trace-update-mode (:replace or :accumulate),
+  :trace-max (1.0 or nil), :seed."
+  [{:keys [actions n-inputs alpha gamma eta tau lambda epsilon trace-cap trace-prune
+           trace-update-mode trace-max seed]
     :or {alpha 0.1 gamma 0.9 eta 0.05 tau 1.0 lambda 0.9 epsilon 0.0
-         trace-cap 4096 trace-prune 1.0e-8 seed 20261219}}]
+         trace-cap 4096 trace-prune 1.0e-8 seed 20261219}
+    :as opts}]
   (when-not (and (integer? actions) (pos? (long actions)))
     (throw (ex-info "habitual :actions must be a positive integer"
                     {:error :invalid-habitual :actions actions})))
@@ -51,21 +67,28 @@
                  (integer? trace-cap) (pos? (long trace-cap)))
     (throw (ex-info "habitual exploration/trace parameters invalid"
                     {:error :invalid-habitual})))
-  {:schema-version schema-version
-   :actions (long actions)
-   :n-inputs (long n-inputs)
-   :alpha (double alpha)
-   :gamma (double gamma)
-   :eta (double eta)
-   :tau (double tau)
-   :lambda (double lambda)
-   :epsilon (double epsilon)
-   :trace-cap (long trace-cap)
-   :trace-prune (double trace-prune)
-   :rng-state (long seed)
-   :weights {}
-   :traces {}
-   :step 0})
+  (let [[tmode tmax] (trace-update-settings
+                      (cond-> {}
+                        (contains? opts :trace-update-mode)
+                        (assoc :trace-update-mode trace-update-mode)
+                        (contains? opts :trace-max) (assoc :trace-max trace-max)))]
+    {:schema-version schema-version
+     :actions (long actions)
+     :n-inputs (long n-inputs)
+     :alpha (double alpha)
+     :gamma (double gamma)
+     :eta (double eta)
+     :tau (double tau)
+     :lambda (double lambda)
+     :epsilon (double epsilon)
+     :trace-cap (long trace-cap)
+     :trace-prune (double trace-prune)
+     :trace-update-mode tmode
+     :trace-max tmax
+     :rng-state (long seed)
+     :weights {}
+     :traces {}
+     :step 0}))
 
 (defn joint-sdr
   "Compose block SDRs into one sorted SDR using the shared feature-space
@@ -236,15 +259,19 @@
                   (when (seq row') [a row']))))
         traces))
 
-(defn- add-sparse-active-traces [traces phi selected]
+(defn- next-trace-value [old {:keys [mode max]}]
+  (let [nv (if (= mode :replace) 1.0 (+ (double old) 1.0))]
+    (if (some? max) (min (double max) nv) nv)))
+
+(defn- add-sparse-active-traces [traces phi selected settings]
   (let [active (q/distinct-features phi)
         m (alength active)]
     (loop [tr traces i 0]
       (if (< i m)
         (let [f (long (aget active i))
-              row (get tr selected {})]
-          (recur (assoc tr selected
-                        (assoc row f (inc (double (get row f 0.0)))))
+              row (get tr selected {})
+              nv (next-trace-value (get row f 0.0) settings)]
+          (recur (assoc tr selected (assoc row f nv))
                  (inc i)))
         tr))))
 
@@ -285,7 +312,7 @@
             {} capped)))
 
 (defn- trace-cut-settings [opts]
-  (let [mode (or (:trace-cut-mode opts) :watkins)
+  (let [mode (or (:trace-cut-mode opts) :soft)
         d (double (or (:trace-cut-decay opts) 0.5))]
     (when-not (contains? #{:watkins :soft :keep} mode)
       (throw (ex-info "habitual :trace-cut-mode must be :watkins, :soft or :keep"
@@ -367,7 +394,11 @@
          cut? (or (boolean (:cut-traces? opts)) (< qsa maxq))
          base-traces (trace-base {:traces-in traces-in :cut? cut?
                                   :decay decay :prune prune :opts opts})
-         with-active (add-sparse-active-traces base-traces phi selected)
+         [tmode tmax] (trace-update-settings
+                       (merge (select-keys habitual [:trace-update-mode :trace-max])
+                              (select-keys opts [:trace-update-mode :trace-max])))
+         with-active (add-sparse-active-traces
+                      base-traces phi selected {:mode tmode :max tmax})
          step (* eta-eff td)
          weights' (apply-sparse-weight-delta weights with-active step)
          traces' (if done? {} (cap-and-prune-traces with-active cap prune n))]
