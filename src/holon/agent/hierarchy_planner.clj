@@ -1,129 +1,28 @@
 (ns holon.agent.hierarchy-planner
   "Relational option EFE scoring and precision-weighted top-down state-prior
   projection helpers for hierarchy DecisionLevels."
-  (:require [holon.agent.efe :as efe]
-            [holon.agent.goals :as goals]
+  (:require [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchy-model :as model]
+            [holon.agent.hierarchy-option-planning :as option-planning]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
 
-(defn invalid! [msg data]
-  (throw (ex-info msg (merge {:error :invalid-hierarchy} data))))
-
-(defn basin-ids [level]
-  (canon/sort-canonical (keys (:basin->micros (:basin-map level)))))
-
-(defn basin-index-map [level]
-  (into {} (map-indexed (fn [i b] [b (long i)]) (basin-ids level))))
-
-(defn available-option-ids [level basin]
-  (if (some? basin)
-    (sm/available-options (:semimarkov level) basin)
-    []))
-
-(defn option-records [model]
-  (let [opts (:options model {})]
-    (vec (sort-by (comp canon/canonical-key :id) (vals opts)))))
-
-(defn outcomes-count [level]
-  (max 1 (long (or (get-in level [:outcome-schema :size])
-                   (:outcomes (:semimarkov level)) 1))))
-
-(defn preference-vector [ctx outcomes]
-  (let [p (:preferences ctx)]
-    (cond
-      (nil? p) (vec (repeat (long outcomes) 0.0))
-      (and (sequential? p) (= (long outcomes) (count p))
-           (every? canon/finite-number? p)) (mapv double p)
-      :else (invalid! "hierarchy preferences must be finite vector"
-                      {:preferences p :outcomes outcomes}))))
-
-(defn- zero-row [n]
-  (vec (repeat (long n) 0.0)))
-
-(defn- self-row [s S]
-  (assoc (zero-row S) (long s) 1.0))
-
-(defn- source-counts [model {:keys [src oid bids]}]
-  [(mapv #(double (get-in model [:transition-counts [src oid %]] 0.0))
-         bids)
-   (mapv #(double (get-in model [:outcome-counts [src oid %]] 0.0))
-         (range (long (:outcomes model))))])
-
-(defn- dense-option-counts [model spec]
-  (let [{:keys [src bids]} spec
-        O (long (:outcomes model))
-        S (count bids)
-        [trow orow] (source-counts model spec)
-        t-rows (vec (mapcat (fn [s]
-                              (if (= (nth bids s) src)
-                                trow (self-row s S)))
-                            (range S)))
-        o-rows (vec (mapcat (fn [s]
-                              (if (= (nth bids s) src)
-                                orow (zero-row O)))
-                            (range S)))]
-    [t-rows o-rows]))
+(def invalid! model/invalid!)
+(def basin-ids model/basin-ids)
+(def basin-index-map model/basin-index-map)
+(def available-option-ids model/available-option-ids)
+(def option-records model/option-records)
+(def outcomes-count model/outcomes-count)
+(def preference-vector model/preference-vector)
 
 (defn option-action-model
-  "Dense shared-belief action-model view over current basin options from
-  sparse semi-Markov transition/outcome counts."
+  "Return the sparse option-aware planning model rooted at `basin` with `oids`
+  root options (see `hierarchy-option-planning/option-action-model`)."
   [level basin oids]
-  (let [m (:semimarkov level)
-        bids (basin-ids level)
-        counts (mapv #(dense-option-counts m {:src basin :oid % :bids bids})
-                     oids)]
-    {:schema-version 1 :type :action-model
-     :actions (count oids) :states (count bids)
-     :outcomes (long (:outcomes m))
-     :prior (double (:prior m 1.0)) :forget (double (:forget m 0.99))
-     :transition-counts (vec (mapcat first counts))
-     :outcome-counts (vec (mapcat second counts))
-     :observations (long (:observations m 0))}))
-
-(defn- option-durations [level basin oids]
-  (into {}
-        (map-indexed (fn [i oid]
-                       [(long i) (sm/duration-node (:semimarkov level)
-                                                   basin oid)])
-                     oids)))
-
-(defn- option-unseen? [model basin oid]
-  (let [row (get-in model [:transition-counts [basin oid]] {})]
-    (zero? (reduce + 0.0 (map double (vals row))))))
-
-(defn- option-exploration-bonuses [level basin oids cfg]
-  (let [w (double (or (:option-exploration-weight cfg) 1.0))
-        model (:semimarkov level)]
-    (into {}
-          (map-indexed
-           (fn [i oid]
-             [(long i)
-              (if (and (= :reach (get-in model [:options oid :kind]))
-                       (option-unseen? model basin oid))
-                w 0.0)])
-           oids))))
-
-(defn- option-efe-opts [level ctx {:keys [cfg basin oids sidx]}]
-  (let [base {:state (long sidx)
-              :preferences (preference-vector ctx (outcomes-count level))
-              :horizon (long (:level-horizon cfg 2))
-              :gamma (double (:level-gamma cfg 0.95))
-              :beam-width (long (:level-beam-width cfg 4))
-              :action-durations (option-durations level basin oids)
-              :duration-discount-mode (:duration-discount-mode cfg)
-              :duration-cost-mode (:duration-cost-mode cfg)
-              :intrinsic-bonus
-              (option-exploration-bonuses level basin oids cfg)}]
-    (cond-> base
-      (seq (:costs ctx))
-      (assoc :costs (:costs ctx))
-      (seq (:state-prior ctx))
-      (assoc :state-prior (:state-prior ctx)
-             :state-prior-precision
-             (double (or (:state-prior-precision ctx) 0.0))))))
+  (option-planning/option-action-model level basin oids))
 
 (defn- check-selection! [basin oids sidx]
   (when (empty? oids)
@@ -140,17 +39,14 @@
      :uncertainty (double (:uncertainty res)) :efe res}))
 
 (defn select-option
-  "Select next relational option for the current basin via duration-aware
-  shared EFE rollout; returns option metadata and EFE result."
+  "Select next relational option for the current basin via option-aware
+  duration-aware shared EFE rollout over state-dependent local options."
   [level ctx cfg]
   (let [basin (get-in level [:current :basin])
         oids (available-option-ids level basin)
         sidx (get (basin-index-map level) basin)
         _ (check-selection! basin oids sidx)
-        am (option-action-model level basin oids)
-        eopts (option-efe-opts level ctx {:cfg cfg :basin basin
-                                          :oids oids :sidx sidx})
-        res (efe/rollout am eopts)]
+        res (option-planning/option-rollout level ctx cfg oids)]
     (selection-map level oids res)))
 
 (defn confidence-factor [margin visits cfg]

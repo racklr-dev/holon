@@ -108,8 +108,7 @@
         (cond-> (:relabel? out) (levels/bump-stat :relabels 1))
         (levels/record-event (:event out))
         (levels/set-current-basin {:level-index idx :basin (:next-basin spec)
-                                   :micro (:next-micro spec) :tick tick})
-        (select-for-level {:level-index idx :ctx (:ctx spec)}))))
+                                   :micro (:next-micro spec) :tick tick}))))
 
 (defn- selected-level [level sel cfg]
   (let [margin (double (:margin sel))
@@ -230,8 +229,9 @@
                     {:level-index idx :prev-micro (:prev tr)
                      :next-micro (:next tr) :prev-basin cur
                      :next-basin nxt :tick tick :ctx ctx}))]
-    (bubble-level coord1 {:level-index (inc (long idx)) :prev cur
-                          :next nxt :summary old-acc :ctx ctx})))
+    (-> (bubble-level coord1 {:level-index (inc (long idx)) :prev cur
+                              :next nxt :summary old-acc :ctx ctx})
+        (select-for-level {:level-index idx :ctx ctx}))))
 
 (defn- bubble-level [coord {:keys [level-index prev next summary ctx]}]
   (if (>= (long level-index) (count (:levels coord)))
@@ -261,8 +261,9 @@
                 coord {:level-index 1 :prev-micro prev :next-micro next
                        :prev-basin cur :next-basin nxt
                        :tick tick :ctx ctx})]
-    (bubble-level coord1 {:level-index 2 :prev cur :next nxt
-                          :summary old-acc :ctx ctx})))
+    (-> (bubble-level coord1 {:level-index 2 :prev cur :next nxt
+                              :summary old-acc :ctx ctx})
+        (select-for-level {:level-index 1 :ctx ctx}))))
 
 (defn- advance-level1 [coord {:keys [prev next ctx]}]
   (let [level (get-in coord [:levels 1])

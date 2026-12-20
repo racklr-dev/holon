@@ -286,7 +286,10 @@
     (is (= r5 (h/restore (h/snapshot r5))))))
 
 (deftest hierarchy-parent-top-down-biases-lower-option-selection
-  (let [[c _ a-bid b-bid] (attached)
+  (let [[c0 _ a-bid b-bid] (attached)
+        ;; Stronger parent precision isolates top-down bias from equal
+        ;; per-option evidence novelty in this short fixture.
+        c (assoc-in c0 [:config :top-down :base-precision] 4.0)
         c1 (h/attach-partition c (super-partition a-bid b-bid)
                                {:current-micro a-bid :config (:config c)})
         r1 (h/step c1 (step-data :a1 :a1 0.0 {} []))

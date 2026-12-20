@@ -804,9 +804,16 @@ When enabled, hierarchy is part of the single loop:
 - **Coordinator and levels:** `holon.agent.hierarchy` is the facade;
   `hierarchy-levels` builds uniform primitive/relational `DecisionLevel`s with
   shared outcome schema, registry, identity/partition basin maps and sparse
-  semi-Markov model; `hierarchy-planner` builds dense option-action views from
-  sparse rows and scores/selects relational stay/reach options through the
-  duration-aware shared EFE plus top-down state prior.
+  semi-Markov model; `hierarchy-model` holds shared basin/option indexing;
+  `hierarchy-planner` and `hierarchy-option-planning` score/select relational
+  stay/reach options through a duration-aware option-aware EFE rollout over
+  sparse state-dependent per-(basin, option) rows (transitions, outcomes,
+  durations, failure/damage and parameter novelty). Continuation planning
+  visits each reachable basin with that basin's own local options and
+  keeps root candidate indices mapped to the current basin's option list,
+  without a dense A*S*S action model or dummy continuation self/zero rows;
+  `efe-math` shares predictive step math with the dense EFE rollout path.
+  Top-down state priors still align to basin state indices.
 - **Event clock/sojourn:** `hierarchy-stage` accumulates primitive reward,
   need-deltas, events and damage per level, bubbles lower-level sojourn
   summaries on boundary crossings only (higher levels are not touched on

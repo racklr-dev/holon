@@ -12,6 +12,7 @@
   return scored counterfactual candidate actions plus the selected action.
   Default-off opt-in namespace; all inputs/outputs are EDN-safe values."
   (:require [holon.agent.efe-extensions :as ext]
+            [holon.agent.efe-math :as math]
             [holon.agent.preference :as preference]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]
@@ -19,125 +20,17 @@
 
 (set! *unchecked-math* true)
 
-(def min-horizon 2)
-(def max-horizon 5)
-(def default-horizon 3)
-(def default-gamma 0.95)
-(def default-beta 1.0)
-(def default-planning-temperature 1.0)
-(def default-beam-width 4)
-(def default-parameter-novelty-weight 1.0)
+(def min-horizon math/min-horizon)
+(def max-horizon math/max-horizon)
+(def default-horizon math/default-horizon)
+(def default-gamma math/default-gamma)
+(def default-beta math/default-beta)
+(def default-planning-temperature math/default-planning-temperature)
+(def default-beam-width math/default-beam-width)
+(def default-parameter-novelty-weight math/default-parameter-novelty-weight)
 
-(defn- finite-number? [x]
-  (and (number? x)
-       (let [d (double x)]
-         (and (== d d) (< (Math/abs d) Double/POSITIVE_INFINITY)))))
-
-(defn- check-vector [label v n]
-  (when-not (and (sequential? v) (= (count v) (long n))
-                 (every? finite-number? v))
-    (throw (ex-info (str label " must be a finite numeric vector of length " n)
-                    {:error :invalid-efe-input :field label
-                     :value v :expected n})))
-  (mapv double v))
-
-(defn preference-distribution
-  "P_g(o) = softmax(beta * log-preference C_g(o))."
-  [preferences beta]
-  (let [prefs (vec preferences)
-        b (double beta)
-        _ (when-not (and (finite-number? beta) (pos? b))
-            (throw (ex-info "preference beta must be positive finite"
-                            {:error :invalid-efe-input :beta beta})))
-        _ (when-not (and (seq prefs) (every? finite-number? prefs))
-            (throw (ex-info "preferences must be a non-empty finite numeric vector"
-                            {:error :invalid-efe-input :preferences preferences})))
-        n (count prefs)
-        z (double-array n)]
-    (dotimes [i n] (aset z i (* b (double (nth prefs i)))))
-    (vec (numeric/softmax-region n z))))
-
-(defn- cost-of-action [costs action actions]
-  (let [c (cond
-            (nil? costs) 0.0
-            (number? costs) (double costs)
-            (map? costs) (double (get costs action 0.0))
-            (sequential? costs) (if (and (>= (long action) 0)
-                                         (< (long action) (count costs)))
-                                  (double (nth costs (long action)))
-                                  0.0)
-            :else (throw (ex-info "costs must be a number, map or vector"
-                                  {:error :invalid-efe-input :costs costs})))
-        c (double c)]
-    (when-not (finite-number? c)
-      (throw (ex-info "action cost must be finite"
-                      {:error :invalid-efe-input :action action :cost c})))
-    c))
-
-(defn- kl-divergence
-  "KL(q || p) for finite probability vectors, skipping zero q terms."
-  ^double [q p]
-  (loop [i 0 acc 0.0]
-    (if (< i (count q))
-      (let [qi (double (nth q i))
-            pi (double (nth p i))]
-        (cond
-          (and (<= qi 0.0) (<= pi 1e-300)) (recur (inc i) acc)
-          (<= qi 0.0) (recur (inc i) acc)
-          (<= pi 0.0) (recur (inc i) (+ acc 1.0e12))
-          :else (recur (inc i)
-                       (+ acc (* qi (Math/log (/ qi pi)))))))
-      acc)))
-
-(defn- digamma ^double [^double x]
-  (loop [v x acc 0.0]
-    (if (< v 8.0)
-      (recur (+ v 1.0) (- acc (/ 1.0 v)))
-      (let [iv (/ 1.0 v)
-            iv2 (* iv iv)]
-        (+ acc (- (Math/log v) (* 0.5 iv) (* (/ 1.0 12.0) iv2))
-           (* (/ 1.0 120.0) iv2 iv2)
-           (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
-
-(defn- dirichlet-row-alphas [model action state]
-  (belief/validate-action-model model)
-  (let [S (long (:states model))
-        O (long (:outcomes model))
-        a (long action)
-        s (long state)
-        _ (when-not (and (>= a 0) (< a (long (:actions model))))
-            (throw (ex-info "action model action out of range"
-                            {:error :invalid-action-model :action action})))
-        _ (when-not (and (>= s 0) (< s S))
-            (throw (ex-info "action model state out of range"
-                            {:error :invalid-action-model :state state})))
-        prior (double (:prior model))
-        base (* (+ (* a S) s) O)]
-    (vec (for [o (range O)]
-           (+ prior (double (nth (:outcome-counts model) (+ base o))))))))
-
-(defn- dirichlet-novelty-value [alphas]
-  (let [total (reduce + 0.0 alphas)
-        q (mapv #(/ (double %) total) alphas)
-        h (preference/entropy q)
-        psi-total (digamma (+ total 1.0))
-        e-term (reduce + 0.0
-                       (for [o (range (count q))
-                             :let [qo (double (nth q o))
-                                   ao (double (nth alphas o))]]
-                         (* qo (- (digamma (+ ao 1.0)) psi-total))))]
-    (max 0.0 (+ h e-term))))
-
-(defn- dirichlet-row-novelty
-  "Expected parameter information gain about one outcome Dirichlet row from
-  one additional outcome draw (closed-form expected entropy difference)."
-  ^double [model action state]
-  (dirichlet-novelty-value (dirichlet-row-alphas model action state)))
-
-(defn dirichlet-parameter-novelty
-  "Public helper: posterior Dirichlet parameter novelty for (action,state)."
-  [model action state]
-  (dirichlet-row-novelty model action state))
+(def preference-distribution math/preference-distribution)
+(def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
 
 (defn prepare-model
   "Precompute transition matrices, outcome likelihood rows and Dirichlet
@@ -151,7 +44,7 @@
         rows (vec (for [a (range A)] (belief/action-outcome-likelihood model a)))
         novs (vec (for [a (range A)]
                     (vec (for [s (range S)]
-                           (dirichlet-row-novelty model a s)))))]
+                           (math/dirichlet-row-novelty model a s)))))]
     {:schema-version 1
      :actions A :states S :outcomes O
      :observations (long (:observations model 0))
@@ -159,149 +52,10 @@
      :outcome-likelihoods rows
      :parameter-novelty novs}))
 
-(defn- check-action! [prep action]
-  (let [A (long (:actions prep))
-        a (long action)]
-    (when-not (and (>= a 0) (< a A))
-      (throw (ex-info "EFE action out of range"
-                      {:error :invalid-efe-input :action action :actions A})))
-    a))
-
-(defn- normalize-belief [prep state-belief]
-  (let [S (long (:states prep))
-        b (check-vector :state-belief state-belief S)]
-    (when-not (every? #(>= (double %) 0.0) b)
-      (throw (ex-info "state-belief must be non-negative"
-                      {:error :invalid-efe-input :state-belief state-belief})))
-    (let [bsum (reduce + 0.0 b)]
-      (when-not (> bsum 0.0)
-        (throw (ex-info "state-belief must have positive mass"
-                        {:error :invalid-efe-input :state-belief state-belief})))
-      (mapv #(/ (double %) bsum) b))))
-
-(defn- term-weights [opts]
-  (let [rw (double (or (:risk-weight opts) 1.0))
-        iw (double (or (:info-gain-weight opts) 1.0))
-        cw (double (or (:cost-weight opts) 1.0))
-        intw (double (or (:intrinsic-weight opts) 1.0))
-        pw (double (or (:parameter-novelty-weight opts)
-                       default-parameter-novelty-weight))]
-    (when-not (every? #(and (finite-number? %) (>= (double %) 0.0))
-                      [rw iw cw intw pw])
-      (throw (ex-info "EFE term weights must be finite non-negative"
-                      {:error :invalid-efe-input})))
-    {:rw rw :iw iw :cw cw :intw intw :pw pw}))
-
-(defn- action-intrinsic [opts a]
-  (let [ib (:intrinsic-bonus opts)
-        intrinsic (cond
-                    (nil? ib) 0.0
-                    (map? ib) (double (get ib a 0.0))
-                    (sequential? ib) (double (get (vec ib) a 0.0))
-                    :else (throw (ex-info "EFE :intrinsic-bonus must be a map or vector"
-                                          {:error :invalid-efe-input})))]
-    (when-not (and (finite-number? intrinsic) (>= intrinsic 0.0))
-      (throw (ex-info "EFE intrinsic bonus must be finite non-negative"
-                      {:error :invalid-efe-input :action a :bonus intrinsic})))
-    intrinsic))
-
-(defn- outcome-dist [rows b]
-  (let [O (count (first rows))
-        S (count b)
-        raw (vec (for [o (range O)]
-                   (reduce + 0.0
-                           (for [s (range S)]
-                             (* (double (nth b s))
-                                (double (nth (nth rows s) o)))))))
-        total (reduce + 0.0 raw)]
-    (mapv #(/ (double %) (if (pos? total) total 1.0)) raw)))
-
-(defn- predictive-values [rows b prefs beta]
-  (let [q-o (outcome-dist rows b)
-        p-g (preference-distribution prefs beta)
-        scaled (mapv #(* beta (double %)) prefs)
-        exp-util (preference/expected-utility q-o scaled)
-        risk (kl-divergence q-o p-g)
-        ambiguity (reduce + 0.0
-                          (for [s (range (count b))]
-                            (* (double (nth b s))
-                               (preference/entropy (nth rows s)))))
-        entropy-q (preference/entropy q-o)]
-    {:q-o q-o :exp-util exp-util :pragmatic (- (double exp-util))
-     :risk risk :ambiguity ambiguity :entropy-q entropy-q}))
-
-(defn- next-belief [tm b]
-  (let [S (count b)]
-    (vec (for [sp (range S)]
-           (reduce + 0.0
-                   (for [s (range S)]
-                     (* (double (nth b s))
-                        (double (nth (nth tm s) sp)))))))))
-
 (defn- step-efe-prepared
   [prep action state-belief preferences opts]
-  (let [a (check-action! prep action)
-        b (normalize-belief prep state-belief)
-        S (long (:states prep))
-        O (long (:outcomes prep))
-        A (long (:actions prep))
-        prefs (check-vector :preferences preferences O)
-        beta (double (or (:beta opts) default-beta))
-        w (term-weights opts)
-        rows (get-in prep [:outcome-likelihoods a])
-        tm (get-in prep [:transition-matrices a])
-        novs (get-in prep [:parameter-novelty a])
-        pv (predictive-values rows b prefs beta)
-        info (preference/info-gain rows b)
-        b-next (next-belief tm b)
-        min-obs (long (or (:min-observations opts) 1))
-        fallback? (or (true? (:fallback? opts))
-                      (< (long (:observations prep 0)) min-obs))
-        latent-efe (if fallback?
-                     (double (:pragmatic pv))
-                     (- (* (double (:rw w)) (double (:pragmatic pv)))
-                        (* (double (:iw w)) (double info))))
-        pn (if fallback?
-             0.0
-             (reduce + 0.0
-                     (for [s (range S)]
-                       (* (double (nth b s)) (double (nth novs s))))))
-        cost (cost-of-action (:costs opts) a A)
-        dp (ext/duration-plan opts a (double (or (:gamma opts) default-gamma)) cost)
-        td (ext/top-down-term (ext/state-prior-plan opts S) b-next)
-        cost-term (if dp (double (:duration-cost dp)) cost)
-        intrinsic (action-intrinsic opts a)
-        total-base (+ latent-efe (* (double (:cw w)) cost-term)
-                      (- (* (double (:pw w)) pn))
-                      (- (* (double (:intw w)) intrinsic)))
-        total-efe (if td (+ total-base (double (:top-down td))) total-base)
-        method (if fallback? :posterior-payoff
-                   :latent-state-risk-ambiguity-info-gain)
-        base-terms {:expected-utility (double (:exp-util pv))
-                    :pragmatic-cost (double (:pragmatic pv))
-                    :risk (double (:risk pv))
-                    :ambiguity (double (:ambiguity pv))
-                    :info-gain info
-                    :parameter-novelty pn
-                    :kl (double (:risk pv))
-                    :entropy (double (:entropy-q pv))
-                    :cost cost
-                    :intrinsic-bonus intrinsic
-                    :efe latent-efe
-                    :total-efe total-efe
-                    :fallback? (boolean fallback?)
-                    :method method}
-        terms (cond-> base-terms
-                dp (assoc :expected-duration (:expected-duration dp)
-                          :duration-discount (:duration-discount dp)
-                          :duration-cost (:duration-cost dp))
-                td (assoc :top-down (:top-down td)
-                          :state-prior-scalar (:state-prior-scalar td)))]
-    (cond-> {:action a :state-belief b :outcome-dist (:q-o pv)
-             :outcome-likelihood rows :next-state-belief b-next
-             :fallback? (boolean fallback?) :method method :terms terms}
-      dp (assoc :duration (:expected-duration dp)
-                :duration-discount (:duration-discount dp)))))
+  (math/step-efe-prepared prep {:action action :state-belief state-belief
+                                :preferences preferences :opts opts}))
 
 (defn step-efe
   "One-step EFE terms for `action` under current state belief. Options:
@@ -349,10 +103,10 @@
         gamma (double (or (:gamma opts) default-gamma))
         temp (double (or (:planning-temperature opts) default-planning-temperature))
         beam-width (validate-beam-width (or (:beam-width opts) default-beam-width))]
-    (when-not (and (finite-number? gamma) (<= 0.0 gamma 1.0))
+    (when-not (and (math/finite-number? gamma) (<= 0.0 gamma 1.0))
       (throw (ex-info "EFE :gamma must be in [0,1]"
                       {:error :invalid-efe-input :gamma gamma})))
-    (when-not (and (finite-number? temp) (pos? temp))
+    (when-not (and (math/finite-number? temp) (pos? temp))
       (throw (ex-info "EFE :planning-temperature must be positive"
                       {:error :invalid-efe-input :planning-temperature temp})))
     {:horizon horizon :gamma gamma :temp temp :beam-width beam-width}))
@@ -378,7 +132,7 @@
                         {:error :invalid-efe-input :state s :states S})))
       (mapv #(if (= (long %) s) 1.0 0.0) (range (long S))))
     (contains? opts :state-belief)
-    (check-vector :state-belief (:state-belief opts) S)
+    (math/check-vector :state-belief (:state-belief opts) S)
     :else (vec (repeat (long S) (/ 1.0 (double S))))))
 
 (defn- rollout-setup [model opts]
@@ -386,7 +140,7 @@
         S (long (:states model))
         O (long (:outcomes model))
         {:keys [horizon gamma temp beam-width]} (rollout-scalars opts)
-        prefs (check-vector :preferences (:preferences opts) O)
+        prefs (math/check-vector :preferences (:preferences opts) O)
         actions (checked-actions :candidate (or (:actions opts) (range A)) A)
         cont-actions (checked-actions :continuation
                                       (or (:continuation-actions opts) (range A)) A)
