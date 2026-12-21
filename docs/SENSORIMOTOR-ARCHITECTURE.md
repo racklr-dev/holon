@@ -319,22 +319,88 @@ observation-block digest instead of collapsing to `:default`; and
 preserved initial values instead of depleted `values-before`, preventing
 need leakage across episodes.
 
-**Parked S1b-2 note (not modified):** `src/holon/spatial/online.clj`
-`rebuild-skip-masks` uses `(dotimes [j (inc i) n] ...)`. `dotimes` expects a
-two-element binding `[j n]`, so the extra form is ignored and `j` iterates
-`0..i`, setting diagonal self-skip bits and redundant lower-triangle pairs.
-Exact fix when unparked (parked path intentionally untouched/unstaged pending
-user authorization): replace with `(doseq [j (range (inc i) n)] ...)` (or an
-equivalent loop starting at `(inc i)`), and add a guarded unit test asserting
-diagonal mask bits are clear and off-diagonal mask bits are symmetric exactly
-for `:rel-partners`/`:id-groups`/shared `:id-roots` pairs.
+`holon-eow.17` fixes final review seams: metastable split transfer descriptors
+use containment overlap `|A∩B|/min(|A|,|B|)` instead of symmetric Jaccard so
+clean 3-way and asymmetric 2-way splits stay splits rather than becoming
+births; policy epsilon importance weighting leaves the current-step
+`pi(a*)/b(a*)` increment unclipped while carried eligibility traces (and lazy
+rho history) use `min(1, rho)`, preserving zero drift under constant advantage
+and the `1/(1-eps)` bound; agenda prunes expired cooldown entries each tick;
+and perceptual lattice observation recomputes `lam-ch`/`chsum` from active
+observed children only before loss-child tracking, matching `obs-ch`.
+
+`holon-eow.16` fixes planning/telemetry parity: EFE rollout and
+hierarchy option-rollout margins are best-vs-second-best EFE (zero for <2
+candidates) rather than max-min, so two tied top options cannot look
+high-confidence because a poor third option exists; `temporal-memory-snapshot`
+passes TM `:max-segments-per-cell` to `connection-summary` so segment-cap
+boundedness and per-cell saturation indicators are populated; and the
+`region.state` slow scalar phase-channels path restricts decision evidence to
+active regions (or all regions when no active set is present), matching the
+fast path (follow-up `759951c`).
+
+`holon-eow.15` (explicitly requested parked-path fix) touches only
+`src/holon/spatial/online.clj` and `test/holon/spatial_online_test.clj`:
+`rebuild-skip-masks` uses an explicit `range` from `(inc i)` to `n` (no
+diagonal self bits and symmetric off-diagonal masks) and `consolidate` aligns
+batch spectral unit targets to current online positions with a deterministic
+3x3 Procrustes/Kabsch polar frame (orthogonal including sign/reflection) before
+anchor blending, so rings/tori and degenerate-eigen rewiring do not drag
+points across the sphere. Parked `spatial-s1b2` result artifacts and other
+parked files are untouched.
+
+`holon-eow.14` removes top-down apical goal collisions: goal slots encode
+`:goal-active-bits` contiguous bits starting at `slot * active-bits` (16
+disjoint 4-bit codes in 64-bit width), so Option 1/2 can no longer match or
+activate Option 0; hierarchy level apical offsets use the full goal block
+width (`level * goal-block-width` modulo configured TM apical width), keeping
+level bands disjoint when the apical range holds them.
+
+`holon-eow.13` fixes emergent hierarchy evidence/closure: spawned levels keep
+duration nodes at the configured uninformative prior instead of collapsing
+them with lower-level transition totals, and transfer real lower-level outcome
+counts proportionally by mapped transition targets (no fabricated uniform
+outcome rows), preserving novelty and reach selection; terminal episode close
+maps and bubbles basin state and accumulated sojourn summaries level-by-level
+so Level2+ target reaches score success and sojourn/outcome evidence accrues;
+hierarchy resync archives retired Level2+ option goals and clears stale
+goal-SDR blocks when no option is current.
+
+`holon-eow.12` fixes soft scope grounding and arbiter hot paths: `:scope-soft`
+belief maps top-k centroid ids through the grounding registry's state indices
+and computes similarities from pre-observe centroids; need-move shaping scales
+displacement by need span so 0-100 need utilities are not drowned by
+novelty/cost; `arbiter/value-estimates` and runtime arbiter observation call
+directly (no per-step `requiring-resolve`), with scratch-buffer feature stats
+and full non-adjacent duplicate rejection.
+
+`holon-eow.11` makes default scope-grounded transitions close on the next
+observation (`:grounding-pending` carries step-t transition data until the
+next observed state resolves real `s_t -> s_{t+1}` rather than self-loops);
+hierarchy prepares episodes after scope/regions with `:scope-fine-id`
+fallback so terminal/post-reset step 0 receives a top-down prior; curiosity
+keys are computed after scope and use the fine scope id; runtime
+`:efference-copy` standard attention uses `:reward-focus-mode :current` so
+ECAN reward/goal associations credit step-t focus while `agent/loop` keeps
+its `:prior` default.
+
+`holon-eow.10` syncs action-model active-state indices: transition rows
+normalize over the effective active-state partition (declared active union
+allocated/counting states, denominator over active/unseen) with novelty prior
+mass, `action-model-update` unions state and next-state indices and resets
+prepared EFE cache only on active-set change, and runtime syncs the grounding
+registry indices and reattaches prepared-cache metadata across clone/
+snapshot/restore.
+
+`holon-eow.8` fixes supporting-module seams: agenda election/ranking excludes
 
 `holon-eow.7` fixes metastable/hierarchy/grounding seams:
 `metastable-discovery` undoes stationary `sqrt(pi)` weighting and
 row-normalizes normalized symmetric eigenvector coordinates (Ng-Jordan-Weiss)
 before k-means so room connectivity clusters survive skewed visit frequency;
-spawned levels seed stay/reach transition counts, uniform outcome rows,
-duration nodes and consistent model observations so a new level leaves
+spawned levels seed stay/reach transition counts and real lower-level outcome
+evidence (refined in `holon-eow.13` to leave duration nodes at prior and map
+outcomes proportionally instead of uniform rows) so a new level leaves
 fallback and selects meaningful reach options instead of tying at zero and
 locking onto stay; interrupt checks skip options selected on the current tick
 (elapsed sojourn 0); fresh-episode initialization runs before the first
@@ -368,9 +434,10 @@ segment. TM adds dedicated `:apical-activation-threshold` (default 3) and
 4-bit hierarchy option encodings can match and activate apical segments;
 legacy params/checkpoints missing those keys fall back to the basal
 thresholds. `efference-apical-input` maps each level's goal SDR bits with a
-per-level offset (`level * active-bits` modulo apical width via
-`hierarchy-goals/level-apical-bits`) so levels remain distinct. Checkpoints
-validate and preserve the optional new integer params.
+per-level offset of the full goal block width (`level * goal-block-width`
+modulo apical width via `hierarchy-goals/level-apical-bits`, updated in
+`holon-eow.14` together with stride-`active-bits` slot codes) so levels remain
+distinct. Checkpoints validate and preserve the optional new integer params.
 
 `holon-eow.4` fixes credit-assignment seams: habitual learning defaults to a
 bounded replacing trace with soft trace-cut on suboptimal EFE/arbiter

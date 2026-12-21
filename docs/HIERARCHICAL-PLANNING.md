@@ -25,11 +25,16 @@ Review-5 (`holon-907`) hardening landed on top of the e7h contract at
 `470a467` (`907.7`), `6039e81` (`907.8`), and `5dcb956` (`907.10`);
 review-5 final docs/baseline/verification is `907.9` (see §7 review-5 batch).
 Hierarchy remains opt-in/default-off and accepted artifacts remain untouched.
-Architecture-seam follow-up `holon-eow.7`/`.8` adds spectral embedding
-row-normalization, spawned-level evidence seeding, same-tick interrupt guarding,
+Architecture-seam follow-up `holon-eow.7`/`.8`/`.10`–`.14`/`.17` adds spectral
+embedding row-normalization, spawned-level evidence seeding (real proportional
+outcome evidence, unseeded duration priors), same-tick interrupt guarding,
 pre-decision fresh-episode initialization, grounding outcome
-utilities/range-normalized encoding, and agenda/runtime attention/curiosity/loop
-fixes; see `SENSORIMOTOR-ARCHITECTURE.md` and `README.md`.
+utilities/range-normalized encoding, agenda/runtime attention/curiosity/loop
+fixes, active-state action-model normalization/indexing, deferred
+scope-grounded transitions and hierarchy timing, stride/block-width apical goal
+codes, terminal Level2+ basin/sojourn bubbling, resync goal retirement,
+best-vs-second option margins and containment-overlap split classification;
+see `SENSORIMOTOR-ARCHITECTURE.md` and `README.md`.
 
 ## 1. Goals, non-goals and integration invariants
 
@@ -321,7 +326,8 @@ and engine output/snapshots remain byte-identical to baseline.
   existing mapping and encode with the deterministic bounded hash projection
   `slot = (stable-hash id) mod width` (bounded, no unbounded growth). SDR
   encoding of an option ID uses `:goal-active-bits` (default 4) active bits
-  from the slot block.
+  strided by that width starting at `slot * active-bits` (so 16 disjoint 4-bit
+  codes tile a 64-bit block and adjacent slots never overlap).
 
 ### 3.2 Sparse Semi-Markov option model (`holon.agent.semimarkov`)
 
@@ -479,8 +485,10 @@ A5/layout spectral code; not forcing `holon.spatial` reuse) produces:
   (default 64 primitive ticks), `:min-evidence-observations` (default 20),
   `:partition-hysteresis` (default 2 consecutive cadences / overlap
   threshold `:min-overlap 0.5`). No partitioning per frame. Split/merge
-  detection compares new partition to previous by member Jaccard/overlap with
-  hysteresis; births/splits/merges route through `holon.agent.grounding`
+  detection compares new partition to previous by member containment overlap
+  `|A∩B|/min(|A|,|B|)` (not symmetric Jaccard, so 3-way and asymmetric splits
+  stay splits) with hysteresis; births/splits/merges route through
+  `holon.agent.grounding`
   registry semantics (`ensure-state` bounded by `max-active`, `archive-state`,
   `merge-states` folding). The partitioner separates the active basin cap
   (`:max-basins`) from cumulative ID allocation capacity (default bounded
@@ -726,12 +734,13 @@ When enabled, hierarchy is part of the single loop:
    candidate primitive actions in the shared action space. No coordinator
    code ever returns or injects a primitive action in place of the decision.
 4. **TM apical/goal context:** runtime `:efference-copy` standard
-   collaborator passes `:apical-input` = active goal/option SDR bits (mapped
-   to the configured TM `:apical-input-size` with per-level offsets
-   `level * goal-active-bits` modulo apical width, empty when no active goal
-   or hierarchy off) to `tm/depolarize-step` alongside selected action SDR.
-   TM uses dedicated `:apical-activation-threshold` (default 3) and
-   `:apical-min-threshold` (default 2) separate from basal thresholds so
+   collaborator passes `:apical-input` = active goal/option SDR bits (each
+   option code uses `goal-active-bits` bits strided by active-bits in the goal
+   block; mapped to the configured TM `:apical-input-size` with per-level
+   offsets of the full `goal-block-width` modulo apical width, empty when no
+   active goal or hierarchy off) to `tm/depolarize-step` alongside selected
+   action SDR. TM uses dedicated `:apical-activation-threshold` (default 3)
+   and `:apical-min-threshold` (default 2) separate from basal thresholds so
    4-bit option encodings can match/activate apical segments; older params
    without those keys fall back to basal thresholds. Next tick's
    `activate-step` uses the stored `:prev-apical-input` for apical
@@ -877,10 +886,14 @@ When enabled, hierarchy is part of the single loop:
   spawn only on the slow consolidation cadence (sustained residual window,
   transition evidence count, graph diameter > level horizon, timescale/dwell/
   flux partition, hysteresis cadences, max-levels/spawn-max-levels caps), seeds
-  spawned levels with aggregated stay/reach transition counts, uniform
-  outcome rows, duration nodes and observations consistent with transition
-  mass (so selection leaves fallback and does not tie/stay-lock) plus portal
-  exits, and repartitions top levels; `hierarchy-transfer` routes counts, outcomes,
+  spawned levels with aggregated stay/reach transition counts, real lower
+  outcome counts distributed proportionally by mapped transition targets (no
+  fabricated uniform rows), duration nodes left at the configured prior
+  (unseeded) and observations consistent with transition mass so selection
+  leaves fallback and does not tie/stay-lock, plus portal exits, and
+  repartitions top levels; terminal episode close maps and bubbles basin and
+  sojourn summaries level-by-level so Level2+ target reaches score success;
+  resync archives retired Level2+ option goals and clears stale goal SDRs; `hierarchy-transfer` routes counts, outcomes,
   failures/damage, durations, portals and options through metastable split/
   merge/birth descriptors preserving unaffected rows and stable survivor IDs.
   `hierarchy-interrupts` advances the shared two-sided CUSUM detector from

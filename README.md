@@ -59,25 +59,36 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   [HIERARCHICAL-PLANNING.md](docs/HIERARCHICAL-PLANNING.md). Hierarchy remains
   default-off.
 
-The `holon-eow` architecture-seam batch (`eow.1`–`.8`) fixes scope/grounding
-and HTM wiring, grounded action-model normalization/caching, continuous skill
-proposals and confidence-gated decision fusion, soft/replacing habitual
-traces with bootstrapped arbiter TD and persistent RNG state, action-conditioned
-TM learning/apical thresholds, visual change thresholds and SP synapse caps,
-metastable spectral normalization, spawned-level evidence seeding,
-same-tick interrupt guarding and pre-decision fresh-episode initialization,
+The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
+and HTM wiring, grounded action-model normalization/active-state indices and
+prepared-cache lifecycle, continuous skill proposals and confidence-gated
+decision fusion, soft/replacing habitual traces with bootstrapped arbiter TD
+and persistent RNG state, action-conditioned TM learning/apical thresholds,
+visual change thresholds and SP synapse caps, metastable spectral
+normalization and containment-overlap splits, spawned-level evidence seeding
+without fabricated outcomes or collapsed durations, same-tick interrupt
+guarding and pre-decision fresh-episode initialization, deferred
+scope-grounded transitions and aligned hierarchy/curiosity/attention timing,
 healthy-range grounding outcome utilities and span-normalized outcome encoding,
-agenda blocked/deferred election, runtime ECAN sensory/region items and focus
-union, curiosity baselines/keys, and terminal loop need reset. Verified
-default changes are documented in `SENSORIMOTOR-ARCHITECTURE.md`, including
-visual `:change-threshold 0.01`, SP initial synapse caps, TM
-`:action-min-threshold 1` and apical thresholds 3/2, habitual soft
-trace-cut/replacing traces, arbiter TD bootstrapping, skill/decision confidence
-semantics, grounding outcome utilities and agenda/curiosity/attention/loop
-fixes. Accepted v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and
-C0 hashes remain unchanged; the parked S1b-2 `spatial.online`
-`rebuild-skip-masks` bug is documented only and left untouched. Provenance and
-clean-archive results are in
+scope-soft registry mapping and span-scaled need shaping, disjoint apical goal
+codes and full-block level bands, terminal Level2+ basin/sojourn bubbling and
+resync goal retirement, best-vs-second planning margins, TM segment-cap
+telemetry, phase-channel evidence parity, Procrustes-aligned spatial sleep
+consolidation with corrected skip-mask iteration, unclipped current-step
+policy importance increments, cooldown pruning and active-only perceptual
+lattice loss. Verified default changes are documented in
+`SENSORIMOTOR-ARCHITECTURE.md`, `HIERARCHICAL-PLANNING.md`, and the agent/
+hierarchy sections, including visual `:change-threshold 0.01`, SP initial
+synapse caps, TM `:action-min-threshold 1` and apical thresholds 3/2, habitual
+soft trace-cut/replacing traces, arbiter TD bootstrapping, skill/decision
+confidence semantics, grounding outcome utilities, scope-soft/need-move
+scaling, attention current-focus runtime mode, spawned priors/outcome
+transfer, stride/block-width apical goal codes, policy importance weighting,
+margin/evidence/telemetry parity and agenda/curiosity/loop fixes. Accepted
+v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and C0 hashes remain
+unchanged; `spatial.online` skip-mask/Procrustes fixes were explicitly
+requested for `.15` and are limited to that source and test pair. Provenance
+and clean-archive results are in
 [QUALITY-BASELINE-REVIEW.md](docs/QUALITY-BASELINE-REVIEW.md).
 
 ## Real-text LM runs

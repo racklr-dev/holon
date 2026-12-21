@@ -25,6 +25,64 @@ SHA-256 is
   the `holon-csr.8` bead evidence. Older baseline details below are retained
   for history.
 
+## Clean-archive verification: architecture seam fixes `holon-eow.1`–`.17` (2026-12-21)
+
+Verified from a clean `git archive 15c0585` extraction outside the working
+tree (no dirty or uncommitted files involved). Baseline unchanged at
+`ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`: no
+baseline refresh was needed or requested; any refresh remains subject to user
+review.
+
+- Engine: **946 tests / 205,230 assertions**, zero
+  failures/errors, including layout and domain-neutral guard tests
+  (`holon.layout-test`, `holon.source-hygiene-test`).
+- Bench: **42 tests / 2,832 assertions**, zero failures.
+- Doom unit: **109 tests / 3,971 assertions**, zero failures;
+  sidecar integration tests were skipped because `DOOM_PYTHON`/ViZDoom is not
+  configured in this environment (no sidecar pass claimed).
+- Quality selftest: **15 tests / 76 assertions**
+  green.
+- Quality gate: **PASS** against the unchanged schema-2 baseline
+  (`jolt-metrics` v0.9.0, config SHA-256 unchanged): files=368,
+  unreadable=0, functions=6226, loc=123720, queue=938 (333 critical /
+  605 warning), lints=91, duplicates=128, duplicate-top-level-defs=0; queue
+  delta fixed=1, improved=6, worse=0, new=0; lint new-or-worse=0;
+  duplicate-family new=0, fixed=0.
+- C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+  `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+  `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+  only timing fields vary.
+- Accepted artifacts unchanged from `e0ed382`: zero diff under
+  `demos/doom/results/`, `bench/results/`, and `demos/doom/fixtures/`,
+  including `demos/doom/results/spatial-s1b2/`. The explicit `.15`
+  authorization edits only `src/holon/spatial/online.clj` and
+  `test/holon/spatial_online_test.clj` (skip-mask range loop and deterministic
+  Procrustes/Kabsch sleep alignment); no other parked paths were touched.
+- `holon-eow.10`–`.17` fixes are summarized in
+  `docs/SENSORIMOTOR-ARCHITECTURE.md`, `docs/HIERARCHICAL-PLANNING.md`,
+  `README.md`, and the agent/hierarchy sections: active-state action-model
+  normalization/indexing and prepared-cache lifecycle; deferred
+  scope-grounded transition closure, hierarchy prep/curiosity ordering and
+  current-focus attention timing; scope-soft registry mapping and span-scaled
+  need-move utilities with direct arbiter calls; unseeded spawned duration
+  priors with real proportional outcome evidence, terminal Level2+
+  basin/sojourn bubbling and resync goal retirement; stride/block-width
+  disjoint apical goal codes; Procrustes-aligned spatial sleep consolidation
+  with correct skip masks; best-vs-second planning margins, TM segment-cap
+  telemetry and fast/slow phase-channel evidence parity; containment-overlap
+  split classification, unclipped current-step policy importance increments,
+  cooldown pruning and active-only perceptual lattice loss.
+- Bead evidence: `.10` clean archive at `799922c`; `.11`–`.14` clean archive
+  at `8b0ee96` (engine 935/205,152, quality PASS, C0 PASS serial); `.15`–`.17`
+  and final `.9` verification at `15c0585` above. Full child commit series:
+  `.10` `bea7c93`/`799922c`; `.11` `d267c51`/`12803e3`/`f83c9e5`/`4a23d95`;
+  `.12` `e91b694`/`73e99d2`/`d158f89`; `.13`
+  `8f96e83`/`c26e2c6`/`c5464ec`/`8b0ee96`; `.14` `2bca158`/`53a7bf2`;
+  `.15` `d15bc3f`/`f4e2e2e`; `.16` `980a1ae`/`d777ac9`; `.17`
+  `9310a29`/`18ddbd0`; follow-up `.16` parity/perf fixes
+  `28bcab0`/`759951c`/`15c0585`.
+
 ## Clean-archive verification: architecture seam fixes `holon-eow.1`–`.8` (2026-12-21)
 
 Verified from a clean `git archive 5eac1a1` extraction outside the working

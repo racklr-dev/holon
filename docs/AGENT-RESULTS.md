@@ -254,14 +254,14 @@ baseline-only):
   normalized effective step. Setting `:step-normalize? false` on a critic,
   Q actor or policy restores the legacy unscaled per-bit updates bit-exactly
   (opt-in only; default keys stay absent when enabled).
-- `holon.agent.policy` clips per-decision importance ratios for mixed
-  epsilon-greedy behavior to `rho = min(1, pi(a*)/b(a*))` before using them
-  as the new trace gain and as carried/inactive trace factors. `rho-history`
-  stores cumulative logs of these clipped ratios (all `<= 0`), so carried
-  trace products are bounded instead of growing exponentially when
-  `lambda*gamma/(1-epsilon) > 1`; long-episode trace-norm regression test
-  covers the bounded behavior. Trace-only inspection/stats remain unchanged;
-  zero-advantage exploration drift and bandit learning tests stay green.
+- `holon.agent.policy` uses the unclipped current-step importance ratio
+  `pi(a*)/b(a*)` for the new policy-gradient increment while carried eligibility
+  traces and inactive-feature `rho-history` factors use
+  `min(1, pi(a*)/b(a*))` (updated by `holon-eow.17`). This preserves zero drift
+  under constant advantage and the `1/(1-epsilon)` bound while keeping carried
+  trace products bounded when `lambda*gamma/(1-epsilon) > 1`; long-episode
+  trace-norm, zero-drift and bandit-learning tests stay green. Trace-only
+  inspection/stats remain unchanged.
 - Regression tests cover dense-SDR convergence and one-step magnitude in
   value/q/policy (both default and legacy opt-in), followed by updated
   reference parity and C1 chain expected values under the normalized default.
