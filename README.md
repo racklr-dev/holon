@@ -58,6 +58,12 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   interrupts and hindsight relabeling; see
   [HIERARCHICAL-PLANNING.md](docs/HIERARCHICAL-PLANNING.md). Hierarchy remains
   default-off.
+- `holon.agent.grounding` / `holon.region.belief` / `holon.agent.efe` support
+  opt-in factored observation modalities (`holon-qdz.9`): per-need
+  loss/stable/gain and per-event binary/count modalities, independent
+  conjugate likelihood tables, additive precision-weighted EFE terms and
+  dynamic per-depth preference providers, with the legacy flat schema still
+  the default.
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
 and HTM wiring, grounded action-model normalization/active-state indices and

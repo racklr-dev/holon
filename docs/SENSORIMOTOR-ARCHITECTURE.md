@@ -1012,3 +1012,50 @@ changes, accepted v5/v5-post-remediation/tuning-r1/rfn and S1b-2 untouched.
 Quality baseline refreshed from clean archive `ee3f22a` with provenance in
 `QUALITY-BASELINE-REVIEW.md`; aggregate reproduction is byte-identical and
 all 15 committed shards re-ran byte-identically in the clean archive.
+
+## Factored observation modalities (`holon-qdz.9`, Stage 0.5)
+
+Opt-in observation modality factoring sits under grounding, the region action
+model and EFE; the frozen flat schema remains the default and C0/accepted
+artifacts are unchanged.
+
+- **Factored schema (`holon.agent.grounding`):**
+  `(make-outcome-schema needs events {:factored? true ...})` returns schema v2
+  with `:mode :factored` and independent named modalities: one
+  `:categorical` loss/stable/gain modality per need (`:need/<id>`) and one
+  `:binary` or `:count` modality per event (`:event/<id>`, count specs
+  `{:id :x :type :count :max-count n}`). `encode-outcome` returns
+  `{modality-id outcome-index}` covering every modality, so simultaneous
+  events (for example hit+kill) and gain+loss need changes are not
+  winner-take-all; event collections encode presence and event maps encode
+  counts. Legacy calls without `:factored?` still return schema v1 with flat
+  entries/size and scalar encode results. `outcome-utilities` and
+  `preferences-from-needs` return per-modality vectors in factored mode and
+  legacy vectors otherwise; `log-preferences` converts either form for EFE.
+  Optional per-modality precision weights can be set by `:modality-weights`.
+- **Action model v2 (`holon.region.belief` / `belief-action-model`):** shared
+  transition Dirichlet counts are unchanged. Factored models keep one dense
+  conjugate Dirichlet count table per modality (`:modality-counts`), accept
+  factored observation maps in `action-model-update` and expose
+  `outcome-probs`, `action-outcome-likelihood`, `modality-outcome-probs`,
+  `modality-row-alphas`, `factored-outcome-likelihood` and state-merge/shock/
+  forget/combine support per modality. Legacy v1 maps, counters and APIs are
+  bit-compatible; factored models are EDN-safe and validated by
+  `validate-action-model`.
+- **Additive EFE (`holon.agent.efe-math` / `holon.agent.efe`):** for factored
+  models EFE computes per-modality expected utility, pragmatic cost, risk,
+  ambiguity, entropy, state information gain and Dirichlet parameter novelty,
+  weights each by `:modality-weights` (or modality `:precision`, default 1.0)
+  and sums them additively. Aggregate identities remain
+  `pragmatic = kl + entropy`, `efe = risk + ambiguity = pragmatic - info-gain`
+  and `total-efe = efe + cost - parameter-novelty`; per-modality detail is
+  exposed in `:modality-terms`. `prepare-model` caches per-modality likelihood
+  and novelty rows and refreshes only touched rows.
+- **Dynamic preferences:** EFE accepts static per-modality preference maps and
+  dynamic providers (`:preferences-fn` for a full map or `:modality-preferences-fns`
+  keyed by modality id). Providers receive
+  `{:depth :action :state-belief :next-state-belief :horizon :gamma}` at the
+  root and every continuation depth, so need/event preferences are evaluated
+  over trajectory depth/state rather than frozen at step 0. Runtime grounding
+  preferences flow through `log-preferences`, allowing factored schemas with a
+  matching factored action model to use the same decision path.
