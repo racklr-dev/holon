@@ -4,6 +4,7 @@
             [holon.bench.spatial-eval-test]
             [holon.bench.spatial-e6-test]
             [holon.bench.arbiter-a1-test]
+            [holon.bench.perception-test]
             [holon.bench.s1c-c0-test]
             [holon.bench.size-sweep-test]
             [holon.bench.sensory-test]))
@@ -13,6 +14,7 @@
     holon.bench.spatial-eval-test
     holon.bench.spatial-e6-test
     holon.bench.arbiter-a1-test
+    holon.bench.perception-test
     holon.bench.s1c-c0-test
     holon.bench.size-sweep-test
     holon.bench.sensory-test])
