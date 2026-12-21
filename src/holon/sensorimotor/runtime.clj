@@ -1852,15 +1852,20 @@
                      (let [base (or prepared-hierarchy rt-hierarchy)
                            defer-current? (deferred-grounding-step?
                                            grounding-cfg env-result)
-                           hctx (cond-> (assoc ctx5 :drive-features
-                                               (or drive-features' drive-features))
-                                  closed-pending
-                                  (pending-hierarchy-ctx closed-pending))]
-                       (if (and (nil? closed-pending) defer-current?)
+                           df (or drive-features' drive-features)
+                           base (if closed-pending
+                                  (hierarchy-runtime/run-stage
+                                   (assoc runtime :hierarchy base)
+                                   (pending-hierarchy-ctx
+                                    (assoc ctx5 :drive-features df)
+                                    closed-pending)
+                                   collab)
+                                  base)]
+                       (if defer-current?
                          base
                          (hierarchy-runtime/run-stage
                           (assoc runtime :hierarchy base)
-                          hctx collab))))
+                          (assoc ctx5 :drive-features df) collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
