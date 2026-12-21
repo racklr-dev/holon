@@ -1015,7 +1015,8 @@
         candidate (get-in selection [:candidate-scores action])]
     {:provenance :realized :tick step-no
      :active-columns (vec (or (:spatial-columns ctx) (:features ctx) []))
-     :action action :outcome (:outcome ctx)
+     :action action :action-sdr (vec (or (:action-sdr ctx) []))
+     :outcome (:outcome ctx)
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility (double (or (:reward ctx) 0.0))
      :phi (vec (or (:phi ctx) []))
@@ -1438,7 +1439,14 @@
                                             ctx5' terminal? step-no)
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
-        htm-final (if terminal? (tm/reset htm'') htm'')
+        [htm-final consolidation'']
+        (if terminal?
+          (let [{:keys [tm state]} (if (= :terminal (:quiet-reason consolidation'))
+                                     (consolidation/replay-consolidation
+                                      htm'' consolidation')
+                                     {:tm htm'' :state consolidation'})]
+            [(tm/reset tm) state])
+          [htm'' consolidation'])
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)
@@ -1487,7 +1495,7 @@
                  inference' (assoc :inference inference')
                  working-after-outcome (assoc :working-context working-after-outcome)
                  retrieval-final (assoc :retrieval retrieval-final)
-                 consolidation' (assoc :consolidation consolidation'))]
+                 consolidation'' (assoc :consolidation consolidation''))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

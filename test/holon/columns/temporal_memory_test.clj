@@ -5,7 +5,9 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.rng :as rng]
+            [holon.columns.connections :as conn]
             [holon.columns.temporal-memory :as tm]
+            [holon.agent.inference-policy-test]
             [holon.sensorimotor :as sm]))
 
 (defn- tm-sensorimotor-action-space []
@@ -1380,3 +1382,120 @@
         "apical growth bits are never misclassified as action bits")
     (is (= [0 1 4 5 7] (vec apical-ctx))
         "all apical growth candidates stay in apical context including high indices")))
+
+
+(deftest replay-single-observation-primes-without-self-transition-learning
+  (let [params {:column-count 2 :cells-per-column 1
+                :min-threshold 1 :activation-threshold 1
+                :reduced-basal-threshold 1 :sample-size 2
+                :initial-permanence 0.5 :connected-permanence 0.4
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.0
+                :apical-input-size 2 :action-input-size 2 :seed 42}
+        tm0 (tm/sequence-memory params)
+        [basal _] (conn/create-and-grow-segments
+                   (:basal tm0) (:rng tm0) [0] [0 2] 2 0.5)
+        tm (assoc tm0 :basal basal)
+        before (vec (get-in tm [:basal :syn-perm]))
+        out (tm/replay-trajectory
+             tm {:active-columns [0] :action-sdr [0] :macro-apical-bits [0]})]
+    (is (= before (vec (get-in out [:basal :syn-perm]))))
+    (is (= 1 (long (get-in out [:basal :seg-count]))))
+    (is (empty? (vec (:active-cells out))))))
+
+(deftest replay-scales-permanence-and-resets-without-new-segments
+  (let [params {:column-count 2 :cells-per-column 1
+                :min-threshold 1 :activation-threshold 1
+                :reduced-basal-threshold 1 :sample-size 2
+                :initial-permanence 0.5 :connected-permanence 0.4
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.0
+                :apical-input-size 2 :action-input-size 2 :seed 42}
+        tm0 (tm/sequence-memory params)
+        [basal _] (conn/create-and-grow-segments
+                   (:basal tm0) (:rng tm0) [1] [0 2] 2 0.5)
+        tm (assoc tm0 :basal basal)
+        action-synapse (.indexOf (vec (get-in tm [:basal :syn-pre])) 2)
+        p0 (aget ^doubles (get-in tm [:basal :syn-perm]) action-synapse)
+        out (tm/replay-trajectory
+             tm {:steps [{:active-columns [0] :action-sdr [0]
+                           :macro-apical-bits [0]}
+                          {:active-columns [1] :action-sdr [0]
+                           :macro-apical-bits [0]}]} {})
+        p1 (aget ^doubles (get-in out [:basal :syn-perm]) action-synapse)]
+    (is (< (Math/abs (- 0.035 (- p1 p0))) 1.0e-6))
+    (is (= 1 (long (get-in out [:basal :seg-count]))))
+    (is (empty? (vec (:active-cells out))))
+    (is (empty? (vec (:winner-cells out))))))
+
+(deftest replay-learns-transitions-with-the-previous-action
+  (let [params {:column-count 2 :cells-per-column 1
+                :min-threshold 1 :activation-threshold 1
+                :reduced-basal-threshold 1 :sample-size 2
+                :initial-permanence 0.5 :connected-permanence 0.4
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.0
+                :apical-input-size 2 :action-input-size 2 :seed 42}
+        tm0 (tm/sequence-memory params)
+        [basal _] (conn/create-and-grow-segments
+                   (:basal tm0) (:rng tm0) [1] [0 2] 2 0.5)
+        tm (assoc tm0 :basal basal)
+        pre (vec (get-in tm [:basal :syn-pre]))
+        action-synapse (.indexOf pre 2)
+        p0 (aget ^doubles (get-in tm [:basal :syn-perm]) action-synapse)
+        out (tm/replay-trajectory
+             tm {:steps [{:active-columns [0] :action-sdr [0]}
+                         {:active-columns [1] :action-sdr [1]}]})
+        p1 (aget ^doubles (get-in out [:basal :syn-perm]) action-synapse)]
+    (is (<= 0 action-synapse))
+    (is (< (Math/abs (- 0.035 (- p1 p0))) 1.0e-6))))
+
+(deftest replay-apical-context-improves-only-intended-motor-score
+  (let [tm0 ((var-get (resolve 'holon.agent.inference-policy-test/motor-tm)))
+        _ (doseq [side [:basal :apical]
+                  :let [^doubles perms (get-in tm0 [side :syn-perm])]
+                  i (range (alength perms))]
+            (aset perms i 0.39))
+        action-sdrs {0 [0] 1 [1]}
+        before (tm/score-action-sdrs tm0 action-sdrs
+                                     {:apical-input [0 1] :active-cells [0]})
+        out (tm/replay-trajectory
+             tm0 {:steps [{:active-columns [0] :action-sdr [0]
+                           :macro-apical-bits [0 1]}
+                          {:active-columns [1] :action-sdr [0]
+                           :macro-apical-bits [0 1]}]})
+        intended (tm/score-action-sdrs out action-sdrs
+                                        {:apical-input [0 1] :active-cells [0]})
+        other (tm/score-action-sdrs out action-sdrs
+                                     {:apical-input [4 5] :active-cells [0]})]
+    (is (zero? (double (get before 0))))
+    (is (> (double (get intended 0)) (double (get other 0))))))
+
+(deftest replay-options-preserve-ordinary-activation-defaults
+  (let [params {:column-count 2 :cells-per-column 1
+                :min-threshold 1 :activation-threshold 1
+                :reduced-basal-threshold 1 :sample-size 1
+                :initial-permanence 0.5 :connected-permanence 0.4
+                :permanence-increment 0.1 :permanence-decrement 0.02
+                :basal-predicted-segment-decrement 0.0
+                :apical-input-size 2 :action-input-size 2 :seed 42}
+        tm0 (tm/sequence-memory params)
+        [basal _] (conn/create-and-grow-segments
+                   (:basal tm0) (:rng tm0) [0] [0] 1 0.5)
+        tm (assoc tm0 :basal basal)
+        tm-b0 (tm/sequence-memory params)
+        [basal-b _] (conn/create-and-grow-segments
+                     (:basal tm-b0) (:rng tm-b0) [0] [0] 1 0.5)
+        tm-b (assoc tm-b0 :basal basal-b)
+        ordinary (tm/activate-step tm {:active-columns [0] :action-sdr [0]})
+        with-nil (tm/activate-step tm-b {:active-columns [0] :action-sdr [0]
+                                        :perm-scale nil :grow? nil
+                                        :create-new-segments? nil})
+        state-map (fn [state]
+                    (into {}
+                          (for [k [:active-cells :winner-cells :predicted-cells
+                                   :active-basal-segments]]
+                            [k (vec (get state k))])))]
+    (is (= (state-map ordinary) (state-map with-nil))))
+
+)

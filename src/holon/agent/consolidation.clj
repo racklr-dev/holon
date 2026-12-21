@@ -1,7 +1,9 @@
 (ns holon.agent.consolidation
   "Provenance-safe realized-trajectory queue and quiet-boundary scheduler for
   complementary-learning consolidation. Contains no replay or host handles."
-  (:require [clojure.edn :as edn]))
+  (:require [clojure.edn :as edn]
+            [holon.columns.temporal-memory :as tm]
+            [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
 
@@ -28,7 +30,10 @@
     (update-in state [:counters :rejected-recalled] (fnil inc 0))
     (let [queue-cap (long (get-in state [:config :queue-cap]))
           baseline-cap (long (get-in state [:config :baseline-cap]))
+          sequence (long (get-in state [:counters :realized-enqueued] 0))
           item (assoc trajectory
+                      :trajectory-id (or (:trajectory-id trajectory)
+                                         [:realized (long (:tick trajectory 0)) sequence])
                       :consolidated-count (get-in state [:counters :consolidations] 0)
                       :priors-consolidated? (boolean (:priors-consolidated? state)))]
       (-> state
@@ -82,3 +87,51 @@
 
 (defn snapshot [state]
   (edn/read-string (pr-str state)))
+
+
+(defn- trajectory-salience [trajectory]
+  (+ (double (:surprise trajectory 0.0))
+     (double (:log-score-lift trajectory 0.0))
+     (double (:drive-reduction trajectory 0.0))))
+
+(defn- replay-batch [state]
+  (let [by-id (into {} (map (fn [t] [(:trajectory-id t) t]) (:pending state)))
+        salient (vec (take 3 (sort-by (fn [[id t]]
+                                        [(- (trajectory-salience t)) (str id)])
+                                      by-id)))
+        salient-ids (set (map first salient))
+        baseline-candidates (vec (remove #(contains? salient-ids (first %)) by-id))
+        rng-state (long-array [(:rng-state state)])
+        order (vec (rng/permutation rng-state (count baseline-candidates)))
+        baseline (vec (take 2 (map #(nth baseline-candidates %) order)))
+        salient (mapv second salient)
+        baseline (mapv second baseline)]
+    {:trajectories
+     (vec (keep identity [(nth salient 0 nil) (nth baseline 0 nil)
+                          (nth salient 1 nil) (nth baseline 1 nil)
+                          (nth salient 2 nil)]))
+     :rng-state (rng/state rng-state)}))
+
+(defn select-replay-trajectories
+  "Select three salient and two seeded baseline trajectories, interleaved in a
+  deterministic order. Each replay item retains at most 64 steps."
+  [state]
+  (:trajectories (replay-batch state)))
+
+(defn replay-consolidation
+  "Replay the selected trajectories with gentle HTM learning and persistent
+  deterministic baseline selection, then mark the quiet consolidation complete."
+  ([tm state] (replay-consolidation tm state tm/replay-trajectory))
+  ([tm state replay-fn]
+   (if (empty? (:pending state))
+     {:tm tm :state state}
+     (let [{:keys [trajectories rng-state]} (replay-batch state)
+           tm' (reduce (fn [tm trajectory]
+                         (replay-fn tm trajectory {:perm-scale 0.35}))
+                       tm trajectories)
+           tick (long (or (:tick (last (:pending state))) 0))
+           state' (-> state
+                      (assoc :rng-state rng-state)
+                      (mark-consolidated! tick))]
+       {:tm tm' :state state'})))
+)

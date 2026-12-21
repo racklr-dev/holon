@@ -1760,9 +1760,39 @@
     (is (seq entries))
     (is (every? #(= :realized (:provenance %)) entries))
     (is (every? #(contains? % :active-columns) entries))
+    (is (= (vec (get-in stepped [:decision :action-sdr]))
+           (vec (:action-sdr (last entries)))))
     (is (every? #(contains? % :target-probs) entries))
     (is (every? #(contains? % :priors-consolidated?) entries))
     (is (= 0 (get-in state [:counters :consolidations] 0)))
     (is (= state (clojure.edn/read-string (pr-str state))))
     (is (not (contains? stepped :episodic-store)))
     (is (nil? (:consolidation default-runtime)))))
+
+
+(deftest terminal-quiet-replay-is-deterministic-and-clears-live-activity
+  (let [opts (soft-reset-opts)
+        runtime (rt/make-runtime
+                 (assoc-in opts [:config :consolidation :enabled?] true))
+        r1 (rt/step runtime)
+        snapshot (rt/snapshot r1)
+        r2 (rt/step r1)
+        restored-r2 (rt/step (rt/restore snapshot))]
+    (is (= :terminal (get-in r2 [:consolidation :quiet-reason])))
+    (is (= 1 (get-in r2 [:consolidation :counters :consolidations])))
+    (is (empty? (get-in r2 [:consolidation :pending])))
+    (is (zero? (alength ^longs (get-in r2 [:htm :active-cells]))))
+    (is (zero? (alength ^longs (get-in r2 [:htm :winner-cells]))))
+    (is (zero? (alength ^longs (get-in r2 [:htm :predicted-cells]))))
+    (is (= (runtime-key r2) (runtime-key restored-r2)))
+    (is (= (:consolidation r2) (:consolidation restored-r2)))))
+
+(deftest terminal-replay-honors-quiet-scheduler-cap
+  (let [opts (soft-reset-opts)
+        runtime (rt/make-runtime
+                 (assoc-in opts [:config :consolidation]
+                           {:enabled? true :max-consolidations-per-ep 0}))
+        r2 (rt/advance runtime 2)]
+    (is (nil? (get-in r2 [:consolidation :quiet-reason])))
+    (is (zero? (long (get-in r2 [:consolidation :counters :consolidations]))))
+    (is (= 2 (count (get-in r2 [:consolidation :pending]))))))
