@@ -12,6 +12,7 @@ jolt -A:bench -m holon.bench.lm        # real-text byte LM baseline
 jolt -A:bench -m holon.bench.perception # hierarchical perception benchmark
 jolt -A:bench -m holon.bench.control    # control-channel / policy-loop benchmark
 jolt -A:bench -m holon.bench.inference-learning # online learning / shock / growth benchmark
+jolt -A:bench -m holon.bench.hierarchical-inference # inference-mode Doom-shaped / wide multi-room sweep
 jolt -M:bench-test                     # benchmark tests (holon.bench.lm-test)
 jolt test                              # engine suite
 jolt bench-test                        # benchmark suite
@@ -26,7 +27,9 @@ Contents:
   (`holon-qdz.3`; `docs/CONTROL-CHANNEL-BENCHMARK.md`,
   `bench/results/control/`), `inference_learning` (`holon-qdz.4`;
   `docs/INFERENCE-LEARNING-BENCHMARK.md`,
-  `bench/results/inference-learning/`).
+  `bench/results/inference-learning/`), `hierarchical_inference`
+  (`holon-qdz.5`; `docs/HIERARCHICAL-INFERENCE-MODE.md`,
+  `bench/results/hierarchical-inference/`).
 - `bench/test/holon/bench/lm_test.clj` and `bench/test/holon/bench/test_runner.clj`.
 - `bench/scripts/`: LM data fetch, `run-lm-bench.sh`, FFN/SWA ablation
   (`gla-ablation.clj`), mutation probe (`gla-mutants.clj`), lattice regime

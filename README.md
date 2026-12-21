@@ -79,6 +79,13 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   with innovation-weighted forgetting, partition seeding/split-merge transfer,
   CUSUM shock/damage safety attenuation and free-energy-driven hierarchy
   growth ([docs/INFERENCE-LEARNING-BENCHMARK.md](docs/INFERENCE-LEARNING-BENCHMARK.md)).
+- `holon.sensorimotor.runtime` opt-in hierarchical inference mode
+  (`:inference-mode :legacy` default vs `:hierarchical`): emission + exact
+  tree-BP inference + control-channel wiring with sparse emission/coupling
+  caps, unified log-linear policy refinement, `:inference` state/EDN block,
+  derived telemetry (`F_t`, per-level `Pi_l`, novelty mass, sweeps,
+  convergence, policy complexity), shock/damage gating and held-out
+  `holon.sweep` evaluation ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md)).
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
 and HTM wiring, grounded action-model normalization/active-state indices and

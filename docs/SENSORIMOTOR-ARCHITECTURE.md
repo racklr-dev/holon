@@ -46,11 +46,13 @@ than layer-local feature maps or re-encodings.
   :curiosity-bonus :grounding :skill :credit-channels :credit-reward
   :hierarchy`. Each key is owned by exactly one stage below; integrated blocks
   are schema checked when present and are included in snapshot/restore/reset.
-  When the opt-in hierarchy block is enabled, the shared descriptor and
-  observation feature space also add bounded `:goal/level-*` blocks (modality
-  `:goal`, width `:goal-block-width`) and initial habitual/arbiter feature
-  widths widen to cover them; when disabled the descriptor/space/state stay
-  unchanged.
+  The optional `:inference` block is created only when the opt-in
+  `:inference-mode` runtime config is `:hierarchical` (default `:legacy` has
+  no inference state or telemetry). Hierarchy-enabled goal-block widening is
+  unchanged. See [HIERARCHICAL-INFERENCE-MODE.md](HIERARCHICAL-INFERENCE-MODE.md)
+  for the emission/tree-BP/control-channel wiring, sparse caps, telemetry
+  fields and held-out evaluation; legacy decisions keep their existing
+  top-down/scope-soft/precision-attention heuristics untouched.
 
 ## 2. Closed-loop step path and state ownership
 
