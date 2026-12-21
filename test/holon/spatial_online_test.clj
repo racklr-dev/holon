@@ -439,6 +439,8 @@
         m1 (online/change-hints m0 hints)
         cp0 (online/snapshot m1)
         target (:positions (online/batch-layout m1 {:include-coordinates? false}))
+        ids (online/tracked-ids m1)
+        aligned (#'online/align-targets m1 ids target)
         m2 (online/consolidate m1)
         cp1 (online/snapshot m2)]
     (is (= 1 (:consolidations cp1)))
@@ -451,7 +453,7 @@
         "sleep does not change k")
     (doseq [id [:a :b :c]]
       (let [old (get-in cp0 [:features id :u])
-            tgt (get target id)
+            tgt (get aligned id)
             exp (norm (mapv (fn [o t]
                               (+ (* (- 1.0 online/lambda-sleep) (double o))
                                  (* online/lambda-sleep (double t))))
@@ -662,6 +664,8 @@
           m1 (online/change-hints m0 hints)
           cp0 (online/snapshot m1)
           target (:positions (online/batch-layout m1 {:include-coordinates? false}))
+          ids (online/tracked-ids m1)
+          aligned (#'online/align-targets m1 ids target)
           m2 (online/consolidate m1)
           cp1 (online/snapshot m2)
           m-restored (online/restore (edn/read-string (pr-str cp1)))]
@@ -670,7 +674,7 @@
       (is (= 1 (:consolidations cp1)))
       (doseq [id [:a :b :c]]
         (let [old (get-in cp0 [:features id :u])
-              tgt (get target id)
+              tgt (get aligned id)
               exp (norm (mapv (fn [o t] (+ (* 0.5 (double o)) (* 0.5 (double t))))
                               old tgt))
               got (get-in cp1 [:features id :u])]
@@ -955,3 +959,142 @@
           "pair attraction moved the active feature")
       (is (= cp2 (online/snapshot (online/step (online/restore cp0) [:b])))
           "copy-on-write step remains deterministic across restore"))))
+
+(defn- mat3-apply [m v]
+  (mapv (fn [row] (reduce + 0.0 (map #(* (double %1) (double %2)) row v)))
+        m))
+
+(deftest rebuild-skip-masks-loops-all-non-self-pairs
+  (let [feats {:a {:u [1.0 0.0 0.0]}
+               :b {:u [0.0 1.0 0.0]}
+               :c {:u [0.0 0.0 1.0]}
+               :d {:u [0.70710678 0.70710678 0.0]}}
+        hints {:relations [{:a :a :b :c :weight 1.0 :kind :x}]
+               :groups {:g [:b :d]}}
+        m (online/change-hints
+            (online/make-map {:n-max 4 :eta-rep 0.0
+                              :initial-features feats})
+            hints)
+        masks (:skip-masks m)]
+    (is (= 4 (count masks)))
+    (is (= (bit-shift-left 1 2) (aget masks 0))
+        "slot 0 masks non-adjacent relation partner slot 2")
+    (is (= (bit-shift-left 1 3) (aget masks 1))
+        "slot 1 masks non-adjacent group partner slot 3")
+    (is (= 1 (aget masks 2)))
+    (is (= 2 (aget masks 3)))
+    (doseq [i (range 4)]
+      (is (zero? (bit-and (aget masks i) (bit-shift-left 1 i)))
+          "self bit stays clear"))))
+
+(defn- ring-hints [n]
+  (let [ids (mapv #(keyword (str "f" %)) (range n))]
+    {:relations (vec (for [i (range n)]
+                       {:a (nth ids i) :b (nth ids (mod (inc i) n))
+                        :weight 1.0 :kind :ring}))
+     :ids ids}))
+
+(defn- torus-hints [w h]
+  (let [id (fn [x y] (keyword (str "t" x "-" y)))
+        rels (vec
+              (concat
+               (for [y (range h) x (range w)
+                     :let [a (id x y)
+                           b (id (mod (inc x) w) y)
+                           c (id x (mod (inc y) h))]]
+                 [{:a a :b b :weight 1.0 :kind :torus}
+                  {:a a :b c :weight 1.0 :kind :torus}])))]
+    {:relations (vec (apply concat rels))
+     :ids (vec (for [y (range h) x (range w)] (id x y)))}))
+
+(deftest consolidation-preserves-layout-under-orthogonal-sign-frames
+  (let [frame [[0.0 -1.0 0.0]
+               [1.0 0.0 0.0]
+               [0.0 0.0 -1.0]]
+        {:keys [ids relations]} (ring-hints 8)
+        base-feats (into {} (for [id ids] [id {:u [1.0 0.0 0.0] :k 1}]))
+        base (online/make-map
+              {:n-max 16 :hints {:relations relations} :eta-rep 0.0
+               :initial-features base-feats})
+        targets (:positions (online/batch-layout base
+                                                 {:include-coordinates? false}))
+        feats (into {} (for [id ids
+                             :let [u (mat3-apply frame (get targets id))]]
+                         [id {:u u :k 1}]))
+        m (online/make-map {:n-max 16 :hints {:relations relations}
+                            :eta-rep 0.0 :lambda-sleep 1.0
+                            :initial-features feats})
+        before (online/snapshot m)
+        m1 (online/consolidate m)
+        after (online/snapshot m1)]
+    (is (= 1 (:consolidations after)))
+    (doseq [id ids]
+      (let [u0 (get-in before [:features id :u])
+            u1 (get-in after [:features id :u])]
+        (is (every? true? (map #(approx? %1 %2 1e-7) u0 u1))
+            (str "orthogonal-frame sleep keeps position for " id))))
+    (is (= (into {} (for [id ids]
+                      [id (select-keys (get-in before [:features id])
+                                       [:k :addr :version :anchor?])]))
+           (into {} (for [id ids]
+                      [id (select-keys (get-in after [:features id])
+                                       [:k :addr :version :anchor?])]))
+           )
+        "addresses, versions and visit counts stay unchanged")
+    (is (= (:address-epoch before) (:address-epoch after)))))
+
+(deftest consolidation-stable-on-degenerate-torus-and-sign-rewiring
+  (let [rot [[0.0 0.0 1.0]
+             [1.0 0.0 0.0]
+             [0.0 -1.0 0.0]]
+        sign [[-1.0 0.0 0.0]
+              [0.0 1.0 0.0]
+              [0.0 0.0 1.0]]
+        {:keys [ids relations]} (torus-hints 4 4)
+        base-feats (into {} (for [id ids] [id {:u [1.0 0.0 0.0] :k 2}]))
+        base (online/make-map
+              {:n-max 32 :hints {:relations relations} :eta-rep 0.0
+               :initial-features base-feats})
+        targets (:positions (online/batch-layout base
+                                                 {:include-coordinates? false}))
+        feats (into {} (for [id ids
+                             :let [u (mat3-apply rot (get targets id))]]
+                         [id {:u u :k 2}]))
+        m (online/make-map {:n-max 32 :hints {:relations relations}
+                            :eta-rep 0.0 :lambda-sleep 0.25
+                            :initial-features feats})
+        before (online/snapshot m)
+        cos0 (online/mean-pairwise-cosine m)
+        m1 (online/consolidate m)
+        cp1 (online/snapshot m1)
+        restored (online/restore (edn/read-string (pr-str cp1)))
+        cos1 (online/mean-pairwise-cosine m1)
+        drift (reduce max 0.0
+                      (for [id ids
+                            :let [u0 (get-in before [:features id :u])
+                                  u1 (get-in cp1 [:features id :u])]]
+                        (Math/sqrt (reduce + 0.0
+                                           (map (fn [a b]
+                                                  (let [d (- (double a) (double b))]
+                                                    (* d d)))
+                                                u0 u1)))))]
+    (is (< drift 1.0e-5)
+        "degenerate torus consolidation stays in the current coordinate frame")
+    (is (approx? cos0 cos1 1.0e-5)
+        "mean pairwise layout similarity is preserved")
+    (is (= cp1 (online/snapshot restored)))
+    (is (every? #(approx? 1.0 (unit-length (get-in cp1 [:features % :u])) 1e-9)
+                ids))
+    ;; sign-flip frame on the same targets preserves positions too
+    (let [sfeats (into {} (for [id ids
+                                :let [u (mat3-apply sign (get targets id))]]
+                            [id {:u u :k 2}]))
+          sm (online/make-map {:n-max 32 :hints {:relations relations}
+                               :eta-rep 0.0 :lambda-sleep 1.0
+                               :initial-features sfeats})
+          sb (online/snapshot sm)
+          sa (online/snapshot (online/consolidate sm))]
+      (doseq [id ids]
+        (is (every? true? (map #(approx? %1 %2 1e-7)
+                               (get-in sb [:features id :u])
+                               (get-in sa [:features id :u]))))))))
