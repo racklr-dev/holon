@@ -479,12 +479,15 @@
        (<= (double (or (:uncertainty selection) 0.0)) (:max-uncertainty opt))))
 
 (defn- distill-row [weights a delta {:keys [phi max-delta]}]
-  (let [clipped (max (- (double max-delta))
-                     (min (double max-delta) (double delta)))]
+  (let [active (mapv long (distinct phi))
+        norm (max 1.0 (double (count active)))
+        clipped (max (- (double max-delta))
+                     (min (double max-delta) (double delta)))
+        per-feature (/ clipped norm)]
     (if (< (Math/abs clipped) 1.0e-15)
       weights
       (apply-row-weight-delta
-       weights a (zipmap (map long (distinct phi)) (repeat 1.0)) clipped))))
+       weights a (zipmap active (repeat 1.0)) per-feature))))
 
 (defn- distill-weights [habitual {:keys [probs target phi rate max-delta]}]
   (reduce (fn [w a]
@@ -513,8 +516,10 @@
   `selection` supplies :action-probs (or :probs), :margin and :uncertainty;
   opts: :rate (default 0.0 no-op), :min-confidence, :min-margin,
   :max-uncertainty gates, :max-delta per-update clip. Sparse weights update
-  by rate * (target_a - policy_a) on active features of `phi` for each action
-  and untouched rows are shared; returns EDN-safe habitual state."
+  by rate * (target_a - policy_a) clipped to max-delta total per action and
+  divided by max(1, count distinct active features in `phi`) per active
+  feature, matching `learn` feature-count normalization; untouched rows are
+  shared and EDN-safe habitual state is returned."
   [habitual phi selection opts]
   (let [opt (distill-options opts)
         target (when (pos? (:rate opt))
