@@ -83,6 +83,7 @@
             [holon.agent.agenda-test]
             [holon.agent.curiosity-test]
             [holon.agent.grounding-test]
+            [holon.agent.inference-test]
             [holon.agent.graph-test]
             [holon.agent.metastable-test]
             [holon.agent.hierarchy-test]
@@ -193,6 +194,7 @@
     holon.agent.agenda-test
     holon.agent.curiosity-test
     holon.agent.grounding-test
+    holon.agent.inference-test
     holon.agent.graph-test
     holon.agent.metastable-test
     holon.agent.hierarchy-test
