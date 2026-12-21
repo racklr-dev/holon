@@ -5,6 +5,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as hg]
             [holon.agent.hierarchy-levels :as levels]
+            [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
@@ -286,6 +287,19 @@
     (is (= 5 (long (get-in l2 [:current :sojourn]))))
     (is (pos? (long (get-in r5 [:stats :dormant-ticks 2]))))
     (is (= r5 (h/restore (h/snapshot r5))))))
+
+(deftest hierarchy-stage-forwards-inferred-belief-to-planning
+  (let [[c _ a-bid b-bid] (attached)
+        seen (atom nil)
+        orig planner/select-option]
+    (with-redefs [planner/select-option
+                  (fn [level ctx cfg]
+                    (reset! seen (:inferred-belief ctx))
+                    (orig level ctx cfg))]
+      (h/step c (assoc (step-data :a1 :a1 0.0 {} [])
+                       :inferred-beliefs {1 {a-bid 0.75 b-bid 0.25}})))
+    (is (= {a-bid 0.75 b-bid 0.25} @seen)
+        "hierarchy selection receives inferred q_l from step data")))
 
 (deftest hierarchy-parent-top-down-biases-lower-option-selection
   (let [[c0 _ a-bid b-bid] (attached)

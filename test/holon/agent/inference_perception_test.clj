@@ -135,6 +135,34 @@
                  {:semimarkov model :states states :prev-q prev-q})]
         (is (approx-vec? expected got 1e-12))))))
 
+(deftest semimarkov-hazard-matrix-conditions-on-active-option
+  (let [model0 (hazard-model)
+        reach (sm/reach-option-id :b0 :b1)
+        model (sm/update-duration model0 :b0 reach 4)
+        states [:b0 :b1 :b2]
+        {:keys [hazards phi]} (ip/semimarkov-hazard-matrix
+                               model states reach)
+        row (get phi :b0)]
+    (is (approx? (/ 2.0 7.0) (get hazards :b0) 1e-12)
+        "active reach option duration node replaces stay hazard")
+    (is (approx? (/ 2.0 7.0) (double (get row :b1)) 1e-12)
+        "active reach transition kernel exits to its observed target")
+    (is (approx? (/ 5.0 7.0) (double (get row :b0)) 1e-12))
+    (is (zero? (double (get row :b2 0.0)))
+        "other reach options are not marginalized into the active kernel")
+    (is (approx? (/ 1.0 3.0) (get hazards :b1) 1e-12)
+        "non-active states keep their stay hazard")
+    (testing "temporal prior forwards active option"
+      (let [prev-q {:b0 1.0 :b1 0.0 :b2 0.0}
+            got (ip/semimarkov-log-prior
+                 {:semimarkov model :states states :prev-q prev-q
+                  :active-option reach})]
+        (is (= 3 (count got)))
+        (is (approx? (Math/log (/ 5.0 7.0)) (double (nth got 0)) 1e-12))
+        (is (approx? (Math/log (/ 2.0 7.0)) (double (nth got 1)) 1e-12))
+        (is (< (double (nth got 2)) (Math/log 1.0e-9))
+            "inactive reach exits are not folded into the active kernel")))))
+
 (defn- two-level-model []
   (let [g [[0.8 0.1 0.1] [0.1 0.8 0.1]]]
     (inf/make-model {:sizes [3 2] :G [g] :precisions [1.0]})))

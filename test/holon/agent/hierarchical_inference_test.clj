@@ -332,6 +332,88 @@
     (is (approx? (Math/exp -1.0) (pi-at 1.0) 1e-9)
         "uncertainty reaches learner control surprise veto")))
 
+(defn- test-channel-node [outcomes]
+  (reduce (fn [n o] (belief/update-node n o))
+          (belief/make-channel-node
+           {:channel-id :seen :type :binary :K 2
+            :prior {:alpha 1.0 :beta 1.0}
+            :support-bins [{:outcome 0} {:outcome 1}]})
+          outcomes))
+
+(deftest level0-channel-potentials-are-state-dependent
+  (let [ctx0 (two-state-context)
+        cfg (hinf/normalize-config {})
+        inf0 (hinf/make-state
+              {:runtime-config cfg :action-model (:action-model ctx0)
+               :width 12 :registry (:registry ctx0)
+               :hierarchy (:hierarchy ctx0)})
+        node-a (test-channel-node [1 1 1 1 1 1 0])
+        node-b (test-channel-node [0 0 0 0 0 0 1])
+        base (-> (inference-ctx (:action-model ctx0) cfg (:registry ctx0))
+                 (assoc-in [:regions :regions]
+                           {:s0 {:channels {:seen node-a}}
+                            :s1 {:channels {:seen node-b}}})
+                 (assoc :hierarchy (:hierarchy ctx0))
+                 (assoc-in [:env-observation :channels] {:seen 1}))
+        r1 (hinf/step inf0 base)
+        q1 (get-in r1 [:decision :state-belief])
+        r0 (hinf/step inf0 (assoc-in base [:env-observation :channels]
+                                     {:seen 0}))
+        q0 (get-in r0 [:decision :state-belief])]
+    (is (> (double (nth q1 0)) 0.75)
+        "outcome 1 favors state whose region channel predicts it")
+    (is (< (double (nth q1 1)) 0.25))
+    (is (> (double (nth q0 1)) 0.75)
+        "outcome 0 favors the other region's state channel")))
+
+(deftest observe-bits-preserves-high-offset-blocks
+  (let [desc (sm/feature-space-descriptor
+              [{:id :sensory :width 80 :modality :sensory}
+               {:id :drive :width 4 :modality :drive}])
+        bits (vec (concat (range 20) [80 81 82]))
+        cfg (hinf/normalize-config
+             {:hierarchical-inference {:max-observe-bits 6}})
+        inf {:config cfg :width 84 :descriptor desc}
+        out (hmodel/observe-bits inf {:features bits})]
+    (is (= 6 (count out)))
+    (is (some #(>= (long %) 80) out)
+        "high-offset drive block survives observation cap")
+    (is (some #(< (long %) 80) out))
+    (is (= (vec (sort (distinct out))) (vec out)))
+    (is (= out (hmodel/observe-bits inf {:features (reverse bits)}))
+        "projection is deterministic and order-independent")))
+
+(deftest inference-attention-maps-are-per-block
+  (let [desc (sm/feature-space-descriptor
+              [{:id :a :width 4 :modality :sensory}
+               {:id :b :width 4 :modality :sensory}])
+        cfg (hinf/normalize-config {})
+        em0 (em/make-model
+             {:width 8 :pi-emit 1.0 :kbar 1.0
+              :states {0 {:n 20.0 :counts {0 18.0 1 18.0}}}})
+        inf {:config cfg :width 8 :descriptor desc :emission em0
+             :state-ids [:s] :active-state-indices [0]
+             :last-metrics {:pi-control 0.8 :novelty-mass 0.6}}
+        ctx {:sensory-observation {:block-order [:a :b]}
+             :features [0 1 6 7]
+             :inference-decision {:state-belief [1.0]}}
+        att (hinf/attention-maps inf ctx)
+        pa (get-in att [:precision :a])
+        pb (get-in att [:precision :b])
+        sa (get-in att [:surprise :a])
+        sb (get-in att [:surprise :b])]
+    (is (= #{:a :b} (set (keys (:precision att)))))
+    (is (= #{:a :b} (set (keys (:surprise att)))))
+    (is (not= pa pb) "precision is not a scalar broadcast")
+    (is (not= sa sb) "surprise is not a scalar broadcast")
+    (is (> (double pa) (double pb))
+        "trained block has higher precision than unseen block")
+    (is (> (double sb) (double sa))
+        "unseen active block has higher surprise")
+    (is (every? #(and (<= 0.0 (double %) 1.0) (< (double %) 1.0))
+                [pa pb]))
+    (is (every? #(<= 0.0 (double %) 1.0) [sa sb]))))
+
 (deftest runtime-default-is-single-inference-path
   (let [opts (hierarchy-opts)
         r0 (rt/make-runtime opts)
