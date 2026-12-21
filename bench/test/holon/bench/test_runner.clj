@@ -7,6 +7,7 @@
             [holon.bench.control-test]
             [holon.bench.inference-learning-test]
             [holon.bench.hierarchical-inference-test]
+            [holon.bench.beyond-horizon-test]
             [holon.bench.inference-promotion-test]
             [holon.bench.retirement-ablation-test]
             [holon.bench.perception-test]
@@ -22,6 +23,7 @@
     holon.bench.control-test
     holon.bench.inference-learning-test
     holon.bench.hierarchical-inference-test
+    holon.bench.beyond-horizon-test
     holon.bench.inference-promotion-test
     holon.bench.retirement-ablation-test
     holon.bench.perception-test
