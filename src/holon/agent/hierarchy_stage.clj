@@ -130,14 +130,15 @@
       {:td td :idx (planner/basin-index-map level)})))
 
 (defn- merge-parent-opts [ctx coord level-index level]
-  (if-let [p (parent-context coord level-index level)]
-    (let [po (planner/project-for-level
-              (:td p)
-              {:cfg (:config coord) :drive-features (:drive-features ctx)
-               :uncertainty (:uncertainty ctx)
-               :state-index-fn (fn [b] (get (:idx p) b))})]
-      (if po (merge ctx po) ctx))
-    ctx))
+  (cond (contains? (:inferred-beliefs ctx) level-index)
+        (assoc ctx :inferred-belief (get (:inferred-beliefs ctx) level-index))
+        (contains? ctx :inferred-belief) ctx
+        :else (or (when-let [p (parent-context coord level-index level)]
+                    (when-let [po (planner/project-for-level
+                                   (:td p)
+                                   {:cfg (:config coord) :drive-features (:drive-features ctx) :uncertainty (:uncertainty ctx) :state-index-fn (fn [b] (get (:idx p) b))})]
+                      (merge ctx po)))
+                  ctx)))
 
 (defn- selection-event [m]
   {:tick (long (:tick m)) :level (long (:level-index m))

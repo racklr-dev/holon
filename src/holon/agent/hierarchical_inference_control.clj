@@ -5,6 +5,7 @@
   state-prior projection, inference-derived attention/learning gain and the
   unified log-linear policy combine config."
   (:require [holon.agent.hierarchical-inference-model :as hmodel]
+            [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.inference-control :as ctrl]
             [holon.canonical :as canon]
             [holon.region.belief :as belief]))
@@ -183,17 +184,7 @@
         over (select-keys rc runtime-combine-keys)]
     (assoc (merge base over) :combination-mode :log-linear)))
 
-(defn attention-maps
-  "Per-block precision/surprise attention maps from inference control
-  precision and novelty mass."
-  [inf ctx]
-  (let [m (:last-metrics inf)
-        pi (double (or (:pi-control m) 1.0))
-        nov (double (or (:novelty-mass m) 0.0))
-        blocks (:block-order (:sensory-observation ctx))
-        prec (into {} (for [b blocks] [b (min 2.0 (max 0.0 pi))]))
-        surp (into {} (for [b blocks] [b (max 0.0 nov)]))]
-    {:precision prec :surprise surp :precision-salience? true}))
+(def attention-maps hobs/attention-maps)
 
 (defn gain-factor [inf]
   (let [m (:last-metrics inf)

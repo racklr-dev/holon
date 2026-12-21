@@ -1259,7 +1259,7 @@
         inference0 (hierarchy-runtime/make-inference-state
                     {:config cfg :space space :grounding grounding0
                      :regions regions0 :beliefs beliefs0
-                     :hierarchy hierarchy0})
+                     :hierarchy hierarchy0 :descriptor descriptor})
         skill-tables0 (when (some? skill-cfg)
                         (let [w (long (:width skill-cfg 8))
                               a (long (:actions skill-cfg 2))

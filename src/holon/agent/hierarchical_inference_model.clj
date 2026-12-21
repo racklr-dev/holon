@@ -4,6 +4,7 @@
   (:require [holon.agent.emission :as em]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference-config :as config]
+            [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
@@ -162,6 +163,7 @@
      :learner (make-learner model cfg)
      :state-ids (first ids) :active-state-indices active
      :level-ids ids :partitions parts
+     :observe-blocks (hobs/descriptor-blocks-edn (:descriptor opts))
      :timestep 0 :last-observed-state nil :pending-signals nil
      :last-metrics nil :last-decision nil}))
 
@@ -392,34 +394,12 @@
       (zipmap ids m)
       (into {} (map (fn [id] [id (/ 1.0 (double (max 1 n)))]) ids)))))
 
-(defn observe-bits [inf ctx]
-  (let [bits (or (:features ctx) (:spatial-columns ctx) [])
-        w (long (:width inf))
-        cap (long (get-in (:config inf) [:max-observe-bits]))]
-    (vec (take cap (sort (distinct (filter #(and (integer? %)
-                                                  (<= 0 (long %) (dec w))) bits)))))))
+(def observe-bits hobs/observe-bits)
 
-(defn- uniform-emission [width]
-  (em/make-model {:width width :alpha0 1.0 :beta0 1.0 :kbar 1.0}))
+(defn- region-channels [ctx] (hobs/region-channels ctx))
 
-(defn- region-channels [ctx]
-  (let [regs (or (get-in ctx [:regions :regions])
-                 (get-in ctx [:runtime :regions :regions]) {})
-        first-r (some-> (first (sort-by (comp pr-str key) regs)) second)]
-    (or (:channels first-r) {})))
-
-(defn- channel-options [ctx cfg]
-  (let [channels (region-channels ctx)
-        raw (or (get-in ctx [:env-observation :channels]) {})
-        allowed? (fn [[cid v]]
-                   (let [node (get channels cid)
-                         k (long (or (:K node) 0))]
-                     (and node (> k 1) (integer? v)
-                          (<= 0 (long v) (dec k)))))
-        obs (into {} (filter allowed? raw))]
-    (when (seq obs)
-      {:channels channels :observations obs
-       :weights (or (:channel-weights cfg) {})})))
+(defn- channel-options [ctx cfg states]
+  (hobs/channel-options ctx cfg states))
 
 (defn- action-id [ctx]
   (let [a (:action (:last-transition ctx))]
@@ -432,6 +412,9 @@
 (defn action-model-of [ctx]
   (or (:action-model (:regions ctx))
       (get-in ctx [:beliefs :action-model])))
+
+(defn- uniform-emission [width]
+  (em/make-model {:width width :alpha0 1.0 :beta0 1.0 :kbar 1.0}))
 
 (defn- mask-inactive-psi [inf psi]
   (let [active (set (state-active-indices inf))]
@@ -447,7 +430,7 @@
         base (merge {:emission em-used :states states :bits bits
                      :emission-keys (zipmap states (range (count states)))
                      :floor (get-in cfg [:emission :prob-floor] 1.0e-12)}
-                    (channel-options ctx cfg))
+                    (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)
         psi (if (and am action)
@@ -464,6 +447,7 @@
     (if (and sm-model (seq ids))
       (ip/semimarkov-log-prior
        {:semimarkov sm-model :states ids :prev-q (prev-q-map inf l)
+        :active-option (get-in ctx [:hierarchy :levels l :current :option])
         :floor (get-in cfg [:emission :prob-floor] 1.0e-12)})
       (vec (repeat (count ids) 0.0)))))
 

@@ -156,25 +156,37 @@
     (let [f (get-in ctx [:inference :last-metrics :tree-free-energy])]
       (when (number? f) f))))
 
+(defn- inferred-beliefs [ctx state]
+  (when-let [inf (:inference ctx)]
+    (into {}
+          (keep (fn [l]
+                  (when-let [m (hmodel/marginal-vector inf l)]
+                    [l m])))
+          (range 1 (count (:levels state))))))
+
+(defn- step-base-data [state ctx]
+  {:prev-state-id (prev-external-id ctx)
+   :next-state-id (next-external-id ctx)
+   :reward (double (:reward ctx 0.0))
+   :need-deltas (step-deltas ctx)
+   :events (:events (:env-result ctx))
+   :action (:action ctx)
+   :drive-features (:drive-features ctx)
+   :uncertainty
+   (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
+   :damage (double (or (:damage (:env-result ctx)) 0.0))
+   :terminal? (boolean (:terminal? ctx))
+   :preferences (prefs-for state ctx)
+   :grounding (:grounding ctx)
+   :outcome-schema (outcome-schema-of state ctx)})
+
 (defn step-coordinator [state ctx]
   (let [fe (inference-free-energy ctx)
-        sd (merge
-            {:prev-state-id (prev-external-id ctx)
-             :next-state-id (next-external-id ctx)
-             :reward (double (:reward ctx 0.0))
-             :need-deltas (step-deltas ctx)
-             :events (:events (:env-result ctx))
-             :action (:action ctx)
-             :drive-features (:drive-features ctx)
-             :uncertainty
-             (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
-             :damage (double (or (:damage (:env-result ctx)) 0.0))
-             :terminal? (boolean (:terminal? ctx))
-             :preferences (prefs-for state ctx)
-             :grounding (:grounding ctx)
-             :outcome-schema (outcome-schema-of state ctx)}
-            (step-signals ctx)
-            (when (some? fe) {:tree-free-energy fe}))]
+        ibs (inferred-beliefs ctx state)
+        sd (merge (step-base-data state ctx)
+                  (when (seq ibs) {:inferred-beliefs ibs})
+                  (step-signals ctx)
+                  (when (some? fe) {:tree-free-energy fe}))]
     (h/step state sd)))
 
 (defn collab [collab0 opts ecfg]
@@ -372,13 +384,13 @@
 (def observation-state-id hmodel/observation-state-id)
 
 (defn make-inference-state
-  [{:keys [config space grounding regions beliefs hierarchy]}]
+  [{:keys [config space grounding regions beliefs hierarchy descriptor]}]
   (hinf/make-state
    {:runtime-config config
     :action-model (or (:action-model regions)
                       (get-in beliefs [:action-model]))
     :width (:n space) :registry (:registry grounding)
-    :hierarchy hierarchy}))
+    :hierarchy hierarchy :descriptor descriptor}))
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and

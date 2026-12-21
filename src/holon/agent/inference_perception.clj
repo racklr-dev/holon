@@ -177,29 +177,70 @@
       (im/fail! "unknown semimarkov state" {:state s})))
   states)
 
+(defn- option-duration-node [model state oid]
+  (if (and (some? oid) (contains? (:options model) oid))
+    (sm/duration-node model state oid)
+    (stay-duration-node model state)))
+
+(defn- option-targets [model state states oid]
+  (let [opt (get-in model [:options oid])
+        counts (get-in model [:transition-counts [state oid]] {})
+        tgt (:target opt)
+        targets (filter #(contains? counts %) states)
+        base (if (and (= :reach (:kind opt)) (some #(= tgt %) states))
+               [tgt] [])]
+    (vec (distinct (concat base targets)))))
+
+(defn- option-hazard-row [model state states oid]
+  (let [hazard (sojourn-hazard (option-duration-node model state oid))
+        targets (option-targets model state states oid)]
+    (if (empty? targets)
+      (assoc (into {} (for [s states] [s 0.0])) state 1.0)
+      (let [counts (get-in model [:transition-counts [state oid]] {})
+            exit (canon/dirichlet-map counts (double (:prior model)) targets)
+            zeros (into {} (for [s states] [s 0.0]))
+            row (into zeros (for [t targets]
+                              [t (* (double hazard)
+                                    (double (get exit t 0.0)))]))]
+        (assoc row state (- 1.0 (double hazard)))))))
+
+(defn- active-options-map [model active-option]
+  (cond
+    (and (map? active-option) (contains? active-option :active-option))
+    (active-options-map model (:active-option active-option))
+    (map? active-option) active-option
+    (some? active-option)
+    (when-let [opt (get-in model [:options active-option])]
+      {(:source opt) active-option})
+    :else {}))
+
 (defn semimarkov-hazard-matrix
   "Return {:hazards {state h} :phi {state {target prob}}} over `states`.
-  Each state's hazard comes from its Gamma-Poisson stay duration node (or the
-  configured duration prior when the stay option is absent); hazard mass is
-  distributed over reach targets by Dirichlet-smoothed aggregated reach
-  transition counts, while (1 - hazard) stays in the same state."
-  [model states]
-  (let [states (validate-sm-states model (state-seq states))
-        hazards (into {}
-                      (for [s states]
-                        [s (sojourn-hazard (stay-duration-node model s))]))
-        phi (into {}
-                  (for [s states]
-                    [s (hazard-row model s states (get hazards s))]))]
-    {:hazards hazards :phi phi}))
+  When `active-option` (option id, map state->option, or {:active-option}
+  map) is supplied, its source state uses that option's duration node and
+  transition kernel; other states keep the stay-hazard fallback."
+  ([model states] (semimarkov-hazard-matrix model states nil))
+  ([model states active-option]
+   (let [states (validate-sm-states model (state-seq states))
+         active (active-options-map model active-option)
+         hazards (into {}
+                       (for [s states]
+                         [s (sojourn-hazard
+                             (option-duration-node model s (get active s)))]))
+         phi (into {}
+                   (for [s states]
+                     (if-let [oid (get active s)]
+                       [s (option-hazard-row model s states oid)]
+                       [s (hazard-row model s states (get hazards s))])))]
+     {:hazards hazards :phi phi})))
 
 (defn semimarkov-log-prior
   "Log temporal prior over `:states` from the semi-Markov hazard/sojourn
   Markov matrix: log max(floor, sum_p q_prev(p)*phi(p->s))."
-  [{:keys [semimarkov states prev-q floor]}]
+  [{:keys [semimarkov states prev-q floor active-option]}]
   (let [states (state-seq states)
         floor (validate-floor floor)
-        {:keys [phi]} (semimarkov-hazard-matrix semimarkov states)
+        {:keys [phi]} (semimarkov-hazard-matrix semimarkov states active-option)
         prev (prev-q-vector states prev-q)
         pred (reduce (fn [acc [q row]]
                        (mapv (fn [a target]
