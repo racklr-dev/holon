@@ -2696,6 +2696,48 @@
                  (lat/observe! (seed-model) 10 {"p" (obs 1.0)}
                                {:observation-mode :bogus})))))
 
+(deftest perceptual-multi-child-prediction-calibration-and-cusum-stable
+  (let [children ["c1" "c2" "c3"]
+        struct {:nodes [{:id "p" :level 1 :children children}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}
+                        {:id "c3" :level 0}]}
+        config (cfg {:channels 1
+                     :decays [0.5 0.93]
+                     :prior-weight 1.0
+                     :alpha-l1 0.0
+                     :prior-normalize :total
+                     :cusum-enabled true
+                     :cusum-h 4.5
+                     :cusum-disp-power 1.0})
+        m (reduce (fn [model t]
+                    (let [ch (nth children (mod (long t) 3))]
+                      (lat/observe! model t
+                                    {ch (double-array [2.0])
+                                     "p" (double-array [2.0])}
+                                    {:active [ch "p"]
+                                     :observation-mode :perceptual})))
+                  (lat/create struct config)
+                  (range 120))
+        rates (lat/predict-rates m)
+        parent-pred (aget ^doubles (get rates "p") 0)
+        child-preds (mapv #(aget ^doubles (get rates %) 0) children)
+        pnode (lat/node m "p")
+        parent-calib (aget ^doubles (:calib-pred pnode) 0)
+        parent-disp (aget ^doubles (:disp pnode) 0)]
+    (testing "parent prediction reflects each observed fine child's shared activity"
+      (is (every? #(< (Math/abs (- 2.0 (double %))) 0.5) child-preds)
+          (str "child predictions " child-preds))
+      (is (< (Math/abs (- 2.0 (double parent-pred))) 0.5)
+          (str "parent prediction " parent-pred " should track observed children, not sum siblings"))
+      (is (< (Math/abs (- 2.0 (double parent-calib))) 0.5)
+          (str "parent issued calibration rate " parent-calib)))
+    (testing "calibration dispersion and CUSUM stay stable across fine siblings"
+      (is (< parent-disp 1.15)
+          (str "parent dispersion " parent-disp " should not be inflated by sibling sum"))
+      (is (= -1 (lat/regime-flag m "p" 0)))
+      (is (zero? (double (lat/regime-strength m "p" 0)))))))
+
 (deftest action-conditioned-transition-learns-and-forecasts
   (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
                        (cfg {:action-count 2 :action-prior-weight 2.0
