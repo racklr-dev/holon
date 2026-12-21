@@ -372,6 +372,38 @@ per-level offset (`level * active-bits` modulo apical width via
 `hierarchy-goals/level-apical-bits`) so levels remain distinct. Checkpoints
 validate and preserve the optional new integer params.
 
+`holon-eow.4` fixes credit-assignment seams: habitual learning defaults to a
+bounded replacing trace with soft trace-cut on suboptimal EFE/arbiter
+overrides (`:habitual-trace-cut :soft`, `:habitual-trace-update-mode
+:replace`, `:habitual-trace-max 1.0`; `:accumulate`/`:watkins` remain opt-in),
+the arbiter trains on bootstrapped TD targets by default
+(`:arbiter-bootstrap? false` opt-out, `:arbiter-gamma`,
+`:arbiter-features-fn`), and habitual RNG state persists across steps.
+
+`holon-eow.3` fixes decision/exploration seams: skill proposals pass raw
+spread-scaled continuous weighted scores (flattened for tiny spread or below
+sample minimums) instead of argmax one-hot log-probs; combine-proposals gates
+EFE weight on planning confidence (`:weights-high` confident/deliberative,
+`:weights-low` uncertain/cold-start); sampled action selection is opt-in with
+persistent `:action-rng-state`; and habitual RNG writeback is controlled by
+`:habitual-explore?` (default enabled, false opt-out).
+
+`holon-eow.2` fixes grounded action-model prior dilution: transition rows
+normalize over currently allocated active state indices with an explicit
+novelty-prior allowance for unallocated states, and EFE prepared models cache
+on model metadata with incremental row refresh instead of rebuilding dense
+`A*S*S` matrices each tick. Prepared-model timing assertions are opt-in under
+`HOLON_PERF_ASSERT`.
+
+`holon-eow.1` fixes runtime/scope/grounding/HTM wiring: scope path and
+fine/coarse IDs/similarities reach runtime grounding/decision context with
+fine-scope fallback when no explicit grounding `:state-fn` is supplied (explicit
+hooks keep precedence), default HTM bits use sparse winner cells folded into
+the descriptor width, default region events emit observations so columns and
+regions form without custom hooks while default region bits read live regions,
+and opt-in `:state-belief-mode :scope-soft` passes a top-k scope similarity
+vector into EFE so information gain is non-zero.
+
 `holon.sensorimotor.runtime` is the generic closed-loop runtime wrapper over
 the schema-v1 state so Doom wiring only supplies sensory mapping, env
 actions/rewards/needs and configuration. `make-runtime` takes `:adapters` (or

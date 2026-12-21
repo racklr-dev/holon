@@ -25,6 +25,11 @@ Review-5 (`holon-907`) hardening landed on top of the e7h contract at
 `470a467` (`907.7`), `6039e81` (`907.8`), and `5dcb956` (`907.10`);
 review-5 final docs/baseline/verification is `907.9` (see §7 review-5 batch).
 Hierarchy remains opt-in/default-off and accepted artifacts remain untouched.
+Architecture-seam follow-up `holon-eow.7`/`.8` adds spectral embedding
+row-normalization, spawned-level evidence seeding, same-tick interrupt guarding,
+pre-decision fresh-episode initialization, grounding outcome
+utilities/range-normalized encoding, and agenda/runtime attention/curiosity/loop
+fixes; see `SENSORIMOTOR-ARCHITECTURE.md` and `README.md`.
 
 ## 1. Goals, non-goals and integration invariants
 

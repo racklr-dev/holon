@@ -45,6 +45,41 @@ The temporal-memory tests port every shared case from `sequence_memory_test_base
 
 The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/boost, connected-synapse, inhibition-cap and LSH similarity checks, plus topography/inhibition/homeostasis helpers, determinism, checkpoint round-trip and the throughput bench. The lattice tests cover planted neighbour-weight recovery, non-causal shifted copies getting much less weight, noise-neighbour cost, parent context improving a child's forecasts, base-rate shifts, residual CUSUM shift detection and faster recovery over fixed forgetting, stationary non-regression and alarm decay, bottom-up children learning `kappa` from observed child sums, emergent features existing only at parents, forecast determinism and validation, multi-channel and three-scale models, code/unit ordering independent of `:level`, dynamic parent-child linking, sparse active-node updates, ledger and calibrator invariants, scope caps, controller routing and growth, and nested/placebo pass cases across 12 seeds plus a swapped-link failure case. `holon.model.unified` wires controller growth, active-node routing, Monte Carlo lattice forecasts, emergent features, forecast-ledger scoring, online calibration, TM burst-rate channels and sparse lattice updates into the streaming loop; calibration, emergent disagreement and outcome-surprise temperature feedback change the issued token distribution; forecast values are not read back as state, only coverage/miss resolution scores can feed growth.
 
+### Sensorimotor loop, agent modules and hierarchy
+
+- `holon.sensory`, `holon.sensorimotor.runtime` and `holon.columns.*`: canonical
+  sensory observations, the closed-loop runtime and the shared temporal/spatial
+  memory stack; see [SENSORIMOTOR-ARCHITECTURE.md](docs/SENSORIMOTOR-ARCHITECTURE.md).
+- `holon.agent.*`: needs/drives, grounding, agenda, ECAN attention,
+  curiosity, short-term skills, habitual/arbiter/decision fusion, the online
+  loop and validation helpers.
+- `holon.agent.hierarchy*`: opt-in event-driven multi-timescale hierarchy over
+  sparse semi-Markov options, top-down EFE priors, emergent level spawning,
+  interrupts and hindsight relabeling; see
+  [HIERARCHICAL-PLANNING.md](docs/HIERARCHICAL-PLANNING.md). Hierarchy remains
+  default-off.
+
+The `holon-eow` architecture-seam batch (`eow.1`–`.8`) fixes scope/grounding
+and HTM wiring, grounded action-model normalization/caching, continuous skill
+proposals and confidence-gated decision fusion, soft/replacing habitual
+traces with bootstrapped arbiter TD and persistent RNG state, action-conditioned
+TM learning/apical thresholds, visual change thresholds and SP synapse caps,
+metastable spectral normalization, spawned-level evidence seeding,
+same-tick interrupt guarding and pre-decision fresh-episode initialization,
+healthy-range grounding outcome utilities and span-normalized outcome encoding,
+agenda blocked/deferred election, runtime ECAN sensory/region items and focus
+union, curiosity baselines/keys, and terminal loop need reset. Verified
+default changes are documented in `SENSORIMOTOR-ARCHITECTURE.md`, including
+visual `:change-threshold 0.01`, SP initial synapse caps, TM
+`:action-min-threshold 1` and apical thresholds 3/2, habitual soft
+trace-cut/replacing traces, arbiter TD bootstrapping, skill/decision confidence
+semantics, grounding outcome utilities and agenda/curiosity/attention/loop
+fixes. Accepted v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and
+C0 hashes remain unchanged; the parked S1b-2 `spatial.online`
+`rebuild-skip-masks` bug is documented only and left untouched. Provenance and
+clean-archive results are in
+[QUALITY-BASELINE-REVIEW.md](docs/QUALITY-BASELINE-REVIEW.md).
+
 ## Real-text LM runs
 
 The byte-level LM runner, baselines, ablation/mutation scripts and all benchmark
