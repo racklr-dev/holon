@@ -356,7 +356,7 @@
       (is (approx= 0.03 (- (nth q-clipped 1) (nth q0 1)))
           "max-delta clips total row update while preserving per-feature scaling"))))
 
-(deftest runtime-threads-selection-efe-and-optional-distill
+(deftest runtime-threads-selection-efe-and-posterior-distill
   (let [base (synthetic-opts)
         std (rt/standard-collaborators
              {:action-space (:action-space base)
@@ -373,23 +373,26 @@
     (is (some? r1))
     (is (map? (:selection @seen)))
     (is (map? (:efe @seen))))
-  (testing "unified log-linear policy is the runtime path and distill is opt-in"
+  (testing "unified log-linear policy is the runtime path and distill is default"
     (let [base (synthetic-opts)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step rt/step))
           r0 (run {})
-          r0b (run {:habitual-distill-rate 0.0})]
-      (is (= (:habitual r0) (:habitual r0b)))
+          off (run {:habitual-distill-rate 0.0})]
       (is (= :log-linear (get-in r0 [:decision :selection :combination-mode])))
       (is (contains? (:selection (:decision r0)) :policy-complexity))
-      (is (contains? (:telemetry r0) :policy-complexity))))
+      (is (contains? (:telemetry r0) :policy-complexity))
+      (is (pos? (long (get-in r0 [:habitual :distill-step])))
+          "posterior distillation is active by default")
+      (is (zero? (long (or (get-in off [:habitual :distill-step]) 0)))
+          "distill can be disabled explicitly")
+      (is (not= (:weights (:habitual r0)) (:weights (:habitual off))))))
   (testing "distill active changes habitual weights and tracks step"
     (let [base (synthetic-opts)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step (rt/step) (rt/step)))
-          off (run {})
           on (run {:habitual-distill-rate 0.5
                    :habitual-distill-min-confidence 0.3
                    :habitual-distill-min-margin 0.0
@@ -397,8 +400,6 @@
                    :habitual-distill-max-delta 0.05})]
       (is (pos? (long (or (:distill-step (:habitual on)) 0)))
           "confident policy posterior distills into habitual weights")
-      (is (not= (:weights (:habitual off))
-                (:weights (:habitual on))))
       (let [sel (get-in on [:decision :selection])
             last-distill (:last-distill (:habitual on))]
         (is (= (apply max (vals (:scores sel)))
@@ -406,16 +407,10 @@
             "runtime distillation targets the unified policy posterior")
         (is (= (:planning-uncertainty sel)
                (double (:uncertainty last-distill)))))))
-  (testing "log-linear selection reports policy complexity in telemetry"
+  (testing "frozen learning keeps habitual prior and inference model fixed"
     (let [base (synthetic-opts)
-          opts (assoc-in base [:config :combine]
-                         {:combination-mode :log-linear
-                          :log-habitual-weight 0.5
-                          :log-efe-precision 1.0
-                          :log-prob-floor 1.0e-12})
-          r1 (rt/step (rt/make-runtime opts))
-          sel (get-in r1 [:decision :selection])]
-      (is (= :log-linear (:combination-mode sel)))
-      (is (number? (:policy-complexity sel)))
-      (is (approx= (:policy-complexity sel)
-                   (get-in r1 [:telemetry :policy-complexity]))))))
+          r0 (rt/make-runtime (update base :config merge {:learn? false}))
+          r2 (rt/step (rt/step r0))]
+      (is (= (:weights (:habitual r0)) (:weights (:habitual r2))))
+      (is (= (get-in r0 [:inference :emission])
+             (get-in r2 [:inference :emission]))))))

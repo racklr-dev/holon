@@ -51,24 +51,20 @@
         (is (not= :health (:active b2)))
         (is (not-any? #{:health} (map :id (agenda/ranking b2))))))))
 
-(deftest runtime-attention-includes-sensory-blocks-and-regions
+(deftest runtime-attention-comes-from-inference-precision-maps
   (let [opts (e8-synthetic-opts)
         r1 (rt/step (rt/make-runtime opts))
-        items (keys (:items (:attention r1)))
-        block-ids (:block-order (:sensory (:observation r1)))
-        region-ids (keys (get-in r1 [:regions :regions]))]
-    (is (seq block-ids))
-    (is (seq region-ids))
-    (is (every? #(contains? (set items) %) block-ids)
-        "canonical visual tile blocks are ECAN items")
-    (is (every? #(contains? (set items) %) region-ids)
-        "live region ids are ECAN items")
-    (doseq [item [block-ids region-ids]]
-      (doseq [bid item]
-        (is (number? (get-in r1 [:attention :items bid :sti]))
-            (str "item has ECAN currency: " bid))))))
+        r2 (rt/step r1)
+        attn (get-in r2 [:inference :last-attention])]
+    (is (map? attn))
+    (is (map? (:precision attn)))
+    (is (map? (:surprise attn)))
+    (is (not (contains? r1 :attention))
+        "no separate ECAN attention loop is carried in default state")
+    (is (vector? (:attention-focus (:telemetry r2))))
+    (is (vector? (get-in r2 [:observation :attention :focus])))))
 
-(deftest runtime-agenda-focus-preserves-ecan-prev-focus
+(deftest runtime-agenda-focus-uses-inference-attention
   (let [base (e8-synthetic-opts)
         need {:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
               :exponent 1.0 :floor 0.1}
@@ -81,16 +77,11 @@
                                       :curiosity 0.0 :cost 0.0}})
         opts (assoc base :config cfg)
         r1 (rt/step (rt/make-runtime opts))
-        prev1 (vec (get-in r1 [:attention :prev-focus]))
         r2 (rt/step r1)
-        obs-focus (vec (get-in r2 [:observation :attention :focus]))
-        focus-set (set obs-focus)]
+        obs-focus (vec (get-in r2 [:observation :attention :focus]))]
     (is (= :health (:agenda-active (:telemetry r1))))
-    (is (seq prev1))
-    (is (every? #(contains? focus-set %) prev1)
-        "agenda focus does not overwrite ECAN prev-focus")
-    (is (contains? focus-set :health)
-        "agenda active concern still participates in focus")))
+    (is (contains? (set obs-focus) :health)
+        "agenda active concern participates in focus")))
 
 (deftest curiosity-prediction-error-per-key-baseline
   (let [c0 (curiosity/make-curiosity {:progress-rate 0.5})
@@ -114,60 +105,6 @@
                                              c :seen {:drive 0.0
                                                       :uncertainty 0.4}))))
                1.0e-12))))))
-
-(deftest runtime-curiosity-key-wiring
-  (testing "grounded state-fn supplies curiosity key without env state ids"
-    (let [base (e8-synthetic-opts)
-          env' {:initial {:state 0}
-                :observe (fn [{:keys [state]}]
-                           (let [s (long state)]
-                             {:inputs {:cam (e8-slice-frame
-                                             (if (zero? s) :a :b))}
-                              :room (if (zero? s) :scope/a :scope/b)
-                              :needs {:energy 0.5} :drives {:drive 0.8}}))
-                :step (fn [env _]
-                        (let [s (long (:state env 0))]
-                          {:env (assoc env :state (- 1 s))
-                           :reward 0.0 :terminal? false :outcome 0
-                           :transition {:action 0 :state 0 :next-state 0
-                                        :outcome 0 :reward 0.0}}))}
-          cfg (assoc (:config base)
-                     :curiosity {:beta 0.5 :max-bonus 1.0
-                                 :critical-drive 10.0 :max-keys 16}
-                     :grounding {:max-active 4 :threshold 0.05
-                                 :state-fn (fn [ctx]
-                                             (get-in ctx
-                                                     [:env-observation :room]))})
-          opts (assoc base :env env' :config cfg)
-          r (rt/advance (rt/make-runtime opts) 3)
-          keys (keys (:visits (:curiosity r)))
-          firsts (set (map first keys))]
-      (is (= #{:scope/a :scope/b} firsts)
-          "curiosity keys follow grounded state-fn ids")))
-  (testing "without grounded ids keys fall back to stable observation keys"
-    (let [base (e8-synthetic-opts)
-          env' {:initial {:state 0}
-                :observe (fn [{:keys [state]}]
-                           (let [s (long state)]
-                             {:inputs {:cam (e8-slice-frame
-                                             (if (zero? s) :a :b))}
-                              :needs {:energy 0.5} :drives {:drive 0.8}}))
-                :step (fn [env _]
-                        (let [s (long (:state env 0))]
-                          {:env (assoc env :state (- 1 s))
-                           :reward 0.0 :terminal? false :outcome 0
-                           :transition {:action 0 :state 0 :next-state 0
-                                        :outcome 0 :reward 0.0}}))}
-          cfg (assoc (:config base)
-                     :curiosity {:beta 0.5 :max-bonus 1.0
-                                 :critical-drive 10.0 :max-keys 16})
-          opts (assoc base :env env' :config cfg)
-          r (rt/advance (rt/make-runtime opts) 4)
-          keys (keys (:visits (:curiosity r)))
-          firsts (set (map first keys))]
-      (is (> (count firsts) 1)
-          "distinct observations do not collapse to :default")
-      (is (not-any? #{:default} firsts)))))
 
 (deftest loop-terminal-reset-merges-over-initial-need-values
   (let [ep (atom 0)

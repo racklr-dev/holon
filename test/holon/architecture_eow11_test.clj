@@ -3,7 +3,6 @@
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hr]
-            [holon.agent.attention :as attention]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensorimotor.runtime-test]))
 
@@ -188,60 +187,3 @@
         "step 0 scope fresh-id fallback prepares top-down potential")
     (is (pos? (double (get-in r1 [:hierarchy :top-down :precision-raw]))))))
 
-(deftest curiosity-key-uses-scope-fine-id-after-scope
-  (let [base (e11-synthetic-opts)
-        opts (-> base
-                 (assoc :env (e11-scope-env))
-                 (assoc-in [:config :grounding] (e11-grounding-cfg))
-                 (assoc-in [:config :curiosity]
-                           {:beta 0.5 :max-bonus 1.0 :critical-drive 10.0
-                            :max-keys 16})
-                 (assoc :collaborators {:scope e11-scope-fn}))
-        r1 (rt/step (rt/make-runtime opts))
-        r2 (rt/step r1)
-        keys2 (keys (:visits (:curiosity r2)))
-        firsts (set (map first keys2))]
-    (is (= :fine/a (get-in r1 [:curiosity-context :key])))
-    (is (contains? firsts :fine/b)
-        "curiosity key follows scope fine id once scope is resolved")
-    (is (not-any? #{:default} firsts))))
-
-(deftest attention-credits-step-focus-not-stale-prev-focus
-  (let [base (e11-synthetic-opts)
-        attn0 (-> (attention/make-attention
-                   [:a :b]
-                   {:budget 1 :fund 10.0 :sti 0.0 :bottom-up-rate 0.0
-                    :rent-rate 0.0 :diffusion-rate 0.0 :hebbian-rate 0.0
-                    :lti-floor 0.0 :salience-decay 0.0
-                    :assoc-rate 0.1 :assoc-decay 1.0})
-                  (assoc-in [:assoc [:b :goal]] 0.5))
-        env {:initial {:state 0 :tick 0}
-             :observe (fn [{:keys [state]}]
-                        {:inputs {:cam (e11-frame (if (zero? (long state)) :a :b))}
-                         :needs {:energy 0.5}
-                         :drives (if (zero? (long state))
-                                   {:drive 0.8}
-                                   {:goal 1.0})
-                         :attention {:focus []}})
-             :step (fn [{:keys [state tick]} _]
-                     (let [t (inc (long (or tick 0)))
-                           s (long state)]
-                       {:env {:state (- 1 s) :tick t}
-                        :reward (if (= t 2) 1.0 0.0)
-                        :terminal? false :outcome 0
-                        :outcome-goals (if (= t 2) {:goal 1.0} {})
-                        :transition {:action 0 :state s :next-state (- 1 s)
-                                     :outcome 0 :reward 0.0}}))}
-        opts (-> base
-                 (assoc :env env)
-                 (assoc-in [:initial :attention] attn0))
-        r1 (rt/step (rt/make-runtime opts))
-        r2 (rt/step r1)]
-    (is (= [:a] (vec (get-in r1 [:attention :prev-focus]))))
-    (is (= [:b] (vec (get-in r2 [:attention :prev-focus]))))
-    (is (pos? (double (get-in r2 [:attention :assoc [:b :goal]])))
-        "reward/goal association credits step-2 focus :b")
-    (is (nil? (get-in r2 [:attention :assoc [:a :goal]]))
-        "stale prev-focus :a is not credited with step-2 reward")
-    (is (pos? (double (get-in r2 [:attention :items :b :learned-salience])))
-        "learned salience updates on step-2 focus")))

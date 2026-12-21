@@ -220,11 +220,19 @@
     (is (= [0] (get-in r1 [:decision :action-vector])))
     (is (= 1 (get-in r1 [:env :state])))
     (is (= 1.0 (:last-reward r1)))
-    (is (= 0 (long (:step (:habitual r1))))
-        "first tick defers the habitual TD update until next phi exists")
-    (is (some? (:habitual-pending r1)))
-    (is (seq (:prev-focus (:attention r1))))
-    (is (not= 0.0 (:ema (:credit r1))))
+    (is (= 1 (long (:step (:habitual r1))))
+        "habitual prior step advances each tick")
+    (is (= 1 (long (:distill-step (:habitual r1))))
+        "unified posterior distillation is the default update")
+    (is (not (contains? r1 :habitual-pending))
+        "no deferred TD pending state remains")
+    (is (not (contains? r1 :attention)))
+    (is (not (contains? r1 :credit)))
+    (is (not (contains? r1 :arbiter)))
+    (is (= #{:efe :habitual}
+           (set (keys (get-in r1 [:decision :selection :proposal-scores])))))
+    (is (= #{:efe :habitual}
+           (set (keys (get-in r1 [:decision :selection :weights])))))
     (is (= 1 (:step (:telemetry r1))))
     (is (= :state-snapshot (:source (:telemetry r1))))
     (is (= [0 1] (:candidates (:telemetry r1))))
@@ -305,30 +313,23 @@
                       (vec (for [a (range 2) st (range 2) o (range 6)]
                              (* 100.0 (if (= o (if (zero? a) 2 5)) 1.0 0.0))))))
         rs (assoc-in (get-in base [:initial :regions]) [:action-model] am)
-        credit0 (credit/make-credit {:w-curiosity 0.25})
         env {:initial {:room :scope/a :health 0.1 :ammo 0.6}
              :observe (fn [{:keys [room health ammo]}]
                         {:inputs {:cam (slice-frame :a)}
                          :need-values {:health health :ammo ammo}
-                         :curiosity-key :shared
                          :decision-state 0
                          :needs {:energy 0.5} :drives {:drive 0.8}})
              :step (fn [env {:keys [action]}]
                      (let [a (long action)
                            h0 (double (:health env 0.1))
                            am0 (double (:ammo env 0.6))
-                           h1 (if (zero? a) (min 1.0 (+ h0 0.4)) h0)
+                           h1 (if (zero? a) (min 1.0 (+ h0 0.9)) h0)
                            am1 (if (= 1 a) (min 1.0 (+ am0 0.3)) am0)
                            room1 (if (zero? a) :scope/a :scope/b)]
                        {:env (assoc env :health h1 :ammo am1 :room room1)
                         :reward 0.0 :terminal? false
                         :need-deltas {:health (- h1 h0) :ammo (- am1 am0)}
                         :need-values {:health h1 :ammo am1}
-                        :outcome-signals {:health (if (zero? a) 0.4 0.0)
-                                          :ammo (if (= 1 a) 0.3 0.0)}
-                        :drive-reduction (if (zero? a) 0.4 (if (= 1 a) 0.3 0.0))
-                        :signals {:drive-reduction (if (zero? a) 0.4 (if (= 1 a) 0.3 0.0))
-                                  :env-reward 0.0 :feedback 0.0 :curiosity 0.0}
                         :transition {:action a :state 0 :next-state 0 :outcome 0
                                      :state-id (:room env) :next-state-id room1
                                      :reward 0.0}}))}
@@ -340,20 +341,13 @@
                                                  (get-in ctx [:env-result :env :room]))}
                     :agenda {:max-entries 8 :hysteresis 0.05 :ttl 100
                              :floor 0.01 :decay-rate 0.0}
-                    :curiosity {:decay 1.0 :beta 0.5 :critical-drive 0.5
-                                :uncertainty-weight 0.0}
-                    :skill {:width 16 :actions 2 :mode :event :horizon 1
-                            :outcomes {:health {} :ammo {}}
-                            :outcome-weights {:health 1.0 :ammo 1.0}
-                            :epsilon 0.0}
                     :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0]}
                     :combine {:log-habitual-weight 1.0
-                              :log-efe-precision 1.0
-                              :log-arbiter-precision 1.0
-                              :log-skill-weight 1.0}})]
-    (assoc base :env env :initial (assoc (:initial base) :regions rs :credit credit0) :config cfg)))
+                              :log-efe-precision 1.0}})]
+    (assoc base :env env :initial (assoc (:initial base) :regions rs)
+           :config cfg)))
 
-(deftest runtime-homeostatic-agenda-curiosity-grounding-skill-integration
+(deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
         r0 (rt/make-runtime opts)
         r1 (rt/step (rt/restore (rt/snapshot r0)))
@@ -364,121 +358,36 @@
         r3b (rt/step (rt/restore snap))
         reset1 (rt/step (rt/reset r2))]
     (is (some? (:agenda r0)))
-    (is (some? (:curiosity r0)))
     (is (some? (:grounding r0)))
     (is (= 2 (count (:needs (:outcome-schema (:grounding r0))))))
-    (is (= #{:health :ammo} (set (keys (:skill r0)))))
-    (testing "critical health dominates curiosity and drives grounded EFE choice"
+    (testing "critical health dominates and drives grounded EFE choice"
       (is (= :health (:agenda-active (:telemetry r1))))
       (is (= [0] (:action-vector (:decision r1))))
       (is (pos? (double (get-in r1 [:drive-features :total-drive]))))
-      (is (= 0.0 (double (:curiosity-bonus r1)))
-          "critical drive gates curiosity bonus")
-      (is (pos? (double (get-in r1 [:attention :items :action :novelty])))
-          "novelty is still recorded in attention under critical drive")
-      (is (= 0.0 (double (get-in r1 [:decision :efe :candidate-scores 0 :terms
-                                    :intrinsic-bonus])))
-          "critical drive gates the EFE intrinsic bonus term")
-      (is (some? (get-in r1 [:decision :skill-proposal])))
-      (is (contains? (get-in r1 [:decision :selection :proposal-scores]) :skill))
-      (is (contains? (get-in r1 [:decision :selection :weights]) :skill))
-      (is (contains? (:credit-channels r1) :curiosity))
-      (is (contains? (:credit-channels r1) :env-reward))
-      (is (contains? (:credit-channels r1) :drive-reduction))
-      (is (contains? (:credit-channels r1) :feedback))
-      (is (= 0.25 (double (get-in r1 [:credit :w-curiosity]))))
+      (is (= #{:efe :habitual}
+             (set (keys (get-in r1 [:decision :selection :proposal-scores])))))
+      (is (nil? (:skill r1)))
+      (is (nil? (:curiosity r1)))
+      (is (nil? (:credit r1)))
       (is (some? (get-in r1 [:observation :drive-features])))
       (is (= (double (get-in r1 [:drive-features :total-drive]))
              (double (:total-drive (:telemetry r1)))))
-      (is (number? (:credit-reward r1))
-          "credit-composed reward is recorded in state/telemetry")
       (is (sm/validate-state (dissoc r1 :holon.sensorimotor.runtime/config
-                                     :holon.sensorimotor.runtime/collaborators)))
+                                     :holon.sensorimotor.runtime/collaborators))))
     (testing "after health resolves ammo promotes and drives the next choice"
       (is (= :ammo (:agenda-active (:telemetry r2))))
       (is (= [1] (:action-vector (:decision r2))))
-      (is (= 0.0 (double (get-in r2 [:drive-features :needs :health :drive]))))
-      (is (pos? (reduce + 0 (:counts (get-in r2 [:skill :health])))))
-      (is (pos? (reduce + 0 (:counts (get-in r2 [:skill :ammo])))))
-      (is (> (reduce + 0 (vals (:visits (:curiosity r2)))) 0)))
-    (testing "grounding binds dynamic rooms and promotes curiosity after needs resolve"
+      (is (= 0.0 (double (get-in r2 [:drive-features :needs :health :drive])))))
+    (testing "grounding binds dynamic rooms and snapshot/restore is whole-loop"
       (is (some? (get-in r2 [:grounding :registry :id->state :scope/b])))
-      (is (= :curiosity (:agenda-active (:telemetry r3))))
       (is (= (runtime-key r3) (runtime-key r3b))
-          "whole-loop snapshot/restore includes agenda, curiosity, grounding and skill")
-      (is (pos? (double (get-in r3 [:decision :efe :candidate-scores 0 :terms
-                                    :intrinsic-bonus])))
-          "once survival resolves, novelty enters EFE as a bounded intrinsic term")
+          "whole-loop snapshot/restore includes agenda, grounding and hierarchy")
       (let [b (vec (get-in r3 [:decision :efe :state-belief]))]
         (is (= 2 (count b)))
         (is (< (Math/abs (- 1.0 (reduce + 0.0 b))) 1e-8))
         (is (= b (vec (get-in r3 [:inference :last-decision :state-belief])))))
       (is (= key-r1 (runtime-key reset1))
-          "reset rebuilds all integrated component state deterministically")
-      (is (thrown? Exception
-                   (sm/validate-state (-> (dissoc r1
-                                                  :holon.sensorimotor.runtime/config
-                                                  :holon.sensorimotor.runtime/collaborators)
-                                          (assoc-in [:curiosity :schema-version] 99))))
-          "integrated sub-states are schema-validated")))))
-
-
-(defn- noisy-tv-opts []
-  (let [base (integration-opts)
-        cfg (-> (:config base)
-                (assoc :curiosity {:decay 1.0 :beta 0.5 :critical-drive 0.5
-                                   :uncertainty-weight 0.0 :max-bonus 1.0})
-                (assoc-in [:agenda :weights]
-                          {:drive 1.0 :magnitude 1.0 :surprise 0.5 :assoc 0.25
-                           :curiosity 0.1 :cost 1.0})
-                (dissoc :skill))
-        env {:initial {:room :scope/a :health 0.3 :ammo 1.0}
-             :observe (fn [{:keys [health ammo]}]
-                        {:inputs {:cam (slice-frame :a)}
-                         :need-values {:health health :ammo ammo}
-                         :curiosity-key :tv
-                         :prediction-error 1.0
-                         :decision-state 0
-                         :needs {:energy 0.5} :drives {:drive 0.8}})
-             :step (fn [env _]
-                     {:env env :reward 0.0 :terminal? false
-                      :need-values {:health (:health env) :ammo (:ammo env)}
-                      :need-deltas {:health 0.0 :ammo 0.0}
-                      :prediction-error 1.0
-                      :drive-reduction 0.0
-                      :signals {:drive-reduction 0.0 :env-reward 0.0
-                                :feedback 0.0 :curiosity 0.0}
-                      :transition {:action 0 :state 0 :next-state 0 :outcome 0
-                                   :reward 0.0}})}]
-    (assoc base :env env :config cfg)))
-
-(deftest runtime-curiosity-decay-and-noisy-tv-does-not-hijack
-  (let [opts (noisy-tv-opts)
-        r (rt/advance (rt/make-runtime opts) 1)
-        first-bonus (double (get-in r [:credit-channels :curiosity]))
-        chain (rest (reductions (fn [acc _] (rt/step acc)) r (range 8)))
-        final (last chain)
-        bonuses (mapv (fn [st] (double (get-in st [:credit-channels :curiosity]))) chain)
-        final-curiosity (:curiosity final)
-        progress-vals (mapv double (vals (:progress final-curiosity)))]
-    (is (= 1.0 first-bonus) "first visit gets bounded max novelty")
-    (is (every? #(<= 0.0 (double %)) bonuses) "curiosity reward is bounded non-negative")
-    (is (< (double (last bonuses)) (* 0.5 first-bonus))
-        "repeated noisy stimulus decays intrinsic reward")
-    (is (every? #(<= (double %) 0.0) progress-vals)
-        "constant high prediction error produces no positive learning progress")
-    (is (= 1.0 (double (get-in final [:credit-channels :prediction-error])))
-        "raw surprise is logged separately")
-    (is (= (double (:curiosity-bonus final))
-           (double (get-in final [:credit-channels :curiosity])))
-        "curiosity credit channel is the gated bounded intrinsic reward")
-    (is (< (Math/abs (- (double (:credit-reward final))
-                        (* 0.25 (double (:curiosity-bonus final)))))
-           1.0e-12)
-        "credit composes weighted channels once (curiosity weight 0.25)")
-    (is (= :health (:agenda-active (:telemetry final)))
-        "noisy TV never preempts the active homeostatic concern")
-    (is (not (some (fn [st] (= :curiosity (:agenda-active (:telemetry st)))) chain)))))
+          "reset rebuilds all integrated component state deterministically"))))
 
 (deftest decision-combines-skill-proposal-over-shared-action-space
   (let [as (sm/action-space [{:id :act :actions 2}])
@@ -603,152 +512,6 @@
         "post-decision prediction updates TM predicted cells for next tick")))
 
 
-(deftest runtime-deferred-habitual-td-terminal-and-overrides
-  (let [base (synthetic-opts)
-        hab0 (get-in base [:initial :habitual])
-        n (long (:n-inputs hab0))
-        weighted (assoc hab0 :weights
-                        {0 (into {} (for [f (range n)] [f 0.5]))})
-        opts (assoc-in base [:initial :habitual] weighted)
-        r0 (rt/make-runtime opts)
-        r1 (rt/step r0)
-        pend (:habitual-pending r1)
-        phi1 (vec (get-in r1 [:decision :phi]))
-        r2 (rt/step r1)
-        phi2 (vec (get-in r2 [:decision :phi]))
-        gamma 0.9
-        next-max (double (apply max (habitual/action-values weighted phi2)))
-        qsa (double (get (habitual/action-values weighted phi1) (:action pend)))
-        expected (+ (double (:reward pend)) (* gamma next-max) (- qsa))
-        env-terminal (update (:env base) :step
-                             (fn [f] (fn [e a] (assoc (f e a) :terminal? true))))
-        rt-term (rt/step (rt/make-runtime (assoc base :env env-terminal)))
-        env-override (update (:env base) :step
-                             (fn [f] (fn [e a] (assoc (f e a) :next-phi [0]))))
-        rt-override (rt/step (rt/make-runtime (assoc base :env env-override)))
-        cfg-fn (assoc (:config base) :next-phi-fn (fn [_] [1]))
-        rt-fn (rt/step (rt/make-runtime (assoc base :config cfg-fn)))]
-    (is (= 0 (long (get-in r1 [:habitual :step])))
-        "first tick stores pending transition instead of using an empty next state")
-    (is (every? #(contains? pend %) [:phi :action :reward :greedy-action
-                                     :cut-traces?]))
-    (is (= (:weights weighted) (get-in r1 [:habitual :weights]))
-        "first tick leaves weights untouched while pending")
-    (is (= 1 (long (get-in r2 [:habitual :step]))))
-    (is (not= {} (get-in r2 [:habitual :weights])))
-    (is (< (Math/abs (- expected (double (get-in r2 [:habitual :last-td])))) 1.0e-9)
-        "deferred TD bootstraps from the freshly built next phi")
-    (is (= 1 (long (get-in rt-term [:habitual :step]))))
-    (is (nil? (:habitual-pending rt-term)))
-    (is (= {} (get-in rt-term [:habitual :traces])))
-    (is (= 1 (long (get-in rt-override [:habitual :step]))))
-    (is (nil? (:habitual-pending rt-override)))
-    (is (= 1 (long (get-in rt-fn [:habitual :step]))))
-    (is (nil? (:habitual-pending rt-fn)))))
-
-
-(deftest runtime-propagates-habitual-trace-cut-config
-  (let [base (synthetic-opts)
-        keep-opts (-> base
-                      (assoc-in [:config :habitual-trace-cut] :keep)
-                      (assoc-in [:config :habitual-trace-cut-decay] 0.25))
-        r (rt/step (rt/make-runtime keep-opts))
-        pend (:habitual-pending r)]
-    (is (= :keep (:trace-cut-mode pend)))
-    (is (== 0.25 (double (:trace-cut-decay pend))))
-    (let [r0 (rt/step (rt/make-runtime base))]
-      (is (= :soft (get-in r0 [:habitual-pending :trace-cut-mode])))
-      (is (== 0.5 (double (get-in r0 [:habitual-pending :trace-cut-decay])))))))
-
-(deftest runtime-wires-arbiter-drive-reduction-and-attention-goals
-  (let [opts (-> (synthetic-opts)
-                 (assoc-in [:config :arbiter-bootstrap?] false))
-        r0 (rt/make-runtime opts)
-        r1 (rt/step r0)
-        chosen (long (get-in r1 [:decision :action]))
-        arb (:arbiter r1)
-        st (arbiter/candidate-state arb chosen)
-        nonzero-means (filter #(not (zero? (double %))) (:mu st))
-        restored-arb (:arbiter (rt/restore (rt/snapshot r1)))
-        r2 (rt/step (rt/restore (rt/snapshot r1)))
-        prop-scores (get-in r2 [:decision :arbiter-proposal :scores])]
-    (is (= 1 (long (:clock arb)))
-        "arbiter observe runs each step on the selected action")
-    (is (seq nonzero-means)
-        "arbiter posterior means update on observed features")
-    (is (= (select-keys arb [:clock :active :archived])
-           (select-keys restored-arb [:clock :active :archived]))
-        "arbiter state is snapshot/restore-safe")
-    (is (seq (:assoc (:attention r1)))
-        "default attention learns goal associations")
-    (is (> (double (get prop-scores chosen 0.0))
-           (double (get prop-scores (- 1 chosen) 0.0)))
-        "updated arbiter posterior influences subsequent proposals")
-    (testing "homeostatic drive reduction and derived outcome goals without env signal"
-      (let [iopt (integration-opts)
-            env (:env iopt)
-            env' (update env :step
-                         (fn [f]
-                           (fn [e a]
-                             (dissoc (f e a) :drive-reduction :signals))))
-            ro (rt/make-runtime (assoc iopt :env env'))
-            ri (rt/step ro)
-            needs (:needs (:config iopt))
-            before (:need-values ro)
-            after (:need-values ri)
-            expected (double (goals/goal-reward needs before after))]
-        (is (> expected 0.0))
-        (is (< (Math/abs (- expected (double (get-in ri [:credit-channels :drive-reduction]))))
-               1.0e-9)
-            "credit channel uses computed goal drive reduction")
-        (is (some (fn [[[_ g] v]] (and (= g :health) (pos? (double v))))
-                  (:assoc (:attention ri)))
-            "derived per-need outcome goals train attention associations")))))
-
-
-(deftest runtime-curiosity-stable-key-and-tm-burst-error
-  (let [base (synthetic-opts)
-        env (:env base)
-        env' (update env :observe
-                     (fn [f]
-                       (fn [e]
-                         (-> (f e)
-                             (dissoc :curiosity-key :prediction-error)
-                             (assoc :state-id :stable-state)))))
-        cfg (-> (:config base)
-                (assoc :curiosity {:beta 0.5 :max-bonus 1.0
-                                   :critical-drive 0.75
-                                   :uncertainty-weight 0.0 :max-keys 8})
-                (assoc :scope-observation-fn
-                       (fn [ctx]
-                         (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))))
-        opts (assoc base :env env' :config cfg)
-        r1 (rt/step (rt/make-runtime opts))
-        r2 (rt/step (rt/restore (rt/snapshot r1)))
-        r3 (rt/step (rt/restore (rt/snapshot r2)))
-        r4 (rt/step (rt/restore (rt/snapshot r3)))
-        r5 (rt/step (rt/restore (rt/snapshot r4)))
-        ckeys (keys (:visits (:curiosity r5)))
-        tm-burst (:burst-rate (telemetry/temporal-activity (:htm r1)))]
-    (is (seq ckeys))
-    (is (every? #(= :stable-state (first %)) ckeys)
-        "curiosity-key falls back to a stable observation key, not step-no")
-    (is (< (count (:visits (:curiosity r5))) 8))
-    (is (< (double (:curiosity-bonus r5)) (double (:curiosity-bonus r1)))
-        "repeated state/action visits decay novelty reward")
-    (let [ctx1 (:curiosity-context r1)]
-      (is (empty? (:errors (:curiosity r1)))
-          "first tick has no previous state-action to credit fallback burst error")
-      (is (= :stable-state (:key ctx1)))
-      (is (= (long (get-in r1 [:decision :action])) (long (:action ctx1)))
-          "pending curiosity context stores current key and selected action")
-      (is (contains? (:errors (:curiosity r2))
-                     [(:key ctx1) (:action ctx1)])
-          "next tick credits activation burst error to previous state-action")
-      (is (pos? (double (:ema-error (:curiosity r2))))
-          "fresh TM burst is attributed once to previous context")
-      (is (number? tm-burst)))))
-
 (deftest runtime-urgency-and-focus-gating
   (testing "urgency uses prior observed needs and changes across ticks"
     (let [opts (integration-opts)
@@ -809,20 +572,6 @@
           "custom :focus-gate-fn hook is honored"))))
 
 
-(deftest runtime-default-reward-skill-weight-is-active
-  (let [base (synthetic-opts)
-        cfg (assoc (:config base)
-                   :skill {:width 16 :actions 2 :mode :event :horizon 1
-                           :outcomes [:reward] :epsilon 0.0})
-        r1 (rt/step (rt/make-runtime (assoc base :config cfg)))
-        w (get-in r1 [:decision :skill-proposal :weights :reward] 0.0)]
-    (is (> (double w) 0.0)
-        "default :reward skill proposal gets nonzero weight without outcome-weights")
-    (is (some? (get-in r1 [:decision :selection :proposal-scores :skill]))
-        "reward skill participates in decision combination")
-    (is (contains? (get-in r1 [:decision :selection :proposal-distributions]) :skill))))
-
-
 (deftest runtime-preserves-region-id-in-action-transitions
   (let [base (synthetic-opts)
         env (:env base)
@@ -842,39 +591,6 @@
         "region shock lookup state keys the transition by region-id")
     (is (not (contains? last-transitions :holon.region.state/default))
         "multi-region fallback key is not used when region-id is present")))
-
-
-(deftest runtime-strictly-suboptimal-check-with-negative-scores
-  (let [base (synthetic-opts)
-        run-with (fn [action proposal]
-                   (let [collab (assoc (rt/standard-collaborators
-                                        {:action-space (:action-space base)
-                                         :descriptor (:descriptor base)
-                                         :config (:config base)})
-                                       :decision
-                                       (fn [ctx]
-                                         {:action action
-                                          :phi (:phi (rt/standard-joint-sdr
-                                                      (:descriptor base)
-                                                      (:config base) ctx))
-                                          :habitual-proposal proposal})
-                                       :learn
-                                       (fn [ctx]
-                                         ((:learn (rt/standard-collaborators
-                                                   {:action-space (:action-space base)
-                                                    :descriptor (:descriptor base)
-                                                    :config (:config base)}))
-                                          ctx)))]
-                     (rt/step (rt/make-runtime (assoc base :collaborators collab)))))
-        greedy (run-with 1 {:scores {0 -2.0 1 -1.0} :greedy-action 1})
-        subopt (run-with 0 {:scores {0 -2.0 1 -1.0} :greedy-action 1})
-        tied (run-with 1 {:scores {0 -1.0 1 -1.0} :greedy-action 1})]
-    (is (false? (:cut-traces? (:habitual-pending greedy)))
-        "all-negative greedy selection does not force a Watkins trace cut")
-    (is (true? (:cut-traces? (:habitual-pending subopt)))
-        "strictly suboptimal negative-score selection cuts traces")
-    (is (false? (:cut-traces? (:habitual-pending tied)))
-        "tied negative scores do not cut traces")))
 
 
 (deftest runtime-recurring-concern-aging-and-health-to-ammo-promotion
@@ -1140,64 +856,6 @@
                          [(fake-htm-state [0 1 2 3] []) nil]))]
      (assoc base :env env' :config cfg :collaborators collab))))
 
-(deftest runtime-curiosity-fallback-attributed-to-previous-key-action
-  (let [opts (curiosity-timing-opts [[0 1 2 3] [0 1 2 3] [0 1] []])
-        r1 (rt/step (rt/make-runtime opts))
-        r1-snap (rt/snapshot r1)
-        r2 (rt/step (rt/restore r1-snap))
-        r2b (rt/step (rt/restore (rt/snapshot r1)))
-        r3 (rt/step (rt/restore (rt/snapshot r2)))
-        r4 (rt/step (rt/restore (rt/snapshot r3)))
-        ctx1 (:curiosity-context r1)
-        ctx2 (:curiosity-context r2)
-        ctx3 (:curiosity-context r3)
-        ctx4 (:curiosity-context r4)]
-    (is (= :key-0 (:key ctx1)))
-    (is (= :key-1 (:key ctx2)))
-    (is (= :key-2 (:key ctx3)))
-    (is (= :key-3 (:key ctx4)))
-    (is (empty? (:errors (:curiosity r1)))
-        "first tick does not attribute fallback error")
-    (is (not (contains? (:errors (:curiosity r2))
-                        [(:key ctx2) (:action ctx2)]))
-        "fallback burst is not credited to the current tick key/action")
-    (is (contains? (:errors (:curiosity r2))
-                   [(:key ctx1) (:action ctx1)])
-        "fallback burst for o_t credits previous key/action")
-    (is (= 0.0 (double (get-in r2 [:curiosity :errors
-                                   [(:key ctx1) (:action ctx1)]])))
-        "predictable transition yields zero activation burst error")
-    (is (= 0.5 (double (get-in r3 [:curiosity :errors
-                                   [(:key ctx2) (:action ctx2)]])))
-        "activation-time burst is credited once to previous context")
-    (is (= 1.0 (double (get-in r4 [:curiosity :errors
-                                   [(:key ctx3) (:action ctx3)]])))
-        "unpredictable activation yields full burst regardless of post-depolarize state")
-    (is (= 0.5 (double (get-in r3 [:credit-channels :prediction-error])))
-        "credit telemetry reports activation-time error")
-    (is (= (select-keys r2 [:curiosity :curiosity-context])
-           (select-keys r2b [:curiosity :curiosity-context]))
-        "snapshot/restore preserves pending curiosity context and error state")
-    (let [r1-reset (rt/step (rt/reset r1))]
-      (is (empty? (:errors (:curiosity r1-reset)))
-          "reset clears curiosity and pending context; no cross-episode credit")
-      (is (= :key-0 (get-in r1-reset [:curiosity-context :key]))))))
-
-(deftest runtime-explicit-prediction-error-keeps-current-key-semantics
-  (let [opts (curiosity-timing-opts
-              [[0 1 2 3] [0 1 2 3] [] [0 1]] 0.4)
-        r1 (rt/step (rt/make-runtime opts))
-        r2 (rt/step (rt/restore (rt/snapshot r1)))
-        ctx1 (:curiosity-context r1)
-        ctx2 (:curiosity-context r2)]
-    (is (= 0.4 (double (get-in r1 [:curiosity :errors
-                                   [(:key ctx1) (:action ctx1)]])))
-        "explicit env prediction-error credits current tick key/action")
-    (is (= 0.4 (double (get-in r2 [:curiosity :errors
-                                   [(:key ctx2) (:action ctx2)]]))))
-    (is (= 0.4 (double (get-in r2 [:credit-channels :prediction-error]))))))
-
-
 (defn- soft-reset-opts []
   (let [base (integration-opts)
         env (:env base)
@@ -1249,10 +907,6 @@
     (is (true? (:terminal? r2)))
     (is (nil? (:prev-action r2))
         "terminal soft reset clears prev-action")
-    (is (nil? (:habitual-pending r2))
-        "terminal habitual pending update flushed")
-    (is (nil? (:curiosity-context r2))
-        "terminal soft reset clears pending curiosity attribution context")
     (is (= {} (:prev-need-values r2))
         "terminal soft reset clears prev-need-values to avoid cross-episode urgency")
     (is (zero? (alength ^longs (:active-cells htm2)))
@@ -1263,19 +917,11 @@
         "terminal TM action context cleared for next episode")
     (is (pos? (long (get-in htm2 [:basal :seg-count])))
         "TM learned connections preserved across soft reset")
-    (is (seq (:prev-focus (:attention r1))))
-    (is (empty? (:prev-focus attn2))
-        "attention episode transient focus reset")
-    (is (every? zero? (map #(double (:observed-salience %)) (vals (:items attn2))))
-        "attention transient observed salience cleared")
-    (is (some #(pos? (double (:learned-salience %))) (vals (:items attn2)))
-        "attention learned salience persists across soft reset")
-    (is (seq (:assoc attn2))
-        "attention learned associations persist across soft reset")
+    (is (nil? attn2))
     (is (seq (:weights (:habitual r2)))
-        "habitual learned weights exist at terminal")
-    (is (= (:weights (:habitual r2)) (:weights (:habitual r3)))
-        "habitual learned weights persist into next episode")
+        "habitual learned prior weights exist at terminal")
+    (is (seq (:weights (:habitual r3)))
+        "habitual learned prior persists into next episode")
     (is (pos? (long (get-in htm3 [:basal :seg-count]))))
     (is (zero? (alength ^longs (:prev-predicted-cells htm3)))
         "first spawn activation has no prior prediction from terminal frame")
@@ -1284,7 +930,6 @@
         "no urgency spike across health reset into new episode")
     (is (= (runtime-key r3) (runtime-key r3-restored))
         "snapshot/restore parity across terminal soft reset")
-    (is (= (:curiosity-context r3) (:curiosity-context r3-restored)))
     (is (= {} (:weights (:habitual reset0)))
         "full runtime reset still wipes learned weights")
     (is (= 0 (long (get-in reset0 [:htm :basal :seg-count])))
@@ -1398,51 +1043,6 @@
       (is (= (vec (get-in r [:inference :last-decision :state-belief]))
              (vec (get-in r [:decision :efe :state-belief])))
           "no grounding config still drives the unified tree-BP belief"))))
-
-
-(deftest runtime-survival-gating-clears-active-curiosity
-  (let [base (integration-opts)
-        env {:initial {:room :scope/a :health 1.0 :ammo 1.0 :tick 0}
-             :observe (fn [{:keys [health ammo]}]
-                        {:inputs {:cam (slice-frame :a)}
-                         :need-values {:health health :ammo ammo}
-                         :curiosity-key :gated
-                         :decision-state 0
-                         :needs {:energy 0.5} :drives {:drive 0.8}})
-             :step (fn [env _]
-                     (let [t (inc (long (:tick env 0)))
-                           h (if (= t 2) 0.05 1.0)
-                           am 1.0
-                           h0 (double (:health env 0.05))
-                           am0 (double (:ammo env 0.05))]
-                       {:env (assoc env :tick t :health h :ammo am)
-                        :reward 0.0 :terminal? false
-                        :need-values {:health h :ammo am}
-                        :need-deltas {:health (- h h0) :ammo (- am am0)}
-                        :outcome-signals {:health 0.0 :ammo 0.0}
-                        :drive-reduction 0.0
-                        :signals {:drive-reduction 0.0 :env-reward 0.0
-                                  :feedback 0.0 :curiosity 0.0}
-                        :transition {:action 0 :state 0 :next-state 0 :outcome 0
-                                     :state-id (:room env)
-                                     :next-state-id (:room env)
-                                     :reward 0.0}}))}
-        opts (assoc base :env env)
-        r1 (rt/step (rt/make-runtime opts))
-        r2 (rt/step (rt/restore (rt/snapshot r1)))
-        r3 (rt/step r2)
-        r4 (rt/step r3)
-        r5 (rt/step r4)]
-    (is (= :curiosity (:agenda-active (:telemetry r1))))
-    (is (= :curiosity (:agenda-active (:telemetry r2))))
-    (is (= :health (:agenda-active (:telemetry r3)))
-        "survival gating clears active curiosity and promotes health")
-    (is (= :resolved (get-in r3 [:agenda :entries :curiosity :status])))
-    (is (not= :curiosity (:agenda-active (:telemetry r4)))
-        "cooled curiosity does not block the agenda after gating")
-    (is (= :curiosity (:agenda-active (:telemetry r5)))
-        "curiosity reopens after gating and cooldown once bonus returns")
-    (is (pos? (double (:curiosity-bonus r5))))))
 
 
 (deftest runtime-terminal-soft-reset-clears-prev-need-values
@@ -1714,8 +1314,6 @@
       (is (= (:feature-space base) (:feature-space off-cfg)))
       (is (= (:n-inputs (get-in base [:initial :habitual]))
              (:n-inputs (:habitual off))))
-      (is (= (:feature-width (get-in base [:initial :arbiter]))
-             (:feature-width (:arbiter off))))
       (is (not (contains? (:blocks (:descriptor off-cfg))
                           (hierarchy-runtime/goal-block-id 0)))))
     (testing "hierarchy-enabled shared descriptor/space goal blocks and widths"
@@ -1728,7 +1326,6 @@
           (is (= 64 (long (get-in space [:blocks bid :width]))))
           (is (= :goal (get-in desc [:blocks bid :modality])))))
       (is (= (long (:n desc)) (long (:n-inputs (:habitual r10)))))
-      (is (= (long (:n desc)) (long (:feature-width (:arbiter r10)))))
       (is (every? #(contains? (:blocks space) %)
                   [(hierarchy-runtime/goal-block-id 0)
                    (hierarchy-runtime/goal-block-id 1)
@@ -1736,13 +1333,13 @@
           "shared observation feature space adds matching goal blocks")
       (is (seq (block-bits goal1))
           "joint SDR includes sparse active goal block bits"))
-    (testing "goal-conditioned habitual learns goal-block feature weights"
+    (testing "goal-conditioned habitual prior learns goal-block feature weights"
       (let [goal-feature? (fn [f] (and (>= (long f) (long (:offset goal1)))
                                        (< (long f) (+ (long (:offset goal1))
                                                       (long (:width goal1))))))]
         (is (some (fn [[_ row]] (some goal-feature? (keys row)))
                   (get-in r10 [:habitual :weights]))
-            "Q(lambda) weights accumulate on option/goal block features")
+            "policy posterior distillation accumulates on goal-block features")
         (is (= (long (:n desc)) (long (:n-inputs (:habitual r10)))))))
     (testing "telemetry exposes goal SDRs, active option and habitual info"
       (let [tel (:telemetry r10)
@@ -1758,11 +1355,6 @@
       (let [snap (rt/snapshot r10)
             restored (rt/restore snap)]
         (is (= (:habitual r10) (:habitual restored)))
-        (is (= (:feature-width (:arbiter r10))
-               (:feature-width (:arbiter restored))))
-        (is (= (:active (:arbiter r10)) (:active (:arbiter restored))))
-        (is (= (vec (:rng (:arbiter r10)))
-               (vec (:rng (:arbiter restored)))))
         (is (= (:hierarchy r10) (:hierarchy restored)))
         (is (= (:telemetry r10) (:telemetry restored)))
         (is (= (:n-inputs (:habitual restored))

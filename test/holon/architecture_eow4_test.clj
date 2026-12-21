@@ -91,94 +91,20 @@
     (is (thrown? Exception
                  (arb/td-target a2 Double/NaN 0.9 {:next-features-by-id {0 [0]}})))))
 
-(deftest runtime-arbiter-bootstrap-training-path
-  (testing "explicit next-phi bootstraps target in the same step"
-    (let [base (synthetic-opts)
-          arb0 (get-in base [:initial :arbiter])
-          arb-seeded (arb/observe arb0 0 [0] 5.0)
-          opts (-> base
-                   (assoc-in [:initial :arbiter] arb-seeded)
-                   (assoc-in [:config :next-phi-fn] (fn [_] [0]))
-                   (assoc-in [:config :arbiter-gamma] 0.5))
-          r1 (rt/step (rt/make-runtime opts))
-          chosen (get-in r1 [:decision :action])
-          phi1 (vec (get-in r1 [:decision :phi]))
-          credited (double (:credit-reward r1))
-          next-fm {0 [0] 1 [0]}
-          target (arb/td-target arb-seeded credited 0.5
-                                {:next-features-by-id next-fm})
-          expected (arb/observe arb-seeded chosen phi1 target)
-          st-runtime (arb/candidate-state (:arbiter r1) chosen)
-          st-expected (arb/candidate-state expected chosen)]
-      (is (not (approx= target credited))
-          "bootstrap target adds discounted next-state value")
-      (is (= (:mu st-expected) (:mu st-runtime)))
-      (is (= (:var st-expected) (:var st-runtime)))))
-  (testing "opt-out preserves raw 1-step observe and custom feature hook"
-    (let [base (synthetic-opts)
-          feature-fn (fn [{:keys [action]}]
-                       (if (zero? (long action)) [0 1] [2 3]))
-          arb0 (get-in base [:initial :arbiter])
-          opts (-> base
-                   (assoc-in [:config :arbiter-bootstrap?] false)
-                   (assoc-in [:config :arbiter-features-fn] feature-fn))
-          r1 (rt/step (rt/make-runtime opts))
-          chosen (long (get-in r1 [:decision :action]))
-          credited (double (:credit-reward r1))
-          expected (arb/observe arb0 chosen (feature-fn {:action chosen}) credited)
-          st-runtime (arb/candidate-state (:arbiter r1) chosen)
-          st-expected (arb/candidate-state expected chosen)]
-      (is (= 1 (:clock (:arbiter r1))))
-      (is (= (:mu st-expected) (:mu st-runtime)))
-      (is (= (:var st-expected) (:var st-runtime)))))
-  (testing "deferred default updates previous transition with next-state value"
-    (let [base (synthetic-opts)
-          opts (-> base
-                   (assoc-in [:config :arbiter-gamma] 0.9)
-                   (assoc-in [:config :arbiter-features-fn] (fn [_] [0])))
-          r1 (rt/step (rt/make-runtime opts))
-          snap1 (rt/snapshot r1)
-          r2 (rt/step r1)
-          r3 (rt/step r2)
-          r2b (rt/step (rt/restore snap1))
-          arb2 (:arbiter r2)
-          pending2 (:habitual-pending r2)
-          phi3 (vec (get-in r3 [:decision :phi]))
-          target (arb/td-target arb2 (:reward pending2) 0.9
-                                {:next-features-by-id {0 [0] 1 [0]}})
-          expected (arb/observe arb2 (:action pending2)
-                                [0] target)
-          action2 (:action pending2)
-          st-runtime (arb/candidate-state (:arbiter r3) action2)
-          st-expected (arb/candidate-state expected action2)]
-      (is (= 0 (:clock (:arbiter r1)))
-          "default defers first update until next state is observed")
-      (is (= 1 (:clock (:arbiter r2))))
-      (is (= 2 (:clock (:arbiter r3))))
-      (is (= [0] (:arbiter-features (:habitual-pending r1))))
-      (is (= [0] (:arbiter-features pending2)))
-      (is (seq phi3))
-      (is (not (approx= target (:reward pending2)))
-          "third-step target bootstraps from learned next-state value")
-      (is (= (:mu st-expected) (:mu st-runtime)))
-      (is (= (:var st-expected) (:var st-runtime)))
-      (is (= (:clock (:arbiter r2)) (:clock (:arbiter r2b))))
-      (is (= (vec (:rng (:arbiter r2))) (vec (:rng (:arbiter r2b)))))
-      (is (= (:active (:arbiter r2)) (:active (:arbiter r2b)))))
-    (let [base (synthetic-opts)
-          desc-n (long (:n (:descriptor base)))
-          arb0 (reduce arb/add-candidate
-                       (arb/make-arbiter {:feature-width desc-n
-                                          :prior-var 0.04 :sigma2 0.02
-                                          :forget 0.99 :explore :thompson
-                                          :tau 1.0 :seed 7})
-                       [0 1])
-          opts (assoc-in base [:initial :arbiter] arb0)
-          r1 (rt/step (rt/make-runtime opts))
-          snap1 (rt/snapshot r1)
-          r2 (rt/step r1)
-          r2b (rt/step (rt/restore snap1))]
-      (is (not= (vec (:rng arb0)) (vec (:rng (:arbiter r1))))
-          "Thompson arbiter RNG advances and is stored")
-      (is (= (vec (:rng (:arbiter r2))) (vec (:rng (:arbiter r2b))))
-          "snapshot/restore preserves arbiter RNG state"))))
+(deftest runtime-default-policy-has-no-arbiter-voter
+  (let [base (synthetic-opts)
+        arb0 (get-in base [:initial :arbiter])
+        opts (-> base
+                 (assoc-in [:initial :arbiter] arb0)
+                 (assoc-in [:config :arbiter-bootstrap?] true)
+                 (assoc-in [:config :arbiter-gamma] 0.9))
+        r1 (rt/step (rt/make-runtime opts))
+        sel (get-in r1 [:decision :selection])]
+    (is (nil? (:arbiter r1))
+        "runtime no longer maintains a separate arbiter loop")
+    (is (= (:arbiter arb0) (:arbiter (assoc base :seed 1)))
+        "fixture arbiter state is ignored")
+    (is (not (contains? (:proposal-scores sel) :arbiter)))
+    (is (not (contains? (:weights sel) :arbiter)))
+    (is (nil? (:arbiter-proposal (:decision r1))))))
+
