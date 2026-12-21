@@ -90,6 +90,7 @@
             [holon.agent.inference-control-test]
             [holon.agent.inference-policy-test]
             [holon.agent.inference-learning-test]
+            [holon.agent.hierarchical-inference-test]
             [holon.agent.graph-test]
             [holon.agent.metastable-test]
             [holon.agent.hierarchy-test]
@@ -207,6 +208,7 @@
     holon.agent.inference-control-test
     holon.agent.inference-policy-test
     holon.agent.inference-learning-test
+    holon.agent.hierarchical-inference-test
     holon.agent.graph-test
     holon.agent.metastable-test
     holon.agent.hierarchy-test

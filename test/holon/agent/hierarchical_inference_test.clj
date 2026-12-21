@@ -1,0 +1,359 @@
+(ns holon.agent.hierarchical-inference-test
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [holon.agent.arbiter :as arbiter]
+            [holon.agent.grounding :as grounding]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchy :as h]
+            [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.inference :as inf]
+            [holon.agent.inference-learning :as learn]
+            [holon.columns.spatial-pooler :as sp]
+            [holon.columns.temporal-memory :as tm]
+            [holon.region.belief :as belief]
+            [holon.region.decision :as region-decision]
+            [holon.region.state :as rst]
+            [holon.scope.runtime :as srt]
+            [holon.sensorimotor :as sm]
+            [holon.sensorimotor.runtime :as rt]
+            [holon.sensorimotor.runtime-test]
+            [holon.agent.hierarchy-runtime :as hrt]))
+
+(defn- approx? [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
+(defn- canon-number? [x]
+  (and (number? x) (== (double x) (double x))
+       (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
+
+(defn- runtime-key [r]
+  ((var-get (resolve 'holon.sensorimotor.runtime-test/runtime-key)) r))
+
+(defn- hierarchy-opts []
+  ((var-get (resolve 'holon.sensorimotor.runtime-test/hierarchy-runtime-opts))))
+
+(defn- hierarchical-opts
+  ([] (hierarchical-opts {}))
+  ([hinf-cfg]
+   (-> (hierarchy-opts)
+       (assoc-in [:config :inference-mode] :hierarchical)
+       (assoc-in [:config :hierarchical-inference] hinf-cfg))))
+
+(defn- state-only [r]
+  (dissoc r :holon.sensorimotor.runtime/config
+            :holon.sensorimotor.runtime/collaborators))
+
+(deftest inference-mode-config-and-validation
+  (is (= :legacy (hinf/inference-mode {})))
+  (is (= :hierarchical (hinf/inference-mode {:inference-mode :hierarchical})))
+  (is (thrown? Exception (hinf/inference-mode {:inference-mode :bogus})))
+  (let [cfg (hinf/normalize-config
+             {:hierarchical-inference
+              {:emission {:max-bits-per-state 8}
+               :max-observe-bits 16
+               :ablate {:goal? false :precision? false}}})]
+    (is (= 8 (get-in cfg [:emission :max-bits-per-state])))
+    (is (= 16 (:max-observe-bits cfg)))
+    (is (false? (get-in cfg [:ablate :goal?])))
+    (is (approx? 0.25 (get-in cfg [:learner :dwell-innovation]) 1e-12))
+    (is (true? (get-in cfg [:learner :update-coupling?])))
+    (is (false? (get-in cfg [:learner :update-precisions?]))))
+  (doseq [bad [{:inference-mode :bogus}
+               {:inference-mode :hierarchical
+                :hierarchical-inference {:max-observe-bits 0}}
+               {:inference-mode :hierarchical
+                :hierarchical-inference {:ablate {:emission? :no}}}
+               {:inference-mode :hierarchical
+                :hierarchical-inference {:emission {:max-bits-per-state 0}}}
+               {:inference-mode :hierarchical
+                :hierarchical-inference {:unsupported 1
+                                         :max-observe-bits 0}}]]
+    (is (thrown? Exception
+                 (let [cfg bad]
+                   (if (= :bogus (:inference-mode cfg))
+                     (hinf/inference-mode cfg)
+                     (hinf/normalize-config cfg))))
+        (pr-str bad))))
+
+(defn- two-state-context []
+  (let [am0 (belief/make-action-model
+             {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        tc (vec (for [a (range 2) s (range 2) sp (range 2)]
+                  (if (and (= a 1) (= s 0) (= sp 1)) 10.0
+                      (if (= s sp) 10.0 0.0))))
+        am (assoc am0 :transition-counts tc :observations 40)
+        reg (first (grounding/ensure-state
+                    (first (grounding/ensure-state
+                            (grounding/make-state-registry {:max-active 4})
+                            :s0))
+                    :s1))
+        g {:registry reg :outcome-schema
+           (grounding/make-outcome-schema [] [])
+           :current-id :s0}
+        r0 {:regions {:regions {:r {:channels {}}}}
+            :grounding g}
+        h0 (h/make-coordinator
+            {:config {:enabled? true :max-levels 2 :min-basin-size 1
+                      :consolidation-interval 100 :min-evidence-observations 100}
+             :outcome-schema (get-in g [:outcome-schema])
+             :registry reg :actions 2 :action-model am})]
+    {:action-model am :registry reg :grounding g :hierarchy h0
+     :runtime r0}))
+
+(deftest direct-step-caps-precision-and-telemetry
+  (let [ctx0 (two-state-context)
+        cfg {:inference-mode :hierarchical
+             :hierarchical-inference
+             {:emission {:max-bits-per-state 3 :alpha0 1.0 :beta0 4.0}
+              :max-observe-bits 5 :max-coupling-entries 2
+              :learner {:precision-sweeps 1 :max-sweeps 1}
+              :diffusion-steps 4}}
+        inf0 (hinf/make-state
+              {:runtime-config cfg :action-model (:action-model ctx0)
+               :width 12 :registry (:registry ctx0)
+               :hierarchy (:hierarchy ctx0)})
+        ctx (merge ctx0
+                   {:step 0 :config cfg
+                    :env-observation {:state-id :s0 :channels {}}
+                    :observation {:sensory {:block-order [:a]}}
+                    :features [0 1 2 3 4 5 6]
+                    :beliefs {:action-model (:action-model ctx0)}
+                    :drive-features {:needs {} :total-drive 0.0}
+                    :uncertainty 0.0
+                    :runtime {:regions {:regions {:r {:channels {}}}}}})
+        s1 (hinf/step inf0 ctx)
+        s2 (hinf/step (:state s1) (assoc-in ctx [:env-observation :state-id] :s1))
+        st (:state s2)
+        m (:metrics s2)]
+    (is (= 1 (:schema-version st)))
+    (is (= :hierarchical-inference (:type st)))
+    (is (= 2 (long (:timestep st))))
+    (is (approx? 1.0 (reduce + 0.0 (:state-belief (:decision s2))) 1e-9))
+    (is (= 2 (count (:state-belief (:decision s2)))))
+    (is (every? #(and (canon-number? %) (<= 0.0 (double %) 1.0))
+                (:state-belief (:decision s2))))
+    (is (contains? m :tree-free-energy))
+    (is (number? (:tree-free-energy m)))
+    (is (<= 0.0 (double (:novelty-mass m)) 1.0))
+    (is (integer? (:outer-sweeps m)))
+    (is (>= (long (:outer-sweeps m)) 0))
+    (is (boolean? (:converged? m)))
+    (is (= (:precision m) (get-in st [:learner :model :precisions])))
+    (is (every? #(<= 0.05 (double %) 5.0) (:precision m)))
+    (testing "sparse caps hold after repeated updates"
+      (let [st8 (reduce (fn [l _]
+                          (:state (hinf/step l
+                                             (assoc ctx :features [0 1 2 3 4 5 6 7 8]))))
+                        inf0 (range 8))
+            counts (get-in st8 [:learner :model :coupling-counts])
+            em (:emission st8)]
+        (is (every? #(<= (count (:counts %)) 3) (vals (:states em))))
+        (is (<= (reduce + 0 (map count counts)) 2))
+        (is (hinf/validate-state st8))
+        (is (= 3 (count (get-in st8 [:emission :states :s0 :counts] {}))))))
+    (testing "telemetry derives F_t/Pi_l/novelty/sweeps/convergence/policy"
+      (let [tel (hinf/telemetry-summary st 0.25)]
+        (is (approx? (:tree-free-energy m) (:free-energy tel) 1e-12))
+        (is (= (:precision m) (:precisions tel)))
+        (is (approx? (:novelty-mass m) (:novelty-mass tel) 1e-12))
+        (is (= (long (:outer-sweeps m)) (long (:outer-sweeps tel))))
+        (is (= (boolean (:converged? m)) (:converged? tel)))
+        (is (approx? 0.25 (:policy-complexity tel) 1e-12))))))
+
+(deftest runtime-legacy-default-is-bit-identical
+  (let [opts (hierarchy-opts)
+        legacy-explicit (assoc-in opts [:config :inference-mode] :legacy)
+        a (rt/advance (rt/make-runtime opts) 5)
+        b (rt/advance (rt/make-runtime legacy-explicit) 5)]
+    (is (= (runtime-key a) (runtime-key b)))
+    (is (= (:telemetry a) (:telemetry b)))
+    (is (not (contains? a :inference)))
+    (is (not (contains? (:telemetry a) :inference)))
+    (is (not (contains? (rt/derive-telemetry a) :inference)))
+    (is (not (contains? (rt/derive-telemetry a) :policy-complexity)))))
+
+(deftest runtime-hierarchical-mode-wiring-snapshots-and-telemetry
+  (let [opts (assoc-in (hierarchical-opts) [:config :validate?] true)
+        r0 (rt/make-runtime opts)
+        r6 (rt/advance r0 6)
+        inf (:inference r6)
+        sel (get-in r6 [:decision :selection])
+        tel (:telemetry r6)
+        restored (rt/restore (rt/snapshot r6))
+        reset (rt/reset r6)
+        edn-inf (edn/read-string (pr-str inf))]
+    (is (= :hierarchical-inference (:type inf)))
+    (is (= 1 (:schema-version inf)))
+    (is (= [2 2] (get-in inf [:learner :model :sizes]))
+        "hierarchy level-1 partition syncs the two-level inference chain")
+    (is (= 2 (count (:levels (:hierarchy r6)))))
+    (is (pos? (long (get-in inf [:emission :observations] 0))))
+    (is (seq (first (get-in inf [:learner :model :coupling-counts]))))
+    (is (= (inf/coupling-log-G (get-in inf [:learner :model])
+                               (get-in inf [:learner :model :coupling-counts])
+                               1.0)
+           (get-in inf [:learner :model :log-G]))
+        "empirical G_l resynchronizes from sparse coupling counts")
+    (is (= :log-linear (:combination-mode sel)))
+    (is (= :precision-weighted (:planning-mode sel)))
+    (is (number? (:policy-complexity sel)))
+    (is (approx? (double (:policy-complexity sel))
+                 (double (get-in tel [:inference :policy-complexity])) 1e-12))
+    (testing "derive-telemetry exposes inference and policy complexity"
+      (let [d (rt/derive-telemetry r6)
+            it (:inference d)]
+        (is (map? it))
+        (is (number? (:free-energy it)))
+        (is (number? (:tree-free-energy it)))
+        (is (vector? (:precisions it)))
+        (is (= (count (get-in inf [:learner :model :precisions]))
+               (count (:per-level-precision it))))
+        (is (<= 0.0 (double (:novelty-mass it)) 1.0))
+        (is (integer? (:outer-sweeps it)))
+        (is (boolean? (:converged? it)))
+        (is (approx? (double (:policy-complexity sel))
+                     (double (:policy-complexity d)) 1e-12))
+        (is (approx? (double (:free-energy it))
+                     (double (or (get-in inf [:last-metrics :tree-free-energy])
+                                 0.0)) 1e-12))))
+    (testing "soft inference belief and control channel drive the decision"
+      (is (= (get-in inf [:last-decision :state-belief])
+             (vec (get-in r6 [:decision :efe :state-belief]))))
+      (is (= 2 (count (get-in r6 [:decision :efe :state-belief]))))
+      (let [cands (vals (get-in r6 [:decision :efe :candidate-scores]))]
+        (is (some #(contains? (:terms %) :top-down) cands))
+        (is (some #(> (double (get-in % [:terms :state-prior-scalar] 0.0))
+                      0.0) cands))))
+    (testing "validate-state, snapshot/restore/reset and EDN"
+      (is (sm/validate-state (state-only r6)))
+      (is (= inf edn-inf))
+      (is (= (runtime-key r6) (runtime-key restored)))
+      (is (= (:inference r6) (:inference restored)))
+      (is (= (:telemetry r6) (:telemetry restored)))
+      (is (= (:inference r0) (:inference reset)))
+      (is (= (:inference r0) (:inference (rt/make-runtime opts))))
+      (is (thrown? Exception
+                   (sm/validate-state
+                    (assoc-in (state-only r6) [:inference :emission :width] -1))))
+      (is (thrown? Exception
+                   (sm/validate-state
+                    (assoc-in (state-only r6) [:inference :type] :bad)))))))
+
+(deftest runtime-sparse-caps-latency-and-ablation
+  (let [opts (hierarchical-opts
+              {:emission {:max-bits-per-state 3}
+               :max-observe-bits 4
+               :max-coupling-entries 3
+               :learner {:precision-sweeps 1 :max-sweeps 1}})
+        t0 (System/nanoTime)
+        r (rt/advance (rt/make-runtime opts) 30)
+        ms (/ (double (- (System/nanoTime) t0)) 1.0e6)
+        inf (:inference r)
+        it (:inference (:telemetry r))]
+    (is (every? #(<= (count (:counts %)) 3)
+                (vals (get-in inf [:emission :states] {}))))
+    (is (<= (reduce + 0 (map count (get-in inf [:learner :model :coupling-counts]))) 3))
+    (is (<= (long (:outer-sweeps it)) 1))
+    (is (< ms 10000.0)
+        (str "30 capped hierarchical steps bounded: " ms " ms"))
+    (is (= 30 (long (:step r))))
+    (is (sm/validate-state (state-only r)))
+    (testing "nested ablation configs are real (no coupling/emission/control)"
+      (doseq [[abl key] [[{:coupling? false} :coupling?]
+                         [{:emission? false} :emission?]
+                         [{:control? false} :control?]
+                         [{:goal? false} :goal?]]]
+        (let [ropt (hierarchical-opts
+                    {:ablate (merge (get-in hinf/defaults [:ablate]) abl)})
+              rr (rt/advance (rt/make-runtime ropt) 6)
+              dec (get-in rr [:inference :last-decision])]
+          (is (map? dec) (str key))
+          (when (= key :control?)
+            (is (zero? (double (:pi-control dec)))))
+          (when (= key :goal?)
+            (is (empty? (:state-prior dec))))
+          (is (sm/validate-state (state-only rr))))))))
+
+(deftest runtime-control-precision-attenuates-under-threat-and-policy-complexity
+  (let [health (atom 1.0)
+        base (hierarchy-opts)
+        obs0 (:observe (:env base))
+        opts (-> (-> (hierarchical-opts
+                      {:combine {:log-habitual-weight 2.0
+                                 :log-efe-precision 1.0
+                                 :log-skill-weight 0.5}})
+                     (assoc-in [:config :needs]
+                               [{:id :health :setpoint 1.0 :range [0.5 1.0]
+                                 :weight 1.0 :exponent 1.0 :floor 0.1}]))
+                 (update :env
+                         (fn [env]
+                           (assoc env
+                                  :observe
+                                  (fn [e]
+                                    (assoc (obs0 e)
+                                           :need-values {:health (double @health)}
+                                           :needs {:health (double @health)}))))))
+        r4 (rt/advance (rt/make-runtime opts) 6)
+        pi-good (double (get-in r4 [:inference :last-metrics :pi-control]))
+        prec-good (double (get-in r4 [:inference :last-decision :state-prior-precision]))
+        pc (double (get-in r4 [:decision :selection :policy-complexity]))]
+    (is (pos? pi-good))
+    (is (pos? prec-good))
+    (is (number? pc))
+    (reset! health 0.0)
+    (let [r5 (rt/step r4)
+          pi-threat (double (get-in r5 [:inference :last-metrics :pi-control]))
+          prec-threat (double (get-in r5 [:inference :last-decision :state-prior-precision]))]
+      (is (< pi-threat (* 0.2 pi-good))
+          "floor/drive threat attenuates control precision")
+      (is (< prec-threat (* 0.2 prec-good))
+          "control channel state-prior precision follows Pi_ctrl")
+      (is (sm/validate-state (state-only r5))))))
+
+(deftest runtime-hierarchical-replaces-scope-soft-and-precision-attention
+  (let [base (-> (hierarchical-opts)
+                 (assoc-in [:config :state-belief-mode] :scope-soft)
+                 (assoc-in [:config :precision-salience?] true)
+                 (assoc-in [:config :precision-gain?] true))
+        orig requiring-resolve
+        called (atom [])]
+    (with-redefs [requiring-resolve
+                  (fn [sym]
+                    (when (str/includes? (str sym) "precision-attention")
+                      (swap! called conj sym)
+                      (throw (ex-info "precision-attention used" {:sym sym})))
+                    (orig sym))]
+      (let [r (rt/advance (rt/make-runtime base) 6)
+            belief (get-in r [:inference :last-decision :state-belief])]
+        (is (empty? @called))
+        (is (vector? belief))
+        (is (= 2 (count belief)))
+        (is (= belief (vec (get-in r [:decision :efe :state-belief]))))
+        (is (approx? 1.0 (reduce + 0.0 belief) 1e-9))
+        (is (sm/validate-state (state-only r)))))))
+
+(deftest runtime-hierarchical-shock-and-damage-attenuate-control
+  (let [shock (atom false)
+        base (hierarchy-opts)
+        step0 (:step (:env base))
+        opts (-> (hierarchical-opts)
+                 (update :env
+                         (fn [env]
+                           (assoc env :step
+                                  (fn [e action-ctx]
+                                    (cond-> (step0 e action-ctx)
+                                      @shock (assoc :damage 1.0
+                                                    :shock? true)))))))
+        r6 (rt/advance (rt/make-runtime opts) 6)
+        base-pi (double (get-in r6 [:inference :last-metrics :pi-control]))]
+    (is (pos? base-pi))
+    (reset! shock true)
+    (let [r7 (rt/step r6)
+          r8 (rt/step r7)
+          m8 (get-in r8 [:inference :last-metrics])]
+      (is (true? (:shock? m8)))
+      (is (some #{:damage} (:shock-sources m8)))
+      (is (< (double (:pi-control m8)) (* 0.2 base-pi)))
+      (is (= (boolean (:shock? (:inference (:telemetry r8)))) true))
+      (is (sm/validate-state (state-only r8))))))
