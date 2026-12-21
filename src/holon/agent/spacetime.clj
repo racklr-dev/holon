@@ -81,6 +81,11 @@
     :else (spatial/where-block layout [state-id]
                                {:parent-resolution 1 :k 0})))
 
+(defn spatial-ring
+  "Immediate generic A5 neighbors of a cell at the same resolution."
+  [cell]
+  (vec (spatial/cell-neighbors cell)))
+
 (defn where-apical-bits
   "Project current where-block bits into the disjoint spatial apical region."
   [{:keys [level layout state-id registry max-levels apical-size]}]
