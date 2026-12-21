@@ -6,17 +6,28 @@ Stage 5a). Pre-registration criteria and protocol are in
 [S5A-PREREGISTRATION.md](S5A-PREREGISTRATION.md); canonical artifact is
 `bench/results/inference-promotion/summary.edn`.
 
-## Protocol
+**Post-cutover note (Stage 5b, `holon-qdz.7`):** the gate passed and Stage 5b
+promoted the unified hierarchical active-inference engine to the single runtime
+path, removing `:inference-mode`, legacy comparator modes and the Stage 5a
+promotion runner. The artifact above is frozen historical evidence guarded by
+`holon.bench.inference-promotion-test`; current single-path ablation runs use
+`holon.bench.hierarchical-inference`
+(`bench/results/hierarchical-inference-single-path/summary.edn`). The legacy
+arm descriptions below are retained only as the historical pre-cutover
+protocol.
 
-- Runner: `jolt -A:bench -m holon.bench.inference-promotion`.
+## Protocol (historical pre-cutover)
+
+- Runner (retired in Stage 5b): `jolt -A:bench -m holon.bench.inference-promotion`.
 - Held-out seeds `[21 22 23 24 25 26 27 28]`, two episodes/seed; deterministic
   pure-Jolt offline Doom-shaped (`:basic`, `:health_gathering`,
   `:defend_the_center`) and sparse-reward multi-room (`:wide_multiroom`,
   `:multi_room_sparse`) tasks. The external ViZDoom sidecar is not invoked or
   claimed; these are offline task stand-ins with the Doom scenario ids,
   needs and action groups, not simulator results.
-- 15 arms: hierarchical, legacy hierarchy (top-down-only path), legacy
-  noskill, legacy scope-soft, frozen hierarchical, random exploration, and
+- 15 pre-cutover arms: hierarchical, legacy hierarchy (top-down-only path),
+  legacy noskill, legacy scope-soft, frozen hierarchical, random exploration,
+  and
   nested ablations fixed-G (`:ablate {:learn-coupling? false}`), fixed-Pi
   (`:ablate {:precision? false}`), top-down-only (`:ablate {:tree-bp? false}`),
   no-emission (`:ablate {:emission? false}`), no-habit-prior
@@ -95,8 +106,9 @@ Per-scenario ablation contrasts and intervals are recorded in the artifact
   Bellman diffusion/Pi-control (`inference-control-test`), unified log-linear
   policy posterior/habitual distillation (`inference-policy-test`), online
   learning/shock transfer (`inference-learning-test`), and hierarchical
-  runtime wiring, caps, EDN snapshots, telemetry, legacy identity and the new
-  ablation switches (`hierarchical-inference-test`).
+  runtime wiring, caps, EDN snapshots, telemetry and the ablation switches
+  (`hierarchical-inference-test`; Stage 5b updated these tests to the
+  single-path log-linear runtime).
 - Ablations tie the full hierarchical arm on these short offline tasks
   because the action decisions are dominated by the shared log-linear policy
   posterior and pretrained action model; the habit-prior ablation is the
@@ -105,6 +117,8 @@ Per-scenario ablation contrasts and intervals are recorded in the artifact
   (tree free energy populates the hierarchy spawn window only when enabled),
   while the benchmark scenarios are short enough that level-2 spawning does
   not occur under the common `max-levels 2` task config.
-- No defaults changed in Stage 5a. The gate authorizes Stage 5b
+- No defaults changed in Stage 5a. The gate authorized Stage 5b
   (`holon-qdz.7`) to perform single-path promotion and legacy-seam removal,
-  preserving the documented intentional control/safety/approximation modules.
+  preserving the documented intentional control/safety/approximation modules;
+  that cutover landed the single runtime path and removed the legacy seams
+  described in README and `SENSORIMOTOR-ARCHITECTURE.md`.

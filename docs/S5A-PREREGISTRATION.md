@@ -1,7 +1,11 @@
 # Stage 5a pre-registration: ablation matrix and promotion gate (`holon-qdz.6`)
 
-Status: pre-registered before running the held-out matrix; no runtime
-defaults are changed by Stage 5a.
+Status: historical pre-registered protocol (written before running the held-out
+matrix; no runtime defaults were changed by Stage 5a). The gate has since
+passed and Stage 5b (`holon-qdz.7`) removed `:inference-mode`, the legacy
+comparator arms and the Stage 5a runner; the canonical artifact at
+`bench/results/inference-promotion/summary.edn` is frozen historical evidence.
+Current single-path ablation runs use `holon.bench.hierarchical-inference`.
 
 ## Evaluation protocol
 

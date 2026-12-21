@@ -12,8 +12,7 @@ jolt -A:bench -m holon.bench.lm        # real-text byte LM baseline
 jolt -A:bench -m holon.bench.perception # hierarchical perception benchmark
 jolt -A:bench -m holon.bench.control    # control-channel / policy-loop benchmark
 jolt -A:bench -m holon.bench.inference-learning # online learning / shock / growth benchmark
-jolt -A:bench -m holon.bench.hierarchical-inference # inference-mode Doom-shaped / wide multi-room sweep
-jolt -A:bench -m holon.bench.inference-promotion # Stage 5a ablation matrix and promotion gate
+jolt -A:bench -m holon.bench.hierarchical-inference # single-path hierarchical active-inference ablation sweep
 jolt -M:bench-test                     # benchmark tests (holon.bench.lm-test)
 jolt test                              # engine suite
 jolt bench-test                        # benchmark suite
@@ -29,10 +28,14 @@ Contents:
   `bench/results/control/`), `inference_learning` (`holon-qdz.4`;
   `docs/INFERENCE-LEARNING-BENCHMARK.md`,
   `bench/results/inference-learning/`), `hierarchical_inference`
-  (`holon-qdz.5`; `docs/HIERARCHICAL-INFERENCE-MODE.md`,
-  `bench/results/hierarchical-inference/`), `inference_promotion`
-  (`holon-qdz.6`; `docs/INFERENCE-PROMOTION-GATE.md`,
-  `bench/results/inference-promotion/`).
+  (`holon-qdz.5`; single-path since `holon-qdz.7`;
+  `docs/HIERARCHICAL-INFERENCE-MODE.md`;
+  `bench/results/hierarchical-inference-single-path/` for current runs).
+  Pre-cutover Stage 4/5a artifacts remain frozen at
+  `bench/results/hierarchical-inference/` and
+  `bench/results/inference-promotion/` (`holon-qdz.6`,
+  `docs/INFERENCE-PROMOTION-GATE.md`); the Stage 5a promotion runner was
+  retired with the legacy comparator modes in Stage 5b.
 - `bench/test/holon/bench/lm_test.clj` and `bench/test/holon/bench/test_runner.clj`.
 - `bench/scripts/`: LM data fetch, `run-lm-bench.sh`, FFN/SWA ablation
   (`gla-ablation.clj`), mutation probe (`gla-mutants.clj`), lattice regime

@@ -98,10 +98,10 @@ and makes no changes to existing learning paths.
   sharp preference, and `:epsilon` scales the spread toward a uniform
   proposal, so a low skill weight cannot one-hot hijack EFE; the same raw
   proposal is converted to `:probs` by softmax for telemetry. Combined
-  decision weights are confidence-gated (confident/low planning uncertainty
-  uses deliberative `:weights-high`, uncertain/cold-start high uncertainty
-  uses `:weights-low`; default `:skill` weight 0.25 when unspecified).
-  Combined selection defaults to deterministic argmax with optional
+  decisions use the unified log-linear posterior (`:log-skill-weight`,
+  default 1.0, centers and scales the spread-scaled skill proposal; the old
+  confidence-gated `:weights-high`/`:weights-low` path was removed in Stage
+  5b). Combined selection defaults to deterministic argmax with optional
   `:selection-mode :sample`; habitual exploration runs when its `:epsilon` is
   positive and its RNG state is persisted through runtime snapshots. When
   configured, terminal env steps call `end-episode!` on every table; default

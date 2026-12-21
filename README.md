@@ -79,17 +79,19 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   with innovation-weighted forgetting, partition seeding/split-merge transfer,
   CUSUM shock/damage safety attenuation and free-energy-driven hierarchy
   growth ([docs/INFERENCE-LEARNING-BENCHMARK.md](docs/INFERENCE-LEARNING-BENCHMARK.md)).
-- `holon.sensorimotor.runtime` opt-in hierarchical inference mode
-  (`:inference-mode :legacy` default vs `:hierarchical`): emission + exact
-  tree-BP inference + control-channel wiring with sparse emission/coupling
-  caps, unified log-linear policy refinement, `:inference` state/EDN block,
-  derived telemetry (`F_t`, per-level `Pi_l`, novelty mass, sweeps,
+- `holon.sensorimotor.runtime` unified hierarchical active-inference path
+  (single runtime path since Stage 5b cutover): emission + exact tree-BP
+  inference + control-channel wiring with sparse emission/coupling caps,
+  unified log-linear policy refinement, always-present `:inference` state/EDN
+  block, derived telemetry (`F_t`, per-level `Pi_l`, novelty mass, sweeps,
   convergence, policy complexity), shock/damage gating and held-out
   `holon.sweep` evaluation ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md)).
-- `holon.bench.inference-promotion`: Stage 5a pre-registered ablation matrix
-  and promotion gate over held-out seeds/scenarios; gate decision `:promote`
-  for Stage 5b cutover only with no Stage 5a defaults change
-  ([docs/S5A-PREREGISTRATION.md](docs/S5A-PREREGISTRATION.md),
+- `holon.bench.hierarchical-inference`: single-path held-out paired-seed
+  ablation matrix and diagnostics over Doom-shaped and multi-room scenarios.
+  The pre-cutover Stage 4/5a artifacts and gate evidence
+  (`bench/results/hierarchical-inference/summary.edn`,
+  `bench/results/inference-promotion/summary.edn`) remain frozen historical
+  records ([docs/S5A-PREREGISTRATION.md](docs/S5A-PREREGISTRATION.md),
   [docs/INFERENCE-PROMOTION-GATE.md](docs/INFERENCE-PROMOTION-GATE.md)).
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
@@ -103,7 +105,7 @@ without fabricated outcomes or collapsed durations, same-tick interrupt
 guarding and pre-decision fresh-episode initialization, deferred
 scope-grounded transitions and aligned hierarchy/curiosity/attention timing,
 healthy-range grounding outcome utilities and span-normalized outcome encoding,
-scope-soft registry mapping and span-scaled need shaping, disjoint apical goal
+scope-soft registry mapping (removed in Stage 5b cutover) and span-scaled need shaping, disjoint apical goal
 codes and full-block level bands, terminal Level2+ basin/sojourn bubbling and
 resync goal retirement, best-vs-second planning margins, TM segment-cap
 telemetry, phase-channel evidence parity, Procrustes-aligned spatial sleep
@@ -114,8 +116,8 @@ lattice loss. Verified default changes are documented in
 hierarchy sections, including visual `:change-threshold 0.01`, SP initial
 synapse caps, TM `:action-min-threshold 1` and apical thresholds 3/2, habitual
 soft trace-cut/replacing traces, arbiter TD bootstrapping, skill/decision
-confidence semantics, grounding outcome utilities, scope-soft/need-move
-scaling, attention current-focus runtime mode, spawned priors/outcome
+confidence semantics, grounding outcome utilities, need-move
+scaling (scope-soft belief later removed in Stage 5b), attention current-focus runtime mode, spawned priors/outcome
 transfer, stride/block-width apical goal codes, policy importance weighting,
 margin/evidence/telemetry parity and agenda/curiosity/loop fixes. Accepted
 v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and C0 hashes remain
@@ -151,19 +153,20 @@ unchanged:
   top-down refresh/projection.
 - **Stage 2 (precision-weighted fusion and habitual distillation):**
   `habitual/arbiter-proposal` preserves posterior `:precisions` alongside
-  means/vars/sds. `decision/combine-proposals` defaults to `:linear`
-  (bit-identical); opt-in `:combination-mode :log-linear` normalizes every
-  proposal first (bare maps/vectors, `:scores`/`:means`/`:values`/`:probs`,
-  including arbiter and skill) and combines the habitual prior, EFE
-  likelihood, absolute-precision-weighted arbiter value (preferring Thompson
-  `:scores`, falling back to `:means`; overall precision scale preserved) and
-  skill/extra spread in log space with explicit keys `:log-habitual-weight`,
-  `:log-habitual-warmup`, `:log-efe-precision`, `:log-efe-temperature`,
-  `:log-precision-floor`, `:log-arbiter-precision`, `:log-skill-weight`,
-  `:log-prob-floor`, `:log-extra-weights`, using EFE `:scores` (`-total-efe`,
-  higher better) scaled by continuous planning precision and reporting
+  means/vars/sds. `decision/combine-proposals` uses the unified log-linear
+  posterior (the former linear mixture was removed in the Stage 5b cutover):
+  it normalizes every proposal first (bare maps/vectors,
+  `:scores`/`:means`/`:values`/`:probs`, including arbiter and skill) and
+  combines the habitual prior, EFE likelihood, absolute-precision-weighted
+  arbiter value (preferring Thompson `:scores`, falling back to `:means`;
+  overall precision scale preserved) and skill/extra spread in log space with
+  explicit keys `:log-habitual-weight`, `:log-habitual-warmup`,
+  `:log-efe-precision`, `:log-efe-temperature`, `:log-precision-floor`,
+  `:log-arbiter-precision`, `:log-skill-weight`, `:log-prob-floor`,
+  `:log-extra-weights`, using EFE `:scores` (`-total-efe`, higher better)
+  scaled by continuous planning precision and reporting
   `KL(combined || habitual)` as `:policy-complexity` (also in telemetry).
-  `:extra-proposals` slots pass through `decide`/combination in both modes;
+  `:extra-proposals` slots pass through `decide`/combination;
   `habitual/distill` performs a clipped sparse policy update toward confident
   EFE posteriors gated by confidence/margin/uncertainty, with the clipped
   delta divided by `max(1, distinct active phi count)` per feature so total
@@ -188,28 +191,27 @@ unchanged:
   regardless of apical set size; extra predictions dilute score), without
   learning, RNG use or generation mutation. Runtime `:tm-motor-proposal?`
   (default false) precomputes action SDRs from the action space and feeds a
-  generic `:tm-motor` proposal slot through `decide`/combination in linear and
-  log-linear modes with `:tm-motor-weight` (default 0.1), exposing telemetry;
-  custom `:weights-high`/`:weights-low` profiles keep omitted keys omitted
-  while adding `:tm-motor`.
-- **Stage 5 (continuous precision-gain attention):** `attention/kl-surprise`
-  and `precision-gain` compute pure pre/post KL surprise and bounded gain
-  `(0.1+0.9p)*(1+(1-exp(-s)))`. `:precision-salience?` maps per-channel
-  precision/pre-post KL to sensory blocks (distinct channels/regions paired
-  with blocks; count channels keep documented precision-norm=1 and zero KL)
-  while keeping STI conserved; `:precision-gain?` is a continuous alternative
-  to hard focus gating that retains peripheral threat features, scales EFE
-  risk weight and learning rates (habitual eta, arbiter posterior-mean eta,
-  credit adaptive rate) by the bounded region gain while leaving composed
-  reward/TD targets intact, and resolves precision helpers lazily only when
-  enabled. Defaults remain unchanged (`holon.sensorimotor.precision-attention`).
+  generic `:tm-motor` proposal slot through the unified log-linear
+  `decide`/combination path with `:tm-motor-weight` (default 0.1), exposing
+  telemetry; it merges `:tm-motor` into `:log-extra-weights`.
+- **Stage 5 (attention precision helpers):** `attention/kl-surprise` and
+  `precision-gain` compute pure pre/post KL surprise and bounded gain
+  `(0.1+0.9p)*(1+(1-exp(-s)))`; `precision-salience-map` scales observed
+  salience while STI stays conserved because wages are fund-paid. Since the
+  Stage 5b cutover these helpers serve the unified inference-derived
+  precision/surprise attention maps (`:precision-salience?` from
+  `hierarchical-inference-control/attention-maps`); the scalar
+  `holon.sensorimotor.precision-attention` module and runtime
+  `:precision-gain?` path were removed, and learning-rate gain comes from
+  inference `Pi_ctrl`/novelty mass via `:inference-gain?`.
 
 Evaluation plan: use paired-seed `holon.sweep/run-sweep` +
 `holon.sweep/summarize-sweep` comparisons with baseline/off, feature-on and
 random-exploration placebo configs (analogous to `holon.eval.suite/nested-placebo`
 for lattice bins) and report the primary metric with paired bootstrap CIs;
 the Stage 5 tests include a paired-seed on/off/placebo sweep summary check.
-The full clean-archive verification is recorded in
+The Stage 5b single-path cutover uses the same sweep harness for single-path
+ablation arms; the full clean-archive verification is recorded in
 [QUALITY-BASELINE-REVIEW.md](docs/QUALITY-BASELINE-REVIEW.md).
 
 The `holon-33c` review follow-up fixes telemetry progress noise/capacity/deep

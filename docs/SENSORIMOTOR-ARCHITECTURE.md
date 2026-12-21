@@ -46,13 +46,15 @@ than layer-local feature maps or re-encodings.
   :curiosity-bonus :grounding :skill :credit-channels :credit-reward
   :hierarchy`. Each key is owned by exactly one stage below; integrated blocks
   are schema checked when present and are included in snapshot/restore/reset.
-  The optional `:inference` block is created only when the opt-in
-  `:inference-mode` runtime config is `:hierarchical` (default `:legacy` has
-  no inference state or telemetry). Hierarchy-enabled goal-block widening is
-  unchanged. See [HIERARCHICAL-INFERENCE-MODE.md](HIERARCHICAL-INFERENCE-MODE.md)
-  for the emission/tree-BP/control-channel wiring, sparse caps, telemetry
-  fields and held-out evaluation; legacy decisions keep their existing
-  top-down/scope-soft/precision-attention heuristics untouched.
+  The `:inference` block is created by every runtime (single path since the
+  Stage 5b cutover; there is no `:inference-mode` switch or legacy decision
+  path). Hierarchy-enabled goal-block widening is unchanged. See
+  [HIERARCHICAL-INFERENCE-MODE.md](HIERARCHICAL-INFERENCE-MODE.md) for the
+  emission/tree-BP/control-channel wiring, sparse caps, telemetry fields and
+  held-out evaluation. The former scope-soft belief, scalar precision-attention
+  module/`:precision-gain?`, heuristic runtime top-down merge opts and linear
+  proposal-combination path were removed; `goals/attenuate-top-down-precision`
+  remains the canonical safety gate inside `inference-control/control-precision`.
 
 ## 2. Closed-loop step path and state ownership
 
@@ -81,27 +83,30 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    likelihoods `P(s',o|s,a)` with exponential forgetting and CUSUM/discounting
    of shock flags; owns stationary counts/beliefs and diagnostics.
 7. **Decision** — recursive EFE rollout (2-5 steps, preference/goals +
-   info-gain + risk/cost) plus habitual actor/Q/arbiter proposal, combined/
-   arbitrated into one shared action-space action. Every candidate is a real
-   scored option; no inert/always-empty candidate maps. Owns decision head,
-   rollout traces, arbiter state.
+   info-gain + risk/cost) plus habitual actor/Q/arbiter/skill proposals through
+   the unified inference-policy log-linear posterior, selecting one shared
+   action-space action. Every candidate is a real scored option; no
+   inert/always-empty candidate maps. Owns decision head, rollout traces,
+   arbiter state.
 8. **Act** — environment step using the selected action-space action; returns
    next raw observation + env reward + terminal flag.
 9. **Learn** — one composed learning reward/drive-delta/terminal-loss update
    through normalized RL updates (value/Q/policy scaled by `max(1,|phi|)`),
    clipped importance traces, belief/region updates, credit/attention
    (magnitude/salience sign split; policy/value carry sign) and modulators.
-10. **Hierarchy (optional, default-off)** — runtime `:hierarchy` runs after
-    learn and before efference copy when enabled. It advances the event-driven
+10. **Hierarchy (optional stage)** — runtime `:hierarchy` runs after learn
+    and before efference copy when enabled. It advances the event-driven
     coordinator (level-1 primitive sojourn/update, boundary bubbling to higher
     levels, shared-CUSUM shock/timeout interrupts, slow-cadence spawn/
     consolidation and hindsight relabeling), returns the updated coordinator
-    in runtime state, and exposes its projected top-down state prior,
-    option/goal SDRs, agenda concern and telemetry. It never selects or
-    injects a primitive action; the next decision's EFE merges the top-down
-    state prior attenuated by local drive/urgency/floor/surprise while the
-    lower EFE/habitual/arbiter/skill decision still chooses the action. TM
-    apical input for this step uses the updated goal/option SDR bits.
+    in runtime state, and exposes option/goal SDRs, agenda concern and
+    telemetry. It never selects or injects a primitive action; the next
+    decision runs the unified hierarchical active-inference update first
+    (exact tree BP over grounded states/hierarchy basins, control-channel
+    `G_l`/`V0`/Bellman-diffused `Pi_ctrl` state prior and `g_safe` gates),
+    while the log-linear EFE/habitual/arbiter/skill posterior chooses the
+    action. TM apical input for this step uses the updated goal/option SDR
+    bits.
 11. **Efference copy** — runtime `:efference-copy` runs after learn/hierarchy
     and calls `tm/depolarize-step` with the selected action SDR (and, when
     hierarchy is enabled, active goal/option SDR bits mapped into the
@@ -221,15 +226,15 @@ glue fixes:
   `decide`. Decision heads store the full rollout under `:efe`, refresh
   confidence and option values from real scored candidates (archived heads
   unchanged); `combine-proposals` normalizes EFE, habitual, arbiter and skill
-  proposal scores over all candidate actions. Planning confidence gates the
-  mixture: at or below `:planning-uncertainty-threshold` (confident/low
-  uncertainty) `:weights-high` defaults to deliberative EFE emphasis
-  (`:efe 0.7 :habitual 0.2 :arbiter 0.1`, plus skill weight 0.25 when
-  present); above the threshold (uncertain/cold-start, including uniform
-  cold-start EFE) `:weights-low` defaults to fast habitual/arbiter emphasis
-  (`:efe 0.2 :habitual 0.5 :arbiter 0.3`). Both weight maps stay configurable;
-  EFE no longer dominates maximally uncertain plans. Combined selection
-  defaults to deterministic `:selection-mode :argmax` (lowest-action ties);
+  proposal scores over all candidate actions through the unified log-linear
+  precision-weighted posterior (`:combination-mode :log-linear` is the only
+  path since Stage 5b; the former linear `:weights-high`/`:weights-low` and
+  `:planning-uncertainty-threshold` mixture was removed). Continuous planning
+  precision `floor + (1-floor)*(1-planning-uncertainty)` scales the EFE
+  log-likelihood; habitual warmup, absolute-precision arbiter and skill/extra
+  terms are configured with `:log-*` keys and `KL(combined||habitual)` is
+  `:policy-complexity`. Combined selection defaults to deterministic
+  `:selection-mode :argmax` (lowest-action ties);
   opt-in `:selection-mode :sample` (or `:sample-action? true`) samples from
   the combined distribution using `:rng-state`/`:seed` or an explicit `:rng`
   and returns the advanced `:rng-state`; the runtime persists it under
@@ -239,7 +244,8 @@ glue fixes:
 - `holon.agent.habitual` adds an EDN-safe recursive actor-critic over sparse
   joint SDRs (`joint-sdr` over the shared feature-space descriptor blocks,
   `propose`, `learn`, `arbiter-proposal`), and `decision/decide` composes it
-  with EFE and the Bayesian arbiter using the confidence-gated mix above.
+  with EFE and the Bayesian arbiter through the unified log-linear posterior
+  above.
   `decide` calls `habitual/propose` with `:explore? true` by default (effective
   only when the habitual `:epsilon` is positive), returns the advanced
   `:habitual-state`, and the runtime writes that `:rng-state` back each step
@@ -368,9 +374,10 @@ so Level2+ target reaches score success and sojourn/outcome evidence accrues;
 hierarchy resync archives retired Level2+ option goals and clears stale
 goal-SDR blocks when no option is current.
 
-`holon-eow.12` fixes soft scope grounding and arbiter hot paths: `:scope-soft`
-belief maps top-k centroid ids through the grounding registry's state indices
-and computes similarities from pre-observe centroids; need-move shaping scales
+`holon-eow.12` fixed soft scope grounding and arbiter hot paths (the
+`:scope-soft` runtime belief was removed in Stage 5b): `:scope-soft`
+formerly mapped top-k centroid ids through grounding registry state indices
+and computed similarities from pre-observe centroids; need-move shaping scales
 displacement by need span so 0-100 need utilities are not drowned by
 novelty/cost; `arbiter/value-estimates` and runtime arbiter observation call
 directly (no per-step `requiring-resolve`), with scratch-buffer feature stats
@@ -451,10 +458,11 @@ the arbiter trains on bootstrapped TD targets by default
 
 `holon-eow.3` fixes decision/exploration seams: skill proposals pass raw
 spread-scaled continuous weighted scores (flattened for tiny spread or below
-sample minimums) instead of argmax one-hot log-probs; combine-proposals gates
-EFE weight on planning confidence (`:weights-high` confident/deliberative,
-`:weights-low` uncertain/cold-start); sampled action selection is opt-in with
-persistent `:action-rng-state`; and habitual RNG writeback is controlled by
+sample minimums) instead of argmax one-hot log-probs; combine-proposals
+formerly gated EFE weight on planning confidence (`:weights-high`/`:weights-low`,
+superseded in the Stage 5b single-path cutover by continuous log-linear
+precision weighting); sampled action selection is opt-in with persistent
+`:action-rng-state`; and habitual RNG writeback is controlled by
 `:habitual-explore?` (default enabled, false opt-out).
 
 `holon-eow.2` fixes grounded action-model prior dilution: transition rows
@@ -470,8 +478,9 @@ fine-scope fallback when no explicit grounding `:state-fn` is supplied (explicit
 hooks keep precedence), default HTM bits use sparse winner cells folded into
 the descriptor width, default region events emit observations so columns and
 regions form without custom hooks while default region bits read live regions,
-and opt-in `:state-belief-mode :scope-soft` passes a top-k scope similarity
-vector into EFE so information gain is non-zero.
+and the former opt-in `:state-belief-mode :scope-soft` passed a top-k scope
+similarity vector into EFE (removed in the Stage 5b cutover; the exact
+hierarchical tree-BP belief state is the only belief path).
 
 `holon.sensorimotor.runtime` is the generic closed-loop runtime wrapper over
 the schema-v1 state so Doom wiring only supplies sensory mapping, env
@@ -748,9 +757,13 @@ updated review-4 gate resumes `holon-e7h` after `holon-sf8` is clean-verified.
 
 ## Friston active-inference batch (`holon-n4o` Stages 1-5)
 
-All mechanisms are opt-in/default-off; default linear proposal fusion,
-anti-dwell-free EFE terms/traces, focus gating, attention state, feature width,
-C0 hashes and accepted artifacts remain byte-identical.
+At the time of the `holon-n4o` batch all mechanisms were opt-in/default-off;
+the Stage 5b cutover later made the hierarchical engine and log-linear
+decision path the single runtime path. Anti-dwell/settle terms, escape-floor
+safety, Bellman portal diffusion, risk penalties, exact conjugate filters,
+Gamma-Poisson semi-Markov timing, CUSUM `g_safe`, sparse caps and EDN purity
+remain preserved intentional mechanisms. Accepted C0 hashes and
+v5/Doom/hierarchy artifacts remain unchanged.
 
 - **Sojourn cost and signed recovery velocity (Stage 1/3):**
   `grounding/outcome-utilities` with `:sojourn-cost-weight w` scores a need
@@ -784,22 +797,22 @@ C0 hashes and accepted artifacts remain byte-identical.
   through projection/refresh and `project-for-level` re-applies the floor
   without re-crushing reach options.
 - **Precision-weighted habit/EFE fusion (Stage 2):**
-  `habitual/arbiter-proposal` carries posterior `:precisions`; default
-  `decision/combine-proposals` keeps the threshold-gated linear mixture
-  bit-identical. Opt-in `:combination-mode :log-linear` normalizes every
-  proposal first (bare maps/vectors, `:scores`/`:means`/`:values`/`:probs`
-  including arbiter and skill) and uses explicit keys `:log-habitual-weight`
-  (ramped by `:log-habitual-warmup` over `:habitual-step`),
-  `:log-efe-precision` times continuous planning precision
-  `floor+(1-floor)*(1-planning-uncertainty)`, `:log-efe-temperature`,
-  `:log-arbiter-precision` on absolute-precision-weighted centered arbiter
-  scores (Thompson `:scores` preferred over `:means`, overall precision scale
-  preserved rather than mean-normalized), `:log-skill-weight` and
-  `:log-extra-weights` centered spreads, and `:log-prob-floor`; one softmax
-  over logits gives combined probabilities, and `KL(combined||habitual)` with
-  floor is `:policy-complexity` (linear path omits it and telemetry attaches it
-  only when present). Generic `:extra-proposals` slots flow through
-  `decide`/combination in both modes. `habitual/distill` applies a pure
+  `habitual/arbiter-proposal` carries posterior `:precisions`;
+  `decision/combine-proposals` normalizes every proposal first (bare
+  maps/vectors, `:scores`/`:means`/`:values`/`:probs` including arbiter and
+  skill) and uses explicit keys `:log-habitual-weight` (ramped by
+  `:log-habitual-warmup` over `:habitual-step`), `:log-efe-precision` times
+  continuous planning precision `floor+(1-floor)*(1-planning-uncertainty)`,
+  `:log-efe-temperature`, `:log-arbiter-precision` on
+  absolute-precision-weighted centered arbiter scores (Thompson `:scores`
+  preferred over `:means`, overall precision scale preserved rather than
+  mean-normalized), `:log-skill-weight` and `:log-extra-weights` centered
+  spreads, and `:log-prob-floor`; one softmax over logits gives combined
+  probabilities, and `KL(combined||habitual)` with floor is
+  `:policy-complexity`. The Stage 5b cutover removed the former linear
+  mixture and `:weights-high`/`:weights-low` paths, making this log-linear
+  posterior the single combination path; generic `:extra-proposals` slots flow
+  through `decide`/combination. `habitual/distill` applies a pure
   clipped sparse update `delta_a = rate*(target_a - policy_a)` clipped to
   `:max-delta` total per action and divided by
   `max(1, distinct active phi count)` per active feature, gated by
@@ -816,21 +829,18 @@ C0 hashes and accepted artifacts remain byte-identical.
   `:tm-motor-proposal?` (default false) precomputes action-space SDRs and feeds
   `:extra-proposals {:tm-motor ...}` with `:tm-motor-weight` (default 0.1),
   stored in decision state and telemetry only when active; `tm-combine-config`
-  assocs `:tm-motor` onto custom `:weights-high`/`:weights-low` profiles
-  without resurrecting omitted keys.
-- **Continuous precision-gain attention (Stage 5):**
+  merges `:tm-motor` into `:log-extra-weights` on the unified log-linear path.
+- **Attention precision helpers (Stage 5, retained for unified inference):**
   `attention/kl-surprise` is pure normalized `KL(post||pre)` with a 1e-12
   floor; `precision-gain = (0.1+0.9*precision)*(1+(1-exp(-surprise)))` is
-  bounded in [0.1,2]. `:precision-salience?` computes per-channel precision
-  and pre/post KL surprise and maps distinct channels/regions to sensory blocks
-  (direct block id match or deterministic pairing; count channels retain
-  documented precision-norm=1 and zero KL), scaling observed salience while STI
-  stays conserved because wages are fund-paid. `:precision-gain?` bypasses
-  hard focus-gating masks so peripheral threat features survive, scales EFE
-  risk weight and learning rates (habitual eta, arbiter posterior-mean eta,
-  credit adaptive rate) by the region gain while composed reward/TD targets
-  stay intact, and lazily resolves the optional precision helper functions only
-  when enabled.
+  bounded in [0.1,2]. `:precision-salience?` maps per-channel precision and
+  pre/post KL surprise to sensory blocks, scaling observed salience while STI
+  stays conserved because wages are fund-paid. In the single-path runtime the
+  attention maps come from inference `Pi_ctrl` and novelty mass; the former
+  scalar `holon.sensorimotor.precision-attention` module and runtime
+  `:precision-gain?` bypass/EFE-risk/learning-rate seam were removed in
+  Stage 5b. Learning-rate gain is available via the `:inference-gain?` option
+  using `hierarchical-inference-control/gain-factor`.
 - **Evaluation plan:** paired-seed comparisons use `holon.sweep/run-sweep` and
   `summarize-sweep` with baseline/off, feature-on and random-exploration
   placebo configs, reporting primary metric means with paired bootstrap CIs
@@ -1061,3 +1071,44 @@ artifacts are unchanged.
   over trajectory depth/state rather than frozen at step 0. Runtime grounding
   preferences flow through `log-preferences`, allowing factored schemas with a
   matching factored action model to use the same decision path.
+
+## Hierarchical active-inference promotion and single-path cutover (`holon-qdz.1`–`.7`)
+
+Stages 0–5a built and evaluated the unified hierarchical active-inference
+engine, and Stage 5b (`.7`) promoted it to the single runtime path after the
+pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
+
+- **Single runtime path:** `holon.sensorimotor.runtime/make-runtime` always
+  constructs the `:inference` state block and runs the hierarchical engine
+  before every decision. The former `:inference-mode` (`:legacy`/`:hierarchical`)
+  branch is gone. Runtime EFE consumes the exact tree-BP `state-belief` and
+  control-channel `state-prior`/`state-prior-precision`; decisions use the
+  unified inference-policy log-linear posterior only (linear combination
+  removed).
+- **Removed legacy seams:** runtime scope-soft centroid belief helpers and
+  `:state-belief-mode` option; `src/holon/sensorimotor/precision_attention.clj`
+  and `:precision-gain?` resolution/gating path; hierarchy-runtime heuristic
+  top-down merge opts (`decision-opts`/`merge-decision-opts`),
+  `attention-salience`, and `hierarchy/top-down-efe-opts`; linear
+  `combine-proposals` path, `:weights-high`/`:weights-low` and
+  `planning-uncertainty-threshold` options; pre-cutover benchmark legacy mode
+  branches and the Stage 5a promotion runner (its artifact remains frozen).
+- **Retained intentional modules:** `goals/attenuate-top-down-precision` (the
+  canonical drive/floor/urgency/surprise/escape safety gate used by
+  `inference-control/control-precision`); Bellman-max diffusion (`graph` and
+  control channel); anti-dwell/settle and sojourn/escape shaping
+  (`efe_extensions`/`grounding`/`goals`); hierarchy failure/damage risk
+  penalties; deterministic greedy/beam EFE and option search; CUSUM `g_safe`
+  shock/damage attenuation; exact conjugate region filters; Gamma-Poisson
+  semi-Markov timing; sparse emission/coupling caps and EDN purity; hierarchy
+  planner's persisted top-down potential/refresh for the hierarchy stage's own
+  option planning; opt-in `:tm-motor-proposal?`, `:inference-gain?`,
+  `:anti-dwell-*`, `:settle-weight`, `:habitual-distill-*` and nested
+  `:hierarchical-inference :ablate` switches.
+- **Snapshots/telemetry/tests:** `:inference` is a required-by-runtime
+  validated state block carried through snapshot/restore/reset and EDN;
+  telemetry exposes `:inference` and top-level `:policy-complexity`; tests were
+  updated to assert the single log-linear path and removal of legacy seams.
+  C0 summary/rows/calibration hashes and accepted pre-cutover Stage 4/5a
+  artifacts remain unchanged; quality baseline provenance is recorded in
+  `docs/QUALITY-BASELINE-REVIEW.md`.

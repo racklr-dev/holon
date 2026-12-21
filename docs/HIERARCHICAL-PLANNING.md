@@ -1111,8 +1111,11 @@ artifacts. Hierarchy remains opt-in/default-off.
   grounding `:current-id`, and prev-state fallback prefers fresh observations.
 - **Runtime wiring (`907.4` `e02b067`):** persistent region
   channel-calibration shock transitions feed hierarchy shock/CUSUM/interrupts;
-  `decision-opts` uses coordinator config for top-down attenuation (matching
-  EFE precision, coordinator and telemetry); `prefs-for` falls back to the
+  the former runtime `decision-opts`/`merge-decision-opts` helpers copied
+  coordinator top-down attenuation into EFE options (removed in the Stage 5b
+  cutover; the hierarchy planner's persisted top-down potential/refresh remains
+  for internal option planning, while runtime decisions consume the unified
+  control channel's `Pi_ctrl` state prior); `prefs-for` falls back to the
   level0 outcome schema for needs-derived preferences when grounding is
   absent.
 - **Top-down cascade & active level (`907.5` `34b66b4`):** boundary and
