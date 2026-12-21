@@ -343,8 +343,13 @@
         probs (vec (numeric/softmax-region n arr))
         entropy (preference/entropy probs)
         uncertainty (if (<= n 1) 0.0
-                        (max 0.0 (min 1.0 (/ entropy (Math/log (double n))))))]
-    {:hi (apply max totals) :lo (apply min totals)
+                        (max 0.0 (min 1.0 (/ entropy (Math/log (double n))))))
+        sorted-totals (vec (sort (map double totals)))
+        margin (if (<= (count sorted-totals) 1)
+                 0.0
+                 (- (double (second sorted-totals))
+                    (double (first sorted-totals))))]
+    {:hi (apply max totals) :lo (apply min totals) :margin margin
      :entropy entropy :uncertainty uncertainty :probs probs}))
 
 (defn- score-maps [ordered probs]
@@ -370,7 +375,7 @@
                              (long (:root-state rctx)))
       :candidate-scores candidates
       :chosen action :action action
-      :margin (- (double (:hi m)) (double (:lo m)))
+      :margin (double (:margin m))
       :entropy (:entropy m) :uncertainty (:uncertainty m)}
      (score-maps ordered (:probs m)))))
 

@@ -2305,8 +2305,6 @@
             forget (double (or (:belief-forget state) belief/default-forget))
             shock-discount (double (or (:belief-shock-discount state)
                                        belief/default-shock-discount))
-            active-regions (:active-region-ids ctx #{})
-            active-empty? (empty? active-regions)
             evidence (volatile! {})
             shock-rids (volatile! #{})
             [regs-out ckals-out]
@@ -2316,8 +2314,7 @@
                       cal-keys (::cal-keys (meta r))]
                   (if (empty? chans)
                     (recur (rest rs) regs ckals)
-                    (let [ev? (or active-empty? (contains? active-regions rid))
-                          [cm cks changed? zsum zn]
+                    (let [[cm cks changed? zsum zn]
                           (loop [es (seq chans)
                                  cm chans
                                  cks ckals
@@ -2334,10 +2331,8 @@
                                                      forget shock-discount)
                                       _ (when (= :shock (:regime ckal'))
                                           (vswap! shock-rids conj rid))
-                                      zsum (if ev?
-                                             (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
-                                             zsum)
-                                      zn (if ev? (inc zn) zn)]
+                                      zsum (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
+                                      zn (inc zn)]
                                   (recur (rest es)
                                          (assoc cm cid node')
                                          (assoc cks ck-key ckal')

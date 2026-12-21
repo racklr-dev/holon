@@ -320,12 +320,15 @@
         apical (:apical tm)
         pcon (double (:connected-permanence p 0.5))
         maxsyn (long (:max-synapses-per-segment p -1))
+        maxseg (long (:max-segments-per-cell p 64))
         basal-snap (connection-summary basal
                                        {:connected-permanence pcon
-                                        :max-synapses-per-segment maxsyn})
+                                        :max-synapses-per-segment maxsyn
+                                        :max-segments-per-cell maxseg})
         apical-snap (connection-summary apical
                                         {:connected-permanence pcon
-                                         :max-synapses-per-segment maxsyn})
+                                         :max-synapses-per-segment maxsyn
+                                         :max-segments-per-cell maxseg})
         ^longs csc (:cell-seg-count basal)
         cell-segs (vec (for [i (range (alength csc))] (max 0 (long (aget csc i)))))
         used-cells (count (filter pos? cell-segs))

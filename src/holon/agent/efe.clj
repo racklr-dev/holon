@@ -271,7 +271,10 @@
         chosen-entry (chosen-candidate ordered)
         chosen (long (first chosen-entry))
         total-efes (mapv (fn [[a _]] (double (get-in candidates [a :efe]))) ordered)
-        margin (- (apply max total-efes) (apply min total-efes))
+        sorted-efes (vec (sort total-efes))
+        margin (if (<= (count sorted-efes) 1)
+                 0.0
+                 (- (double (second sorted-efes)) (double (first sorted-efes))))
         [probs n] (rollout-softmax total-efes (:temp ctx))
         entropy (preference/entropy probs)
         uncertainty (if (<= n 1)
