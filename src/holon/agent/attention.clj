@@ -383,9 +383,19 @@
   [attn focused opts]
   (first (credit-focus! attn focused opts)))
 
+(defn- reward-focus-ids [attn prior-focus focused mode]
+  (let [base (if (= :current mode)
+               focused
+               (if (seq prior-focus) prior-focus focused))]
+    (filterv #(contains? (:items attn) %) base)))
+
 (defn cycle
   "One attentional cycle.
   Inputs (all optional):
+    :reward-focus-mode :prior (default, agent/loop start-of-step previous
+                          reward) or :current (credit reward to the newly
+                          computed current focus, used by end-of-step
+                          closed-loop runtimes).
     :salience / :novelty  maps item id -> observation value. Observation
                           salience is bottom-up (transient): it is decayed by
                           :salience-decay each cycle and merged by max with
@@ -413,7 +423,8 @@
   the reward focus, collect rent, diffuse STI along links, update Hebbian
   links among the current focus, forget below-floor items, recompute focus,
   and remember it as :prev-focus. Returns [attn' info]."
-  [attn {:keys [salience novelty drives outcome-goals reward reward-scale]
+  [attn {:keys [salience novelty drives outcome-goals reward reward-scale
+                reward-focus-mode]
          :or {reward 0.0 reward-scale 1.0}}]
   (let [prior-focus (vec (or (:prev-focus attn) []))
         decay (observed-decay attn)
@@ -459,9 +470,8 @@
                  attn))
         drives (or drives {})
         focused (focus attn drives)
-        reward-focus (if (seq prior-focus)
-                       (filterv #(contains? (:items attn) %) prior-focus)
-                       focused)
+        reward-focus (reward-focus-ids attn prior-focus focused
+                                       reward-focus-mode)
         [attn wages] (credit-focus! attn reward-focus
                                     {:drives drives
                                      :outcome-goals outcome-goals

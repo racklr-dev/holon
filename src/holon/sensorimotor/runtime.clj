@@ -355,6 +355,79 @@
   (when (and (:grounding opts) (:config opts))
     (merge (:grounding opts) (grounding-update-state opts))))
 
+(defn- pre-step-grounding-id [grounding-cfg ctx]
+  (let [state-fn (:state-fn grounding-cfg)
+        eo (:env-observation ctx)]
+    (or (when state-fn (state-fn ctx))
+        (:state-id eo)
+        (:decision-state eo)
+        (:scope-fine-id ctx)
+        (get-in ctx [:grounding :current-id]))))
+
+(defn- deferred-grounding-step? [config env-result]
+  (and (some? config)
+       (not (boolean (:terminal? env-result)))
+       (nil? (get-in env-result [:transition :next-state-id]))
+       (nil? (:next-state-fn config))))
+
+(defn- closed-transition-map [pending si nsii]
+  (cond-> {:action (:action pending)
+           :outcome (:outcome pending)
+           :state si :next-state nsii
+           :reward (:reward pending)
+           :state-id (:state-id pending)
+           :next-state-id (:next-state-id pending)}
+    (some? (:region-id pending))
+    (assoc :region-id (:region-id pending))))
+
+(defn- close-grounding-pending [ctx pending]
+  (let [grounding (:grounding ctx)
+        grounding-cfg (get-in ctx [:config :grounding])
+        state-id (:state-id pending)
+        next-id (or (pre-step-grounding-id grounding-cfg ctx) state-id)
+        [reg1 si] (grounding/ensure-state (:registry grounding) state-id)
+        [reg2 nsii] (grounding/ensure-state reg1 next-id)
+        closed (assoc pending :next-state-id next-id
+                      :next-state-index (long nsii))
+        g (assoc grounding
+                 :registry reg2 :current-id next-id
+                 :last-grounded {:state si :next-state nsii
+                                 :state-id state-id
+                                 :next-state-id next-id
+                                 :outcome (:outcome pending)
+                                 :need-deltas (:deltas pending)})]
+    {:grounding g
+     :transition (closed-transition-map closed si nsii)
+     :pending closed}))
+
+(defn- pending-env-result [pending]
+  {:reward (:reward pending)
+   :need-deltas (:deltas pending)
+   :events (:events pending)
+   :damage (:damage pending)
+   :terminal? (:terminal? pending)
+   :prev-state-id (:state-id pending)
+   :next-state-id (:next-state-id pending)
+   :transition {:action (:action pending)
+                :outcome (:outcome pending)
+                :reward (:reward pending)
+                :state-id (:state-id pending)
+                :next-state-id (:next-state-id pending)}})
+
+(defn- pending-hierarchy-ctx [ctx pending]
+  (-> ctx
+      (assoc :env-result (pending-env-result pending)
+             :reward (:reward pending)
+             :action (:action pending)
+             :need-deltas (:deltas pending)
+             :terminal? (:terminal? pending)
+             :drive-features (:drive-features pending)
+             :need-values (:need-values pending)
+             :next-need-values (:next-need-values pending)
+             :prev-state-id (:state-id pending)
+             :next-state-id (:next-state-id pending))
+      (assoc-in [:env-observation :uncertainty] (:uncertainty pending))))
+
 (defn- observe-curiosity-visit [curiosity-state key action-id]
   (when curiosity-state
     (curiosity/observe-count curiosity-state [key action-id])))
@@ -422,17 +495,32 @@
       (:curiosity-key config)
       (:default-curiosity-key config)))
 
-(defn- fallback-curiosity-key [config env-obs raw runtime]
-  (let [curiosity? (some? (:curiosity runtime))]
+(defn- scoped-fallback-key [scope-id obs-key prev]
+  (cond
+    (nil? scope-id) obs-key
+    (and (map? prev) (= scope-id (:scope-id prev)))
+    (if (= obs-key (:obs-key prev)) (:key prev) obs-key)
+    :else scope-id))
+
+(defn- fallback-curiosity-key [config ctx]
+  (let [env-obs (:env-observation ctx)
+        runtime (:runtime ctx)
+        raw (:sensory-observation ctx)
+        curiosity? (some? (:curiosity runtime))
+        obs-key (when curiosity? (curiosity/observation-key raw))
+        scope-id (:scope-fine-id ctx)]
     (or (when curiosity? (grounded-curiosity-id config runtime env-obs))
         (:state-id env-obs)
         (:decision-state env-obs)
+        (when (some? scope-id)
+          (scoped-fallback-key scope-id obs-key
+                               (:curiosity-context runtime)))
         (get-in runtime [:grounding :current-id])
-        (when curiosity? (curiosity/observation-key raw)))))
+        obs-key)))
 
-(defn- stable-curiosity-key [config env-obs raw runtime]
-  (or (explicit-curiosity-key config env-obs)
-      (fallback-curiosity-key config env-obs raw runtime)
+(defn- stable-curiosity-key [config ctx]
+  (or (explicit-curiosity-key config (:env-observation ctx))
+      (fallback-curiosity-key config ctx)
       :default))
 
 (defn- tm-burst-fraction [htm]
@@ -893,7 +981,9 @@
                      {:ctx ctx :env-result env-result :reward reward
                       :credited credited :curiosity? (some? (:curiosity ctx))
                       :outcome-goals outcome-goals}))
-        [attn' _] (attention/cycle (:attention ctx) attn-opts)]
+        [attn' _] (attention/cycle (:attention ctx)
+                                   (merge {:reward-focus-mode :current}
+                                          attn-opts))]
     {:habitual hab'
      :habitual-pending pending'
      :arbiter arb'
@@ -1287,31 +1377,34 @@
         total-drive (double (or (:total-drive drive-features) 0.0))
         curiosity-state (:curiosity runtime)
         agenda-state (:agenda runtime)
-        curiosity-key (stable-curiosity-key ecfg env-obs raw runtime)
+        curiosity-key0 (stable-curiosity-key
+                        ecfg {:env-observation env-obs
+                              :sensory-observation raw
+                              :runtime runtime :config ecfg})
         model (or (:action-model (:regions runtime))
                   (get-in runtime [:beliefs :action-model]))
         A (long (or (:actions model) (sm/joint-action-count aspace) 1))
         candidates (range A)
-        curiosity-bonuses (curiosity-bonuses-for
-                           {:curiosity-state curiosity-state
-                            :key curiosity-key :drive total-drive
-                            :uncertainty (:uncertainty env-obs)
-                            :candidates candidates})
-        curiosity-bonus (double (if curiosity-bonuses
-                                  (apply max 0.0 (vals curiosity-bonuses))
-                                  0.0))
-        raw-novelty (when curiosity-state
-                      (double (apply max 0.0
-                                     (for [a candidates]
-                                       (curiosity/count-novelty curiosity-state
-                                                                [curiosity-key a])))))
-        agenda1 (next-agenda {:agenda-state agenda-state
+        curiosity-bonuses0 (curiosity-bonuses-for
+                            {:curiosity-state curiosity-state
+                             :key curiosity-key0 :drive total-drive
+                             :uncertainty (:uncertainty env-obs)
+                             :candidates candidates})
+        curiosity-bonus0 (double (if curiosity-bonuses0
+                                   (apply max 0.0 (vals curiosity-bonuses0))
+                                   0.0))
+        raw-novelty0 (when curiosity-state
+                       (double (apply max 0.0
+                                      (for [a candidates]
+                                        (curiosity/count-novelty
+                                         curiosity-state [curiosity-key0 a])))))
+        agenda0 (next-agenda {:agenda-state agenda-state
                               :drive-features drive-features
                               :curiosity-state curiosity-state
-                              :curiosity-bonus curiosity-bonus
+                              :curiosity-bonus curiosity-bonus0
                               :ecfg ecfg :runtime runtime})
         prev-focus (vec (or (get-in runtime [:attention :prev-focus]) []))
-        agenda-focus (when agenda1 (vec (take 8 (agenda/focus agenda1 8))))
+        agenda-focus (when agenda0 (vec (take 8 (agenda/focus agenda0 8))))
         focus (if (seq agenda-focus)
                 (vec (distinct (concat agenda-focus prev-focus)))
                 prev-focus)
@@ -1346,20 +1439,21 @@
                      (skill-cues-for {:skill-cfg skill-cfg :features features
                                       :env-obs env-obs :runtime runtime
                                       :step-no step-no}))
-        skill-proposal (skill-proposal-for {:skill-cfg skill-cfg
-                                            :skill-tables skill-tables
-                                            :skill-cues skill-cues
-                                            :drives drives :agenda agenda1
-                                            :curiosity-bonus curiosity-bonus})
+        skill-proposal0 (skill-proposal-for {:skill-cfg skill-cfg
+                                             :skill-tables skill-tables
+                                             :skill-cues skill-cues
+                                             :drives drives :agenda agenda0
+                                             :curiosity-bonus curiosity-bonus0})
         ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
               :env-observation env-obs :observation sm-obs
               :sensory-observation (:sensory sm-obs)
               :features features :needs needs :drives drives
               :need-values need-values :drive-features drive-features
               :total-drive total-drive :curiosity curiosity-state
-              :curiosity-key curiosity-key :curiosity-bonuses curiosity-bonuses
-              :raw-novelty raw-novelty :agenda agenda1
-              :skill-cues skill-cues :skill-proposal skill-proposal
+              :curiosity-key curiosity-key0
+              :curiosity-bonuses curiosity-bonuses0
+              :raw-novelty raw-novelty0 :agenda agenda0
+              :skill-cues skill-cues :skill-proposal skill-proposal0
               :prev-action (:prev-action runtime)
               :last-reward (double (or (:last-reward runtime) 0.0))
               :last-transition (:pending-transition runtime)
@@ -1375,12 +1469,8 @@
               :grounding (:grounding runtime)
               :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
-        prepared-hierarchy (when rt-hierarchy
-                             (hierarchy-runtime/prepare-episode
-                              rt-hierarchy ctx0-base))
         ctx0 (cond-> ctx0-base
-               rt-hierarchy (assoc :hierarchy
-                                   (or prepared-hierarchy rt-hierarchy)))
+               rt-hierarchy (assoc :hierarchy rt-hierarchy))
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)
@@ -1420,12 +1510,55 @@
                     :scope-coarse-similarity (:coarse-similarity scope-info)
                     :scope-candidates scope-candidates
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
+        curiosity-key (stable-curiosity-key ecfg ctx3)
+        curiosity-bonuses (curiosity-bonuses-for
+                           {:curiosity-state curiosity-state
+                            :key curiosity-key :drive total-drive
+                            :uncertainty (:uncertainty env-obs)
+                            :candidates candidates})
+        curiosity-bonus (double (if curiosity-bonuses
+                                  (apply max 0.0 (vals curiosity-bonuses))
+                                  0.0))
+        raw-novelty (when curiosity-state
+                      (double (apply max 0.0
+                                     (for [a candidates]
+                                       (curiosity/count-novelty curiosity-state
+                                                                [curiosity-key a])))))
+        agenda1 (next-agenda {:agenda-state agenda-state
+                              :drive-features drive-features
+                              :curiosity-state curiosity-state
+                              :curiosity-bonus curiosity-bonus
+                              :ecfg ecfg :runtime runtime})
+        skill-proposal (when skill-cfg
+                         (skill-proposal-for
+                          {:skill-cfg skill-cfg :skill-tables skill-tables
+                           :skill-cues skill-cues :drives drives
+                           :agenda agenda1 :curiosity-bonus curiosity-bonus}))
+        ctx3a (assoc ctx3
+                     :curiosity-key curiosity-key
+                     :curiosity-bonuses curiosity-bonuses
+                     :raw-novelty raw-novelty :agenda agenda1
+                     :skill-proposal skill-proposal)
+        pending-prev (:grounding-pending runtime)
+        close (when (and pending-prev (:grounding ctx3a))
+                (close-grounding-pending ctx3a pending-prev))
+        closed-pending (:pending close)
+        ctx3b (if close
+                (assoc ctx3a :last-transition (:transition close)
+                       :grounding (:grounding close))
+                ctx3a)
         regions-fn (require-collab collab :regions)
-        regions' (result-state (regions-fn (:regions runtime) ctx3))
+        regions' (result-state (regions-fn (:regions runtime) ctx3b))
         beliefs' (if-let [am (:action-model regions')]
                    (assoc (:beliefs runtime) :action-model am)
                    (:beliefs runtime))
-        ctx4 (assoc ctx3 :regions regions' :beliefs beliefs')
+        ctx4-pre (assoc ctx3b :regions regions' :beliefs beliefs')
+        prepared-hierarchy (when rt-hierarchy
+                             (hierarchy-runtime/prepare-episode
+                              rt-hierarchy ctx4-pre))
+        ctx4 (cond-> ctx4-pre
+               rt-hierarchy (assoc :hierarchy
+                                   (or prepared-hierarchy rt-hierarchy)))
         dec-fn (require-collab collab :decision)
         dec-res (dec-fn ctx4)
         _ (when-not (map? dec-res)
@@ -1483,14 +1616,52 @@
                                     :let [id (:id n)]]
                                 [id (- (double (get next-values id 0.0))
                                        (double (get need-values id 0.0)))]))))
+        drive-features' (when needs-spec
+                           (goals/drive-features needs-spec next-values need-values))
         grounding0 (or (:grounding dec-res) (:grounding runtime))
         grounding-cfg (or (:grounding ecfg) (:grounding cfg))
-        grounding' (update-grounding {:grounding grounding0
-                                      :config grounding-cfg :deltas deltas
-                                      :events (:events env-result) :needs needs
-                                      :ctx ctx4b :env-result env-result
-                                      :action-id action-id :terminal? terminal?
-                                      :observation sm-obs})
+        defer? (deferred-grounding-step? grounding-cfg env-result)
+        sid-deferred (when (and defer? grounding0)
+                       (pre-step-grounding-id grounding-cfg ctx4b))
+        defer-active? (and defer? (some? grounding0) (some? sid-deferred))
+        [reg-d si-d] (if defer-active?
+                       (grounding/ensure-state (:registry grounding0) sid-deferred)
+                       [nil nil])
+        deferred-outcome (when defer-active?
+                           (grounding/encode-outcome
+                            (:outcome-schema grounding0)
+                            deltas (:events env-result)))
+        grounding' (if defer-active?
+                     (assoc grounding0 :registry reg-d :current-id sid-deferred)
+                     (update-grounding
+                      {:grounding grounding0
+                       :config grounding-cfg :deltas deltas
+                       :events (:events env-result) :needs needs
+                       :ctx ctx4b :env-result env-result
+                       :action-id action-id :terminal? terminal?
+                       :observation sm-obs}))
+        pending-grounding' (when defer-active?
+                             {:state-id sid-deferred :state-index si-d
+                              :action action-id :outcome deferred-outcome
+                              :reward reward :deltas deltas
+                              :events (vec (or (:events env-result) []))
+                              :terminal? false
+                              :damage (double (or (:damage env-result) 0.0))
+                              :drive-features (or drive-features' drive-features)
+                              :need-values need-values
+                              :next-need-values next-values
+                              :uncertainty (double (or (:uncertainty env-obs) 0.0))
+                              :region-id (get-in env-result [:transition :region-id])
+                              :shock? (boolean (or (true? (:shock? env-result))
+                                                   (true? (:shock env-result))))
+                              :shock-residual (or (:shock-residual env-result)
+                                                  (:shock-residual env-obs))
+                              :drive-residual (or (:drive-residual env-result)
+                                                  (:drive-residual env-obs))
+                              :critic-residual (or (:critic-residual env-result)
+                                                   (:critic-residual env-obs))
+                              :td-residual (or (:td-residual env-result)
+                                               (:td-residual env-obs))})
         [regions2 beliefs2] (if grounding'
                               (sync-grounding-models regions1 beliefs1 grounding')
                               [regions1 beliefs1])
@@ -1500,14 +1671,19 @@
                                 :drive-features drive-features
                                 :needs-spec needs-spec :next-values next-values
                                 :need-values need-values})
-        pending-tr (if (and grounding' (:last-grounded grounding'))
+        pending-tr (cond
+                     defer-active?
+                     {:action action-id :state si-d :next-state nil
+                      :outcome deferred-outcome :reward reward
+                      :state-id sid-deferred}
+                     (and grounding' (:last-grounded grounding'))
                      (merge (or (:transition env-result) {})
                             {:action action-id
                              :state (get-in grounding' [:last-grounded :state])
                              :next-state (get-in grounding' [:last-grounded :next-state])
                              :outcome (get-in grounding' [:last-grounded :outcome])
                              :reward reward})
-                     (:transition env-result))
+                     :else (:transition env-result))
         curiosity-reward (double (or (:curiosity-reward env-result)
                                      (if curiosity-bonuses
                                        (get curiosity-bonuses action-id 0.0)
@@ -1543,15 +1719,19 @@
         learn-res (learn-fn ctx5)
         _ (when-not (map? learn-res)
             (fail! "learn collaborator must return a map" {:result learn-res}))
-        drive-features' (when needs-spec
-                           (goals/drive-features needs-spec next-values need-values))
         hierarchy' (when rt-hierarchy
-                     (hierarchy-runtime/run-stage
-                      (assoc runtime :hierarchy
-                             (or prepared-hierarchy rt-hierarchy))
-                      (assoc ctx5 :drive-features
-                             (or drive-features' drive-features))
-                      collab))
+                     (let [base (or prepared-hierarchy rt-hierarchy)
+                           defer-current? (deferred-grounding-step?
+                                           grounding-cfg env-result)
+                           hctx (cond-> (assoc ctx5 :drive-features
+                                               (or drive-features' drive-features))
+                                  closed-pending
+                                  (pending-hierarchy-ctx closed-pending))]
+                       (if (and (nil? closed-pending) defer-current?)
+                         base
+                         (hierarchy-runtime/run-stage
+                          (assoc runtime :hierarchy base)
+                          hctx collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
@@ -1638,6 +1818,7 @@
                       :last-reward reward
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
+                      :grounding-pending pending-grounding'
                       :terminal? terminal?
                       :stage-info (cond-> (assoc (:stage-info ctx3)
                                                  :decision (select-keys dec-res [:phi])
@@ -1646,7 +1827,12 @@
                                     prov-res (assoc :feature-providers (:diagnostics prov-res)
                                                     :feature-sources (:sources prov-res))))
                       curiosity-state (assoc :curiosity-context
-                                             (when-not terminal? {:key curiosity-key :action action-id}))
+                                             (when-not terminal?
+                                               {:key curiosity-key
+                                                :action action-id
+                                                :scope-id scope-fine-id
+                                                :obs-key (when curiosity-state
+                                                           (curiosity/observation-key raw))}))
                       hierarchy' (assoc :hierarchy hierarchy'))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})

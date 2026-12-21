@@ -69,16 +69,21 @@
   (let [runtime (:runtime ctx)
         eo (:env-observation ctx)
         state-fn (get-in ctx [:config :grounding :state-fn])]
-    (or (get-in (:env-result ctx) [:transition :state-id])
+    (or (:prev-state-id ctx)
+        (get-in (:env-result ctx) [:prev-state-id])
+        (get-in (:env-result ctx) [:transition :state-id])
         (when state-fn (state-fn ctx))
         (get-in (:env-result ctx) [:transition :state])
         (:state-id eo) (:decision-state eo)
+        (:scope-fine-id ctx)
         (:current-id (:grounding runtime)))))
 
 (defn- next-external-id [ctx]
   (let [grounding' (:grounding ctx)
         next-fn (get-in ctx [:config :grounding :next-state-fn])]
-    (or (get-in (:env-result ctx) [:transition :next-state-id])
+    (or (:next-state-id ctx)
+        (get-in (:env-result ctx) [:next-state-id])
+        (get-in (:env-result ctx) [:transition :next-state-id])
         (when next-fn (next-fn ctx))
         (get-in (:env-result ctx) [:transition :next-state])
         (:current-id grounding')
@@ -121,6 +126,7 @@
     (or (when state-fn (state-fn ctx))
         (:state-id eo)
         (:decision-state eo)
+        (:scope-fine-id ctx)
         (get-in ctx [:grounding :current-id])
         (prev-external-id ctx))))
 
