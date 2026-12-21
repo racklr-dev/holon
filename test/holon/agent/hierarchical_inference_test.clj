@@ -7,6 +7,7 @@
             [holon.agent.habitual :as habitual]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.columns.spatial-pooler :as sp]
@@ -357,3 +358,72 @@
       (is (< (double (:pi-control m8)) (* 0.2 base-pi)))
       (is (= (boolean (:shock? (:inference (:telemetry r8)))) true))
       (is (sm/validate-state (state-only r8))))))
+
+(deftest hierarchical-inference-ablation-matrix-options
+  (testing "new ablation config keys validate and normalize"
+    (let [cfg (hinf/normalize-config
+               {:hierarchical-inference
+                {:ablate {:learn-coupling? false :tree-bp? false
+                          :shuffle-coupling? true
+                          :free-energy-growth? false}}})]
+      (is (false? (get-in cfg [:ablate :learn-coupling?])))
+      (is (false? (get-in cfg [:ablate :tree-bp?])))
+      (is (true? (get-in cfg [:ablate :shuffle-coupling?])))
+      (is (false? (get-in cfg [:ablate :free-energy-growth?])))
+      (is (false? (get-in cfg [:learner :update-coupling?])))
+      (is (true? (get-in cfg [:learner :update-precisions?]))))
+    (is (thrown? Exception
+                 (hinf/normalize-config
+                  {:hierarchical-inference {:ablate {:tree-bp? :no}}}))))
+  (testing "top-down-only marginals differ from exact tree BP"
+    (let [m (inf/make-model
+             {:sizes [2 2] :G [[[0.8 0.2] [0.2 0.8]]] :precisions [1.0]})
+          psi [[0.9 -0.9] [-0.2 0.2]]
+          exact (inf/tree-bp m psi)
+          td (hmodel/top-down-marginals m psi)]
+      (is (= 2 (count td)))
+      (is (approx? 1.0 (reduce + 0.0 (first td)) 1e-9))
+      (is (approx? 1.0 (reduce + 0.0 (second td)) 1e-9))
+      (is (not= (first (:marginals exact)) (first td))))))
+
+(deftest fixed-g-shuffled-coupling-and-topdown-runtime-ablation
+  (testing "fixed G_l keeps seeded coupling counts frozen while learning emission"
+    (let [opts (hierarchical-opts {:ablate {:learn-coupling? false}})
+          r6 (rt/advance (rt/make-runtime opts) 6)
+          c6 (get-in r6 [:inference :learner :model :coupling-counts])
+          r9 (rt/advance r6 3)
+          c9 (get-in r9 [:inference :learner :model :coupling-counts])]
+      (is (= c6 c9))
+      (is (= (inf/coupling-log-G (get-in r9 [:inference :learner :model]) c9 1.0)
+             (get-in r9 [:inference :learner :model :log-G])))
+      (is (pos? (long (get-in r9 [:inference :emission :observations] 0))))))
+  (testing "shuffled coupling rotates log-G rows and freezes count sync"
+    (let [opts (hierarchical-opts {:ablate {:shuffle-coupling? true}})
+          r6 (rt/advance (rt/make-runtime opts) 6)
+          model (get-in r6 [:inference :learner :model])
+          counts (get model :coupling-counts)
+          expected (inf/coupling-log-G model counts 1.0)]
+      (is (= [2 2] (:sizes model)))
+      (is (not= expected (:log-G model)))
+      (is (false? (get-in r6 [:inference :config :learner :update-coupling?])))
+      (is (sm/validate-state (state-only r6)))))
+  (testing "tree-bp? false uses top-down-only state belief"
+    (let [exact (rt/advance (rt/make-runtime (hierarchical-opts)) 6)
+          td (rt/advance (rt/make-runtime
+                          (hierarchical-opts {:ablate {:tree-bp? false}})) 6)
+          b-ex (get-in exact [:inference :last-decision :state-belief])
+          b-td (get-in td [:inference :last-decision :state-belief])]
+      (is (approx? 1.0 (reduce + 0.0 b-td) 1e-9))
+      (is (not= b-ex b-td))
+      (is (= b-td (vec (get-in td [:decision :efe :state-belief])))))))
+
+(deftest free-energy-growth-routing-ablation
+  (let [on (rt/advance (rt/make-runtime (hierarchical-opts)) 5)
+        off (rt/advance (rt/make-runtime
+                         (hierarchical-opts
+                          {:ablate {:free-energy-growth? false}})) 5)]
+    (is (pos? (double (get-in on [:inference :last-metrics :tree-free-energy]))))
+    (is (some #(and (number? %) (pos? (double %)))
+              (get-in on [:hierarchy :spawn :evidence-window])))
+    (is (every? #(zero? (double %))
+                (get-in off [:hierarchy :spawn :evidence-window])))))
