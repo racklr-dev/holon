@@ -1,6 +1,7 @@
 (ns holon.architecture-n4o-s4-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.hierarchy-runtime :as hr]
+            [holon.sensorimotor :as sm]
             [holon.columns.checkpoint :as ck]
             [holon.columns.temporal-memory :as tm]
             [holon.rng :as rng]
@@ -155,6 +156,28 @@
         (is (contains? (:proposal-scores sel) :tm-motor))
         (is (> (double (get-in sel [:weights :tm-motor])) 0.0))
         (is (number? (:policy-complexity sel)))))))
+
+(deftest refine-decision-keeps-action-vector-sdr-consistent
+  (let [aspace (sm/action-space [{:id :act :actions 2}])
+        encode (fn [a] (vec (sm/encode-action-sdr aspace [a])))
+        res {:action 0 :action-vector [0] :action-sdr (encode 0)
+             :efe {:scores {0 -2.0 1 2.0} :uncertainty 0.0}
+             :habitual nil :arbiter-proposal nil :skill-proposal nil
+             :extra-proposals nil}
+        config {:combine {:log-habitual-weight 0.0
+                          :log-efe-precision 1.0
+                          :log-arbiter-precision 0.0
+                          :log-skill-weight 0.0}}
+        ctx {:arbiter {:prior-var 0.01} :habitual {:step 0}}
+        out (hr/refine-decision aspace config ctx res)]
+    (is (= 1 (long (:action out)))
+        "refined selection changes action from first-pass res")
+    (is (= [1] (:action-vector out))
+        "refined action-vector matches refined action, not stale res vector")
+    (is (= (encode 1) (vec (:action-sdr out)))
+        "refined action-sdr matches refined action, not stale res SDR")
+    (is (= (:action-vector (:selection out)) (:action-vector out)))
+    (is (= (vec (:action-sdr (:selection out))) (vec (:action-sdr out))))))
 
 (deftest tm-combine-config-merges-log-linear-extra-weights
   (let [tm-combine (var-get (resolve 'holon.sensorimotor.runtime/tm-combine-config))

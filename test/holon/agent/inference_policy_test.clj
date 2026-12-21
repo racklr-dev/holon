@@ -1,9 +1,11 @@
 (ns holon.agent.inference-policy-test
   (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.arbiter :as arbiter]
             [holon.agent.decision :as decision]
             [holon.agent.habitual :as habitual]
             [holon.agent.inference-policy :as policy]
-            [holon.columns.temporal-memory :as tm]))
+            [holon.columns.temporal-memory :as tm]
+            [holon.sensorimotor :as sm]))
 
 (defn- approx? [a b tol]
   (< (Math/abs (- (double a) (double b))) (double tol)))
@@ -125,8 +127,8 @@
     (is (approx? 1.0 (get-in p04 [:precisions 1]) 1e-9))
     (is (approx? 1.0 (get-in p01 [:precisions 0]) 1e-9))
     (is (approx? 0.25 (get-in p01 [:precisions 1]) 1e-9))
-    (is (approx? 0.8 (get-in v04 [:precisions 0]) 1e-9))
-    (is (approx? 0.5 (get-in v04 [:precisions 1]) 1e-9))
+    (is (approx? 4.0 (get-in v04 [:precisions 0]) 1e-9))
+    (is (approx? 1.0 (get-in v04 [:precisions 1]) 1e-9))
     (testing "arbiter uses Thompson scores in the unified posterior"
       (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
             base {:efe efe :arbiter (policy/arbiter-term-proposal props 0.04)
@@ -217,6 +219,96 @@
                             :log-efe-precision 1.0}})]
         (is (false? (:habitual-distilled? low)))
         (is (= hab (:habitual low)))))))
+
+(deftest arbiter-precision-scales-with-feature-count-and-prior
+  (let [feats (fn [] (vec (range 50)))
+        arb0 (reduce arbiter/add-candidate
+                     (arbiter/make-arbiter
+                      {:feature-width 50 :prior-var 0.04 :sigma2 0.01
+                       :forget 1.0 :explore :greedy :tau 1.0})
+                     [0 1])
+        prop-of (fn [a]
+                  (second (habitual/arbiter-proposal
+                           a {0 (feats) 1 (feats)})))
+        untrained (policy/arbiter-term-proposal (prop-of arb0) 0.04)
+        arb1 (reduce (fn [a _] (arbiter/observe a 1 (feats) 1.5))
+                     arb0 (range 20))
+        trained (policy/arbiter-term-proposal (prop-of arb1) 0.04)]
+    (is (approx? 1.0 (get-in untrained [:precisions 0]) 1e-6))
+    (is (approx? 1.0 (get-in untrained [:precisions 1]) 1e-6))
+    (is (approx? 1.0 (get-in trained [:precisions 0]) 1e-6))
+    (is (> (double (get-in trained [:precisions 1])) 1.0))
+    (is (> (double (get-in trained [:precisions 1]))
+           (double (get-in trained [:precisions 0]))))
+    (testing "vars fallback normalizes by prior-var without double-counting"
+      (let [p (policy/arbiter-term-proposal
+               {:scores {0 0.0 1 1.0}
+                :vars {0 0.04 1 0.01}} 0.04)]
+        (is (approx? 1.0 (get-in p [:precisions 0]) 1e-9))
+        (is (approx? 4.0 (get-in p [:precisions 1]) 1e-9))))
+    (testing "feature counts normalize summed feature variances"
+      (let [p (policy/arbiter-term-proposal
+               {:scores {0 0.0 1 1.0}
+                :vars {0 0.08 1 0.04}
+                :feature-counts {0 2 1 1}} 0.04)]
+        (is (approx? 1.0 (get-in p [:precisions 0]) 1e-9))
+        (is (approx? 1.0 (get-in p [:precisions 1]) 1e-9))))))
+
+(deftest policy-posterior-carries-action-space-and-tm-extra-weights
+  (let [aspace (sm/action-space [{:id :act :actions 2}])
+        base {:efe {:scores {0 -1.0 1 1.0} :uncertainty 0.0}
+              :action-space aspace
+              :combine {:log-habitual-weight 0.0
+                        :log-efe-precision 1.0
+                        :log-arbiter-precision 0.0
+                        :log-skill-weight 0.0}}
+        sel (policy/policy-posterior base)]
+    (is (= 1 (long (:action sel))))
+    (is (= [1] (:action-vector sel))
+        "policy-posterior attaches action-vector from action-space")
+    (is (= (vec (sm/encode-action-sdr aspace [1]))
+           (vec (:action-sdr sel)))
+        "policy-posterior attaches matching action-sdr"))
+  (testing "custom TM weight and log-extra-weights survive combine merge"
+    (let [tm (motor-tm)
+          sdrs {0 [0] 1 [1]}
+          run (fn [combine extra]
+                (policy/policy-posterior
+                 (merge {:efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+                         :tm-state tm :tm-action-sdrs sdrs :apical-input [0 1]
+                         :combine combine}
+                        extra)))]
+      (is (approx? 0.25
+                   (get-in (run {:log-habitual-weight 0.0
+                                 :log-efe-precision 0.0
+                                 :log-arbiter-precision 0.0
+                                 :log-skill-weight 0.0
+                                 :log-extra-weights {:foo 0.3}}
+                                {:tm-weight 0.25})
+                           [:weights :tm-motor])
+                   1e-9)
+          "tm-motor weight merges with custom log-extra-weights")
+      (is (approx? 0.4
+                   (get-in (run {:log-habitual-weight 0.0
+                                 :log-efe-precision 0.0
+                                 :log-arbiter-precision 0.0
+                                 :log-skill-weight 0.0
+                                 :log-extra-weights {:tm-motor 0.4
+                                                     :foo 0.3}} {})
+                           [:weights :tm-motor])
+                   1e-9)
+          "custom combine tm-motor weight is preserved without :tm-weight")
+      (is (approx? 0.25
+                   (get-in (run {:log-habitual-weight 0.0
+                                 :log-efe-precision 0.0
+                                 :log-arbiter-precision 0.0
+                                 :log-skill-weight 0.0
+                                 :log-extra-weights {:tm-motor 0.4
+                                                     :foo 0.3}}
+                                {:tm-weight 0.25})
+                           [:weights :tm-motor])
+                   1e-9)
+          "explicit :tm-weight overrides custom combine weight"))))
 
 (deftest tm-counterfactual-proposal-and-motor-closure
   (let [tm (motor-tm)
