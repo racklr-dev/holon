@@ -24,6 +24,168 @@
                :spectral-gap 0.2 :timescale-separation 2.0}
      :status :partition :canonical-order [:a :b]}))
 
+(defn- test-hierarchy-config []
+  {:enabled? true :max-levels 2 :max-basins 4
+   :min-basin-size 1 :min-clusters 2 :max-clusters 2
+   :min-timescale-separation 1.2 :min-dwell-ratio 0.4
+   :max-boundary-flux 0.65 :min-edge-count 1.0
+   :consolidation-interval 100 :level-horizon 2
+   :forget 1.0 :option-exploration-weight 1.0})
+
+(defn- test-grounding-config [state-fn]
+  (cond-> {:max-active 4 :threshold 0.05
+           :outcome-schema (grounding/make-outcome-schema [] [:e1 :e2])}
+    (some? state-fn) (assoc :state-fn state-fn)))
+
+(defn- deferred-step-env [base state-id observe-fn step-fn]
+  (let [orig-observe (:observe (:env base))
+        orig-step (:step (:env base))
+        step-no (atom -1)]
+    {:initial (:initial (:env base))
+     :observe (fn [e]
+                (let [obs (orig-observe e)
+                      id (state-id e)]
+                  (assoc (merge obs (observe-fn e))
+                         :state-id id :decision-state id)))
+     :step (fn [e action-ctx]
+             (let [k (swap! step-no inc)]
+               (step-fn k (orig-step e action-ctx))))}))
+
+(deftest runtime-deferred-hierarchy-forwards-pending-shock-and-residuals
+  (let [base (synthetic-opts)
+        state-id (fn [e] (if (zero? (long (:state e 0))) :a :b))
+        env (deferred-step-env
+             base state-id
+             (fn [e]
+               (if (zero? (long (:state e 0)))
+                 {:shock? false}
+                 {:shock? false
+                  :shock-residual 9.0 :drive-residual 8.0
+                  :critic-residual 7.0 :td-residual 6.0}))
+             (fn [k r]
+               (case (long k)
+                 0 (-> r
+                       (assoc :terminal? false :shock? false
+                              :shock-residual 6.0 :drive-residual 1.5
+                              :critic-residual 2.5 :td-residual 3.5)
+                       (assoc-in [:transition :next-state-id] nil))
+                 (-> r
+                     (assoc :terminal? false :shock? false
+                            :shock-residual 0.25 :drive-residual 0.35
+                            :critic-residual 0.45 :td-residual 0.55)
+                     (assoc-in [:transition :next-state-id] :s1)))))
+        seen (atom [])
+        snap (fn [state ctx]
+               (let [er (:env-result ctx)
+                     eo (:env-observation ctx)
+                     ks [:shock? :shock-residual :drive-residual
+                         :critic-residual :td-residual]
+                     state' (hr/step-coordinator state ctx)]
+                 {:terminal? (boolean (:terminal? ctx))
+                  :env-result (select-keys er ks)
+                  :env-observation (select-keys eo ks)
+                  :shock-count (long (get-in state' [:shock :shock-count] 0))}))
+        opts (-> base
+                 (assoc :env env)
+                 (assoc-in [:config :grounding] (test-grounding-config state-id))
+                 (assoc-in [:config :hierarchy] (test-hierarchy-config))
+                 (assoc :collaborators
+                        {:hierarchy (fn [state ctx]
+                                      (let [entry (snap state ctx)]
+                                        (swap! seen conj entry)
+                                        (hr/step-coordinator state ctx)))}))
+        rt0 (rt/make-runtime opts)
+        rt1 (rt/step rt0)
+        _ (is (some? (:grounding-pending rt1)))
+        _ (rt/step rt1)
+        [pending current] @seen]
+    (is (= 2 (count @seen))
+        "deferred close runs pending then current hierarchy stage")
+    (is (= {:shock? false :shock-residual 6.0 :drive-residual 1.5
+            :critic-residual 2.5 :td-residual 3.5}
+           (:env-result pending))
+        "pending pass receives saved step t-1 shock/residual fields")
+    (is (= {} (:env-observation pending))
+        "pending pass strips step t shock keys from env-observation")
+    (is (= 1 (long (:shock-count pending)))
+        "pending residual 6.0 trips CUSUM instead of step t residuals")
+    (is (= {:shock? false :shock-residual 0.25 :drive-residual 0.35
+            :critic-residual 0.45 :td-residual 0.55}
+           (:env-result current)))
+    (is (= {:shock? false :shock-residual 9.0 :drive-residual 8.0
+            :critic-residual 7.0 :td-residual 6.0}
+           (:env-observation current))
+        "current pass retains step t env-observation shock fields")
+    (is (= 1 (long (:shock-count current))))))
+
+(deftest runtime-pending-hierarchy-ignores-current-step-region-shock
+  (let [base (synthetic-opts)
+        state-id (fn [e] (if (zero? (long (:state e 0))) :a :b))
+        env (deferred-step-env
+             base state-id (fn [_] {})
+             (fn [k r]
+               (-> r
+                   (assoc :terminal? false)
+                   (assoc-in [:transition :next-state-id]
+                             (when (= 1 (long k)) :s1)))))
+        seen (atom [])
+        opts0 (-> base
+                  (assoc :env env)
+                  (assoc-in [:config :grounding] (test-grounding-config state-id))
+                  (assoc-in [:config :hierarchy] (test-hierarchy-config)))
+        base-rt (rt/make-runtime opts0)
+        orig (::rt/collaborators base-rt)
+        orig-regions (:regions orig)
+        opts (assoc opts0 :collaborators
+                    (assoc orig
+                           :regions
+                           (fn [state ctx]
+                             (let [s' (orig-regions state ctx)]
+                               (if (= 1 (long (:step ctx)))
+                                 (assoc-in s' [:channel-calibration :test]
+                                           {:regime :shock})
+                                 s')))
+                           :hierarchy
+                           (fn [state ctx]
+                             (let [state' (hr/step-coordinator state ctx)]
+                               (swap! seen conj
+                                      (long (get-in state' [:shock :shock-count] 0)))
+                               state'))))
+        rt1 (rt/step (rt/make-runtime opts))
+        _ (is (some? (:grounding-pending rt1)))
+        _ (rt/step rt1)]
+    (is (= 2 (count @seen)))
+    (is (= [0 1] @seen)
+        "pending pass ignores step t region shock; current pass sees it")))
+
+(deftest runtime-nil-pending-state-id-keeps-current-hierarchy-step
+  (let [base (synthetic-opts)
+        orig-observe (:observe (:env base))
+        orig-step (:step (:env base))
+        env {:initial (:initial (:env base))
+             :observe (fn [e]
+                        (dissoc (orig-observe e) :state-id :decision-state))
+             :step (fn [e action-ctx]
+                     (update (orig-step e action-ctx)
+                             :transition dissoc :next-state-id))}
+        calls (atom 0)
+        opts (-> base
+                 (assoc :env env)
+                 (assoc-in [:config :grounding]
+                           (test-grounding-config nil))
+                 (assoc-in [:config :hierarchy] (test-hierarchy-config))
+                 (assoc :collaborators
+                        {:scope (fn [state _ctx] state)
+                         :hierarchy (fn [state ctx]
+                                      (swap! calls inc)
+                                      (hr/step-coordinator state ctx))}))
+        r1 (rt/step (rt/make-runtime opts))]
+    (is (nil? (:grounding-pending r1))
+        "missing grounding state id does not store a pending transition")
+    (is (= 1 (long @calls))
+        "hierarchy still runs current step when sid-deferred is nil")
+    (is (= 1 (long (get-in r1 [:hierarchy :clock :tick])))
+        "current hierarchy transition advances instead of dropping")))
 (deftest runtime-terminal-step-after-deferred-grounding-closes-both-hierarchy-transitions
   (let [base (synthetic-opts)
         cfg (:config base)
@@ -77,6 +239,11 @@
         "deferred non-terminal tick skips hierarchy stage")
     (is (= 2 (count ctxs-after-second))
         "terminal tick runs hierarchy on closed pending then current terminal ctx")
+    (is (= 1 (count (filter :terminal? ctxs-after-second)))
+        "terminal hierarchy context fires exactly once")
+    (is (= 1 (count (filter #(= :terminal-episode-end (:cause %))
+                            terminal-events)))
+        "terminal episode close fires exactly once")
     (let [[first-ctx second-ctx] ctxs-after-second]
       (is (false? (boolean (:terminal? first-ctx))))
       (is (= :b (get-in first-ctx [:env-result :transition :next-state-id])))
