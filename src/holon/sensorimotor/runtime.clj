@@ -837,6 +837,19 @@
            (assoc beliefs :action-model synced)]))
       [regions beliefs])))
 
+(def ^:private precision-fns
+  (delay {:attention-opts
+          (requiring-resolve
+           'holon.sensorimotor.precision-attention/attention-opts)
+          :scale (requiring-resolve 'holon.sensorimotor.precision-attention/scale)
+          :efe-opts
+          (requiring-resolve 'holon.sensorimotor.precision-attention/efe-opts)}))
+
+(defn- precision-efe-opts [config ctx opts]
+  (if (:precision-gain? config)
+    ((:efe-opts @precision-fns) config ctx opts)
+    opts))
+
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model0 (or (:action-model (:regions ctx))
                    (get-in ctx [:beliefs :action-model]))]
@@ -873,7 +886,7 @@
           belief (decision-state-belief
                   config ctx model
                   (get-in ground-res [:grounding :registry]))
-          opts ((requiring-resolve 'holon.sensorimotor.precision-attention/efe-opts)
+          opts (precision-efe-opts
                 config ctx
                 (hierarchy-runtime/merge-decision-opts
                  config ctx (:grounding ground-res)
@@ -969,7 +982,8 @@
               :drives (:drives ctx {})
               :outcome-goals outcome-goals
               :reward credited}]
-    (merge base ((requiring-resolve 'holon.sensorimotor.precision-attention/attention-opts) config ctx))))
+    (merge base (when (:precision-salience? config)
+                  ((:attention-opts @precision-fns) config ctx)))))
 
 (defn- explicit-next-phi [config ctx env-result]
   (cond
@@ -1047,7 +1061,9 @@
         done? (boolean (:terminal? env-result))
         [credit' credited0] (credit/compose (:credit ctx)
                                              (learn-signals config ctx env-result reward))
-        credited ((requiring-resolve 'holon.sensorimotor.precision-attention/scale) config ctx credited0)
+        credited (if (:precision-gain? config)
+            ((:scale @precision-fns) config ctx credited0)
+            credited0)
         outcome-goals (outcome-goals-for config ctx env-result)
         pending (:habitual-pending ctx)
         action (long action)

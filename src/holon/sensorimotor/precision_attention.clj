@@ -7,11 +7,15 @@
 
 (set! *unchecked-math* true)
 
+(def ^:private belief-fns
+  (delay {:precision-norm (requiring-resolve 'holon.region.belief/precision-norm)
+          :predictive-probs (requiring-resolve 'holon.region.belief/predictive-probs)}))
+
 (defn- precision-norm [node]
-  ((requiring-resolve 'holon.region.belief/precision-norm) node))
+  ((:precision-norm @belief-fns) node))
 
 (defn- predictive-probs [node]
-  ((requiring-resolve 'holon.region.belief/predictive-probs) node))
+  ((:predictive-probs @belief-fns) node))
 
 (defn- channel-mean-precision [channels]
   (let [ps (mapv #(double (precision-norm %)) (vals (or channels {})))]
