@@ -221,8 +221,9 @@ new tuning experiments use new result directories):
 - `holon.agent.loop`: custom `:feature-fn` is called as `[agent obs focus]`
   (legacy 2-arity `[agent obs]` still accepted; the agent map also carries
   `:focus`). `values-after` merges `values-before` with the next observation's
-  partial `:need-values`; episode reset uses `values-before` for the reset
-  observation. `:outcome-goals` passed to attention are per-need drive deltas
+  partial `:need-values`; episode reset merges reset-observation need-values
+  over preserved `:initial-values` so depleted values do not leak across
+  episodes. `:outcome-goals` passed to attention are per-need drive deltas
   (`drive_before - drive_after`), replacing the combined scalar reward
   broadcast. On episode termination attention still credits the terminal
   outcome (if nonzero), then clears `:prev-focus` and transient observed

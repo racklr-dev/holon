@@ -5,7 +5,8 @@
   (progress rewards decreasing error, not raw noisy-TV surprise), pluggable
   uncertainty hook, and critical-drive survival gating. EDN-safe state;
   integrates with EFE parameter novelty / agenda / credit without side loops."
-  (:require [holon.numeric :as numeric]))
+  (:require [holon.canonical :as canon]
+            [holon.numeric :as numeric]))
 
 (set! *unchecked-math* true)
 (def schema-version 1)
@@ -81,7 +82,7 @@
   (let [err (double err)
         _ (when-not (and (number? err) (== err err) (< (Math/abs err) Double/POSITIVE_INFINITY))
             (throw (ex-info "curiosity error must be finite" {:error err})))
-        old (double (get (:errors curiosity) key (:ema-error curiosity 0.0)))
+        old (double (get (:errors curiosity) key err))
         rate (double (:progress-rate curiosity 0.1))
         new (+ (* (- 1.0 rate) old) (* rate err))
         progress (- old new)
@@ -107,13 +108,23 @@
   [curiosity key {:keys [drive uncertainty]}]
   (let [critical? (>= (double (or drive 0.0))
                       (double (:critical-drive curiosity 0.75)))
-        raw (+ (* (- 1.0 (double (:decay curiosity 0.99))) 0.0)
-               (count-novelty curiosity key)
+        raw (+ (count-novelty curiosity key)
                (learning-progress-bonus curiosity key)
                (* (double (:uncertainty-weight curiosity 0.0))
                   (double (or uncertainty 0.0))))
         capped (min (double (:max-bonus curiosity 1.0)) (max 0.0 raw))]
     (if critical? 0.0 capped)))
+
+(defn observation-key
+  "Stable EDN-safe digest key for a canonical sensory observation's block
+  SDRs, used as curiosity state/action key fallback when no grounded state ID
+  is available."
+  [raw]
+  (when (seq (:block-order raw))
+    (let [material (into {}
+                         (for [bid (:block-order raw)]
+                           [bid (vec (:sdr (get-in raw [:blocks bid] {})))]))]
+      [:observation (canon/sha256 (canon/canonical-edn material))])))
 
 (defn snapshot [c] c)
 (defn restore [snap] snap)

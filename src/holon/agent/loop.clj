@@ -125,6 +125,7 @@
                      (assoc :advantage-scale advantage-scale))
         critic-opts (merge {:alpha 0.1 :gamma 0.95} critic)
         obs (env/reset-env env-instance)
+        initial-values (merge values (:need-values obs {}))
         attn (when attention (attention/make-attention [] attention))
         q-opts (cond-> policy-opts
                  (and (not (contains? policy-opts :rng-seed))
@@ -140,7 +141,8 @@
      :credit (credit/make-credit credit)
      :needs (vec needs)
      :goal-exponent (double goal-exponent)
-     :values (merge values (:need-values obs {}))
+     :values initial-values
+     :initial-values initial-values
      :mods (modulators/make-modulators (or modulators {}))
      :modulators? (some? modulators)
      :base-tau (double (:tau policy-opts))
@@ -343,8 +345,9 @@
                           (attention/reset-episode! a)))
         obs-next (if done? (env/reset-env (:env agent)) obs2)
         episode-reward (if done? 0.0 (+ (double (:episode-reward agent)) reward))
-        values-next (if done? (merge values-before
-                                     (:need-values obs-next {}))
+        values-next (if done?
+                      (merge (or (:initial-values agent) (:values agent))
+                             (:need-values obs-next {}))
                       values-after)]
     [(cond-> (-> attn-agent
                  (assoc :obs obs-next

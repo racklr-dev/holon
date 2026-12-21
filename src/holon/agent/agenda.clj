@@ -55,8 +55,7 @@
 (defn- ranked-entries [agenda]
   (let [tick (:tick agenda)
         entries (for [[id e] (:entries agenda)
-                      :when (contains? #{:pending :active :deferred :blocked}
-                                       (:status e))]
+                      :when (contains? #{:pending :active} (:status e))]
                   (assoc e :id id :score (concern-score agenda e tick)
                          :age (waiting-age e tick)))]
     (vec (sort-by (fn [e] [(- (double (:score e))) (str (:id e))]) entries))))
@@ -156,7 +155,7 @@
                                   :resolution-reason reason)]))
         cooldowns (:cooldowns agenda)
         ranked (vec (sort-by (fn [e] [(- (double (:score e))) (str (:id e))])
-                             (filter #(contains? #{:pending :active :deferred :blocked}
+                             (filter #(contains? #{:pending :active}
                                                  (:status %))
                                      (vals scored))))
         active-id (:active ticked)

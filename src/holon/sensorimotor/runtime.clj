@@ -409,13 +409,29 @@
                  schema (vec needs) need-values opts)]
           (mapv #(Math/log (max 1.0e-12 (double %))) p))))))
 
-(defn- stable-curiosity-key [config env-obs]
+(defn- grounded-curiosity-id [config runtime env-obs]
+  (when-let [f (get-in config [:grounding :state-fn])]
+    (f {:env-observation env-obs
+        :runtime runtime
+        :config config
+        :grounding (:grounding runtime)})))
+
+(defn- explicit-curiosity-key [config env-obs]
   (or (:curiosity-key env-obs)
       (when-let [f (:curiosity-key-fn config)] (f env-obs))
       (:curiosity-key config)
-      (:default-curiosity-key config)
+      (:default-curiosity-key config)))
+
+(defn- fallback-curiosity-key [config env-obs raw runtime]
+  (or (grounded-curiosity-id config runtime env-obs)
       (:state-id env-obs)
       (:decision-state env-obs)
+      (get-in runtime [:grounding :current-id])
+      (curiosity/observation-key raw)))
+
+(defn- stable-curiosity-key [config env-obs raw runtime]
+  (or (explicit-curiosity-key config env-obs)
+      (fallback-curiosity-key config env-obs raw runtime)
       :default))
 
 (defn- tm-burst-fraction [htm]
@@ -736,20 +752,40 @@
                      (double (goals/drive need (double (get next id 0.0)))))]))
       :else nil)))
 
+(defn- block-activity [block]
+  (let [w (max 1 (long (:width block 1)))
+        n (count (:sdr block))]
+    (max 0.0 (min 1.0 (/ (double n) (double w))))))
+
+(defn- sensory-attention-maps [ctx]
+  (let [raw (:sensory-observation ctx)
+        block-ids (:block-order raw)
+        region-ids (keys (get-in ctx [:regions :regions]))]
+    {:salience (merge
+                (into {} (for [bid block-ids]
+                           [bid (block-activity (get-in raw [:blocks bid]))]))
+                (into {} (for [rid region-ids] [rid 0.5])))
+     :novelty (merge
+               (into {} (for [bid block-ids] [bid 1.0]))
+               (into {} (for [rid region-ids] [rid 1.0])))}))
+
 (defn- default-attention-opts [{:keys [ctx env-result reward credited
                                        curiosity? outcome-goals]}]
-  {:salience (merge
-              (cond-> {:reward (Math/abs reward)}
-                (number? (:prediction-error env-result))
-                (assoc :surprise
-                       (Math/abs (double (:prediction-error env-result)))))
-              (hierarchy-runtime/attention-salience (:hierarchy ctx)))
-   :novelty {:action (if curiosity?
+  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)]
+    {:salience (merge
+                salience
+                (cond-> {:reward (Math/abs reward)}
+                  (number? (:prediction-error env-result))
+                  (assoc :surprise
+                         (Math/abs (double (:prediction-error env-result)))))
+                (hierarchy-runtime/attention-salience (:hierarchy ctx)))
+     :novelty (assoc novelty :action
+                     (if curiosity?
                        (double (or (:raw-novelty ctx) 0.0))
-                       1.0)}
-   :drives (:drives ctx {})
-   :outcome-goals outcome-goals
-   :reward credited})
+                       1.0))
+     :drives (:drives ctx {})
+     :outcome-goals outcome-goals
+     :reward credited}))
 
 (defn- explicit-next-phi [config ctx env-result]
   (cond
@@ -1224,7 +1260,7 @@
         total-drive (double (or (:total-drive drive-features) 0.0))
         curiosity-state (:curiosity runtime)
         agenda-state (:agenda runtime)
-        curiosity-key (stable-curiosity-key ecfg env-obs)
+        curiosity-key (stable-curiosity-key ecfg env-obs raw runtime)
         model (or (:action-model (:regions runtime))
                   (get-in runtime [:beliefs :action-model]))
         A (long (or (:actions model) (sm/joint-action-count aspace) 1))
@@ -1248,7 +1284,10 @@
                               :curiosity-bonus curiosity-bonus
                               :ecfg ecfg :runtime runtime})
         prev-focus (vec (or (get-in runtime [:attention :prev-focus]) []))
-        focus (if agenda1 (vec (take 8 (agenda/focus agenda1 8))) prev-focus)
+        agenda-focus (when agenda1 (vec (take 8 (agenda/focus agenda1 8))))
+        focus (if (seq agenda-focus)
+                (vec (distinct (concat agenda-focus prev-focus)))
+                prev-focus)
         gate-focus (if-let [f (:sensory-focus-fn ecfg)]
                      (vec (f {:focus focus :env-observation env-obs
                               :runtime runtime}))

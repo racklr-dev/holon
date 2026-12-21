@@ -101,7 +101,7 @@
         (is (< (Math/abs (- expected (double (curiosity/intrinsic-bonus
                                              c :seen {:drive 0.0
                                                       :uncertainty 0.4}))))
-               1.0e-12)))))
+               1.0e-12))))))
 
 (deftest runtime-curiosity-key-wiring
   (testing "grounded state-fn supplies curiosity key without env state ids"
@@ -155,7 +155,7 @@
           firsts (set (map first keys))]
       (is (> (count firsts) 1)
           "distinct observations do not collapse to :default")
-      (is (not-any? #{:default} firsts))))))
+      (is (not-any? #{:default} firsts)))))
 
 (deftest loop-terminal-reset-merges-over-initial-need-values
   (let [ep (atom 0)
@@ -199,3 +199,11 @@
     (let [[a3 _] (loop/step! a2)]
       (is (= 100.0 (get-in a3 [:values :health]))
           "restored baseline persists into the new episode"))))
+
+;; PARKED S1b-2 guard (do not test/modify src/holon/spatial/online.clj here):
+;; rebuild-skip-masks uses `(dotimes [j (inc i) n] ...)`, which ignores the
+;; third binding form and iterates j from 0 through i (setting diagonal
+;; self-skip bits and duplicate pairs). When the parked path is unparked,
+;; replace it with `(doseq [j (range (inc i) n)] ...)` and add a guarded test
+;; asserting diagonal skip-mask bits clear and off-diagonal bits symmetric iff
+;; the pair shares :rel-partners, :id-groups, or :id-roots.

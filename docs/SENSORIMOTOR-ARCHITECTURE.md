@@ -304,6 +304,31 @@ min(2, buckets-1)); tests cover wrong-action gating/preservation, apical
 boundaries and channel/overlap decode. (TM basal defaults threshold 13/sample
 20 are unchanged and validated against multi-bit action blocks.)
 
+`holon-eow.8` fixes supporting-module seams: agenda election/ranking excludes
+`:deferred` and `:blocked` concerns so they stay protected from floor expiry
+but cannot preempt or re-elect; runtime ECAN attention receives canonical
+visual tile block ids and live region ids as items (salience/novelty), and
+agenda focus unions active agenda concern ids with ECAN `prev-focus` instead
+of replacing it; curiosity prediction-error EMA initializes unseen keys from
+the new key's own first error (no fake progress from the previous key's
+error), `intrinsic-bonus` drops the dead decay-zero term, and runtime
+curiosity keys prefer explicit/config keys then grounded `:state-fn` ids then
+env state ids/current grounding id, falling back to a stable canonical
+observation-block digest instead of collapsing to `:default`; and
+`agent.loop/step!` terminal reset merges reset-observation need-values over
+preserved initial values instead of depleted `values-before`, preventing
+need leakage across episodes.
+
+**Parked S1b-2 note (not modified):** `src/holon/spatial/online.clj`
+`rebuild-skip-masks` uses `(dotimes [j (inc i) n] ...)`. `dotimes` expects a
+two-element binding `[j n]`, so the extra form is ignored and `j` iterates
+`0..i`, setting diagonal self-skip bits and redundant lower-triangle pairs.
+Exact fix when unparked (parked path intentionally untouched/unstaged pending
+user authorization): replace with `(doseq [j (range (inc i) n)] ...)` (or an
+equivalent loop starting at `(inc i)`), and add a guarded unit test asserting
+diagonal mask bits are clear and off-diagonal mask bits are symmetric exactly
+for `:rel-partners`/`:id-groups`/shared `:id-roots` pairs.
+
 `holon-eow.7` fixes metastable/hierarchy/grounding seams:
 `metastable-discovery` undoes stationary `sqrt(pi)` weighting and
 row-normalizes normalized symmetric eigenvector coordinates (Ng-Jordan-Weiss)
@@ -457,12 +482,17 @@ changes remain generic under `src/holon`; Doom mapping stays in `demos/doom`.
   statuses while retaining the active concern; transition logs keep the latest
   128 events once without duplicate expiry appends.
 - **Grounding** (`7cl.5`): outcome encoding maps changed needs by largest
-  absolute delta (ties by schema need order), then matching event category,
-  then stable bin; `ensure-state` bounds `:next-index` by registry/model
-  capacity; `merge-states` collapses retired transition rows/columns and
-  outcome rows; runtime EFE uses the grounded registry state index.
+  range-span-normalized delta (ties by schema need order), then matching event
+  category, then stable bin; outcome utilities score span-normalized setpoint
+  shaping inside healthy zero-drive ranges and support configurable
+  `:event-utilities`/`:event-preferences`; `ensure-state` bounds `:next-index`
+  by registry/model capacity; `merge-states` collapses retired transition
+  rows/columns and outcome rows; runtime EFE uses the grounded registry state
+  index.
 - **Curiosity, drive features and focus gating** (`7cl.6`): missing
-  `:curiosity-key` falls back to a stable observation/config key; curiosity
+  `:curiosity-key` prefers grounded `:state-fn` ids then env state ids/current
+  grounding id and a stable canonical observation-block digest fallback;
+  curiosity
   key memory is bounded via `:max-keys`/`:key-order`; missing prediction error
   defaults to post-step TM burst fraction; drive lanes use graded width-4
   threshold blocks via `goals/drive-lane-bits`; urgency compares separate
