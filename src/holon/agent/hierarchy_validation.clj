@@ -156,7 +156,11 @@
              "invalid top-down confidence-mode"
              {:value (:confidence-mode td)})
     (when (contains? td :escape-drive-floor)
-      (check-number! :escape-drive-floor (:escape-drive-floor td) :unit))))
+      (check-number! :escape-drive-floor (:escape-drive-floor td) :unit))
+    (doseq [[k rule] [[:portal-diffusion-steps :nonneg-int]
+                      [:portal-diffusion-decay :unit]]
+            :when (contains? td k)]
+      (check-number! k (get td k) rule))))
 
 (defn- check-duration-prior [cfg]
   (let [dp (:duration-prior cfg)]

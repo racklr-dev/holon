@@ -2,6 +2,7 @@
   "Relational option EFE scoring and precision-weighted top-down state-prior
   projection helpers for hierarchy DecisionLevels."
   (:require [holon.agent.goals :as goals]
+            [holon.agent.graph :as graph]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy-model :as model]
             [holon.agent.hierarchy-option-planning :as option-planning]
@@ -96,14 +97,23 @@
        (if (> v 0.0) (update m exit (fnil + 0.0) v) m)))
    V portal))
 
-(defn- top-down-V [level {:keys [target kind portal]} cfg]
+(defn- diffusion-opts [cfg]
+  (let [td (:top-down cfg)]
+    {:steps (long (get td :portal-diffusion-steps 0))
+     :decay (double (get td :portal-diffusion-decay 0.85))}))
+
+(defn- top-down-V [level {:keys [target kind portal]} cfg rows]
   (let [td (:top-down cfg)
         tw (double (:target-weight td 1.0))
         target-set (get-in level [:basin-map :basin->micros target] [])
-        V0 (into {} (for [m target-set :when (> tw 0.0)] [m tw]))]
-    (if (= kind :reach)
-      (add-portal-potential V0 portal (double (:portal-weight td 0.5)))
-      V0)))
+        V0 (into {} (for [m target-set :when (> tw 0.0)] [m tw]))
+        V (if (= kind :reach)
+            (add-portal-potential V0 portal (double (:portal-weight td 0.5)))
+            V0)
+        d (diffusion-opts cfg)]
+    (if (and rows (pos? (long (:steps d))))
+      (graph/diffuse-potential rows V d)
+      V)))
 
 (defn project-top-down
   "Project current level option into sparse top-down state prior over lower
@@ -111,7 +121,7 @@
   confidence-scaled raw and attenuated effective precision."
   [level cfg ctx]
   (let [{:keys [oid target kind portal] :as oc} (option-context level)
-        V (top-down-V level oc cfg)
+        V (top-down-V level oc cfg (:portal-rows ctx))
         td-cfg (:top-down cfg)
         conf (double (get-in level [:confidence :efe-confidence] 0.0))
         raw (* (double (:base-precision td-cfg 1.0)) conf)

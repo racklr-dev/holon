@@ -370,6 +370,59 @@
            (mapcat keys (vals counts))
            (model-state-hints evidence))))
 
+(defn- diffusion-opts [opts]
+  (let [steps (get opts :steps 0)
+        decay (get opts :decay 0.85)]
+    (when-not (and (integer? steps) (not (neg? (long steps))))
+      (graph-error! "diffusion steps must be a non-negative integer"
+                    {:steps steps}))
+    (when-not (and (canon/finite-number? decay)
+                   (<= 0.0 (double decay) 1.0))
+      (graph-error! "diffusion decay must be finite in [0,1]"
+                    {:decay decay}))
+    {:steps (long steps) :decay (double decay)}))
+
+(defn- potential-states [rows V]
+  (canon/sort-canonical
+   (distinct (concat (keys rows) (keys V) (mapcat keys (vals rows))))))
+
+(defn- potential-step [{:keys [rows base current states decay]}]
+  (into {}
+        (keep (fn [s]
+                (let [spread (reduce + 0.0
+                                     (for [[t p] (get rows s {})]
+                                       (* (double p)
+                                          (double (get current t 0.0)))))
+                      val (+ (double (get base s 0.0))
+                             (* (double decay) spread))]
+                  (when (not= 0.0 val) [s val]))))
+        states))
+
+(defn- diffuse-steps [params]
+  (reduce (fn [cur _]
+            (potential-step (assoc params :current cur)))
+          (:base params)
+          (range (long (:steps params)))))
+
+(defn diffuse-potential
+  "Backward-diffuse sparse potential `V` over normalized transition `rows`
+  (state -> {next prob}) with configurable `:steps` (default 0) and `:decay`
+  (default 0.85, in [0,1]): V_{k+1}(s) = V(s) + decay * sum_t P(t|s)V_k(t).
+  steps=0 returns V unchanged; nonzero states are emitted deterministically."
+  ([rows V] (diffuse-potential rows V {}))
+  ([rows V opts]
+   (let [{:keys [steps decay]} (diffusion-opts opts)]
+     (if (zero? steps)
+       V
+       (let [states (potential-states rows V)
+             base (into {}
+                        (keep (fn [[s v]]
+                                (when (not= 0.0 (double v))
+                                  [s (double v)])))
+                        V)]
+         (diffuse-steps {:rows rows :base base :states states
+                         :decay decay :steps steps}))))))
+
 (defn transition-graph
   "Build a normalized empirical transition graph from evidence:
   `:edges` (pairs/triples or map), `:counts` nested map, `:transition-counts`

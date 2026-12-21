@@ -8,6 +8,7 @@
             [holon.agent.hierarchy-interrupts :as interrupts]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-portal :as portal]
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]))
 
@@ -163,8 +164,8 @@
       c1)))
 
 (defn- commit-selection [coord level-index basin {:keys [level1 sel ctx tick]}]
-  (let [td (planner/project-top-down level1 (:config coord)
-                                     (assoc ctx :tick tick))
+  (let [sctx (portal/selection-ctx coord level-index (assoc ctx :tick tick))
+        td (planner/project-top-down level1 (:config coord) sctx)
         [gids bits] (goals/ensure-goal-sdr (:goal-ids coord) (:option sel))
         coord1 (selection-coord coord level-index basin
                                 {:level1 level1 :td td :sel sel
