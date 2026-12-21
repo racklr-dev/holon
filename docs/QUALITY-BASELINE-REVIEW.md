@@ -1,6 +1,47 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `2733f46` (2026-12-21)
+## Current baseline: refreshed from clean commit `39e8be4` (2026-12-21)
+
+Refreshed from a clean archive of commit `39e8be4` (Stage 6 unified
+active-inference documentation and recorded single-path benchmark, after the
+Stage 5b cutover and `holon-qdz.11` cleanup audit) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated outside the working tree and copied back unchanged; no source
+code was changed for the refresh. The refreshed `quality/metrics-baseline.edn`
+SHA-256 is
+`b5e19a2dbfc86d3c4e943c290ebdc9f01c5e8748e62cd580981a83211316ee80`.
+
+- Clean analysis at `39e8be4`: files=407, unreadable=0, functions=7109,
+  loc=135027, maintainability-avg=56.485, queue=925 (331 critical /
+  594 warning), lints=91 (new-or-worse warning/error=0, new-info=0),
+  duplicate families=128, duplicate-top-level-defs=0.
+- Relative to previous baseline `68c3a80e77f6868c7022597f3614434d431f35c097c4e64f71cc1e78253aac64`:
+  queue delta fixed=1, improved=0, worse=0, new=0, unchanged=925; lint delta
+  new-or-worse warning/error=0, new-info=0, fixed=0; duplicate-family delta
+  new=0, fixed=0, unchanged=128.
+- Clean-archive verification at `39e8be4`:
+  - Engine: **1029 tests / 206,285 assertions**, zero failures/errors,
+    including layout and source-hygiene guards.
+  - Bench: **56 tests / 3,789 assertions**, zero failures/errors.
+  - Doom unit: **109 tests / 3,971 assertions**, zero failures/errors;
+    sidecar integration tests skipped (`DOOM_PYTHON` not set; no sidecar pass
+    claimed).
+  - Quality gate: **PASS** against the refreshed baseline (zero queue/lint/
+    duplicate/top-level-def deltas); quality selftest **15 / 76** green.
+  - Full single-path ablation benchmark: clean-archive run reproduced the
+    deterministic fields of `bench/results/hierarchical-inference-single-path/summary.edn`
+    (latency fields host-specific); all capacity checks true and latency
+    within budget.
+  - C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+    byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+    `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+    `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+    only timing fields vary. Accepted pre-cutover Stage 4/5a artifacts and
+    parked paths remain unchanged; `holon-qdz.8` evidence is recorded with the
+    bead.
+
+## Prior baseline: refreshed from clean commit `2733f46` (2026-12-21)
 
 Refreshed from a clean archive of commit `2733f46` (Stage 5b hierarchical
 active-inference single-path cutover) using
@@ -36,7 +77,7 @@ SHA-256 is
     parked paths remain unchanged; `holon-qdz.7` is recorded in the bead
     evidence.
 
-## Prior baseline: refreshed from clean commit `93fdca5` (2026-12-20)
+## Earlier baseline: refreshed from clean commit `93fdca5` (2026-12-20)
 
 Refreshed from a clean archive of commit `93fdca5` (after the SpikingBrain
 epic csr.1-csr.7 implementation, tests and docs) using
