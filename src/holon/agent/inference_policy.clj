@@ -181,7 +181,10 @@
     (let [vs (vec (sort > (map double (vals (:scores selection)))))]
       (if (<= (count vs) 1) 0.0 (- (double (first vs)) (double (second vs)))))))
 
-(defn- distill-target [selection opts]
+(defn distill-target
+  "Build the policy-distillation target from the unified policy posterior
+  selection, deriving margin and fallback uncertainty for `habitual/distill`."
+  [selection opts]
   (let [scores (:scores selection)
         target (assoc selection :action-probs scores :probs scores)]
     (-> target

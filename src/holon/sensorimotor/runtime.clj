@@ -913,16 +913,7 @@
    :trace-cut-decay (:trace-cut-decay opts)
    :arbiter-features (:arbiter-features opts)})
 
-(defn- distill-habitual [config ctx habitual]
-  (if-not (contains? config :habitual-distill-rate)
-    habitual
-    (habitual/distill
-     habitual (:phi ctx) (:efe ctx)
-     {:rate (:habitual-distill-rate config)
-      :min-confidence (or (:habitual-distill-min-confidence config) 0.75)
-      :min-margin (or (:habitual-distill-min-margin config) 0.1)
-      :max-uncertainty (or (:habitual-distill-max-uncertainty config) 0.25)
-      :max-delta (or (:habitual-distill-max-delta config) 0.1)})))
+
 
 (defn- learn-arbiters
   [{:keys [config ctx phi action credited done? custom pending arb-features eta-scale]}]
@@ -983,7 +974,7 @@
         [attn' _] (attention/cycle (:attention ctx)
                                    (merge {:reward-focus-mode :current}
                                           attn-opts))]
-    {:habitual (distill-habitual config ctx hab')
+    {:habitual (hierarchy-runtime/distill-habitual config ctx hab')
      :habitual-pending pending'
      :arbiter arb'
      :attention attn'

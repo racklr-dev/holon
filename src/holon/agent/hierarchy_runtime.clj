@@ -7,6 +7,7 @@
             [holon.agent.efe-extensions :as ext]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference :as hinf]
+            [holon.agent.habitual :as habitual]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as goals]
@@ -457,6 +458,26 @@
               :reward credited}
         inf (:inference ctx)]
     (merge base (when inf (hinf/attention-maps inf ctx)))))
+
+(defn distill-habitual
+  "Distill the unified policy posterior selection into habitual weights when
+  `:habitual-distill-rate` is configured; returns habitual unchanged otherwise."
+  [config ctx habitual-state]
+  (if-not (contains? config :habitual-distill-rate)
+    habitual-state
+    (let [selection (:selection ctx)
+          target (when (map? selection)
+                   (inference-policy/distill-target
+                    selection {:efe (:efe ctx)}))]
+      (if target
+        (habitual/distill
+         habitual-state (:phi ctx) target
+         {:rate (:habitual-distill-rate config)
+          :min-confidence (or (:habitual-distill-min-confidence config) 0.75)
+          :min-margin (or (:habitual-distill-min-margin config) 0.1)
+          :max-uncertainty (or (:habitual-distill-max-uncertainty config) 0.25)
+          :max-delta (or (:habitual-distill-max-delta config) 0.1)})
+        habitual-state))))
 
 (defn learning-gain [config ctx]
   (if (:inference-gain? config)

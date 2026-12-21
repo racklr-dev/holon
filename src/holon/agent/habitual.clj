@@ -520,7 +520,7 @@
                           :uncertainty (double (or (:uncertainty selection) 0.0))})))
 
 (defn distill
-  "Pure clipped policy distillation toward a confident EFE posterior.
+  "Pure clipped policy distillation toward a confident unified policy posterior.
   `selection` supplies :action-probs (or :probs), :margin and :uncertainty;
   opts: :rate (default 0.0 no-op), :min-confidence, :min-margin,
   :max-uncertainty gates, :max-delta per-update clip. Sparse weights update

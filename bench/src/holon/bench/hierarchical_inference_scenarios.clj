@@ -490,7 +490,9 @@
        :efe {:method :random-control :fallback? true :scores {}}})))
 
 (defn- configure-arm [opts config as seed]
-  (let [opts (merge opts (inference-overrides config))]
+  (let [opts (cond-> (merge opts (inference-overrides config))
+               (:runtime-config config)
+               (update :config merge (:runtime-config config)))]
     (if (:random? config)
       (assoc opts
              :collaborators {:decision (random-decision as seed)
