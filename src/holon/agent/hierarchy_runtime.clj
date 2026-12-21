@@ -59,13 +59,15 @@
       (:preferences-fn cfg) ((:preferences-fn cfg) ctx)
       (:preferences cfg) (:preferences cfg)
       (and needs schema (seq nv))
-      (let [opts (assoc (select-keys gcfg
-                                     [:event-utilities :event-preferences
-                                      :sojourn-cost-weight])
-                        :beta (double (:beta gcfg 1.0)))
-            p (grounding/preferences-from-needs
-               schema (vec needs) nv opts)]
-        (mapv #(Math/log (max 1.0e-12 (double %))) p))
+      (do
+        (grounding/validate-flat-outcome-schema! schema :hierarchy)
+        (let [opts (assoc (select-keys gcfg
+                                       [:event-utilities :event-preferences
+                                        :sojourn-cost-weight])
+                          :beta (double (:beta gcfg 1.0)))
+              p (grounding/preferences-from-needs
+                 schema (vec needs) nv opts)]
+          (mapv #(Math/log (max 1.0e-12 (double %))) p)))
       :else nil)))
 
 (defn- prev-external-id [ctx]

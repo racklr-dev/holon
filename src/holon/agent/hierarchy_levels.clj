@@ -53,6 +53,7 @@
 
 (defn level0 [opts cfg]
   (let [schema (:outcome-schema opts)
+        _ (grounding/validate-flat-outcome-schema! schema :hierarchy)
         O (max 1 (long (or (:size schema) 1)))
         model (sm/make-model
                {:outcomes O :states [] :prior (:prior cfg 1.0)
@@ -74,7 +75,8 @@
           [k (into {} (for [[exit c] row] [exit (double c)]))])))
 
 (defn- partition-model [partition cfg schema]
-  (let [O (max 1 (long (or (:size schema) 1)))
+  (let [_ (grounding/validate-flat-outcome-schema! schema :hierarchy)
+        O (max 1 (long (or (:size schema) 1)))
         basins (canon/sort-canonical (keys (:basin->micros partition)))
         adj (:adjacency partition)
         model0 (sm/make-model
@@ -126,7 +128,8 @@
      :stats (empty-level-stats) :cache {:efe nil}}))
 
 (defn encode-outcome [level accum]
-  (let [schema (:outcome-schema level)]
+  (let [schema (:outcome-schema level)
+        _ (grounding/validate-flat-outcome-schema! schema :hierarchy)]
     (if (and schema (seq (:entries schema)))
       (grounding/encode-outcome schema (:need-deltas accum {})
                                 (set (:events accum [])))

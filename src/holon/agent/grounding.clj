@@ -203,6 +203,16 @@
        (= factored-schema-version (:schema-version schema))
        (= :factored (:mode schema))))
 
+(defn validate-flat-outcome-schema!
+  "Reject factored outcome schemas at consumers that only accept flat outcome
+  indices. Returns schema unchanged for legacy flat schemas."
+  [schema context]
+  (when (factored-schema? schema)
+    (throw (ex-info "factored outcome schema is not supported by this consumer"
+                    {:error :invalid-hierarchy
+                     :context context :outcome-schema schema})))
+  schema)
+
 (defn- id-name [x]
   (cond
     (keyword? x) (name x)

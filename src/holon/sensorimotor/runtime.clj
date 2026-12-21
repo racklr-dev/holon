@@ -1245,7 +1245,12 @@
                                           (grounding/make-outcome-schema
                                            (vec (or needs-spec []))
                                            (vec (or (:events grounding-cfg) []))
-                                           {:threshold (:threshold grounding-cfg)}))
+                                           (cond-> {:threshold (:threshold grounding-cfg)}
+                                             (contains? grounding-cfg :factored?)
+                                             (assoc :factored? (boolean (:factored? grounding-cfg)))
+                                             (contains? grounding-cfg :modality-weights)
+                                             (assoc :modality-weights
+                                                    (:modality-weights grounding-cfg)))))
                       :current-id nil})
         hierarchy0 (hierarchy-runtime/make-coordinator
                     {:opts opts :ecfg ecfg :grounding grounding0

@@ -254,6 +254,9 @@
 
 (defn- construction-scalars [{:keys [outcomes outcome-schema max-degree prior forget]
                               :or {max-degree 8 prior 1.0 forget 0.99}}]
+  (when (and (map? outcome-schema) (= :factored (:mode outcome-schema)))
+    (bad! "factored outcome schema is not supported by semimarkov"
+          {:outcome-schema outcome-schema}))
   (when (and outcome-schema outcomes
              (not= (long outcomes) (long (:size outcome-schema))))
     (bad! "outcomes disagrees with outcome-schema size"
