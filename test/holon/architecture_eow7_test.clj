@@ -158,8 +158,16 @@
                           (vals (get-in m2 [:outcome-counts [SA stay-a]])))))
       (is (= 1.0 (reduce + 0.0
                          (vals (get-in m2 [:outcome-counts [SA reach-ac]])))))
-      (is (= 24 (long (get-in m2 [:durations [SA stay-a] :observations]))))
-      (is (= 1 (long (get-in m2 [:durations [SA reach-ac] :observations])))))
+      (is (= #{0} (set (keys (get-in m2 [:outcome-counts [SA stay-a]])))))
+      (is (= #{0} (set (keys (get-in m2 [:outcome-counts [SA reach-ac]])))))
+      (is (empty? (:durations m2))
+          "spawned duration nodes remain at the configured prior")
+      (is (= 0 (long (:observations (sm/duration-node m2 SA stay-a)))))
+      (is (= 0 (long (:observations (sm/duration-node m2 SA reach-ac)))))
+      (is (>= (long (sm/duration-upper-bound
+                     (sm/duration-node m2 SA reach-ac) 2.0))
+              18)
+          "unseeded spawned reach keeps a realistic timeout upper bound"))
     (testing "spawned level does not tie at zero and lock onto stay"
       (is (false? (get-in res [:efe :fallback?])))
       (is (pos? (double (:margin res))))

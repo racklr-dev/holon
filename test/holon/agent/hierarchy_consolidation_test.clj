@@ -922,15 +922,17 @@
           "unseeded prior keeps the timeout upper bound realistic")
       (is (nil? (interrupts/timeout-info tmp 2 3))
           "spawned reach option does not timeout at elapsed tick 3"))
-    (is (empty? (:outcome-counts m))
-        "spawned evidence does not inject uniform outcome counts")
+    (is (seq (:outcome-counts m)))
+    (is (every? #(every? (fn [[o c]] (and (= 0 (long o)) (pos? (double c)))) %)
+                (vals (:outcome-counts m)))
+        "spawned evidence preserves observed outcomes without fake uniform mass")
     (let [row (some #(when (= reach (:option %)) %)
                     (get-in pm [:rows-by-state (get (:basin-index pm) basin)]))
-          fresh-novelty (efe-math/dirichlet-novelty-from-counts
-                         [0.0 0.0 0.0] 1.0)]
-      (is (empty? (:outcome-counts row)))
-      (is (approx= fresh-novelty (double (:parameter-novelty row)))
-          "spawned option preserves prior Dirichlet outcome novelty"))))
+          actual-novelty (efe-math/dirichlet-novelty-from-counts
+                          [1.0 0.0 0.0] 1.0)]
+      (is (= {0 1.0} (:outcome-counts row)))
+      (is (approx= actual-novelty (double (:parameter-novelty row)))
+          "spawned option novelty follows real outcome evidence"))))
 
 (deftest hierarchy-terminal-close-maps-level2-and-bubbles-sojourn
   (let [A [:basin :a] B [:basin :b] C [:basin :c]
