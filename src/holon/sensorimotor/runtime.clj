@@ -423,11 +423,12 @@
       (:default-curiosity-key config)))
 
 (defn- fallback-curiosity-key [config env-obs raw runtime]
-  (or (grounded-curiosity-id config runtime env-obs)
-      (:state-id env-obs)
-      (:decision-state env-obs)
-      (get-in runtime [:grounding :current-id])
-      (curiosity/observation-key raw)))
+  (let [curiosity? (some? (:curiosity runtime))]
+    (or (when curiosity? (grounded-curiosity-id config runtime env-obs))
+        (:state-id env-obs)
+        (:decision-state env-obs)
+        (get-in runtime [:grounding :current-id])
+        (when curiosity? (curiosity/observation-key raw)))))
 
 (defn- stable-curiosity-key [config env-obs raw runtime]
   (or (explicit-curiosity-key config env-obs)
