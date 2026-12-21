@@ -126,7 +126,8 @@
                         :log-precision-floor 0.0
                         :log-arbiter-precision 0.0
                         :log-skill-weight 0.0
-                        :log-prob-floor 1.0e-12}})]
+                        :log-prob-floor 1.0e-12
+                        :selection-mode :argmax}})]
     (long (:action res))))
 
 (defn- rand-action [seed step]

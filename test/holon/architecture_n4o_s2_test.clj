@@ -33,7 +33,8 @@
           :log-arbiter-precision 1.0
           :log-skill-weight 1.0
           :log-prob-floor 1.0e-12
-          :log-extra-weights {}}
+          :log-extra-weights {}
+          :selection-mode :argmax}
          overrides))
 
 (deftest arbiter-proposal-preserves-precision-and-variance
@@ -249,7 +250,8 @@
                           :log-habitual-warmup 10.0
                           :log-efe-precision 1.0
                           :log-precision-floor 0.0
-                          :log-prob-floor 1.0e-12}}
+                          :log-prob-floor 1.0e-12
+                          :selection-mode :argmax}}
           r0 (decision/decide base)
           r20 (decision/decide
                (assoc-in base [:habitual :step] 20))]

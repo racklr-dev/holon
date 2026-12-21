@@ -47,6 +47,7 @@
                :ablate {:goal? false :precision? false}}})]
     (is (= 8 (get-in cfg [:emission :max-bits-per-state])))
     (is (= 16 (:max-observe-bits cfg)))
+    (is (= :sample (get-in (hinf/normalize-config {}) [:combine :selection-mode])))
     (is (false? (get-in cfg [:ablate :goal?])))
     (is (approx? 0.25 (get-in cfg [:learner :dwell-innovation]) 1e-12))
     (is (true? (get-in cfg [:learner :update-coupling?])))

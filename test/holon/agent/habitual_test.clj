@@ -105,14 +105,15 @@
         "traces are pruned below trace-prune")
     (is (= h3 (clojure.edn/read-string (pr-str h3)))
         "trace learner state is EDN-safe"))
-  (testing "optional epsilon exploration uses deterministic EDN-safe rng state"
+  (testing "habitual proposals leave exploration to the unified posterior sampler"
     (let [h (habitual/make-habitual {:actions 3 :n-inputs 4 :epsilon 1.0
                                      :seed 9})
           [h' p1] (let [p (habitual/propose h [0] {:explore? true})]
                     [(assoc h :rng-state (:rng-state p)) p])
           p2 (habitual/propose h' [0] {:explore? true})]
-      (is (:explored? p1))
-      (is (not= (:rng-state p1) (:rng-state p2))))))
+      (is (false? (:explored? p1)))
+      (is (= (:rng-state p1) (:rng-state p2)))
+      (is (not (contains? h :epsilon))))))
 
 (deftest multi-group-action-space-decision
   (let [as (sm/action-space [{:id :move :actions 2} {:id :act :actions 3}])

@@ -547,6 +547,7 @@
 (defn- base-config [kind needs schema]
   {:learn? true :needs needs
    :preferences-fn nil
+   :combine {:selection-mode :argmax}
    :efe-opts {:horizon 2 :gamma 0.9
               :costs (vec (repeat (long (action-count kind)) 0.0))
               :beam-width 4}

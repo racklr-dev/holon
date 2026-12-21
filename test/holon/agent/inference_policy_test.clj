@@ -70,7 +70,8 @@
                         :log-precision-floor 0.0
                         :log-arbiter-precision 1.0
                         :log-skill-weight 1.0
-                        :log-prob-floor 1.0e-12}}
+                        :log-prob-floor 1.0e-12
+                        :selection-mode :argmax}}
         tm-prop (policy/tm-term-proposal tm action-sdrs apical)
         res (policy/policy-step base)
         sel (:selection res)
@@ -322,7 +323,8 @@
               :tm-weight 0.5
               :tm-learn? false
               :combine {:log-habitual-weight 0.0 :log-efe-precision 0.0
-                        :log-extra-weights {:tm-motor 0.5}}})]
+                        :log-extra-weights {:tm-motor 0.5}
+                        :selection-mode :argmax}})]
     (is (= expected (:scores tm-prop)))
     (is (> (double (get (:scores tm-prop) 0))
            (double (get (:scores tm-prop) 1)))
@@ -340,3 +342,41 @@
     (is (thrown? Exception (policy/skill-term-proposal
                             {:scores {0 0.0 1 1.0} :spread -1.0})))
     (is (thrown? Exception (policy/arbiter-term-proposal {} 0.0)))))
+
+
+(deftest canonical-posterior-sampling-frequencies-and-replay
+  (let [efe {:scores {0 0.0 1 2.0} :uncertainty 0.0}
+        first-result (decision/combine-proposals efe {})
+        probabilities (:scores first-result)
+        replay (decision/combine-proposals efe {:rng-state 42})
+        same (decision/combine-proposals efe {:rng-state 42})
+        samples (loop [i 0 state (:rng-state first-result) counts {0 0 1 0}]
+                  (if (= i 2000)
+                    counts
+                    (let [r (decision/combine-proposals efe {:rng-state state})]
+                      (recur (inc i) (:rng-state r)
+                             (update counts (:action r) inc)))))
+        p1 (/ (double (get samples 1)) 2000.0)
+        explicit (decision/combine-proposals efe {:selection-mode :argmax})]
+    (is (= :sample (:selection-mode first-result)))
+    (is (= (:action replay) (:action same)))
+    (is (= (:rng-state replay) (:rng-state same)))
+    (is (> (double (get probabilities 1)) 0.8))
+    (is (approx? (double (get probabilities 1)) p1 0.06))
+    (is (= 1 (:action explicit)))
+    (is (= :argmax (:selection-mode explicit)))
+    (is (nil? (:rng-state explicit)))))
+
+(deftest habitual-epsilon-is-not-a-second-exploration-channel
+  (let [h (habitual/make-habitual
+           {:actions 2 :n-inputs 1 :epsilon 1.0 :seed 9})
+        h (assoc h :weights {0 {0 5.0} 1 {0 -5.0}})
+        p1 (habitual/propose h [0] {:explore? true})
+        p2 (habitual/propose (assoc h :rng-state (:rng-state p1)) [0]
+                             {:explore? true})]
+    (is (= 0 (:action p1)))
+    (is (= 0 (:action p2)))
+    (is (false? (:explored? p1)))
+    (is (= (:rng-state p1) (:rng-state p2))
+        "the final policy posterior, not habitual epsilon, owns exploration RNG")
+    (is (not (contains? h :epsilon)))))

@@ -68,6 +68,7 @@
 
 (deftest combine-proposals-sampling-is-opt-in-and-deterministic
   (let [props {:habitual {:scores {0 1.0 1 1.0}}}
+        props (assoc props :selection-mode :argmax)
         d1 (decision/combine-proposals nil props)
         d2 (decision/combine-proposals nil props)
         s1 (decision/combine-proposals
@@ -82,10 +83,10 @@
                            nil (assoc props :selection-mode :sample
                                       :rng-state (:rng-state r))))
                         s1))]
-    (is (= :argmax (:selection-mode d1)))
+    (is (= :argmax (:selection-mode d1)) "explicit argmax remains deterministic")
     (is (= (:action d1) (:action d2)))
     (is (= (:action d1) (:chosen d1)))
-    (is (nil? (:rng-state d1)) "default argmax does not consume RNG state")
+    (is (nil? (:rng-state d1)) "explicit argmax does not consume RNG state")
     (is (= :sample (:selection-mode s1)))
     (is (= (:action s1) (:action s2)))
     (is (= (:rng-state s1) (:rng-state s2)))
@@ -120,11 +121,14 @@
     (is (= (:action p1) (:action (:habitual res1))))
     (is (= (:action p2) (:action (:habitual res2))))
     (is (= (:rng-state p1) (get-in res1 [:habitual-state :rng-state])))
-    (is (not= (:rng-state h0) (get-in res1 [:habitual-state :rng-state]))
-        "decide returns advanced habitual RNG state")
+    (is (= (:rng-state h0) (get-in res1 [:habitual-state :rng-state]))
+        "habitual proposals do not consume a separate exploration RNG")
+    (is (some? (get-in res1 [:selection :rng-state]))
+        "the unified policy sampler advances its own RNG")
     (is (= (:rng-state p2) (get-in res2 [:habitual-state :rng-state])))
     (testing "runtime writes updated rng-state back across steps and snapshots"
       (let [base (synthetic-opts)
+            base (assoc-in base [:config :combine :selection-mode] :sample)
             opts (assoc-in base [:initial :habitual]
                            (assoc (get-in base [:initial :habitual])
                                   :epsilon 1.0 :seed 9))
@@ -138,10 +142,10 @@
                (get-in r1 [:habitual :rng-state])))
         (is (= (:rng-state (:habitual-proposal (:decision r2)))
                (get-in r2 [:habitual :rng-state])))
-        (is (not= seed0 (long (get-in r1 [:habitual :rng-state]))))
-        (is (not= (long (get-in r1 [:habitual :rng-state]))
-                  (long (get-in r2 [:habitual :rng-state])))
-            "exploration draws advance each step instead of repeating")
+        (is (not= seed0 (long (get-in r1 [:decision :action-rng-state]))))
+        (is (not= (long (get-in r1 [:decision :action-rng-state]))
+                  (long (get-in r2 [:decision :action-rng-state])))
+            "policy sampling draws advance each step instead of repeating")
         (is (= (select-keys (:selection (:decision r2))
                             [:action :scores :weights :planning-mode :rng-state])
                (select-keys (:selection (:decision r2b))

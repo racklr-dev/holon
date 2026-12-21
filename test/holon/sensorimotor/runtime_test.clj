@@ -128,9 +128,10 @@
                                      :outcome outcome :reward reward}}))}
         cfg {:learn? true
              :preferences [0.0 2.0]
+             :combine {:selection-mode :argmax}
              :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.5]}
              :scope-observation-fn
-             (fn [ctx] (double-array [(double (or (:last-reward ctx) 0.0))]))
+             (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
              :regions-event-fn
              (fn [ctx]
                (let [s (long (get-in ctx [:env :state] 0))
@@ -351,7 +352,8 @@
                              :floor 0.01 :decay-rate 0.0}
                     :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0]}
                     :combine {:log-habitual-weight 1.0
-                              :log-efe-precision 1.0}})]
+                              :log-efe-precision 1.0
+                              :selection-mode :argmax}})]
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
@@ -408,7 +410,8 @@
                   :log-arbiter-precision 0.0
                   :log-efe-precision 0.1
                   :log-skill-weight 1.0
-                  :planning-uncertainty 0.1})
+                  :planning-uncertainty 0.1
+                  :selection-mode :argmax})
         res-efe (decision/combine-proposals
                  sel {:skill skill
                       :action-space as
@@ -416,7 +419,8 @@
                       :log-arbiter-precision 0.0
                       :log-efe-precision 1.0
                       :log-skill-weight 0.1
-                      :planning-uncertainty 0.1})]
+                      :planning-uncertainty 0.1
+                  :selection-mode :argmax})]
     (is (= 1 (:action res)) "strong skill weight can select its preferred action")
     (is (= [1] (:action-vector res)))
     (is (= 0 (:action res-efe)) "EFE dominates when its precision is higher")
@@ -1712,3 +1716,33 @@
     (is (> (:salience recalled) 2.0))
     (is (not (contains? (rt/snapshot stepped) :episodic-store)))
     (is (not (contains? (:working-context (rt/snapshot stepped)) :store)))))
+
+
+(deftest canonical-runtime-samples-and-restores-one-rng-stream
+  (let [clamp-scope (fn [ctx]
+                      (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
+        make-opts (var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts))
+        opts (-> (make-opts)
+                 (assoc-in [:config :scope-observation-fn] clamp-scope)
+                 (update :config #(update % :combine dissoc :selection-mode)))
+        runtime (rt/make-runtime opts)
+        first-step (rt/step runtime)
+        snapshot (rt/snapshot first-step)
+        second-step (rt/step first-step)
+        restored-next (rt/step (rt/restore snapshot))
+        argmax-opts ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        argmax-step (rt/step
+                     (rt/make-runtime
+                      (-> argmax-opts
+                          (assoc-in [:config :combine :selection-mode] :argmax)
+                          (assoc-in [:config :scope-observation-fn] clamp-scope))))]
+    (is (= :sample (get-in first-step [:decision :selection :selection-mode])))
+    (is (integer? (get-in first-step [:decision :action-rng-state])))
+    (is (= (get-in second-step [:decision :action])
+           (get-in restored-next [:decision :action])))
+    (is (= (get-in second-step [:decision :action-rng-state])
+           (get-in restored-next [:decision :action-rng-state])))
+    (is (not (contains? (:habitual runtime) :epsilon)))
+    (is (= :argmax
+           (get-in argmax-step [:decision :selection :selection-mode]))))
+)

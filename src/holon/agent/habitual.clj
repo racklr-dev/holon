@@ -1,9 +1,8 @@
 (ns holon.agent.habitual
   "Fast habitual actor-critic / trace-enabled Q(λ) proposal over sparse joint
   SDRs. Generic opt-in module: sparse normalized Q weights with sparse
-  eligibility traces (Q(lambda)), deterministic greedy proposal plus optional
-  epsilon exploration via an EDN-safe LCG state, and Bayesian arbiter
-  proposal. `joint-sdr` composes block SDRs using the shared
+  eligibility traces (Q(lambda)), deterministic greedy proposal, and Bayesian
+  arbiter proposal. `joint-sdr` composes block SDRs using the shared
   holon.sensorimotor feature-space descriptor so HTM/region/drive blocks share
   one indexed SDR. `learn` applies normalized trace-enabled TD updates bounded
   by trace-cap/prune; all state is plain EDN-safe maps/vectors."
@@ -18,7 +17,7 @@
 (def schema-version 1)
 (def defaults
   {:alpha 0.1 :gamma 0.9 :eta 0.05 :tau 1.0 :lambda 0.9
-   :epsilon 0.0 :trace-cap 4096 :trace-prune 1.0e-8
+   :trace-cap 4096 :trace-prune 1.0e-8
    :trace-update-mode :replace :trace-max 1.0 :seed 20261219})
 
 (defn- finite-number? [x]
@@ -41,12 +40,11 @@
 (defn make-habitual
   "Create a habitual learner. Options: :actions, :n-inputs, :alpha (default
   0.1), :gamma (0.9), :eta (0.05), :tau (1.0), :lambda (0.9 eligibility
-  trace decay), :epsilon (0.0 exploration probability), :trace-cap (4096),
-  :trace-prune (1e-8), :trace-update-mode (:replace or :accumulate),
-  :trace-max (1.0 or nil), :seed."
-  [{:keys [actions n-inputs alpha gamma eta tau lambda epsilon trace-cap trace-prune
+  trace decay), :trace-cap (4096), :trace-prune (1e-8), :trace-update-mode
+  (:replace or :accumulate), :trace-max (1.0 or nil), :seed."
+  [{:keys [actions n-inputs alpha gamma eta tau lambda trace-cap trace-prune
            trace-update-mode trace-max seed]
-    :or {alpha 0.1 gamma 0.9 eta 0.05 tau 1.0 lambda 0.9 epsilon 0.0
+    :or {alpha 0.1 gamma 0.9 eta 0.05 tau 1.0 lambda 0.9
          trace-cap 4096 trace-prune 1.0e-8 seed 20261219}
     :as opts}]
   (when-not (and (integer? actions) (pos? (long actions)))
@@ -63,9 +61,8 @@
     (throw (ex-info "habitual :lambda must be in [0,1]"
                     {:error :invalid-habitual :lambda lambda})))
   (when-not (and (<= (double gamma) 1.0)
-                 (finite-number? epsilon) (<= 0.0 (double epsilon) 1.0)
                  (integer? trace-cap) (pos? (long trace-cap)))
-    (throw (ex-info "habitual exploration/trace parameters invalid"
+    (throw (ex-info "habitual trace parameters invalid"
                     {:error :invalid-habitual})))
   (let [[tmode tmax] (trace-update-settings
                       (cond-> {}
@@ -80,7 +77,6 @@
      :eta (double eta)
      :tau (double tau)
      :lambda (double lambda)
-     :epsilon (double epsilon)
      :trace-cap (long trace-cap)
      :trace-prune (double trace-prune)
      :trace-update-mode tmode
@@ -134,10 +130,6 @@
         A (long (:actions habitual))]
     (mapv #(action-value habitual phi %) (range A))))
 
-(defn- next-rng ^long [s]
-  (mod (+ (* (long s) 6364136223846793005) 1442695040888963407)
-       9223372036854775783))
-
 (defn- policy-probs [habitual vals]
   (let [A (long (:actions habitual))
         tau (double (:tau habitual))
@@ -145,17 +137,8 @@
     (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
     (vec (numeric/softmax-region A z))))
 
-(defn- proposal-choice [habitual A greedy explore?]
-  (let [eps (double (:epsilon habitual 0.0))
-        rng0 (long (:rng-state habitual 1))]
-    (if (and explore? (pos? eps))
-      (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
-            rng1 (next-rng rng0)]
-        (if (< u eps)
-          (let [u2 (mod (next-rng rng1) A)]
-            [(long u2) (next-rng rng1)])
-          [greedy rng1]))
-      [greedy rng0])))
+(defn- proposal-choice [habitual _A greedy _explore?]
+  [greedy (long (:rng-state habitual 1))])
 
 (defn- proposal-result
   [{:keys [chosen greedy rng1 vals probs phi]}]
@@ -170,9 +153,8 @@
 
 (defn propose
   "Fast habitual proposal for sparse features `phi`. Returns {:action
-  :scores :probs :values :phi} and with opts :explore? true applies optional
-  epsilon exploration using deterministic EDN-safe LCG state (returning
-  :rng-state); read-only on the input habitual map."
+  :scores :probs :values :phi :rng-state}; read-only on the input habitual map.
+  Exploration is sampled from the final unified policy posterior instead."
   ([habitual phi] (propose habitual phi {}))
   ([habitual phi {:keys [explore?] :or {explore? false}}]
    (let [phi (check-phi habitual phi)
