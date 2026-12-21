@@ -40,9 +40,10 @@
         th 0.05
         expected-util (fn [bin]
                         (let [i (idx bin)
-                              h2 (+ h0 (* (double bin) th span))]
-                          (- (double (nth base i))
-                             (double (goals/drive need h2)))))]
+                              h2 (+ h0 (* (double bin) th span))
+                              total (goals/total-drive-at
+                                     [need] (assoc values :health h2))]
+                          (- (double (nth base i)) (double total))))]
     (is (= base explicit-zero)
         "absent or zero sojourn weight preserves exact utility values")
     (is (neg? (double (nth costed (idx 0))))
@@ -50,7 +51,7 @@
     (doseq [bin [-1 0 1]]
       (is (approx= (expected-util bin)
                    (double (nth costed (idx bin))))
-          (str "sojourn cost subtracts drive(need,h2) for bin " bin)))
+          (str "sojourn cost subtracts post-move total drive for bin " bin)))
     (is (thrown? Exception
                  (grounding/outcome-utilities
                   schema [need] values {:sojourn-cost-weight -0.1})))
