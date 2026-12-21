@@ -932,7 +932,10 @@
                  agenda0 (assoc :agenda agenda0)
                  grounding0 (assoc :grounding grounding0)
                  hierarchy0 (assoc :hierarchy hierarchy0)
-                 inference0 (assoc :inference inference0))
+                 inference0 (assoc :inference inference0)
+                 (or (:spatial-layout initial) (:spatial-layout opts))
+                 (assoc :spatial-layout
+                        (or (:spatial-layout initial) (:spatial-layout opts))))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
                                        :descriptor descriptor
@@ -1075,7 +1078,9 @@
                    :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
         ctx0 (cond-> ctx0-base
-               rt-hierarchy (assoc :hierarchy rt-hierarchy))
+               rt-hierarchy (assoc :hierarchy rt-hierarchy)
+               (:spatial-layout runtime)
+               (assoc :spatial-layout (:spatial-layout runtime)))
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)

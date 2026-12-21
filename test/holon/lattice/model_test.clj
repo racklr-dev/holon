@@ -59,6 +59,29 @@
 (defn- mean-brier [xs a b]
   (/ (reduce + (subvec (vec xs) a b)) (- b a)))
 
+(deftest level-decays-preserve-longer-coarse-histories
+  (is (= [0.5 0.93] (lat/decays-for-level {} 0)))
+  (is (= [0.7 0.97] (lat/decays-for-level {} 1)))
+  (is (= [0.85 0.99] (lat/decays-for-level {} 2)))
+  (is (= [0.85 0.99] (lat/decays-for-level {} 4)))
+  (is (= [0.4 0.8] (lat/decays-for-level {:decays [0.4 0.8]} 2))
+      "an explicit flat decay configuration keeps legacy behavior")
+  (is (= [0.6 0.95]
+         (lat/decays-for-level {:level-decays {2 [0.6 0.95]}} 3)))
+  (let [observation (fn [t] {"n" (double-array [1.0])})
+        retain (fn [level]
+                 (let [decays (lat/decays-for-level {} level)
+                       model (lat/create {:nodes [{:id "n" :level level}]}
+                                         (cfg {:decays decays}))
+                       model (lat/observe! model 0 (observation 0))
+                       model (reduce (fn [m t]
+                                       (lat/observe! m t {"n" (double-array [0.0])}))
+                                     model (range 1 101))
+                       h (:h (lat/node model "n"))]
+                   (aget ^doubles h 1)))]
+    (is (> (retain 2) (retain 1)))
+    (is (> (retain 1) (retain 0)))))
+
 (deftest learns-excitation-and-beats-climatology
   (let [spec {:channels 1
               :nodes [{:id "src" :base [2.0]} {:id "dst" :base [0.25]}]

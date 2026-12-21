@@ -22,7 +22,8 @@
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
-            [holon.sensory.visual :as visual]))
+            [holon.sensory.visual :as visual]
+            [holon.spatial.online :as online]))
 
 (defn- slice-frame [kind]
   (vec (for [y (range 4) x (range 4)]
@@ -1652,3 +1653,24 @@
     (is (some? (get-in next [:levels 1 :current :option])))
     (is (h/validate-coordinator next))
     (is (= next (h/restore (h/snapshot next))))))
+
+
+(deftest spatial-layout-reaches-apical-context-and-survives-snapshot
+  (let [layout (online/make-map
+                {:n-max 4 :initial-features {:a {:u [1.0 0.0 0.0]}}})
+        seen (atom nil)
+        opts ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        runtime (rt/make-runtime
+                 (-> opts
+                     (assoc :spatial-layout layout)
+                     (assoc-in [:collaborators :efference-copy]
+                               (fn [tm-state ctx]
+                                 (reset! seen (:spatial-layout ctx))
+                                 [tm-state {}]))))
+        stepped (rt/step runtime)
+        restored (rt/restore (rt/snapshot stepped))]
+    (is (some? (:spatial-layout runtime)))
+    (is (= (online/feature-state layout :a)
+           (online/feature-state @seen :a)))
+    (is (= (online/feature-state layout :a)
+           (online/feature-state (:spatial-layout restored) :a)))))

@@ -1578,12 +1578,12 @@
 
 ;; --- where-block and concrete SDR integration (A3) ----------------------------
 
-(defn where-block
-  "Coarse where-block for active feature ids. opts: :parent-resolution 1|2,
-  :k 0|1. Returns sparse support [[idx weight] ...] sorted by idx, width,
-  support size and sparsity."
-  ([layout active-ids] (where-block layout active-ids {}))
-  ([layout active-ids {:keys [parent-resolution k] :or {parent-resolution 1 k 0}}]
+(defn where-block-by
+  "Coarse where-block for active feature ids resolved by `cell-of`.
+  opts: :parent-resolution 1|2, :k 0|1. Returns sparse support
+  [[idx weight] ...] sorted by idx, width, support size and sparsity."
+  ([cell-of active-ids] (where-block-by cell-of active-ids {}))
+  ([cell-of active-ids {:keys [parent-resolution k] :or {parent-resolution 1 k 0}}]
    (when-not (#{1 2} (long parent-resolution))
      (throw (ex-info "parent-resolution must be 1 or 2" {:parent-resolution parent-resolution})))
    (when-not (#{0 1} (long k))
@@ -1591,26 +1591,27 @@
    (let [P (long parent-resolution)
          k (long k)
          W (if (= P 1) 60 240)
-         idx-map (:id->index layout)
-         cidx (if (= P 1) (:coarse-index layout) (:coarse-index-p2 layout))
-         cnbrs (if (= P 1) (:coarse-neighbors layout) (:coarse-neighbors-p2 layout))
+         table (get-coarse-tables P)
+         idx-map (:index table)
+         cnbrs (:neighbors table)
          acc (java.util.HashMap.)
          unknown (atom 0)]
      (doseq [id active-ids]
-       (if-let [fi (get idx-map id)]
-         (let [ci (long (aget ^ints cidx (long fi)))]
-           (.put acc ci (+ (double (or (.get acc ci) 0.0)) 1.0))
-           (when (= k 1)
-             (let [nbrs ^ints (get cnbrs ci)]
-               (dotimes [i (alength nbrs)]
-                 (let [nb (long (aget nbrs i))]
-                   (.put acc nb (+ (double (or (.get acc nb) 0.0)) 0.25)))))))
+       (if-let [cell (cell-of id)]
+         (if-let [ci (get idx-map (cell-parent cell P))]
+           (let [ci (long ci)]
+             (.put acc ci (+ (double (or (.get acc ci) 0.0)) 1.0))
+             (when (= k 1)
+               (let [nbrs ^ints (get cnbrs ci)]
+                 (dotimes [i (alength nbrs)]
+                   (let [nb (long (aget nbrs i))]
+                     (.put acc nb (+ (double (or (.get acc nb) 0.0)) 0.25)))))))
+           (swap! unknown inc))
          (swap! unknown inc)))
      (let [support (vec (sort-by first
                                  (for [[ci w] (into {} (for [e (.entrySet acc)]
                                                          [(.getKey e) (min 1.0 (double (.getValue e)))]))]
-                                   [(long ci) (double w)])))
-           n (count active-ids)]
+                                   [(long ci) (double w)])))]
        {:width W
         :parent-resolution P
         :k k
@@ -1618,6 +1619,18 @@
         :support-size (count support)
         :sparsity (double (/ (count support) (double W)))
         :unknown-count @unknown}))))
+
+(defn where-block
+  "Coarse where-block for active feature ids in an offline learned layout."
+  ([layout active-ids] (where-block layout active-ids {}))
+  ([layout active-ids opts]
+   (let [idx-map (:id->index layout)
+         addresses (:addresses layout)]
+     (where-block-by
+      (fn [id]
+        (when-let [fi (get idx-map id)]
+          (aget ^longs addresses (long fi))))
+      active-ids opts))))
 
 (defn where-bits
   "Sorted long-array of binary where-block bit indices (0..W-1)."

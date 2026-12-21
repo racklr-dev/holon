@@ -83,6 +83,20 @@
       [])))
 
 
+(defn where-apical-bits
+  "Map coarse where-block bits into the spatial apical region after all goal
+  blocks. Each level owns a 60-bit resolution-1 where block; the same modulo
+  bound as goal blocks applies to the configured apical input width."
+  [registry level max-level bits apical-size]
+  (let [w (long apical-size)]
+    (if (pos? w)
+      (let [goal-width (max 1 (long (:width registry 64)))
+            base (* (inc (long max-level)) goal-width)
+            off (+ base (* (long level) 60))]
+        (vec (distinct (sort (map #(mod (+ off (long %)) w) bits)))))
+      [])))
+
+
 (defn archive-retired
   "Archive each old goal ID that is no longer present in new IDs, keeping its
   stable slot mapping in :archived; active IDs keep their slots."

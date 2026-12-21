@@ -14,6 +14,7 @@
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.inference-policy :as inference-policy]
+            [holon.agent.spacetime :as spacetime]
             [holon.sensorimotor :as sm]))
 
 (set! *unchecked-math* true)
@@ -348,21 +349,30 @@
            (agenda-candidate-wrapper (:agenda-candidates-fn cfg)))
     cfg))
 
-(defn- apical-bits [hierarchy apical-size]
+(defn- apical-bits [hierarchy apical-size ctx]
   (let [w (max 0 (long apical-size))]
     (if (pos? w)
-      (let [reg (:goal-ids hierarchy {})]
-        (vec (sort (distinct
-                    (mapcat (fn [[lvl bits]]
-                              (goals/level-apical-bits reg lvl bits w))
-                            (:goal-sdrs hierarchy {}))))))
+      (let [reg (:goal-ids hierarchy {})
+            goal-bits (mapcat (fn [[lvl bits]]
+                                (goals/level-apical-bits reg lvl bits w))
+                              (:goal-sdrs hierarchy {}))
+            layout (or (:spatial-layout ctx)
+                       (get-in ctx [:runtime :spatial-layout]))
+            state-id (hmodel/observation-state-id ctx)
+            where-bits (when (and layout state-id)
+                         (spacetime/where-apical-bits
+                          {:level (get-in hierarchy [:active :top-level] 0)
+                           :layout layout :state-id state-id :registry reg
+                           :max-levels (get-in hierarchy [:config :max-levels] 0)
+                           :apical-size w}))]
+        (vec (sort (distinct (concat goal-bits where-bits)))))
       [])))
 
 (defn efference-apical-input [tm-state ctx]
   (long-array
    (if-let [hierarchy (:hierarchy ctx)]
      (apical-bits hierarchy
-                  (get-in tm-state [:params :apical-input-size] 0))
+                  (get-in tm-state [:params :apical-input-size] 0) ctx)
      [])))
 
 (defn- habitual-summary [state]
