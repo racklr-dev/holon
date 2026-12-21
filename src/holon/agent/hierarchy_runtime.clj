@@ -161,8 +161,15 @@
           :outcome-schema (outcome-schema-of state ctx)})
         state))))
 
+(defn- inference-free-energy [ctx]
+  (when (get-in ctx [:config :hierarchical-inference
+                     :ablate :free-energy-growth?] true)
+    (let [f (get-in ctx [:inference :last-metrics :tree-free-energy])]
+      (when (number? f) f))))
+
 (defn step-coordinator [state ctx]
-  (let [sd (merge
+  (let [fe (inference-free-energy ctx)
+        sd (merge
             {:prev-state-id (prev-external-id ctx)
              :next-state-id (next-external-id ctx)
              :reward (double (:reward ctx 0.0))
@@ -177,7 +184,8 @@
              :preferences (prefs-for state ctx)
              :grounding (:grounding ctx)
              :outcome-schema (outcome-schema-of state ctx)}
-            (step-signals ctx))]
+            (step-signals ctx)
+            (when (some? fe) {:tree-free-energy fe}))]
     (h/step state sd)))
 
 (defn collab [collab0 opts ecfg]

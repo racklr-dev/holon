@@ -94,6 +94,13 @@
   (assoc metrics :tree-free-energy (:free-energy result)
          :precision (:precisions model) :novelty-mass (double novelty)))
 
+(defn- apply-bp-ablation [learner result log-psi cfg]
+  (if (get-in cfg [:ablate :tree-bp?] true)
+    [learner result]
+    (let [approx (assoc result :marginals
+                        (hmodel/top-down-marginals (:model learner) log-psi))]
+      [(assoc learner :last-result approx) approx])))
+
 (defn- assemble-state
   [{:keys [synced learner emission metrics decision ctx]}]
   (assoc synced
@@ -102,6 +109,20 @@
          :last-observed-state (hmodel/observation-state-id ctx)
          :pending-signals nil :last-metrics metrics
          :last-decision decision))
+
+(defn- complete-step
+  [{:keys [synced cfg bits active learner1 result metrics0 ctx]}]
+  (let [nov (hmodel/novelty-mass synced cfg bits)
+        metrics (final-metrics metrics0 (:model learner1) result nov)
+        emission (hmodel/update-emission synced cfg bits result)
+        belief (mapv double (first (:marginals result)))
+        decision (hcontrol/build-decision
+                  {:ctx ctx :inf synced :active active
+                   :state-belief belief :metrics metrics})
+        state (assemble-state {:synced synced :learner learner1
+                               :emission emission :metrics metrics
+                               :decision decision :ctx ctx})]
+    {:state state :decision decision :metrics metrics}))
 
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime
@@ -114,18 +135,11 @@
         log-psi (hmodel/build-log-psi synced cfg ctx bits)
         active (hcontrol/active-option (:hierarchy ctx))
         {:keys [result0 capped]} (run-learner synced ctx log-psi active)
-        [learner1 result metrics0] capped
-        nov (hmodel/novelty-mass synced cfg bits)
-        metrics (final-metrics metrics0 (:model learner1) result nov)
-        emission (hmodel/update-emission synced cfg bits result)
-        belief (mapv double (first (:marginals result)))
-        decision (hcontrol/build-decision
-                  {:ctx ctx :inf synced :active active
-                   :state-belief belief :metrics metrics})
-        state (assemble-state {:synced synced :learner learner1
-                               :emission emission :metrics metrics
-                               :decision decision :ctx ctx})]
-    {:state state :decision decision :metrics metrics}))
+        [learner1a result1 metrics0] capped
+        [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)]
+    (complete-step {:synced synced :cfg cfg :bits bits :active active
+                    :learner1 learner1 :result result :metrics0 metrics0
+                    :ctx ctx})))
 
 (defn post-step
   "Record environment shock/damage signals from the completed transition for
