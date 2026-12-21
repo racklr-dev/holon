@@ -1165,13 +1165,10 @@
         act (normalize-action-input tm action-sdr)
         basal (merge-basal-context tm basal-input act)
         apical-in (as-arr apical-input)
-        bg (if (contains? args :basal-growth)
-             (when (some? basal-growth) (merge-basal-context tm basal-growth act))
-             nil)]
-    (if (contains? args :basal-growth)
-      (compute-pair tm active-columns basal apical-in bg
-                    (or apical-growth apical-in) learn?)
-      (compute-pair tm active-columns basal apical-in nil nil learn?))))
+        bg (when (some? basal-growth)
+             (merge-basal-context tm basal-growth act))
+        ag (when (some? apical-growth) apical-growth)]
+    (compute-pair tm active-columns basal apical-in bg ag learn?)))
 
 (defn- basal-context-pair [tm action-bits]
   [(merge-basal-context tm (:active-cells tm) action-bits)
