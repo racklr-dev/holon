@@ -577,6 +577,7 @@
               (:focus-gate-fn config)
               ((:focus-gate-fn config) {:features (vec features) :focus (vec focus)
                                         :space space :config config})
+              (:precision-gain? config) features
               (or (not (:focus-gating? config)) (empty? focus))
               features
               :else (focused-block-features space features focus))
@@ -872,11 +873,13 @@
           belief (decision-state-belief
                   config ctx model
                   (get-in ground-res [:grounding :registry]))
-          opts (hierarchy-runtime/merge-decision-opts
-                config ctx (:grounding ground-res)
-                (decision-efe-opts
-                 {:state state :belief belief :prefs prefs
-                  :action-space action-space :bonus intrinsic-bonuses}))
+          opts ((requiring-resolve 'holon.sensorimotor.precision-attention/efe-opts)
+                config ctx
+                (hierarchy-runtime/merge-decision-opts
+                 config ctx (:grounding ground-res)
+                 (decision-efe-opts
+                  {:state state :belief belief :prefs prefs
+                   :action-space action-space :bonus intrinsic-bonuses})))
           arb-features (into {}
                              (map (fn [a] [(long a)
                                            (arbiter-features-for config ctx phi a)])
@@ -949,23 +952,24 @@
                (into {} (for [bid block-ids] [bid 1.0]))
                (into {} (for [rid region-ids] [rid 1.0])))}))
 
-(defn- default-attention-opts [{:keys [ctx env-result reward credited
+(defn- default-attention-opts [{:keys [config ctx env-result reward credited
                                        curiosity? outcome-goals]}]
-  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)]
-    {:salience (merge
-                salience
-                (cond-> {:reward (Math/abs reward)}
-                  (number? (:prediction-error env-result))
-                  (assoc :surprise
-                         (Math/abs (double (:prediction-error env-result)))))
-                (hierarchy-runtime/attention-salience (:hierarchy ctx)))
-     :novelty (assoc novelty :action
-                     (if curiosity?
-                       (double (or (:raw-novelty ctx) 0.0))
-                       1.0))
-     :drives (:drives ctx {})
-     :outcome-goals outcome-goals
-     :reward credited}))
+  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)
+        base {:salience (merge
+                         salience
+                         (cond-> {:reward (Math/abs reward)}
+                           (number? (:prediction-error env-result))
+                           (assoc :surprise
+                                  (Math/abs (double (:prediction-error env-result)))))
+                         (hierarchy-runtime/attention-salience (:hierarchy ctx)))
+              :novelty (assoc novelty :action
+                              (if curiosity?
+                                (double (or (:raw-novelty ctx) 0.0))
+                                1.0))
+              :drives (:drives ctx {})
+              :outcome-goals outcome-goals
+              :reward credited}]
+    (merge base ((requiring-resolve 'holon.sensorimotor.precision-attention/attention-opts) config ctx))))
 
 (defn- explicit-next-phi [config ctx env-result]
   (cond
@@ -1041,8 +1045,9 @@
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        [credit' credited] (credit/compose (:credit ctx)
-                                            (learn-signals config ctx env-result reward))
+        [credit' credited0] (credit/compose (:credit ctx)
+                                             (learn-signals config ctx env-result reward))
+        credited ((requiring-resolve 'holon.sensorimotor.precision-attention/scale) config ctx credited0)
         outcome-goals (outcome-goals-for config ctx env-result)
         pending (:habitual-pending ctx)
         action (long action)
@@ -1072,7 +1077,7 @@
         attn-opts (if-let [f (:attention-input-fn config)]
                     (f (assoc ctx :credited-reward credited))
                     (default-attention-opts
-                     {:ctx ctx :env-result env-result :reward reward
+                     {:config config :ctx ctx :env-result env-result :reward reward
                       :credited credited :curiosity? (some? (:curiosity ctx))
                       :outcome-goals outcome-goals}))
         [attn' _] (attention/cycle (:attention ctx)
@@ -1262,7 +1267,8 @@
                                        :hierarchy :validate? :validate-state?
                                        :feature-providers :state-belief-mode
                                        :state-belief-fn :habitual-explore?
-                                       :tm-motor-proposal? :tm-motor-weight])))
+                                       :tm-motor-proposal? :tm-motor-weight
+                                       :precision-salience? :precision-gain?])))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))

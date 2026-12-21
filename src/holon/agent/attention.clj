@@ -6,7 +6,8 @@
   returns currency to the fund, diffusion moves STI along links without
   creating or destroying it, and the focus is the top-K items by STI plus
   top-down goal bias. Items below the LTI floor are forgotten."
-  (:refer-clojure :exclude [cycle]))
+  (:refer-clojure :exclude [cycle])
+  (:require [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
 
@@ -31,6 +32,58 @@
    :assoc-cap 1.0
    :learned-salience-decay 0.99
    :fund 10.0})
+
+(defn- dist-vector [label v]
+  (when-not (and (sequential? v) (seq v)
+                 (every? #(and (canon/finite-number? %) (>= (double %) 0.0)) v))
+    (throw (ex-info (str label " must be a non-negative finite distribution")
+                    {:error :invalid-attention :label label :value v})))
+  (let [vs (mapv double v) total (reduce + 0.0 vs)]
+    (when-not (pos? total)
+      (throw (ex-info (str label " distribution needs positive mass")
+                      {:error :invalid-attention :label label :value v})))
+    (mapv #(/ (double %) total) vs)))
+
+(defn kl-surprise
+  "Pure KL(post || pre) surprise with 1e-12 probability floor; inputs are
+  normalized finite non-negative distributions."
+  [pre post]
+  (let [p (dist-vector :pre pre)
+        q (dist-vector :post post)]
+    (when-not (= (count p) (count q))
+      (throw (ex-info "KL distributions must have equal length"
+                      {:error :invalid-attention :pre pre :post post})))
+    (reduce + 0.0
+            (for [i (range (count p))
+                  :let [pi (double (nth p i)) qi (double (nth q i))]
+                  :when (> qi 1.0e-12)]
+              (* qi (Math/log (/ qi (max 1.0e-12 pi))))))))
+
+(defn precision-gain
+  "Bounded continuous gain in [0.1,2.0] from calibrated precision p in [0,1]
+  and non-negative KL surprise s: (0.1+0.9p)*(1+(1-exp(-s)))."
+  [precision surprise]
+  (let [p0 (if (number? precision) (double precision) 0.0)
+        s0 (if (number? surprise) (double surprise) 0.0)
+        p1 (if (and (== p0 p0) (< (Math/abs p0) Double/POSITIVE_INFINITY)) p0 0.0)
+        s1 (if (and (== s0 s0) (< (Math/abs s0) Double/POSITIVE_INFINITY)) s0 0.0)
+        p (max 0.0 (min 1.0 p1))
+        s (max 0.0 s1)]
+    (* (+ 0.1 (* 0.9 p))
+       (+ 1.0 (- 1.0 (Math/exp (- s)))))))
+
+(defn precision-salience-map
+  "Pure salience map scaling base salience by continuous precision gain for
+  items in precision/surprise maps."
+  [base-salience precision surprise]
+  (let [base (or base-salience {})
+        ids (distinct (concat (keys precision) (keys surprise)))]
+    (reduce (fn [m id]
+              (let [v (max 0.0 (double (get base id 0.0)))
+                    g (precision-gain (get precision id 0.5)
+                                      (get surprise id 0.0))]
+                (assoc m id (* v g))))
+            base ids)))
 
 (defn make-attention
   "Create attention state over `items` (ids, or {:id ..} maps) with options.
@@ -88,6 +141,25 @@
                                :learned-salience 0.0 :observed-salience 0.0
                                :novelty 1.0})
              :links (assoc (:links attn) id {})))))
+
+(defn- apply-observed-salience
+  ([attn salience] (apply-observed-salience attn salience {}))
+  ([attn salience {:keys [precision-salience? precision surprise]}]
+   (let [sal (if (or (:precision-salience? attn) precision-salience?)
+               (precision-salience-map salience precision surprise)
+               salience)]
+     (reduce (fn [a [id v]]
+               (let [a (ensure-item a id)
+                     item (get-in a [:items id])
+                     learned (learned-salience item)
+                     observed (max (observed-salience item)
+                                   (max 0.0 (double v)))]
+                 (assoc-in a [:items id]
+                           (assoc item
+                                  :learned-salience learned
+                                  :observed-salience observed
+                                  :salience (effective-salience learned observed)))))
+             attn (or sal {})))))
 
 (defn pay!
   "Transfer up to `amount` STI from the fund to item `id` (wage). Raises
@@ -417,6 +489,9 @@
                           Reward is credited to the previous cycle's focus
                           (:prev-focus), not the newly observed focus; on the
                           first cycle it falls back to the current focus.
+  :precision-salience? (default false) with :precision (0..1 precision-norm)
+  and :surprise (pre/post KL) maps scales observed salience by continuous
+  precision gain; STI remains conserved by fund-paid wages.
   Order: decay learned and observed salience + goal associations, observe
   bottom-up salience/novelty, compute focus, pay wages from the fund for
   reward magnitude, learn goal associations (capped) and learned salience for
@@ -424,7 +499,7 @@
   links among the current focus, forget below-floor items, recompute focus,
   and remember it as :prev-focus. Returns [attn' info]."
   [attn {:keys [salience novelty drives outcome-goals reward reward-scale
-                reward-focus-mode]
+                reward-focus-mode precision-salience? precision surprise]
          :or {reward 0.0 reward-scale 1.0}}]
   (let [prior-focus (vec (or (:prev-focus attn) []))
         decay (observed-decay attn)
@@ -439,18 +514,10 @@
                                           :learned-salience learned
                                           :observed-salience observed
                                           :salience (effective-salience learned observed))]))))
-        attn (reduce (fn [a [id v]]
-                       (let [a (ensure-item a id)
-                             item (get-in a [:items id])
-                             learned (learned-salience item)
-                             observed (max (observed-salience item)
-                                           (max 0.0 (double v)))]
-                         (assoc-in a [:items id]
-                                   (assoc item
-                                          :learned-salience learned
-                                          :observed-salience observed
-                                          :salience (effective-salience learned observed)))))
-                     attn (or salience {}))
+        attn (apply-observed-salience
+              attn salience
+              {:precision-salience? precision-salience?
+               :precision precision :surprise surprise})
         attn (reduce (fn [a [id v]]
                        (let [a (ensure-item a id)]
                          (assoc-in a [:items id :novelty] (double v))))
