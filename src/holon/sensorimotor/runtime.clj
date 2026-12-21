@@ -13,6 +13,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.consolidation :as consolidation]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
             [holon.agent.goals :as goals]
@@ -713,6 +714,10 @@
      :terminal? (boolean (:terminal? state))}
       (:retrieval state)
       (assoc :retrieval (:retrieval state))
+      (:consolidation state)
+      (assoc :consolidation
+             (select-keys (:consolidation state)
+                          [:quiet-reason :counters :pending :baseline :priors-consolidated?]))
       (get-in state [:stage-info :feature-providers])
       (assoc :feature-providers (get-in state [:stage-info :feature-providers])
              :feature-sources (get-in state [:stage-info :feature-sources])))
@@ -941,7 +946,10 @@
                  inference0 (assoc :inference inference0)
                  (or (:spatial-layout initial) (:spatial-layout opts))
                  (assoc :spatial-layout
-                        (or (:spatial-layout initial) (:spatial-layout opts))))
+                        (or (:spatial-layout initial) (:spatial-layout opts)))
+                 (get-in ecfg [:consolidation :enabled?])
+                 (assoc :consolidation
+                        (consolidation/make-state (:consolidation ecfg))))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
                                        :descriptor descriptor
@@ -1000,6 +1008,38 @@
 
 (defn- inference-attention-focus [runtime]
   (ranked-attention-blocks (get-in runtime [:inference :last-attention]) 4))
+
+(defn- realized-trajectory [ctx step-no]
+  (let [action (:action ctx)
+        selection (:selection ctx)
+        candidate (get-in selection [:candidate-scores action])]
+    {:provenance :realized :tick step-no
+     :active-columns (vec (or (:spatial-columns ctx) (:features ctx) []))
+     :action action :outcome (:outcome ctx)
+     :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
+     :realized-utility (double (or (:reward ctx) 0.0))
+     :phi (vec (or (:phi ctx) []))
+     :target-probs (or (:scores selection) {})
+     :macro-apical-bits (or (get-in ctx [:working-context :recall-bits]) [])
+     :surprise (double (or (:uncertainty ctx) 0.0))
+     :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
+     :drive-reduction (double (or (:drive-reduction (:env-result ctx))
+                                  (get-in ctx [:env-result :drive-reduction]) 0.0))
+     :failure? (boolean (or (:failure? (:env-result ctx))
+                            (get-in ctx [:env-result :failure?])))
+     :shock? (boolean (or (:shock? (:env-result ctx))
+                          (get-in ctx [:inference :last-metrics :shock?])))}))
+
+(defn- update-consolidation [state ctx terminal? step-no]
+  (if-not state
+    nil
+    (let [state (consolidation/enqueue-realized!
+                 state (realized-trajectory ctx step-no))
+          last-event (last (get-in ctx [:hierarchy :events]))
+          kind (if terminal? :terminal (:kind last-event))
+          quiet (consolidation/quiet-boundary?
+                 state {:terminal? terminal? :kind kind :tick step-no})]
+      (assoc state :quiet-reason quiet))))
 
 (defn- retrieval-request [ctx step-no]
   {:tick step-no :frame (:spacetime-frame ctx)
@@ -1394,6 +1434,8 @@
                           (assoc runtime :hierarchy base)
                           (assoc ctx5 :drive-features df) collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
+        consolidation' (update-consolidation (:consolidation runtime)
+                                            ctx5' terminal? step-no)
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
         htm-final (if terminal? (tm/reset htm'') htm'')
@@ -1444,7 +1486,8 @@
                  hierarchy' (assoc :hierarchy hierarchy')
                  inference' (assoc :inference inference')
                  working-after-outcome (assoc :working-context working-after-outcome)
-                 retrieval-final (assoc :retrieval retrieval-final))]
+                 retrieval-final (assoc :retrieval retrieval-final)
+                 consolidation' (assoc :consolidation consolidation'))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

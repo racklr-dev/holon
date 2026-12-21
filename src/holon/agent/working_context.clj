@@ -85,7 +85,8 @@
   ([entries] (rebuild-overlay entries {}))
   ([entries {:keys [capacity] :or {capacity default-capacity}}]
    (let [capacity (long capacity)
-         entries (vec (take capacity entries))
+         entries (mapv #(assoc % :provenance :recalled)
+                       (take capacity entries))
          tables (reduce accumulate-entry {} entries)
          overlays (into {}
                         (keep (fn [[k v]] (when (seq v) [k v])))

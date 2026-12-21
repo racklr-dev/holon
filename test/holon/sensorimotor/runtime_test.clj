@@ -1,5 +1,6 @@
 (ns holon.sensorimotor.runtime-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
@@ -1746,3 +1747,22 @@
     (is (= :argmax
            (get-in argmax-step [:decision :selection :selection-mode]))))
 )
+
+(deftest consolidation-captures-realized-evidence-without-recalled-contamination
+  (let [make-opts (var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts))
+        opts ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        runtime (rt/make-runtime
+                 (assoc-in opts [:config :consolidation :enabled?] true))
+        stepped (rt/step runtime)
+        state (:consolidation stepped)
+        entries (:pending state)
+        default-runtime (rt/make-runtime (make-opts))]
+    (is (seq entries))
+    (is (every? #(= :realized (:provenance %)) entries))
+    (is (every? #(contains? % :active-columns) entries))
+    (is (every? #(contains? % :target-probs) entries))
+    (is (every? #(contains? % :priors-consolidated?) entries))
+    (is (= 0 (get-in state [:counters :consolidations] 0)))
+    (is (= state (clojure.edn/read-string (pr-str state))))
+    (is (not (contains? stepped :episodic-store)))
+    (is (nil? (:consolidation default-runtime)))))
