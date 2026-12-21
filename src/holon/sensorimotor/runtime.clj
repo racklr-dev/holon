@@ -745,19 +745,65 @@
                        (:seed combine-cfg) 42)))
       combine-cfg)))
 
-(defn- decision-call-opts [{:keys [ctx config model opts phi arb-features]}]
-  (cond-> {:head (get-in ctx [:decision :head])
-           :action-model model
-           :efe-opts opts
-           :t (:step ctx)
-           :habitual (:habitual ctx)
-           :phi phi
-           :arbiter (:arbiter ctx)
-           :arbiter-features arb-features
-           :skill-proposal (:skill-proposal ctx)
-           :combine (decision-combine-config config ctx)}
-    (contains? config :habitual-explore?)
-    (assoc :habitual-explore? (boolean (:habitual-explore? config)))))
+(defn- best-motor-action [scores A]
+  (reduce (fn [best a]
+            (if (> (double (get scores a 0.0))
+                   (double (get scores best 0.0)))
+              (long a) (long best)))
+          0 (range 1 (long A))))
+
+(defn- tm-motor-action-sdrs [action-space A]
+  (into {}
+        (for [a (range (long A))]
+          [(long a)
+           (vec (sm/encode-action-sdr
+                 action-space
+                 (sm/decode-joint-action action-space (long a))))])))
+
+(defn- tm-motor-proposal [config ctx action-space A]
+  (when (and (:tm-motor-proposal? config) (map? (:htm ctx)))
+    (let [tm-state (:htm ctx)
+          apical (hierarchy-runtime/efference-apical-input tm-state ctx)
+          scores (tm/score-action-sdrs
+                  tm-state (tm-motor-action-sdrs action-space A)
+                  {:apical-input apical})
+          vals (mapv #(double (get scores (long %) 0.0)) (range (long A)))]
+      {:action (best-motor-action scores A)
+       :scores scores
+       :probs (decision/score-probabilities vals)})))
+
+(defn- tm-combine-config [config combine]
+  (let [w (double (or (:tm-motor-weight config) 0.1))
+        combine (or combine {})]
+    (if (= :log-linear (:combination-mode combine))
+      (update combine :log-extra-weights
+              (fn [m] (assoc (or m {}) :tm-motor w)))
+      (let [hi (merge {:efe 0.7 :habitual 0.2 :arbiter 0.1}
+                      (:weights-high combine) {:tm-motor w})
+            lo (merge {:efe 0.2 :habitual 0.5 :arbiter 0.3}
+                      (:weights-low combine) {:tm-motor w})]
+        (assoc combine :weights-high hi :weights-low lo)))))
+
+(defn- decision-call-opts
+  [{:keys [ctx config model opts phi arb-features extra-proposals]}]
+  (let [combine0 (decision-combine-config config ctx)
+        combine (if (contains? (or extra-proposals {}) :tm-motor)
+                  (tm-combine-config config combine0)
+                  combine0)]
+    (cond-> {:head (get-in ctx [:decision :head])
+             :action-model model
+             :efe-opts opts
+             :t (:step ctx)
+             :habitual (:habitual ctx)
+             :phi phi
+             :arbiter (:arbiter ctx)
+             :arbiter-features arb-features
+             :skill-proposal (:skill-proposal ctx)
+             :combine combine}
+      (contains? config :habitual-explore?)
+      (assoc :habitual-explore? (boolean (:habitual-explore? config)))
+      (seq extra-proposals)
+      (assoc :extra-proposals extra-proposals))))
 
 (defn- decision-result [{:keys [res phi ground-res model]}]
   (cond-> {:head (:head res)
@@ -771,13 +817,13 @@
            :arbiter-proposal (:arbiter-proposal res)
            :phi phi
            :arbiter (:arbiter res)}
-    (some? model)
-    (assoc :action-model model)
-    (some? (:habitual-state res))
-    (assoc :habitual-state (:habitual-state res))
+    (some? model) (assoc :action-model model)
+    (some? (:habitual-state res)) (assoc :habitual-state (:habitual-state res))
     (some? (get-in res [:selection :rng-state]))
     (assoc :action-rng-state (long (get-in res [:selection :rng-state])))
-    (:grounding ground-res) (assoc :grounding (:grounding ground-res))))
+    (:grounding ground-res) (assoc :grounding (:grounding ground-res))
+    (get-in res [:extra-proposals :tm-motor])
+    (assoc :tm-motor-proposal (get-in res [:extra-proposals :tm-motor]))))
 
 (defn- sync-grounding-models [regions beliefs grounding]
   (let [model (or (:action-model regions) (:action-model beliefs))]
@@ -835,10 +881,13 @@
                              (map (fn [a] [(long a)
                                            (arbiter-features-for config ctx phi a)])
                                   candidates))
+          tm-prop (tm-motor-proposal config ctx action-space A)
+          extra-proposals (when tm-prop {:tm-motor tm-prop})
           res (decision/decide
                (decision-call-opts {:ctx ctx :config config :model model
                                     :opts opts :phi phi
-                                    :arb-features arb-features}))]
+                                    :arb-features arb-features
+                                    :extra-proposals extra-proposals}))]
       (decision-result {:res res :phi phi :ground-res ground-res
                         :model model}))))
 
@@ -1134,20 +1183,23 @@
       (assoc :feature-providers (get-in state [:stage-info :feature-providers])
              :feature-sources (get-in state [:stage-info :feature-sources])))))
 
-(defn- attach-policy-complexity [tel sel]
-  (if-let [pc (:policy-complexity sel)]
-    (assoc tel :policy-complexity (double pc))
-    tel))
+(defn- attach-decision-telemetry [tel state]
+  (let [sel (get-in state [:decision :selection])
+        tm (get-in state [:decision :tm-motor-proposal])]
+    (cond-> tel
+      (:policy-complexity sel)
+      (assoc :policy-complexity (double (:policy-complexity sel)))
+      (some? tm)
+      (assoc :tm-motor-proposal (select-keys tm [:action :scores :probs])))))
 
 (defn telemetry
   "Derive telemetry fresh from the current runtime state snapshot; applies an
   optional :telemetry collaborator override (fn [state base] -> map)."
   [runtime]
   (let [collab (::collaborators runtime {})
-        tel (derive-telemetry runtime)
-        sel (:selection (:decision runtime))
         base (hierarchy-runtime/attach-telemetry
-              (attach-policy-complexity tel sel) runtime)]
+              (attach-decision-telemetry (derive-telemetry runtime) runtime)
+              runtime)]
     (if-let [f (:telemetry collab)]
       (f runtime base)
       base)))
@@ -1209,7 +1261,8 @@
                                        :scope-observation-fn :joint-features :needs-config
                                        :hierarchy :validate? :validate-state?
                                        :feature-providers :state-belief-mode
-                                       :state-belief-fn :habitual-explore?])))
+                                       :state-belief-fn :habitual-explore?
+                                       :tm-motor-proposal? :tm-motor-weight])))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1646,7 +1699,7 @@
                          (select-keys dec-res
                                       [:head :selection :efe :habitual-proposal
                                        :arbiter-proposal :skill-proposal :phi
-                                       :action-rng-state])
+                                       :action-rng-state :tm-motor-proposal])
                          {:action action-id
                           :action-vector action-vector
                           :action-sdr action-sdr})

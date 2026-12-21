@@ -745,6 +745,49 @@
            :basal-potential-overlaps bas-pot
            :apical-potential-overlaps ap-pot)))
 
+(defn- apical-goal-cells [tm apical-in cp ap-at]
+  (let [ap-act (conn/activity (:apical tm) (as-arr apical-in) cp)
+        active-ap (conn/indices-where (:connected ap-act) ap-at)]
+    (conn/map-segments-to-cells (:apical tm) active-ap)))
+
+(defn- basal-predicted-for-action [tm basal-in cp]
+  (let [at (long (param tm :activation-threshold))
+        bas-act (conn/activity (:basal tm) basal-in cp)
+        action-res (action-overlap-result tm basal-in cp)
+        active-bas (apply-action-min
+                    (conn/indices-where (:connected bas-act) at)
+                    action-res :connected)]
+    (conn/map-segments-to-cells (:basal tm) active-bas)))
+
+(defn- action-score [tm action-sdr apical-cells cp]
+  (let [action-in (normalize-action-input tm action-sdr)
+        basal-in (merge-basal-context tm (:active-cells tm) action-in)
+        pred (basal-predicted-for-action tm basal-in cp)
+        overlap (alength (sorted-intersection pred apical-cells))
+        denom (max 1 (alength pred) (alength apical-cells))]
+    (/ (double overlap) (double denom))))
+
+(defn score-action-sdrs
+  "Read-only counterfactual motor scoring over candidate `action-sdrs` (map
+  action id -> action SDR bits, or sequential SDRs). Computes apical
+  goal-depolarized cells once from opts :apical-input (default current
+  :prev-apical-input) and, per candidate action, merges the action bits into
+  the current active-cell basal context and scores overlap of basal-predicted
+  cells with apical goal cells. No RNG, learning or generation mutation."
+  ([tm action-sdrs] (score-action-sdrs tm action-sdrs {}))
+  ([tm action-sdrs {:keys [apical-input]}]
+   (check-gen! tm)
+   (let [cp (double (param tm :connected-permanence))
+         ap-at (long (or (param tm :apical-activation-threshold)
+                         (param tm :activation-threshold)))
+         apical-in (or apical-input (:prev-apical-input tm) [])
+         apical-cells (apical-goal-cells tm apical-in cp ap-at)]
+     (if (map? action-sdrs)
+       (into {} (map (fn [[action sdr]]
+                       [(long action) (action-score tm sdr apical-cells cp)]))
+             action-sdrs)
+       (mapv (fn [sdr] (action-score tm sdr apical-cells cp)) action-sdrs)))))
+
 ;; --- learning helpers -----------------------------------------------------------------------
 
 (defn- prune-before-new [tm conn-key new-cells cap]
