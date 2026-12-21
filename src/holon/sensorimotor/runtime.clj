@@ -401,32 +401,42 @@
      :pending closed}))
 
 (defn- pending-env-result [pending]
-  {:reward (:reward pending)
-   :need-deltas (:deltas pending)
-   :events (:events pending)
-   :damage (:damage pending)
-   :terminal? (:terminal? pending)
-   :prev-state-id (:state-id pending)
-   :next-state-id (:next-state-id pending)
-   :transition {:action (:action pending)
-                :outcome (:outcome pending)
-                :reward (:reward pending)
-                :state-id (:state-id pending)
-                :next-state-id (:next-state-id pending)}})
+  (merge
+   {:reward (:reward pending)
+    :need-deltas (:deltas pending)
+    :events (:events pending)
+    :damage (:damage pending)
+    :terminal? (:terminal? pending)
+    :prev-state-id (:state-id pending)
+    :next-state-id (:next-state-id pending)
+    :transition {:action (:action pending)
+                 :outcome (:outcome pending)
+                 :reward (:reward pending)
+                 :state-id (:state-id pending)
+                 :next-state-id (:next-state-id pending)}}
+   (select-keys pending
+                [:shock? :shock-residual :drive-residual
+                 :critic-residual :td-residual])))
 
 (defn- pending-hierarchy-ctx [ctx pending]
-  (-> ctx
-      (assoc :env-result (pending-env-result pending)
-             :reward (:reward pending)
-             :action (:action pending)
-             :need-deltas (:deltas pending)
-             :terminal? (:terminal? pending)
-             :drive-features (:drive-features pending)
-             :need-values (:need-values pending)
-             :next-need-values (:next-need-values pending)
-             :prev-state-id (:state-id pending)
-             :next-state-id (:next-state-id pending))
-      (assoc-in [:env-observation :uncertainty] (:uncertainty pending))))
+  (let [eo (dissoc (:env-observation ctx) :shock? :shock :shock-residual
+                   :drive-residual :critic-residual :td-residual)
+        regions (or (get-in ctx [:runtime :regions]) (:regions ctx))]
+    (-> ctx
+        (dissoc :shock? :shock :shock-residual :drive-residual
+                :critic-residual :td-residual)
+        (assoc :env-result (pending-env-result pending)
+               :env-observation (assoc eo :uncertainty (:uncertainty pending))
+               :regions regions
+               :reward (:reward pending)
+               :action (:action pending)
+               :need-deltas (:deltas pending)
+               :terminal? (:terminal? pending)
+               :drive-features (:drive-features pending)
+               :need-values (:need-values pending)
+               :next-need-values (:next-need-values pending)
+               :prev-state-id (:state-id pending)
+               :next-state-id (:next-state-id pending)))))
 
 (defn- observe-curiosity-visit [curiosity-state key action-id]
   (when curiosity-state
@@ -1731,8 +1741,6 @@
             (fail! "learn collaborator must return a map" {:result learn-res}))
         hierarchy' (when rt-hierarchy
                      (let [base (or prepared-hierarchy rt-hierarchy)
-                           defer-current? (deferred-grounding-step?
-                                           grounding-cfg env-result)
                            df (or drive-features' drive-features)
                            base (if closed-pending
                                   (hierarchy-runtime/run-stage
@@ -1742,7 +1750,7 @@
                                     closed-pending)
                                    collab)
                                   base)]
-                       (if defer-current?
+                       (if defer-active?
                          base
                          (hierarchy-runtime/run-stage
                           (assoc runtime :hierarchy base)
