@@ -81,6 +81,41 @@
              [(:meta enc-after) (vec (:data enc-after))])
           "TM checkpoint snapshot identity is preserved"))))
 
+
+(defn- large-apical-tm []
+  (let [n 120
+        params {:column-count n :cells-per-column 1 :min-threshold 1
+                :activation-threshold 1 :reduced-basal-threshold 1
+                :sample-size 4 :initial-permanence 0.5
+                :connected-permanence 0.4 :permanence-increment 0.1
+                :permanence-decrement 0.02 :basal-predicted-segment-decrement 0.0
+                :apical-predicted-segment-decrement 0.0 :apical-min-threshold 1
+                :apical-activation-threshold 1 :apical-input-size 8
+                :action-input-size 2 :seed 42 :use-apical-tiebreak true}
+        g1 [0 1]
+        m1 (tm/activate-step (tm/sequence-memory params)
+                             {:active-columns [0] :action-sdr nil :learn? true})
+        m2 (tm/depolarize-step m1 {:action-sdr [0] :apical-input g1 :learn? true})
+        m3 (tm/activate-step m2 {:active-columns [1] :action-sdr [0] :learn? true})
+        m4 (tm/depolarize-step m3 {:action-sdr [1] :apical-input g1 :learn? true})
+        mf (loop [m m4 i 2]
+             (if (< i n)
+               (let [m (tm/activate-step m {:active-columns [i] :action-sdr [1]
+                                            :learn? true})
+                     m (tm/depolarize-step m {:action-sdr [1] :apical-input g1
+                                              :learn? true})]
+                 (recur m (inc i)))
+               m))]
+    (tm/reset mf)))
+
+(deftest tm-action-score-is-not-diluted-by-large-apical-goal-set
+  (let [m (-> (large-apical-tm)
+              (tm/activate-step {:active-columns [0] :action-sdr nil :learn? false}))
+        scores (tm/score-action-sdrs m {0 [0] 1 [1]} {:apical-input [0 1]})]
+    (is (< (Math/abs (- 1.0 (double (get scores 0)))) 1.0e-9)
+        (str "full predicted match scores 1.0 despite large apical set: " scores))
+    (is (< (Math/abs (- 1.0 (double (get scores 1)))) 1.0e-9))))
+
 (deftest runtime-tm-motor-proposal-opt-in-wiring
   (let [base (synthetic-opts)
         run (fn [extra-cfg]
@@ -120,3 +155,27 @@
         (is (contains? (:proposal-scores sel) :tm-motor))
         (is (> (double (get-in sel [:weights :tm-motor])) 0.0))
         (is (number? (:policy-complexity sel)))))))
+
+(deftest tm-combine-config-preserves-custom-weight-profiles
+  (let [tm-combine (var-get (resolve 'holon.sensorimotor.runtime/tm-combine-config))
+        cfg {:tm-motor-weight 0.25}
+        high {:efe 0.6 :skill 0.4}
+        low {:efe 0.9}
+        custom (tm-combine cfg {:weights-high high :weights-low low})
+        defaults (tm-combine cfg {})
+        ll-custom (tm-combine
+                   cfg {:combination-mode :log-linear
+                        :log-habitual-weight 0.5
+                        :log-extra-weights {:foo 0.3}})
+        ll-default (tm-combine cfg {:combination-mode :log-linear})]
+    (is (= {:efe 0.6 :skill 0.4 :tm-motor 0.25} (:weights-high custom)))
+    (is (= {:efe 0.9 :tm-motor 0.25} (:weights-low custom)))
+    (is (not (contains? (:weights-high custom) :habitual)))
+    (is (not (contains? (:weights-low custom) :arbiter)))
+    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :tm-motor 0.25}
+           (:weights-high defaults)))
+    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :tm-motor 0.25}
+           (:weights-low defaults)))
+    (is (= {:foo 0.3 :tm-motor 0.25}
+           (get-in ll-custom [:log-extra-weights])))
+    (is (= {:tm-motor 0.25} (get-in ll-default [:log-extra-weights])))))
