@@ -35,15 +35,17 @@
 
 (defn- base-step-data [inf ctx]
   (let [cur (hmodel/observation-state-id ctx)
-        prev (:last-observed-state inf)]
+        prev (:last-observed-state inf)
+        unc (double (or (get-in ctx [:env-observation :uncertainty])
+                        (:uncertainty ctx) 0.0))]
     {:state-changed? (and (some? prev) (not= prev cur))
      :prev-state prev :state cur
      :shock? (boolean (signal-value inf ctx :shock?))
      :damage (double (or (signal-value inf ctx :damage) 0.0))
      :regions (:regions ctx) :hierarchy (:hierarchy ctx)
      :drive-features (:drive-features ctx)
-     :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
-                              (:uncertainty ctx) 0.0))
+     :uncertainty unc
+     :surprise (double (or (signal-value inf ctx :surprise) unc))
      :floor-proximity (:floor-proximity ctx)}))
 
 (defn- step-data [inf ctx active {:keys [log-psi pi-base]}]

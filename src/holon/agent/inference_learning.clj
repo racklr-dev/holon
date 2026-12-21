@@ -135,8 +135,9 @@
     (:cusum learner)))
 
 (defn- learner-ctrl-base [step]
-  (merge (select-keys step [:drive-features :uncertainty :floor-proximity
-                            :recovery-velocity :option-kind :config])
+  (merge (select-keys step [:drive-features :uncertainty :surprise
+                            :floor-proximity :recovery-velocity
+                            :option-kind :config])
          {:pi (double (or (:pi step) 1.0))
           :u-plan (double (or (:u-plan step) 0.0))}))
 

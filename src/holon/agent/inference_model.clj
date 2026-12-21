@@ -235,9 +235,21 @@
     (reduce (fn [m k] (if (contains? opts k) (assoc m k (get opts k)) m))
             model option-keys)))
 
-(defn- scaled-old-counts [old forgetting]
-  (let [rho (double forgetting)]
-    (reduce (fn [m [k v]] (assoc m k (* rho (double v)))) {} old)))
+(defn- parent-decay-factor [joint p forgetting innovation]
+  (let [q (if (< (long p) (count joint))
+            (reduce + 0.0 (map double (nth joint (long p))))
+            0.0)
+        rho (double forgetting)
+        w (double innovation)]
+    (max 0.0 (- 1.0 (* w (double q) (- 1.0 rho))))))
+
+(defn- scaled-old-counts [old joint forgetting innovation]
+  (reduce (fn [m [k v]]
+            (let [p (long (first k))
+                  f (parent-decay-factor joint p forgetting innovation)
+                  nv (* f (double v))]
+              (if (> nv 0.0) (assoc m k nv) m)))
+          {} old))
 
 (defn- add-joint-counts [counts joint innovation]
   (let [w (double innovation)]
@@ -255,8 +267,9 @@
             counts (vec counts))))
 
 (defn- update-edge-counts [old joint {:keys [forgetting innovation prune]}]
-  (prune-counts (add-joint-counts (scaled-old-counts old forgetting)
-                                  joint innovation)
+  (prune-counts (add-joint-counts
+                 (scaled-old-counts old joint forgetting innovation)
+                 joint innovation)
                 prune))
 
 (defn- coupling-params [model opts]

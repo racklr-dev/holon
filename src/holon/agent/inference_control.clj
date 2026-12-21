@@ -155,6 +155,7 @@
          {:precision-raw 1.0
           :drive-features drive-features
           :uncertainty (double (or (:uncertainty ctx) 0.0))
+          :surprise (double (or (:surprise ctx) (:uncertainty ctx) 0.0))
           :velocity rv}
          (select-keys ctx [:floor-proximity :urgency :surprise
                            :total-drive :escape-drive-floor :critical-drive
