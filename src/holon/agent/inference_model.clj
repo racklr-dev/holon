@@ -18,16 +18,18 @@
    :max-sweeps 20
    :grad-tol 1.0e-8
    :coupling-forget 0.99
-   :coupling-prune 1.0e-12})
+   :coupling-prune 1.0e-12
+   :max-effective-count 100.0})
 
 (def ^:private option-keys
   [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
-   :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune])
+   :max-backtracks :max-sweeps :grad-tol :coupling-forget :coupling-prune
+   :max-effective-count])
 
 (def ^:private snapshot-keys
   [:sizes :log-G :precisions :pi0 :lambda :min-pi :max-pi :step-size
    :backtrack-factor :max-backtracks :max-sweeps :grad-tol :coupling-forget
-   :coupling-prune :coupling-counts])
+   :coupling-prune :max-effective-count :coupling-counts])
 
 (defn fail! [msg data]
   (throw (ex-info msg (assoc data :error :invalid-inference))))
@@ -178,6 +180,7 @@
   (checked-opt spec :grad-tol #(>= % 0.0))
   (checked-opt spec :coupling-forget #(and (>= % 0.0) (<= % 1.0)))
   (checked-opt spec :coupling-prune #(>= % 0.0))
+  (checked-opt spec :max-effective-count pos?)
   {:step-size (double (get spec :step-size (:step-size defaults)))
    :backtrack-factor (double (get spec :backtrack-factor
                                   (:backtrack-factor defaults)))
@@ -186,7 +189,9 @@
    :grad-tol (double (get spec :grad-tol (:grad-tol defaults)))
    :coupling-forget (double (get spec :coupling-forget
                                  (:coupling-forget defaults)))
-   :coupling-prune (double (get spec :coupling-prune (:coupling-prune defaults)))})
+   :coupling-prune (double (get spec :coupling-prune (:coupling-prune defaults)))
+   :max-effective-count (double (get spec :max-effective-count
+                                      (:max-effective-count defaults)))})
 
 (defn- normalize-model-inputs [spec]
   (let [sizes (normalize-sizes (:sizes spec))
@@ -235,22 +240,6 @@
     (reduce (fn [m k] (if (contains? opts k) (assoc m k (get opts k)) m))
             model option-keys)))
 
-(defn- parent-decay-factor [joint p forgetting innovation]
-  (let [q (if (< (long p) (count joint))
-            (reduce + 0.0 (map double (nth joint (long p))))
-            0.0)
-        rho (double forgetting)
-        w (double innovation)]
-    (max 0.0 (- 1.0 (* w (double q) (- 1.0 rho))))))
-
-(defn- scaled-old-counts [old joint forgetting innovation]
-  (reduce (fn [m [k v]]
-            (let [p (long (first k))
-                  f (parent-decay-factor joint p forgetting innovation)
-                  nv (* f (double v))]
-              (if (> nv 0.0) (assoc m k nv) m)))
-          {} old))
-
 (defn- add-joint-counts [counts joint innovation]
   (let [w (double innovation)]
     (reduce (fn [m [p row]]
@@ -266,22 +255,44 @@
     (reduce (fn [m [k v]] (if (> (double v) threshold) m (dissoc m k)))
             counts (vec counts))))
 
-(defn- update-edge-counts [old joint {:keys [forgetting innovation prune]}]
-  (prune-counts (add-joint-counts
-                 (scaled-old-counts old joint forgetting innovation)
-                 joint innovation)
-                prune))
+(defn- cap-parent-row [counts cap]
+  (let [total (reduce + 0.0 (map double (vals counts)))]
+    (if (> total (double cap))
+      (let [scale (/ (double cap) total)]
+        (reduce-kv (fn [m k v]
+                     (assoc m k (* scale (double v))))
+                   {} counts))
+      counts)))
+
+(defn- update-edge-counts [old joint {:keys [innovation prune max-effective-count]}]
+  (let [added (add-joint-counts old joint innovation)
+        parents (distinct
+                 (for [[p row] (map-indexed vector joint)
+                       :when (pos? (reduce + 0.0 (map double row)))]
+                   p))]
+    (prune-counts
+     (reduce (fn [m p]
+               (let [row (into {} (for [[[p0 c] v] added
+                                        :when (= p p0)]
+                                    [[p0 c] v]))]
+                 (merge m (cap-parent-row row max-effective-count))))
+             added parents)
+     prune)))
 
 (defn- coupling-params [model opts]
   (let [opts (or opts {})]
     {:forgetting (double (get opts :forgetting
                               (get model :coupling-forget 0.99)))
      :prune (double (get opts :prune (get model :coupling-prune 1.0e-12)))
+     :max-effective-count (double (get opts :max-effective-count
+                                       (get model :max-effective-count 100.0)))
      :innovations (or (:innovation-weights opts) (:innovation opts) 1.0)}))
 
 (defn update-coupling-counts
   "Update sparse Dirichlet coupling counts N_l(p,c) from pairwise posteriors:
-  N' = forgetting*N + innovation_l*q_l(c,p), pruning entries <= prune."
+  N' = N + innovation_l*q_l(c,p). Rescale only parent rows whose total exceeds
+  :max-effective-count, then prune entries <= prune. Unvisited parent rows are
+  unchanged."
   ([model result] (update-coupling-counts model result nil))
   ([model result opts]
    (let [params (coupling-params model opts)

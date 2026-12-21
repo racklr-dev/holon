@@ -25,11 +25,12 @@
    :support-threshold 1.0e-9
    :pi-emit 1.0
    :kbar nil
-   :prob-floor 1.0e-12})
+   :prob-floor 1.0e-12
+   :max-effective-count 50.0})
 
 (def ^:private snapshot-keys
   [:width :alpha0 :beta0 :forget :count-prune :support-threshold
-   :pi-emit :kbar :prob-floor :states :observations])
+   :pi-emit :kbar :prob-floor :max-effective-count :states :observations])
 
 (def ^:private predictive-fn
   (delay (requiring-resolve 'holon.region.belief/predictive-probs)))
@@ -60,7 +61,10 @@
      :pi-emit (im/validate-hyper-number "pi-emit" (opt opts :pi-emit) pos?)
      :kbar (opt-kbar (opt opts :kbar))
      :prob-floor (im/validate-hyper-number "prob-floor" (opt opts :prob-floor)
-                                           pos?)}))
+                                           pos?)
+     :max-effective-count
+     (im/validate-hyper-number "max-effective-count"
+                               (opt opts :max-effective-count) pos?)}))
 
 (defn prior-rate
   "Virtual novelty prior rate p0=alpha0/(alpha0+beta0)."
@@ -89,7 +93,7 @@
         denom (+ (double (:alpha0 model)) (double (:beta0 model)) (double n))
         unseen (- (long (:width model)) (count counts))
         base (* (double unseen) (Math/log (- 1.0 (double pb))))]
-    (reduce-kv (fn [acc j c]
+    (reduce-kv (fn [acc _ c]
                  (let [p (/ (+ (double (:alpha0 model)) (double c)) denom)]
                    (+ acc (Math/log (- 1.0 (double p))))))
                base counts)))
@@ -237,32 +241,43 @@
         raw-forget (or (:forget opts) (:rho opts) (:forget model))
         raw-support (or (:support-threshold opts)
                         (:support-threshold model))
-        raw-prune (or (:count-prune opts) (:count-prune model))]
+        raw-prune (or (:count-prune opts) (:count-prune model))
+        raw-cap (or (:max-effective-count opts) (:max-effective-count model))]
     {:forget (im/validate-hyper-number "forget" raw-forget
                                        #(and (>= % 0.0) (<= % 1.0)))
      :support-threshold (im/validate-hyper-number
                          "support-threshold" raw-support #(>= % 0.0))
      :count-prune (im/validate-hyper-number "count-prune" raw-prune
-                                            #(>= % 0.0))}))
+                                            #(>= % 0.0))
+     :max-effective-count (im/validate-hyper-number
+                           "max-effective-count" raw-cap pos?)}))
 
-(defn- updated-counts [node bits {:keys [rho-eff q prune]}]
-  (let [pruned (reduce-kv
-                (fn [m j c]
-                  (let [v (* (double rho-eff) (double c))]
-                    (if (> v (double prune)) (assoc m j v) m)))
-                {} (:counts node))]
-    (reduce (fn [m j]
-              (let [v (+ (double (get m j 0.0)) (double q))]
-                (if (> v (double prune)) (assoc m j v) m)))
-            pruned bits)))
+(defn- updated-counts [node bits q]
+  (reduce (fn [m j]
+            (update-in m [j] (fnil + 0.0) (double q)))
+          (:counts node) bits))
+
+(defn- prune-count-map [counts prune]
+  (reduce-kv (fn [m j c]
+               (if (> (double c) (double prune))
+                 (assoc m j c)
+                 m))
+             {} counts))
 
 (defn- updated-node [{:keys [model node bits q opts]}]
-  (let [rho-eff (- 1.0 (* (double q) (- 1.0 (double (:forget opts)))))
-        n' (+ (* rho-eff (double (:n node))) (double q))
-        counts' (updated-counts node bits
-                                {:rho-eff rho-eff :q q
-                                 :prune (:count-prune opts)})]
-    {:n n' :counts counts' :Z (baseline-Z model n' counts')}))
+  (let [cap (double (:max-effective-count opts))
+        n0 (+ (double (:n node)) (double q))
+        counts0 (updated-counts node bits q)
+        scale (if (> n0 cap) (/ cap n0) 1.0)
+        n (if (> n0 cap) cap n0)
+        counts (prune-count-map
+                (if (= 1.0 scale)
+                  counts0
+                  (reduce-kv (fn [m j c]
+                               (assoc m j (* scale (double c))))
+                             {} counts0))
+                (:count-prune opts))]
+    {:n n :counts counts :Z (baseline-Z model n counts)}))
 
 (defn- update-one-state
   [{:keys [model states state q bits opts]}]
@@ -281,11 +296,12 @@
 
 (defn update
   "Update sparse emission counts from post-update responsibilities q(s):
-  supported states (q > support-threshold) use
-  rho_eff=1-q(s)*(1-forget), n <- rho_eff*n+q, c_j <- rho_eff*c_j+q*1[j in
-  bits] for active bits, prune tiny counts and refresh Z_s. Unsupported states
-  are untouched. opts may override :forget/:rho, :support-threshold and
-  :count-prune. Returns the next pure emission model."
+  supported states (q > support-threshold) accumulate n <- n+q and touched bit
+  counts c_j <- c_j+q. When n exceeds :max-effective-count, scale only that
+  state's n and counts back to the cap, prune tiny counts, and refresh Z_s.
+  Unsupported states and unvisited rows are untouched. opts may override
+  :support-threshold, :count-prune and :max-effective-count. Returns the next
+  pure emission model."
   ([model bits responsibilities]
    (update model bits responsibilities nil))
   ([model bits responsibilities opts]
