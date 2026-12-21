@@ -88,7 +88,10 @@
    :precision-sweeps (validate-precision-sweeps (:precision-sweeps opts 1))
    :update-precisions? (if (contains? opts :update-precisions?)
                          (boolean (:update-precisions? opts))
-                         true)})
+                         true)
+   :update-coupling? (if (contains? opts :update-coupling?)
+                       (boolean (:update-coupling? opts))
+                       true)})
 
 (defn make-learner
   "Create an online inference learner. Options: :model (existing inference
@@ -134,16 +137,20 @@
 (defn- learner-ctrl-base [step]
   (merge (select-keys step [:drive-features :uncertainty :floor-proximity
                             :recovery-velocity :option-kind :config])
-         {:pi 1.0}))
+         {:pi (double (or (:pi step) 1.0))
+          :u-plan (double (or (:u-plan step) 0.0))}))
 
 (defn- learner-safety [learner step cusum]
   (let [base (learner-ctrl-base step)
-        ctrl-ctx (merge base (select-keys step [:regions :region-calibration
-                                                :hierarchy :damage :damage-event
-                                                :shock? :shock-severity])
+        rc-key (keyword "region" "calibration")
+        ctrl-ctx (merge base
+                        (select-keys step [:regions :hierarchy :damage
+                                           :damage-event :shock?
+                                           :shock-severity])
+                        (when (contains? step rc-key)
+                          {rc-key (get step rc-key)})
                         (when (some? (:last-alarm cusum))
-                          {:shock-alarm true})
-                        {:pi 1.0})
+                          {:shock-alarm true}))
         base-prec (:precision (ctrl/control-precision base))
         threat (ctrl/assess-threat ctrl-ctx)
         res-ctrl (ctrl/control-precision ctrl-ctx)]
@@ -153,27 +160,36 @@
      :g-safe (double (:g-safe res-ctrl))
      :base-control-precision (double base-prec)}))
 
+(defn- sweep-telemetry [out]
+  (select-keys (:telemetry out)
+               [:outer-sweeps :converged? :stalled? :gradient-norm
+                :accepted-steps :backtracks]))
+
 (defn- learner-precision-update [model psi cfg]
   (if (:update-precisions? cfg)
     (let [out (inf/update-precisions model psi
                                       {:max-sweeps (:precision-sweeps cfg)})]
-      [(:model out) (:result out)])
-    [model (inf/tree-bp model psi)]))
+      [(:model out) (:result out) (sweep-telemetry out)])
+    [model (inf/tree-bp model psi)
+     {:outer-sweeps 0 :converged? false :stalled? false
+      :gradient-norm 0.0 :accepted-steps 0 :backtracks 0}]))
 
 (defn- append-bounded [v x limit]
   (vec (take-last (long limit) (conj (vec v) x))))
 
 (defn- update-learner-counts [learner step r0]
-  (let [model (:model learner)
-        w (innovation-weight learner step)
-        rho (if (contains? step :coupling-forget)
-              (:coupling-forget step)
-              (double (:coupling-forget model 0.99)))
-        model1 (inf/update-coupling-counts
-                model r0 {:forgetting rho :innovation w
-                          :prune (:coupling-prune model 1.0e-12)})]
-    (sync-model-counts model1 (:coupling-counts model1)
-                       (get-in learner [:config :coupling-prior] 1.0))))
+  (let [model (:model learner)]
+    (if-not (get-in learner [:config :update-coupling?] true)
+      model
+      (let [w (innovation-weight learner step)
+            rho (if (contains? step :coupling-forget)
+                  (:coupling-forget step)
+                  (double (:coupling-forget model 0.99)))
+            model1 (inf/update-coupling-counts
+                    model r0 {:forgetting rho :innovation w
+                              :prune (:coupling-prune model 1.0e-12)})]
+        (sync-model-counts model1 (:coupling-counts model1)
+                           (get-in learner [:config :coupling-prior] 1.0))))))
 
 (defn- free-energy-stats [learner result]
   (let [ft (double (:free-energy result))
@@ -184,7 +200,7 @@
     {:ft ft :cum cum :hist hist}))
 
 (defn- build-metrics
-  [{:keys [model result w ft cum hist cusum safety]}]
+  [{:keys [model result w ft cum hist cusum safety sweep]}]
   (merge
    {:innovation w
     :tree-free-energy (:free-energy result)
@@ -192,7 +208,7 @@
     :free-energy-history hist
     :precision (:precisions model)
     :cusum cusum}
-   safety))
+   sweep safety))
 
 (defn- checked-step [learner step]
   (when-not (map? learner)
@@ -226,13 +242,14 @@
         r0 (inf/tree-bp model psi)
         w (innovation-weight learner step)
         model1 (update-learner-counts learner step r0)
-        [model3 result] (learner-precision-update model1 psi (:config learner))
+        [model3 result sweep] (learner-precision-update
+                               model1 psi (:config learner))
         {:keys [ft cum hist]} (free-energy-stats learner result)
         cusum (next-cusum learner step)
         safety (learner-safety learner step cusum)
         metrics (build-metrics {:model model3 :result result :w w :ft ft
                                 :cum cum :hist hist :cusum cusum
-                                :safety safety})
+                                :safety safety :sweep sweep})
         learner' (updated-learner {:learner learner :model3 model3
                                    :result result :metrics metrics
                                    :cusum cusum})]

@@ -1,0 +1,180 @@
+(ns holon.agent.hierarchical-inference
+  "Runtime integration for the opt-in hierarchical active-inference engine.
+
+  Owns the :inference runtime state block orchestration: per-step observation
+  updates (a sparse emission model over the shared feature space plus tree-BP
+  learning over grounded states/hierarchy basins), bounded sparse caps,
+  control-channel decision overrides and inference telemetry. Defaults are
+  untouched: runtime only constructs this state for :inference-mode
+  :hierarchical."
+  (:require [holon.agent.hierarchical-inference-control :as hcontrol]
+            [holon.agent.hierarchical-inference-model :as hmodel]
+            [holon.agent.inference :as inf]
+            [holon.agent.inference-learning :as learn]))
+
+(set! *unchecked-math* true)
+
+(def schema-version hmodel/schema-version)
+(def defaults hmodel/defaults)
+(def modes hmodel/modes)
+(def normalize-config hmodel/normalize-config)
+(def inference-mode hmodel/inference-mode)
+(def make-state hmodel/make-state)
+(def validate-state hmodel/validate-state)
+(def combine-config hcontrol/combine-config)
+(def attention-maps hcontrol/attention-maps)
+(def gain-factor hcontrol/gain-factor)
+
+(defn- active-level-pi [active model]
+  (if active
+    (double (or (get (vec (:precisions model)) (dec (long (:level active))))
+                1.0))
+    1.0))
+
+(defn- signal-value [inf ctx k]
+  (or (get (:pending-signals inf) k)
+      (get ctx k)
+      (get (:env-observation ctx) k)))
+
+(defn- base-step-data [inf ctx]
+  (let [cur (hmodel/observation-state-id ctx)
+        prev (:last-observed-state inf)]
+    {:state-changed? (and (some? prev) (not= prev cur))
+     :prev-state prev :state cur
+     :shock? (boolean (signal-value inf ctx :shock?))
+     :damage (double (or (signal-value inf ctx :damage) 0.0))
+     :regions (:regions ctx) :hierarchy (:hierarchy ctx)
+     :drive-features (:drive-features ctx)
+     :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
+                              (:uncertainty ctx) 0.0))
+     :floor-proximity (:floor-proximity ctx)}))
+
+(defn- step-data [inf ctx active {:keys [log-psi pi-base]}]
+  (let [base (assoc (base-step-data inf ctx)
+                    :log-psi log-psi
+                    :drive-residual (signal-value inf ctx :drive-residual)
+                    :critic-residual (signal-value inf ctx :critic-residual)
+                    :td-residual (signal-value inf ctx :td-residual)
+                    :option-kind (when active (:kind active))
+                    :pi (double pi-base)
+                    :u-plan (max 0.0 (min 1.0
+                                           (double (or (:planning-uncertainty active)
+                                                       0.0))))
+                    :config (merge (or (:config (:hierarchy ctx))
+                                       (:hierarchy (:config ctx)) {})
+                                   (get-in inf [:config :control])))
+        sr (signal-value inf ctx :shock-residual)]
+    (cond-> base
+      (some? sr) (assoc :shock-residual sr))))
+
+(defn- caps-post [{:keys [learner result log-psi metrics cfg]}]
+  (let [model (:model learner)
+        capped (hmodel/cap-model model cfg)]
+    (if (= capped model)
+      [learner result metrics]
+      (let [result2 (inf/tree-bp capped log-psi)]
+        [(-> learner (assoc :model capped :last-result result2))
+         result2 (assoc metrics :tree-free-energy (:free-energy result2)
+                        :precision (:precisions capped))]))))
+
+(defn- run-learner [synced ctx log-psi active]
+  (let [cfg (:config synced)
+        model0 (get-in synced [:learner :model])
+        pi-base (active-level-pi active model0)
+        data (step-data synced ctx active
+                        {:log-psi log-psi :pi-base pi-base})
+        out (learn/observe-step (:learner synced) data)
+        result0 (:result out)]
+    {:result0 result0
+     :capped (caps-post {:learner (:learner out) :result result0
+                         :log-psi log-psi :metrics (:metrics out)
+                         :cfg cfg})}))
+
+(defn- final-metrics [metrics model result novelty]
+  (assoc metrics :tree-free-energy (:free-energy result)
+         :precision (:precisions model) :novelty-mass (double novelty)))
+
+(defn- assemble-state
+  [{:keys [synced learner emission metrics decision ctx]}]
+  (assoc synced
+         :learner learner :emission emission
+         :timestep (inc (long (:timestep synced 0)))
+         :last-observed-state (hmodel/observation-state-id ctx)
+         :pending-signals nil :last-metrics metrics
+         :last-decision decision))
+
+(defn step
+  "Run one hierarchical-inference observation/update step before the runtime
+  decision. Returns {:state updated-state :decision control-overrides
+  :metrics step-metrics}."
+  [inf ctx]
+  (let [synced (hmodel/sync-state inf ctx)
+        cfg (:config synced)
+        bits (hmodel/observe-bits synced ctx)
+        log-psi (hmodel/build-log-psi synced cfg ctx bits)
+        active (hcontrol/active-option (:hierarchy ctx))
+        {:keys [result0 capped]} (run-learner synced ctx log-psi active)
+        [learner1 result metrics0] capped
+        nov (hmodel/novelty-mass synced cfg bits)
+        metrics (final-metrics metrics0 (:model learner1) result nov)
+        emission (hmodel/update-emission synced cfg bits result)
+        belief (mapv double (first (:marginals result)))
+        decision (hcontrol/build-decision
+                  {:ctx ctx :inf synced :active active
+                   :state-belief belief :metrics metrics})
+        state (assemble-state {:synced synced :learner learner1
+                               :emission emission :metrics metrics
+                               :decision decision :ctx ctx})]
+    {:state state :decision decision :metrics metrics}))
+
+(defn post-step
+  "Record environment shock/damage signals from the completed transition for
+  the next inference step (cleared at terminal episode boundaries)."
+  [inf env-result terminal?]
+  (if (nil? inf)
+    nil
+    (let [sig {:shock? (boolean (or (:shock? env-result) (:shock env-result)))
+               :shock-residual (:shock-residual env-result)
+               :damage (double (or (:damage env-result) 0.0))
+               :drive-residual (:drive-residual env-result)
+               :critic-residual (:critic-residual env-result)
+               :td-residual (:td-residual env-result)}]
+      (assoc inf :pending-signals (when-not terminal? sig)))))
+
+(defn- telemetry-core [m model]
+  (let [pis (vec (or (:precision m) (:precisions model) []))]
+    {:free-energy (double (or (:tree-free-energy m) 0.0))
+     :tree-free-energy (double (or (:tree-free-energy m) 0.0))
+     :precisions pis :per-level-precision pis
+     :novelty-mass (double (or (:novelty-mass m) 0.0))
+     :outer-sweeps (long (or (:outer-sweeps m) 0))
+     :converged? (boolean (:converged? m))
+     :stalled? (boolean (:stalled? m))
+     :gradient-norm (double (or (:gradient-norm m) 0.0))
+     :shock? (boolean (:shock? m))
+     :shock-sources (vec (:shock-sources m))
+     :pi-control (double (or (:pi-control m) 0.0))
+     :g-safe (double (or (:g-safe m) 0.0))}))
+
+(defn- telemetry-size [inf decision]
+  (let [model (get-in inf [:learner :model])
+        counts (or (:coupling-counts model) [])
+        em-counts (get-in inf [:emission :states] {})]
+    {:coupling-entries (reduce + 0 (map count counts))
+     :emission-bits (reduce + 0 (for [[_ node] em-counts]
+                                  (count (:counts node))))
+     :active-level (get-in decision [:active-option :level])
+     :goal-support (count (:goal-potential decision {}))
+     :state-belief (vec (or (:state-belief decision) []))}))
+
+(defn telemetry-summary
+  "Compact inference telemetry derived from the :inference state block."
+  ([inf] (telemetry-summary inf nil))
+  ([inf policy-complexity]
+   (let [m (or (:last-metrics inf) {})
+         model (get-in inf [:learner :model])
+         d (:last-decision inf)
+         base (merge (telemetry-core m model) (telemetry-size inf d))]
+     (cond-> base
+       (some? policy-complexity)
+       (assoc :policy-complexity (double policy-complexity))))))

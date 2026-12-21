@@ -162,6 +162,8 @@
          (when (contains? ctx :option-kind)
            {:option-kind (:option-kind ctx)})))
 
+(def ^:private region-calibration-key (keyword "region" "calibration"))
+
 (defn- calibration-shock? [m]
   (and (map? m)
        (or (= :shock (:regime m))
@@ -174,7 +176,7 @@
 (defn- region-shock? [ctx]
   (let [root (or (:regions (:regions ctx)) (:regions ctx))
         cals (filter map? [(:channel-calibration root)
-                           (:region-calibration ctx)
+                           (get ctx region-calibration-key)
                            (:calibrations ctx)])
         vals1 (mapcat vals cals)
         channel-maps (mapcat (fn [r] (mapcat (fn [ch] (if (map? (:calibration ch))
@@ -193,7 +195,7 @@
                  (and (some? lst) (or (nil? tick) (= (long lst) (long tick))))))))
 
 (defn- threat-flags [ctx]
-  {:region? (region-shock? ctx)
+  {:calibration-shock? (region-shock? ctx)
    :hier? (hierarchy-shock? ctx)
    :cusum? (or (some? (:shock-alarm ctx))
                (some? (get-in ctx [:cusum :last-alarm])))
@@ -216,7 +218,7 @@
 (defn- threat-sources [flags]
   (vec (cond-> []
          (:explicit? flags) (conj :explicit)
-         (:region? flags) (conj :region-calibration)
+         (:calibration-shock? flags) (conj region-calibration-key)
          (:hier? flags) (conj :hierarchy-shock)
          (:cusum? flags) (conj :cusum)
          (pos? (:damage flags)) (conj :damage))))
@@ -230,7 +232,7 @@
         flags (threat-flags ctx)
         sev (threat-severity ctx flags cfg)
         sources (threat-sources flags)]
-    {:shock? (boolean (or (:explicit? flags) (:region? flags) (:hier? flags)
+    {:shock? (boolean (or (:explicit? flags) (:calibration-shock? flags) (:hier? flags)
                           (:cusum? flags) (pos? (:damage flags))))
      :shock-severity sev
      :sources sources}))

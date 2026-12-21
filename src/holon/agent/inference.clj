@@ -23,7 +23,7 @@
 (def snapshot im/snapshot)
 (def restore im/restore)
 
-(defn- log-sum-exp [xs]
+(defn log-sum-exp [xs]
   (let [m (reduce max Double/NEGATIVE_INFINITY xs)]
     (if (or (= m Double/NEGATIVE_INFINITY) (= m Double/POSITIVE_INFINITY))
       m

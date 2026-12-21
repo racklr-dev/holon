@@ -361,14 +361,8 @@
   (when (and (:grounding opts) (:config opts))
     (merge (:grounding opts) (grounding-update-state opts))))
 
-(defn- pre-step-grounding-id [grounding-cfg ctx]
-  (let [state-fn (:state-fn grounding-cfg)
-        eo (:env-observation ctx)]
-    (or (when state-fn (state-fn ctx))
-        (:state-id eo)
-        (:decision-state eo)
-        (:scope-fine-id ctx)
-        (get-in ctx [:grounding :current-id]))))
+(defn- pre-step-grounding-id [_grounding-cfg ctx]
+  (hierarchy-runtime/observation-state-id ctx))
 
 (defn- deferred-grounding-step? [config env-result]
   (and (some? config)
@@ -729,20 +723,6 @@
         (arbiter-bootstrap? config) arb
         :else (arbiter/observe arb action fs credited opts)))))
 
-(defn- sample-combine-mode? [combine-cfg]
-  (or (= :sample (:selection-mode combine-cfg))
-      (= :sample (:action-selection-mode combine-cfg))
-      (true? (:sample-action? combine-cfg))))
-
-(defn- decision-combine-config [config ctx]
-  (let [combine-cfg (:combine config)]
-    (if (sample-combine-mode? combine-cfg)
-      (assoc combine-cfg :rng-state
-             (long (or (get-in ctx [:decision :action-rng-state])
-                       (:rng-state combine-cfg)
-                       (:seed combine-cfg) 42)))
-      combine-cfg)))
-
 (defn- best-motor-action [scores A]
   (reduce (fn [best a]
             (if (> (double (get scores a 0.0))
@@ -786,7 +766,7 @@
 
 (defn- decision-call-opts
   [{:keys [ctx config model opts phi arb-features extra-proposals]}]
-  (let [combine0 (decision-combine-config config ctx)
+  (let [combine0 (hierarchy-runtime/decision-combine-config config ctx)
         combine (if (contains? (or extra-proposals {}) :tm-motor)
                   (tm-combine-config config combine0)
                   combine0)]
@@ -836,21 +816,6 @@
            (assoc beliefs :action-model synced)]))
       [regions beliefs])))
 
-(def ^:private precision-fns
-  (delay {:attention-opts
-          (requiring-resolve
-           'holon.sensorimotor.precision-attention/attention-opts)
-          :scale (requiring-resolve 'holon.sensorimotor.precision-attention/scale)
-          :gain-factor
-          (requiring-resolve 'holon.sensorimotor.precision-attention/gain-factor)
-          :efe-opts
-          (requiring-resolve 'holon.sensorimotor.precision-attention/efe-opts)}))
-
-(defn- precision-efe-opts [config ctx opts]
-  (if (:precision-gain? config)
-    ((:efe-opts @precision-fns) config ctx opts)
-    opts))
-
 (defn- standard-decision [action-space descriptor config ctx]
   (let [model0 (or (:action-model (:regions ctx))
                    (get-in ctx [:beliefs :action-model]))]
@@ -884,16 +849,16 @@
               (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
                                       :drive total-drive :uncertainty unc
                                       :candidates candidates}))
-          belief (decision-state-belief
-                  config ctx model
-                  (get-in ground-res [:grounding :registry]))
-          opts (precision-efe-opts
-                config ctx
-                (hierarchy-runtime/merge-decision-opts
-                 config ctx (:grounding ground-res)
-                 (decision-efe-opts
-                  {:state state :belief belief :prefs prefs
-                   :action-space action-space :bonus intrinsic-bonuses})))
+          belief (if (hierarchy-runtime/hierarchical? config)
+                   (get-in ctx [:inference-decision :state-belief])
+                   (decision-state-belief
+                    config ctx model
+                    (get-in ground-res [:grounding :registry])))
+          opts (hierarchy-runtime/decision-efe-opts
+                config ctx (:grounding ground-res)
+                (decision-efe-opts
+                 {:state state :belief belief :prefs prefs
+                  :action-space action-space :bonus intrinsic-bonuses}))
           arb-features (into {}
                              (map (fn [a] [(long a)
                                            (arbiter-features-for config ctx phi a)])
@@ -904,7 +869,8 @@
                (decision-call-opts {:ctx ctx :config config :model model
                                     :opts opts :phi phi
                                     :arb-features arb-features
-                                    :extra-proposals extra-proposals}))]
+                                    :extra-proposals extra-proposals}))
+          res (hierarchy-runtime/refine-decision action-space config ctx res)]
       (decision-result {:res res :phi phi :ground-res ground-res
                         :model model}))))
 
@@ -968,23 +934,11 @@
 
 (defn- default-attention-opts [{:keys [config ctx env-result reward credited
                                        curiosity? outcome-goals]}]
-  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)
-        base {:salience (merge
-                         salience
-                         (cond-> {:reward (Math/abs reward)}
-                           (number? (:prediction-error env-result))
-                           (assoc :surprise
-                                  (Math/abs (double (:prediction-error env-result)))))
-                         (hierarchy-runtime/attention-salience (:hierarchy ctx)))
-              :novelty (assoc novelty :action
-                              (if curiosity?
-                                (double (or (:raw-novelty ctx) 0.0))
-                                1.0))
-              :drives (:drives ctx {})
-              :outcome-goals outcome-goals
-              :reward credited}]
-    (merge base (when (:precision-salience? config)
-                  ((:attention-opts @precision-fns) config ctx)))))
+  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)]
+    (hierarchy-runtime/attention-opts
+     {:config config :ctx ctx :env-result env-result :reward reward
+      :credited credited :curiosity? curiosity? :outcome-goals outcome-goals
+      :salience salience :novelty novelty})))
 
 (defn- explicit-next-phi [config ctx env-result]
   (cond
@@ -1062,9 +1016,7 @@
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        gain (if (:precision-gain? config)
-               ((:gain-factor @precision-fns) config ctx)
-               1.0)
+        gain (hierarchy-runtime/learning-gain config ctx)
         [credit' credited0] (credit/compose (:credit ctx)
                                              (learn-signals config ctx env-result reward)
                                              {:eta-scale gain})
@@ -1174,7 +1126,8 @@
         model (or (get-in state [:beliefs :action-model])
                   (:action-model (:regions state)))
         tr (:pending-transition state)]
-    (cond-> {:source :state-snapshot
+    (merge
+     (cond-> {:source :state-snapshot
      :step (long (:step state 0))
      :action (get-in dec [:action])
      :action-vector (get-in dec [:action-vector])
@@ -1207,7 +1160,8 @@
      :terminal? (boolean (:terminal? state))}
       (get-in state [:stage-info :feature-providers])
       (assoc :feature-providers (get-in state [:stage-info :feature-providers])
-             :feature-sources (get-in state [:stage-info :feature-sources])))))
+             :feature-sources (get-in state [:stage-info :feature-sources])))
+     (hierarchy-runtime/telemetry-extras state))))
 
 (defn- attach-decision-telemetry [tel state]
   (let [sel (get-in state [:decision :selection])
@@ -1288,6 +1242,7 @@
                                        :hierarchy :validate? :validate-state?
                                        :feature-providers :state-belief-mode
                                        :state-belief-fn :habitual-explore?
+                                       :inference-mode :hierarchical-inference
                                        :tm-motor-proposal? :tm-motor-weight
                                        :precision-salience? :precision-gain?
                                        :anti-dwell-weight :anti-dwell-scale
@@ -1297,6 +1252,7 @@
                                        :habitual-distill-min-margin
                                        :habitual-distill-max-uncertainty
                                        :habitual-distill-max-delta])))
+        _ (hierarchy-runtime/validate-inference-mode cfg)
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1369,6 +1325,10 @@
                     {:opts opts :ecfg ecfg :grounding grounding0
                      :regions regions0 :beliefs beliefs0 :aspace aspace
                      :needs needs-spec})
+        inference0 (hierarchy-runtime/make-inference-state
+                    {:config cfg :space space :grounding grounding0
+                     :regions regions0 :beliefs beliefs0
+                     :hierarchy hierarchy0})
         skill-tables0 (when (some? skill-cfg)
                         (let [w (long (:width skill-cfg 8))
                               a (long (:actions skill-cfg 2))
@@ -1427,7 +1387,9 @@
                  needs-spec (assoc :needs-config needs-spec)
                  agenda0 (assoc :agenda agenda0)
                  curiosity0 (assoc :curiosity curiosity0 :curiosity-context nil)
-                 grounding0 (assoc :grounding grounding0) hierarchy0 (assoc :hierarchy hierarchy0))
+                 grounding0 (assoc :grounding grounding0)
+                 hierarchy0 (assoc :hierarchy hierarchy0)
+                 inference0 (assoc :inference inference0))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
                                        :descriptor descriptor
@@ -1626,7 +1588,8 @@
         activation-burst (double (tm-burst-fraction tm'))
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
-        scope-candidates (when (= :scope-soft (:state-belief-mode ecfg))
+        scope-candidates (when (and (not (hierarchy-runtime/hierarchical? ecfg))
+                                    (= :scope-soft (:state-belief-mode ecfg)))
                            (let [model (or (:action-model (:regions runtime))
                                            (get-in runtime [:beliefs :action-model]))
                                  scope-bits (sm/sorted-sdr
@@ -1699,8 +1662,9 @@
         ctx4 (cond-> ctx4-pre
                rt-hierarchy (assoc :hierarchy
                                    (or prepared-hierarchy rt-hierarchy)))
+        ctx4-inf (hierarchy-runtime/attach-inference ctx4 runtime ecfg)
         dec-fn (require-collab collab :decision)
-        dec-res (dec-fn ctx4)
+        dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
             (fail! "decision collaborator must return a map" {:result dec-res}))
         action (or (:action dec-res) (get-in dec-res [:decision :action]))
@@ -1716,7 +1680,7 @@
         beliefs1 (if (some? dec-model)
                    (assoc dec-beliefs :action-model dec-model)
                    dec-beliefs)
-        ctx4b (assoc ctx4 :regions regions1 :beliefs beliefs1)
+        ctx4b (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
         raw-actions (or (:action-vector dec-res)
                         (if (map? action) action
                             (if (sequential? action) action [action])))
@@ -1921,6 +1885,8 @@
                           attention')
         credit' (if (contains? learn-res :credit)
                   (:credit learn-res) (:credit runtime))
+        inference' (hierarchy-runtime/finalize-inference
+                     (:inference ctx5) env-result terminal? ecfg)
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))
@@ -1979,7 +1945,8 @@
                                                 :scope-id scope-fine-id
                                                 :obs-key (when curiosity-state
                                                            (curiosity/observation-key raw))}))
-                      hierarchy' (assoc :hierarchy hierarchy'))]
+                      hierarchy' (assoc :hierarchy hierarchy')
+                      inference' (assoc :inference inference'))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

@@ -7,7 +7,8 @@
   adapters, SP/TM, regions/beliefs/EFE, policy/Q/arbiter and telemetry.
   Higher-level loops and checkpoint/restore live in the dedicated stage
   integrations and the synthetic vertical slice."
-  (:require [holon.agent.hierarchy-validation :as hierarchy-validation]
+  (:require [holon.agent.hierarchical-inference :as hierarchical-inference]
+            [holon.agent.hierarchy-validation :as hierarchy-validation]
             [holon.arrays :as arrays]
             [holon.sdr :as sdr]
             [holon.sensory :as sensory]))
@@ -312,7 +313,8 @@
   grounded state/outcome bridge, short-term skill tables and logged reward
   channels. Present blocks are validated against their schema versions."
   [:need-values :drive-features :agenda :curiosity :curiosity-bonus
-   :grounding :skill :credit-channels :credit-reward :hierarchy])
+   :grounding :skill :credit-channels :credit-reward :hierarchy
+   :inference])
 
 (defn- finite-number? [x]
   (and (number? x)
@@ -412,12 +414,16 @@
   (when (some? (:hierarchy state))
     (hierarchy-validation/validate-coordinator (:hierarchy state))))
 
+(defn- check-inference! [state]
+  (when (some? (:inference state))
+    (hierarchical-inference/validate-state (:inference state))))
+
 (defn- validate-integrated-state [state]
   (check-need-values! state :need-values)
   (check-need-values! state :prev-need-values)
   (doseq [check [check-drive-features! check-agenda! check-curiosity!
                  check-grounding! check-skill! check-credit!
-                 check-habitual-pending! check-hierarchy!]]
+                 check-habitual-pending! check-hierarchy! check-inference!]]
     (check state)))
 
 (defn validate-state
