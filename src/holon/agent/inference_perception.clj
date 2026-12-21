@@ -85,10 +85,17 @@
                          (map vector prev rows))]
         (mapv #(Math/log (Math/max (double floor) (double %))) pred)))))
 
-(defn- emission-base [opts state]
+(defn- emission-key [opts state idx]
+  (let [ek (:emission-keys opts)]
+    (cond
+      (map? ek) (get ek state state)
+      (sequential? ek) (nth ek idx state)
+      :else state)))
+
+(defn- emission-base [opts state ekey]
   (let [emission (:emission opts)
         bits (:bits opts)
-        ll (em/log-likelihood emission state bits)
+        ll (em/log-likelihood emission ekey bits)
         precision (em/sdr-precision emission bits)]
     (+ (* precision ll) (channel-term state opts))))
 
@@ -105,7 +112,9 @@
     (im/fail! "level0-log-psi requires an :emission model" {:opts opts}))
   (let [states (state-seq (:states opts))
         floor (validate-floor (:floor opts))
-        base (mapv #(emission-base opts %) states)
+        base (mapv (fn [i state]
+                     (emission-base opts state (emission-key opts state i)))
+                   (range) states)
         prior (transition-log-prior {:action-model (:action-model opts)
                                      :action (:action opts)
                                      :states states

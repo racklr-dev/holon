@@ -36,6 +36,34 @@
     (grounding/state-id registry i)
     (long i)))
 
+(defn- active-state-indices [n action-model registry]
+  (let [from-reg (when (map? registry)
+                   (or (keys (:state->id registry))
+                       (vals (:id->state registry))))
+        from-am (when (and (map? action-model)
+                           (contains? action-model :active-state-indices))
+                  (:active-state-indices action-model))
+        raw (cond
+              (seq from-reg) from-reg
+              (seq from-am) from-am
+              :else [0])
+        idxs (->> raw
+                  (filter #(and (integer? %)
+                                (<= 0 (long %) (dec (long n)))))
+                  (map long) distinct sort vec)]
+    (if (seq idxs) idxs [0])))
+
+(defn- state-active-indices [inf]
+  (let [n (count (:state-ids inf))
+        raw (:active-state-indices inf)]
+    (if (some? raw)
+      (let [idxs (->> raw
+                      (filter #(and (integer? %)
+                                    (<= 0 (long %) (dec (long n)))))
+                      (map long) distinct sort vec)]
+        (if (seq idxs) idxs [0]))
+      (vec (range n)))))
+
 (defn- level-ids [hierarchy idx]
   (vec (canon/sort-canonical
         (keys (get-in hierarchy [:levels idx :basin-map :basin->micros] {})))))
@@ -108,6 +136,14 @@
                   :update-coupling? (:update-coupling? l)})]
     (assoc learner :model (shuffle-coupling-model (:model learner) cfg))))
 
+(defn- initial-chain [opts cfg states]
+  (let [ids (chain-ids (:hierarchy opts) (:registry opts) states)
+        parts (chain-partitions (:hierarchy opts) (count ids))]
+    {:ids ids :parts parts
+     :active (active-state-indices states (:action-model opts) (:registry opts))
+     :sizes (mapv count ids)
+     :counts (seed-counts parts ids cfg)}))
+
 (defn make-state
   "Create the initial :inference state block for the unified inference engine.
   Options: :runtime-config, :action-model, :width (feature-space width),
@@ -116,10 +152,7 @@
   (let [cfg (normalize-config (:runtime-config opts))
         width (config/check-int! :width (:width opts) 1 1000000)
         states (config/check-int! :states (or (:states (:action-model opts)) 1) 1 256)
-        ids (chain-ids (:hierarchy opts) (:registry opts) states)
-        parts (chain-partitions (:hierarchy opts) (count ids))
-        sizes (mapv count ids)
-        counts (seed-counts parts ids cfg)
+        {:keys [ids parts active sizes counts]} (initial-chain opts cfg states)
         model (build-model sizes counts (repeat (dec (count sizes)) 1.0) cfg)
         emission (em/make-model
                   (merge (dissoc (:emission cfg) :max-bits-per-state)
@@ -127,12 +160,22 @@
     {:schema-version schema-version :type :hierarchical-inference
      :config cfg :width width :emission emission
      :learner (make-learner model cfg)
-     :state-ids (first ids) :level-ids ids :partitions parts
+     :state-ids (first ids) :active-state-indices active
+     :level-ids ids :partitions parts
      :timestep 0 :last-observed-state nil :pending-signals nil
      :last-metrics nil :last-decision nil}))
 
 (defn- valid-emission? [m]
   (and (map? m) (pos? (long (:width m 0))) (map? (:states m))))
+
+(defn- validate-active-indices [s]
+  (when (contains? s :active-state-indices)
+    (let [n (count (:state-ids s))
+          a (:active-state-indices s)]
+      (when-not (and (sequential? a) (seq a)
+                     (every? #(and (integer? %) (<= 0 (long %) (dec (long n)))) a)
+                     (= (count a) (count (distinct a))))
+        (config/invalid! "active-state-indices invalid" {:active a})))))
 
 (defn validate-state [s]
   (when-not (and (map? s) (= schema-version (:schema-version s))
@@ -146,7 +189,8 @@
     (when-not (and (sequential? (:state-ids s))
                    (sequential? (:level-ids s))
                    (sequential? (:partitions s)))
-      (config/invalid! "inference chain fields malformed" {})))
+      (config/invalid! "inference chain fields malformed" {}))
+    (validate-active-indices s))
   s)
 
 (defn- cap-count-map [m limit]
@@ -220,10 +264,16 @@
       uniq
       (if-let [i (get (:new-parent-index ctx) old-pid)] [(long i)] []))))
 
+(defn- remap-child-index [ctx old-cid c]
+  (or (get (:new-child-index ctx) old-cid)
+      (when (and (integer? old-cid) (= (long old-cid) (long c))
+                 (< (long c) (long (:new-child-count ctx 0))))
+        (long c))))
+
 (defn- remap-entry [entry ctx]
   (let [old-pid (get (:old-parent-ids ctx) (:p entry))
         old-cid (get (:old-child-ids ctx) (:c entry))
-        nci (get (:new-child-index ctx) old-cid)
+        nci (remap-child-index ctx old-cid (:c entry))
         targets (when (some? nci) (mapped-parents old-pid ctx))
         share (/ (double (:v entry)) (double (max 1 (count targets))))]
     (when (some? nci)
@@ -237,6 +287,7 @@
         old-pm (edge-parent-map (:partitions old-chain) l oc)
         new-pm (edge-parent-map (:partitions new-chain) l nc)]
     {:old-child-ids oc :old-parent-ids op :new-child-index (index-map nc)
+     :new-child-count (count nc)
      :new-parent-index (index-map np) :new-parent-map new-pm
      :children-by-parent (reduce (fn [m c]
                                    (if-let [p (get old-pm c)]
@@ -301,24 +352,30 @@
   (and (= (:ids old-c) (:ids new-c))
        (= (:partitions old-c) (:partitions new-c))))
 
+(defn- chain-synced [inf old-c new-c active]
+  (if (same-chain? old-c new-c)
+    (assoc inf :state-ids (first (:ids new-c))
+           :active-state-indices active)
+    (let [learner (:learner inf)
+          learner' (or (transfer-level1 learner old-c new-c)
+                       (rebuild-learner learner old-c new-c))]
+      (assoc inf :learner learner'
+             :state-ids (first (:ids new-c))
+             :active-state-indices active
+             :level-ids (:ids new-c)
+             :partitions (:partitions new-c)))))
+
 (defn sync-state [inf ctx]
   (let [cfg (:config inf)
         hierarchy (:hierarchy ctx)
         am (or (:action-model (:regions ctx))
                (get-in ctx [:beliefs :action-model]))
         states (long (or (:states am) 1))
+        registry (get-in ctx [:grounding :registry])
         old-c (old-chain inf)
-        new-c (assoc (new-chain hierarchy (get-in ctx [:grounding :registry]) states)
-                     :cfg cfg)]
-    (if (same-chain? old-c new-c)
-      (assoc inf :state-ids (first (:ids new-c)))
-      (let [learner (:learner inf)
-            learner' (or (transfer-level1 learner old-c new-c)
-                         (rebuild-learner learner old-c new-c))]
-        (assoc inf :learner learner'
-               :state-ids (first (:ids new-c))
-               :level-ids (:ids new-c)
-               :partitions (:partitions new-c))))))
+        new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
+        active (active-state-indices states am registry)]
+    (chain-synced inf old-c new-c active)))
 
 (defn marginal-vector [inf l]
   (let [ms (:marginals (:last-result (:learner inf)))
@@ -374,18 +431,29 @@
   (or (:action-model (:regions ctx))
       (get-in ctx [:beliefs :action-model])))
 
+(defn- mask-inactive-psi [inf psi]
+  (let [active (set (state-active-indices inf))]
+    (vec (map-indexed
+          (fn [i v]
+            (if (contains? active i) (double v) Double/NEGATIVE_INFINITY))
+          psi))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
-        base (merge {:emission em-used :states (:state-ids inf) :bits bits
+        states (:state-ids inf)
+        base (merge {:emission em-used :states states :bits bits
+                     :emission-keys (zipmap states (range (count states)))
                      :floor (get-in cfg [:emission :prob-floor] 1.0e-12)}
                     (channel-options ctx cfg))
         am (action-model-of ctx)
-        action (action-id ctx)]
-    (if (and am action)
-      (ip/level0-log-psi
-       (assoc base :action-model am :action action :prev-q (prev-q-map inf 0)))
-      (ip/level0-log-psi base))))
+        action (action-id ctx)
+        psi (if (and am action)
+              (ip/level0-log-psi
+               (assoc base :action-model am :action action
+                      :prev-q (prev-q-map inf 0)))
+              (ip/level0-log-psi base))]
+    (mask-inactive-psi inf psi)))
 
 (defn- higher-psi [inf cfg ctx]
   (for [l (range 1 (count (:level-ids inf)))
@@ -432,15 +500,17 @@
 (defn novelty-mass [inf cfg bits]
   (let [em-model (if (get-in cfg [:ablate :emission?] true)
                    (:emission inf) (uniform-emission (:width inf)))
-        ids (:state-ids inf)
-        n (count ids)
+        active (state-active-indices inf)
+        n (count active)
         prior (double (:novelty-prior cfg 0.05))
-        ll-known (em/log-likelihoods em-model ids bits)
+        prec (em/sdr-precision em-model bits)
+        ll-known (em/log-likelihoods em-model active bits)
         lp-known (if (pos? n)
                    (Math/log (max 1.0e-12 (/ (- 1.0 prior) (double n)))) 0.0)
         lls (concat (when (pos? n)
-                      (for [id ids] (+ (double (get ll-known id 0.0)) lp-known)))
-                    [(+ (em/novelty-log-likelihood em-model bits)
+                      (for [i active]
+                        (+ (* prec (double (get ll-known i 0.0))) lp-known)))
+                    [(+ (* prec (em/novelty-log-likelihood em-model bits))
                         (Math/log (max 1.0e-12 prior)))])
         z (inf/log-sum-exp lls)
         nov (double (last lls))]
@@ -452,10 +522,11 @@
   (if-not (and (:learn? cfg) (get-in cfg [:ablate :emission?] true))
     (:emission inf)
     (let [q0 (first (:marginals result))
-          ids (:state-ids inf)
+          active (set (state-active-indices inf))
           reps (into {} (keep-indexed (fn [i q]
-                                        (when (> (double q) 0.0)
-                                          [(nth ids i) (double q)]))
+                                        (when (and (contains? active i)
+                                                   (> (double q) 0.0))
+                                          [(long i) (double q)]))
                                       q0))
           em1 (if (seq reps)
                 (em/update (:emission inf) bits reps
