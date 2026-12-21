@@ -400,6 +400,18 @@
      :transition (closed-transition-map closed si nsii)
      :pending closed}))
 
+(defn- region-shock? [regs]
+  (goals/region-shock? {:regions regs}))
+
+(defn- pending-shock? [ctx env-obs env-result regions1]
+  (boolean
+   (or (true? (:shock? env-result)) (true? (:shock env-result))
+       (true? (:shock? env-obs)) (true? (:shock env-obs))
+       (region-shock? (:regions env-result))
+       (region-shock? (:regions env-obs))
+       (region-shock? regions1)
+       (region-shock? (:regions ctx)))))
+
 (defn- pending-env-result [pending]
   (merge
    {:reward (:reward pending)
@@ -1676,8 +1688,7 @@
                               :next-need-values next-values
                               :uncertainty (double (or (:uncertainty env-obs) 0.0))
                               region-id-key (get-in env-result [:transition region-id-key])
-                              :shock? (boolean (or (true? (:shock? env-result))
-                                                   (true? (:shock env-result))))
+                              :shock? (pending-shock? ctx4b env-obs env-result regions1)
                               :shock-residual (or (:shock-residual env-result)
                                                   (:shock-residual env-obs))
                               :drive-residual (or (:drive-residual env-result)

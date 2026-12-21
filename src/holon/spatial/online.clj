@@ -1457,15 +1457,13 @@
   [state new-hints]
   (let [ch (canonical-hints new-hints)
         derived (derive-hints ch)
-        s0 (assoc state
-                  :hints ch
-                  :rel-pairs (:rel-pairs derived)
-                  :rel-partners (:rel-partners derived)
-                  :id-groups (:id-groups derived)
-                  :id-roots (:id-roots derived)
-                  :coord-anchors (:coord-anchors derived))]
+        s0 (assoc state :hints ch :rel-pairs (:rel-pairs derived)
+                  :rel-partners (:rel-partners derived) :id-groups (:id-groups derived)
+                  :id-roots (:id-roots derived) :coord-anchors (:coord-anchors derived))]
     (if (:frozen? s0)
-      s0
+      (if-let [^longs m (:skip-masks s0)]
+        (rebuild-skip-masks (assoc s0 :skip-masks (copy-longs m)))
+        s0)
       (let [work (clone-state s0)
             work (if (:skip-masks work) (rebuild-skip-masks work) work)
             [s1 dirty0 force] (tracked-anchor-changes! work)

@@ -5,9 +5,43 @@
   distance-to-range^exponent outside (continuous at the range boundaries),
   and aggregate drive is (sum_i drive_i)^(1/m). Goals are the same object as
   log-preferences C_i = -drive_i for preference scoring."
-)
+  (:require [holon.region.calibration :as calibration]))
 
 (set! *unchecked-math* true)
+
+(def ^:private region-calibration-key (keyword "region" "calibration"))
+
+(defn calibration-shock?
+  "True when a calibration map carries an active shock regime, alarm or
+  CUSUM threshold crossing."
+  [m]
+  (and (map? m)
+       (or (= :shock (:regime m))
+           (some? (:last-alarm m))
+           (and (number? (:cusum-pos m))
+                (>= (double (:cusum-pos m)) (double calibration/cusum-h)))
+           (and (number? (:cusum-neg m))
+                (>= (double (:cusum-neg m)) (double calibration/cusum-h))))))
+
+(defn- channel-calibrations [regs]
+  (let [root (or (:regions regs) regs)]
+    (mapcat (fn [r]
+              (keep #(when (map? (:calibration %)) (:calibration %))
+                    (vals (:channels r {}))))
+            (vals (if (map? root) root {})))))
+
+(defn region-shock?
+  "True when region channel calibration state or ctx calibration maps carry
+  an active shock signal."
+  [ctx]
+  (let [regs (:regions ctx)
+        roots (remove nil? [regs (when (map? regs) (:regions regs))])
+        top (mapcat (fn [r] (vals (or (:channel-calibration r) {})))
+                    (filter map? roots))
+        chans (mapcat #(channel-calibrations %) (filter map? roots))
+        extra (vals (or (get ctx region-calibration-key) {}))
+        extra2 (vals (or (:calibrations ctx) {}))]
+    (boolean (some calibration-shock? (concat top chans extra extra2)))))
 
 (def default-total-exponent
   "Default m in D(H) = (sum_i drive_i)^(1/m)."

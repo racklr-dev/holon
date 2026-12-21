@@ -433,6 +433,7 @@
         src (long-array (map (comp index first) srcs))
         node {:id id
               :kind (node-kind cfg n)
+              :perceptual? (boolean (:perceptual? n))
               :level (:level n)
               :parents (vec (filter has? (:parents n)))
               :neighbors (vec (filter has? (:neighbors n)))
@@ -1580,6 +1581,25 @@
         (doseq [slot update-slots] (one! slot))
         (dotimes [slot (count active-idxs)] (one! slot))))))
 
+(defn- mark-mode-nodes [model active-idxs update-slots perceptual?]
+  (let [idxs (if update-slots
+               (mapv #(nth active-idxs (long %)) update-slots)
+               active-idxs)
+        mark (fn [node]
+               (if (= perceptual? (:perceptual? node))
+                 node (assoc node :perceptual? perceptual?)))]
+    (update model :nodes
+            (fn [nodes]
+              (reduce (fn [ns i] (update ns (long i) mark)) nodes idxs)))))
+
+(defn- finish-observe [model {:keys [bin unit se n-upd C]}]
+  (assoc model
+         :bin bin :unit unit
+         :stats (-> (:stats model)
+                    (update :bins inc)
+                    (update :se + se)
+                    (update :points + (* n-upd C)))))
+
 (defn- bump-parent-coobs! [node updated]
   (let [^longs ch (:child-idx node)
         ^doubles co (:child-coobs node)
@@ -1739,13 +1759,9 @@
        (observe-refresh-all! model active-idxs update-slots
                              {:small? small? :cusum? cusum? :bin bin})
        (bump-child-coobs! model active-idxs update-slots)
-       (assoc model
-              :bin bin
-              :unit unit
-              :stats (-> (:stats model)
-                         (update :bins inc)
-                         (update :se + se)
-                         (update :points + (* n-upd C))))))))
+       (finish-observe
+        (mark-mode-nodes model active-idxs update-slots perceptual?)
+        {:bin bin :unit unit :se se :n-upd n-upd :C C})))))
 
 (defn- project-node
   "Projected [mu-copy alpha-copy] for one node: excitation capped at
@@ -1853,16 +1869,18 @@
   multiple coarse parents. Before any parent observation all weights are 1."
   [node]
   (let [^longs ch (:child-idx node)
-        nch (alength ch)
-        po (aget ^doubles (:obs node) 0)
-        ^doubles co (:child-coobs node)
-        weights (double-array nch)]
-    (dotimes [j nch]
-      (let [c (if (and (some? co) (< j (alength co)))
-                (aget co j)
-                0.0)]
-        (aset weights j (child-activity-share po c))))
-    [ch weights]))
+        nch (alength ch)]
+    (if-not (:perceptual? node)
+      [ch (ones nch)]
+      (let [po (aget ^doubles (:obs node) 0)
+            ^doubles co (:child-coobs node)
+            weights (double-array nch)]
+        (dotimes [j nch]
+          (let [c (if (and (some? co) (< j (alength co)))
+                    (aget co j)
+                    0.0)]
+            (aset weights j (child-activity-share po c))))
+        [ch weights]))))
 
 (defn predict-rates
   "Projected one-step-ahead rates for every node, map id -> double-array,
@@ -3707,4 +3725,13 @@
       (doseq [node new-nodes
               :when (not (contains? old-index (:id node)))]
         (java.util.Arrays/fill ^doubles (:disp node) u)))
-    (refresh! (merge mdl (select-keys old [:bin :stats :unit])))))
+    (let [mdl' (update mdl :nodes
+                       (fn [nodes]
+                         (mapv (fn [node]
+                                 (if-let [pidx (get old-index (:id node))]
+                                   (assoc node :perceptual?
+                                          (boolean (:perceptual?
+                                                    (nth old-nodes (long pidx)))))
+                                   node))
+                               nodes)))]
+      (refresh! (merge mdl' (select-keys old [:bin :stats :unit]))))))

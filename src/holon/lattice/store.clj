@@ -20,7 +20,9 @@
             [holon.lattice.model :as lat]
             [holon.store :as store]))
 
-(def format-version 2)
+(def format-version 3)
+
+(def ^:private compatible-formats #{2 format-version})
 
 (def saved-double-keys
   "Learned/state double arrays stored per node: sufficient statistics,
@@ -60,17 +62,22 @@
 
 (defn decode-into!
   "Fill `node`'s arrays from `data` when the stored key set and shapes
-  agree; throws ex-info otherwise. Returns `node`."
-  [node ^bytes data]
-  (let [arrays (store/decode-arrays-typed data long-set)
-        expected (set (keys (node-arrays node)))
-        got (set (keys arrays))]
-    (when-not (= expected got)
-      (throw (ex-info "stored node arrays do not fit the model"
-                      {:id (:id node)
-                       :missing (vec (remove got expected))
-                       :extra (vec (remove expected got))})))
-    (doseq [[k a] arrays]
+  agree; throws ex-info otherwise. Optional :allow-missing keys permit
+  backward-compatible decode of older format blobs. Returns `node`."
+  ([node data] (decode-into! node data nil))
+  ([node ^bytes data opts]
+   (let [arrays (store/decode-arrays-typed data long-set)
+         expected (set (keys (node-arrays node)))
+         got (set (keys arrays))
+         missing (remove got expected)
+         extra (remove expected got)
+         allow (set (:allow-missing opts #{}))]
+     (when-not (and (empty? extra) (every? allow missing))
+       (throw (ex-info "stored node arrays do not fit the model"
+                       {:id (:id node)
+                        :missing (vec missing)
+                        :extra (vec extra)})))
+     (doseq [[k a] arrays]
       (let [target (get node k)]
         (when-not (same-array-shape? k a target)
           (let [alen (if (contains? long-set k)
@@ -81,10 +88,10 @@
                        (alength ^doubles target))]
             (throw (ex-info "stored node array shape mismatch"
                             {:id (:id node) :key k :expected tlen :actual alen}))))
-        (if (contains? long-set k)
-          (System/arraycopy ^longs a 0 ^longs target 0 (alength ^longs a))
-          (System/arraycopy ^doubles a 0 ^doubles target 0 (alength ^doubles a)))))
-    node))
+         (if (contains? long-set k)
+           (System/arraycopy ^longs a 0 ^longs target 0 (alength ^longs a))
+           (System/arraycopy ^doubles a 0 ^doubles target 0 (alength ^doubles a)))))
+     node)))
 
 (defn node->row
   "One node row: structure links (including resolved :kind, :sources and
@@ -96,6 +103,7 @@
                    :parents (:parents node)
                    :neighbors (:neighbors node)
                    :children (:children node)
+                   :perceptual? (boolean (:perceptual? node))
                    :sources (:sources node)
                    :order order})
    :data (encode-node node)})
@@ -118,25 +126,28 @@
 (defn assemble
   "A working model from its header part and node rows."
   [header node-rows]
-  (when-not (= format-version (:format header))
-    (throw (ex-info (if (= 1 (:format header))
-                      "unsupported lattice model format 1 (legacy pre-per-channel ta shape); expected format 2"
-                      (str "unsupported lattice model format " (pr-str (:format header))
-                           "; expected format " format-version))
-                    {:format (:format header) :expected format-version})))
+  (let [fmt (:format header)]
+    (when-not (contains? compatible-formats fmt)
+      (throw (ex-info (if (= 1 fmt)
+                        "unsupported lattice model format 1 (legacy pre-per-channel ta shape); expected format 3"
+                        (str "unsupported lattice model format " (pr-str fmt)
+                             "; expected format " format-version))
+                      {:format fmt :expected format-version}))))
   (let [linked (sort-by (comp :order second)
                         (map (juxt identity row-links) node-rows))
         structure {:nodes (vec (for [[row links] linked]
                                  (merge {:id (:id row) :level (:level row)}
-                                        (select-keys links [:kind :parents :neighbors :children]))))}
+                                        (select-keys links [:kind :parents :neighbors :children :perceptual?]))))}
         mdl (lat/create structure (dissoc (:config header) :kind-fn)
-                        (lat/data->pool (:pool header)))]
+                        (lat/data->pool (:pool header)))
+        legacy2? (= 2 (:format header))]
     (doseq [[[row links] node] (map vector linked (:nodes mdl))]
       (when (and (contains? links :sources)
                  (not= (:sources links) (:sources node)))
         (throw (ex-info "stored node sources do not fit the structure"
                         {:id (:id row)})))
-      (decode-into! node (:data row)))
+      (decode-into! node (:data row)
+                    (when legacy2? {:allow-missing #{:child-coobs}})))
     (merge mdl (select-keys header [:bin :stats :unit]))))
 
 (defn save-model!

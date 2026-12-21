@@ -165,28 +165,6 @@
 
 (def ^:private region-calibration-key (keyword "region" "calibration"))
 
-(defn- calibration-shock? [m]
-  (and (map? m)
-       (or (= :shock (:regime m))
-           (some? (:last-alarm m))
-           (and (number? (:cusum-pos m))
-                (>= (double (:cusum-pos m)) (double calibration/cusum-h)))
-           (and (number? (:cusum-neg m))
-                (>= (double (:cusum-neg m)) (double calibration/cusum-h))))))
-
-(defn- region-shock? [ctx]
-  (let [root (or (:regions (:regions ctx)) (:regions ctx))
-        cals (filter map? [(:channel-calibration root)
-                           (get ctx region-calibration-key)
-                           (:calibrations ctx)])
-        vals1 (mapcat vals cals)
-        channel-maps (mapcat (fn [r] (mapcat (fn [ch] (if (map? (:calibration ch))
-                                                         [(:calibration ch)]
-                                                         []))
-                                             (vals (or (:channels r) {}))))
-                             (vals (or (:regions root) {})))]
-    (boolean (some calibration-shock? (concat vals1 channel-maps)))))
-
 (defn- hierarchy-shock? [ctx]
   (let [h (:hierarchy ctx)
         s (:shock h)
@@ -196,7 +174,7 @@
                  (and (some? lst) (or (nil? tick) (= (long lst) (long tick))))))))
 
 (defn- threat-flags [ctx]
-  {:calibration-shock? (region-shock? ctx)
+  {:calibration-shock? (goals/region-shock? ctx)
    :hier? (hierarchy-shock? ctx)
    :cusum? (or (some? (:shock-alarm ctx))
                (some? (get-in ctx [:cusum :last-alarm])))
