@@ -101,7 +101,3 @@
         mi (- ho hcond)]
     (if (< mi 0.0) 0.0 mi)))
 
-(defn drive->log-preference
-  "Map of need id -> -drive, the preference view of a drive map."
-  [drives]
-  (into {} (for [[id d] drives] [id (- (double d))])))

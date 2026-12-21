@@ -423,7 +423,7 @@
              :outcomes (into {} (for [need needs] [(:id need) {}]))}
      :efe-opts {:horizon 2 :gamma 0.9 :costs (vec (repeat a-count 0.0))
                 :beam-width 4}
-     :combine {:planning-uncertainty-threshold 0.35}
+     :combine {}
      :scope-observation-fn
      (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
      :regions-event-fn

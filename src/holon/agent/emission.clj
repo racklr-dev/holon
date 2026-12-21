@@ -37,11 +37,6 @@
 (defn- opt [opts k]
   (get opts k (get defaults k)))
 
-(defn- validate-option [opts k pred]
-  (when-not (pred (opt opts k))
-    (im/fail! (str "emission :" (name k) " invalid") {:field k :value (opt opts k)}))
-  (opt opts k))
-
 (defn- opt-kbar [raw]
   (when-not (or (nil? raw) (and (im/finite-number? raw) (pos? (double raw))))
     (im/fail! "emission :kbar must be nil or positive finite" {:kbar raw}))

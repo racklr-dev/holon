@@ -467,11 +467,6 @@
           (assoc-in model [:portals k] row')))
       model)))
 
-(defn shock-discount-portal
-  "Shock-discount portal counts for source->target by factor in [0,1]."
-  [model source target factor]
-  (forget-portal model source target factor))
-
 (defn- add-values [x y]
   (+ (double x) (double y)))
 

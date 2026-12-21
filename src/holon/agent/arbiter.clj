@@ -158,41 +158,6 @@
                  :active active' :archived archived'))
         arb))))
 
-(defn- forget-var
-  "Forget one feature variance toward the prior variance by precision
-  interpolation: tau' = gamma*tau + (1-gamma)/prior, v' = 1/tau'. Bounded by
-  prior (v' in [v, prior] when v <= prior and prior > 0)."
-  ^double [^double v ^double gamma ^double prior]
-  (cond
-    (== gamma 1.0) v
-    (<= prior 0.0) 0.0
-    (<= v 0.0) 0.0
-    :else (/ (* v prior)
-             (+ (* gamma prior) (* (- 1.0 gamma) v)))))
-
-(defn- forget-dt
-  "Lazy per-feature forgetting by `dt` observes using the closed form of the
-  precision interpolation (exact for dt=1 via forget-var)."
-  ^double [^double v ^double gamma ^double prior ^long dt]
-  (cond
-    (== gamma 1.0) v
-    (<= prior 0.0) 0.0
-    (<= v 0.0) 0.0
-    (<= dt 0) v
-    (== v prior) prior
-    (== dt 1) (forget-var v gamma prior)
-    :else
-    (let [gp (Math/pow gamma (double dt))]
-      (if (== gp 0.0)
-        prior
-        (let [res (/ (* v prior)
-                     (+ (* gp prior) (* (- 1.0 gp) v)))]
-          (if (or (Double/isNaN res) (Double/isInfinite res))
-            prior
-            (let [lo (Math/min v prior)
-                  hi (Math/max v prior)]
-              (if (< res lo) lo (if (> res hi) hi res)))))))))
-
 (defn- forget-v-gp
   ^double [^double v ^double prior ^double gp]
   (cond

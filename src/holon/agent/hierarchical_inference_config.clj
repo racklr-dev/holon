@@ -15,7 +15,7 @@
              :coupling-prune 1.0e-12 :max-sweeps 1 :min-pi 0.05
              :max-pi 5.0 :step-size 0.2 :backtracks 4 :lambda 0.2
              :grad-tol 1.0e-8}
-   :learn? true :max-states 16 :max-basins 16
+   :learn? true
    :max-coupling-entries 256 :max-observe-bits 64
    :novelty-prior 0.05 :channel-weights {}
    :diffusion-steps 8 :diffusion-decay 0.85
@@ -87,8 +87,7 @@
   l)
 
 (defn- check-caps [cfg]
-  (doseq [[k lo hi] [[:max-states 1 256] [:max-basins 1 64]
-                     [:max-coupling-entries 1 100000]
+  (doseq [[k lo hi] [[:max-coupling-entries 1 100000]
                      [:max-observe-bits 1 4096]
                      [:diffusion-steps 0 64]]]
     (check-int! k (get cfg k) lo hi))

@@ -12,9 +12,6 @@
 
 (set! *unchecked-math* true)
 
-(defn- invalid! [msg data]
-  (throw (ex-info msg (merge {:error :invalid-hierarchy} data))))
-
 (defn- inverse-transfer [transfer-map]
   (reduce-kv (fn [m old-ids new-ids]
                (reduce (fn [m2 new-id]

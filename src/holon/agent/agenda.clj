@@ -65,7 +65,6 @@
   [agenda]
   (ranked-entries agenda))
 
-(defn top-concern [agenda] (first (ranking agenda)))
 (defn focus [agenda k] (vec (take (long k) (map :id (ranking agenda)))))
 
 (defn- cooling? [cooldowns tick id]

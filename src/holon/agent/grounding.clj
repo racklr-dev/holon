@@ -196,20 +196,6 @@
               [m2 reg'])
       :else [model (if (some? ri) (archive-state reg retired) reg)])))
 
-(defn merge-region-maps
-  "Update registry for region map lifecycle: new regions bind, retired regions
-  archive, merged survivor/retired combine rows via merge-region-transition.
-  regions map id -> {:members ...}; returns [registry']. IDs without active
-  rows allocate on birth; split new ids allocate separate rows."
-  [reg old-regions new-regions]
-  (let [old-ids (set (keys old-regions))
-        new-ids (set (keys new-regions))
-        born (sort-by str (remove old-ids new-ids))
-        dead (sort-by str (remove new-ids old-ids))
-        reg (reduce (fn [r id] (first (ensure-state r id))) reg born)
-        reg (reduce (fn [r id] (archive-state r id)) reg dead)]
-    reg))
-
 (def factored-schema-version 2)
 
 (defn factored-schema? [schema]
@@ -265,9 +251,6 @@
              :outcomes (event-outcomes type (or max-count 0))}
       (= type :count) (assoc :K (inc max-count) :max-count max-count)
       (= type :binary) (assoc :K 2))))
-
-(defn- valid-modality-weight? [w]
-  (and (number? w) (canon/finite-number? w) (>= (double w) 0.0)))
 
 (defn- schema-fail [msg data]
   (throw (ex-info msg (assoc data :error :invalid-outcome-schema))))
