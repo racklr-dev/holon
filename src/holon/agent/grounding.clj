@@ -7,7 +7,10 @@
   IDs are discretized per-need drive-delta bins plus optional event
   categories; EFE preference distributions derive from goals/log-preference
   drive reduction. Default-off, EDN-safe/checkpointable, no domain tokens."
-  (:require [holon.agent.goals :as goals]
+  (:require [holon.agent.emission :as emission]
+            [holon.agent.goals :as goals]
+            [holon.agent.inference-model :as inference-model]
+            [holon.agent.state-discovery :as state-discovery]
             [holon.canonical :as canon]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]))
@@ -30,7 +33,7 @@
   ([{:keys [max-active embeddings]}]
    {:schema-version schema-version :max-active (long (or max-active 64))
     :embeddings (or embeddings {}) :id->state {} :state->id {}
-    :next-index 0 :active [] :archived {} :overflow 0}))
+    :next-index 0 :active [] :archived {} :free-indices [] :overflow 0}))
 
 (defn- check-space [reg]
   (when-not (and (map? reg) (= schema-version (:schema-version reg)))
@@ -42,23 +45,25 @@
 
 (defn ensure-state
   "Return [registry' idx]. Existing active IDs keep their index; unseen IDs
-  allocate the next index (birth), bounded by :max-active / model state
-  capacity on :next-index (archived IDs keep their indices and are never
-  reused). Throws explicitly when bounded capacity is exhausted."
+  consume a deterministic free slot before extending :next-index. Ordinary
+  archived IDs remain monotonic; only atomically merged slots are recycled."
   [reg id]
   (check-space reg)
   (if-let [i (get-in reg [:id->state id])]
     [reg (long i)]
-    (let [n (long (:next-index reg))
+    (let [free (vec (:free-indices reg))
+          recycled? (seq free)
+          n (long (if recycled? (first free) (:next-index reg)))
           max-e (long (:max-active reg))]
-      (when (>= n max-e)
+      (when (and (not recycled?) (>= n max-e))
         (throw (ex-info "state registry active state capacity exhausted"
                         {:max-active max-e :next-index n
                          :active (count (:active reg)) :id id})))
       (let [reg' (-> reg
+                     (assoc :free-indices (if recycled? (vec (rest free)) free))
                      (assoc-in [:id->state id] n)
                      (assoc-in [:state->id n] id)
-                     (assoc :next-index (inc n)
+                     (assoc :next-index (if recycled? (:next-index reg) (inc n))
                             :active (conj (vec (:active reg)) id)))]
         [reg' n]))))
 
@@ -178,15 +183,17 @@
   "Merge retired state into survivor: collapse outgoing rows and incoming
   columns of the retired latent state into the survivor for both transition
   and outcome Dirichlet counts (retired row/columns become zero), then
-  archive the retired external ID without index reuse. Returns
-  [model registry']."
+  archive the retired external ID and expose its slot for deterministic reuse.
+  Returns [model registry']."
   [model reg survivor retired]
   (let [si (state-index reg survivor)
         ri (state-index reg retired)
         both? (and (some? si) (some? ri))]
     (cond
       (and both? (= (long si) (long ri))) [model reg]
-      both? (let [reg' (archive-state reg retired)
+      both? (let [reg' (-> (archive-state reg retired)
+                           (update :free-indices conj (long ri))
+                           (update :free-indices #(vec (sort %))))
                   m1 (belief/reset-prepared-cache
                       (merge-model-states model (long si) (long ri)))
                   m2 (if (contains? m1 :active-state-indices)
@@ -195,6 +202,37 @@
                        m1)]
               [m2 reg'])
       :else [model (if (some? ri) (archive-state reg retired) reg)])))
+
+(defn merge-and-recycle
+  "Atomically fold retired evidence into survivor across action, emission,
+  coupling, and alias state, then expose the retired slot for deterministic
+  reuse. Returns one complete value with cache invalidation metadata."
+  [{:keys [action-model registry emission inference-model state-discovery
+           survivor-id retired-id]
+    :as current}]
+  (let [si (state-index registry survivor-id)
+        ri (state-index registry retired-id)]
+    (cond
+      (or (nil? si) (nil? ri))
+      (assoc current :cache-invalidated false)
+      (= (long si) (long ri))
+      (assoc current :cache-invalidated false)
+      :else
+      (let [[model registry'] (merge-states action-model registry
+                                            survivor-id retired-id)
+            registry' (update registry' :free-indices
+                              (fn [free]
+                                (vec (sort (distinct (conj (vec free) (long ri)))))))]
+        (assoc current
+               :action-model model
+               :registry registry'
+               :emission (emission/merge-states emission si ri)
+               :inference-model (inference-model/merge-state-evidence
+                                 inference-model si ri)
+               :state-discovery (state-discovery/merge-states
+                                 state-discovery survivor-id retired-id)
+               :cache-invalidated true
+               :freed-index (long ri))))))
 
 (def factored-schema-version 2)
 

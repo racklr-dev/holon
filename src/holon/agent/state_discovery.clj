@@ -101,3 +101,23 @@
 
 (defn snapshot [state]
   (edn/read-string (pr-str state)))
+
+
+(defn merge-states
+  "Fold retired alias evidence into survivor and remove retired parent IDs."
+  [state survivor retired]
+  (if (= survivor retired)
+    state
+    (let [a (get-in state [:aliases survivor])
+          b (get-in state [:aliases retired])
+          merged (when (or a b)
+                   {:context-bits (vec (distinct (concat (:context-bits a)
+                                                         (:context-bits b))))
+                    :error-streak (max (long (:error-streak a 0))
+                                       (long (:error-streak b 0)))
+                    :stable-count (max (long (:stable-count a 0))
+                                       (long (:stable-count b 0)))
+                    :contexts (into (set (:contexts a #{})) (:contexts b #{}))})]
+      (assoc state :aliases
+             (cond-> (dissoc (:aliases state) retired)
+               merged (assoc survivor merged))))))

@@ -387,3 +387,21 @@
     (if (map? emission)
       (make-model emission)
       (im/fail! "emission snapshot missing model" {:snapshot snap}))))
+
+
+(defn merge-states
+  "Fold retired emission evidence into survivor and remove the retired node."
+  [model survivor retired]
+  (let [a (get-in model [:states survivor])
+        b (get-in model [:states retired])]
+    (cond
+      (and a b (= (long survivor) (long retired))) model
+      (and a b)
+      (let [n (+ (double (:n a)) (double (:n b)))
+            counts (merge-with + (:counts a) (:counts b))]
+        (assoc model :states
+               (-> (:states model)
+                   (dissoc retired)
+                   (assoc survivor
+                          {:n n :counts counts :Z (baseline-Z model n counts)}))))
+      :else model)))

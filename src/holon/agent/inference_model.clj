@@ -364,3 +364,22 @@
     (when-not (map? model)
       (fail! "inference snapshot missing model map" {:snapshot snap}))
     (make-model model)))
+
+
+(defn merge-state-evidence
+  "Fold retired parent/child coupling evidence into survivor and rebuild log-G."
+  [model survivor retired]
+  (if (= (long survivor) (long retired))
+    model
+    (let [remap (fn [x] (if (= (long x) (long retired)) (long survivor) (long x)))
+          counts (mapv (fn [level]
+                         (reduce-kv (fn [m [p c] v]
+                                      (let [p' (remap p) c' (remap c)]
+                                        (assoc m [p' c']
+                                               (+ (double (get m [p' c'] 0.0))
+                                                  (double v)))))
+                                    {} level))
+                       (:coupling-counts model))
+          model' (assoc model :coupling-counts counts)]
+      (assoc model' :log-G
+             (coupling-log-G model' (get model :coupling-prior 1.0))))))

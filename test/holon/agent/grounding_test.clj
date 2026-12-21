@@ -2,8 +2,12 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.efe :as efe]
+            [holon.agent.emission :as em]
             [holon.agent.goals :as goals]
-            [holon.agent.grounding :as gr]))
+            [holon.agent.grounding :as gr]
+            [holon.agent.inference-model :as im]
+            [holon.agent.state-discovery :as sd]
+            [holon.region.belief :as belief]))
 
 (deftest grounding-registry-outcomes-preferences-and-efe-flip
   (let [reg0 (gr/make-state-registry {:max-active 4})
@@ -180,3 +184,71 @@
     (is (= model m2))
     (is (= reg1 r2))
     (is (not (contains? (:archived r2) :b)))))
+
+
+(deftest merge-and-recycle-is-atomic-beyond-capacity
+  (let [reg0 (first (gr/ensure-state
+                     (first (gr/ensure-state
+                             (gr/make-state-registry {:max-active 2}) :s0)) :s1))
+        action (assoc (gr/grounded-action-model reg0 {:actions 1 :outcomes 2})
+                      :transition-counts [1.0 2.0 3.0 4.0]
+                      :outcome-counts [1.0 2.0 3.0 4.0])
+        action (belief/with-prepared-cache action {:stale true})
+        emission (em/make-model
+                  {:width 2 :states {0 {:n 4.0 :counts {0 4.0}}
+                                     1 {:n 6.0 :counts {1 6.0}}}})
+        inference (im/make-model
+                   {:sizes [2 2] :log-G [[[0.0 0.0] [0.0 0.0]]]
+                    :coupling-counts [{[0 0] 1.0 [0 1] 2.0
+                                       [1 0] 3.0 [1 1] 4.0}]})
+        discovery (assoc (sd/make-state)
+                         :aliases {:s0 {:context-bits [0] :contexts #{[0]}
+                                        :error-streak 1 :stable-count 1}
+                                   :s1 {:context-bits [1] :contexts #{[1]}
+                                        :error-streak 1 :stable-count 1}})
+        initial {:registry reg0 :action-model action :emission emission
+                 :inference-model inference :state-discovery discovery}
+        result (loop [n 1 current initial]
+                 (if (> n 20)
+                   current
+                   (let [retired (keyword (str "s" n))
+                         next-id (keyword (str "s" (inc n)))
+                         merged (gr/merge-and-recycle
+                                 (assoc current :survivor-id :s0 :retired-id retired))
+                         [registry idx] (gr/ensure-state (:registry merged) next-id)]
+                     (is (= 1 idx) (str "cycle " n " reuses the retired slot"))
+                     (is (= 2 (:next-index registry)))
+                     (is (nil? (gr/state-index registry retired)))
+                     (is (nil? (get-in merged [:state-discovery :aliases retired])))
+                     (is (= 2 (count (:active registry))))
+                     (is (= 10.0 (reduce + 0.0 (:transition-counts
+                                                (:action-model merged)))))
+                     (is (= 10.0 (get-in merged [:emission :states 0 :n])))
+                     (is (not (contains? (get-in merged [:emission :states]) 1)))
+                     (is (= 10.0 (get-in merged [:inference-model
+                                                :coupling-counts 0 [0 0]])))
+                     (is (nil? @(belief/prepared-cache-holder
+                                 (:action-model merged))))
+                     (recur (inc n)
+                            (assoc merged :registry registry
+                                   :action-model
+                                   (gr/sync-action-model-indices
+                                    (:action-model merged) registry))))))]
+    (is (= #{:s0 :s21} (set (get-in result [:registry :active]))))
+    (is (= [0.0 0.0]
+           (subvec (vec (get-in result [:action-model :transition-counts])) 2 4)))
+    (is (= [0.0 0.0]
+           (subvec (vec (get-in result [:action-model :outcome-counts])) 2 4))
+        "reused slots contain no retired evidence")
+    (is (= #{:s0} (set (keys (get-in result [:state-discovery :aliases])))))
+    (is (= (:inference-model result)
+           (im/restore (im/snapshot (:inference-model result)))))
+    (is (= (:emission result) (em/restore (em/snapshot (:emission result)))))
+    (is (= (:registry result) (edn/read-string (pr-str (:registry result)))))
+    (is (= (efe/select-action (:action-model result)
+                              {:state 0 :preferences [0.0 0.0]
+                               :horizon 2 :selection-mode :argmax})
+           (efe/select-action (:action-model result)
+                              {:state 0 :preferences [0.0 0.0]
+                               :horizon 2 :selection-mode :argmax})))
+    (is (true? (:cache-invalidated result)))))
