@@ -435,10 +435,14 @@
     (inference-policy/policy-posterior props)))
 
 (defn refine-decision [action-space config ctx res]
-  (let [sel (refined-policy action-space config ctx res)]
-    (assoc res :selection sel :action (:action sel)
-           :action-vector (or (:action-vector sel) (:action-vector res))
-           :action-sdr (or (:action-sdr sel) (:action-sdr res)))))
+  (let [sel (refined-policy action-space config ctx res)
+        action (:action sel)
+        same-action? (= action (:action res))]
+    (assoc res :selection sel :action action
+           :action-vector (or (:action-vector sel)
+                              (when same-action? (:action-vector res)))
+           :action-sdr (or (:action-sdr sel)
+                           (when same-action? (:action-sdr res))))))
 
 (defn attention-opts
   [{:keys [config ctx env-result reward credited curiosity? outcome-goals

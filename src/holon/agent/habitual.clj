@@ -423,13 +423,15 @@
                 :last-v-delta td)
          (dissoc :critic)))))
 
-(defn- convert-action-map [m]
+(defn- convert-id-map [m vf]
   (into {}
         (for [[k v] m]
           (if (integer? k)
-            [(long k) (double v)]
+            [(long k) (vf v)]
             (throw (ex-info "arbiter action ids must be integers"
                             {:error :invalid-habitual :id k}))))))
+
+(defn- convert-action-map [m] (convert-id-map m double))
 
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features
@@ -443,11 +445,12 @@
                       {:error :invalid-habitual :chosen chosen})))
     [arb' {:action (long chosen)
            :chosen (long chosen)
-           :scores (convert-action-map (:scores info))
-           :means (convert-action-map (:means info))
-           :vars (convert-action-map (:vars info))
-           :sds (convert-action-map (:sds info))
-           :precisions (convert-action-map (:precisions info))}]))
+           :scores (convert-id-map (:scores info) double)
+           :means (convert-id-map (:means info) double)
+           :vars (convert-id-map (:vars info) double)
+           :sds (convert-id-map (:sds info) double)
+           :precisions (convert-id-map (:precisions info) double)
+           :feature-counts (convert-id-map (:feature-counts info) long)}]))
 
 
 (defn- distill-options [opts]

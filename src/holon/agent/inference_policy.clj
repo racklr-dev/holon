@@ -52,35 +52,48 @@
     (map? (:probs proposal)) (:probs proposal)
     :else proposal))
 
-(defn- arbiter-abs-precision [a {:keys [precs vars prior-var prior-prec]}]
-  (cond
-    (and (map? precs) (contains? precs a))
-    (nonneg :arbiter-precision (get precs a))
-    (and (map? vars) (number? (get vars a)))
-    (/ 1.0 (+ (nonneg :arbiter-variance (get vars a)) prior-var))
-    :else prior-prec))
+(defn- arbiter-feature-count [a proposal]
+  (let [fc (:feature-counts proposal)
+        raw (cond
+              (map? fc) (get fc a)
+              (number? (:feature-count proposal)) (:feature-count proposal)
+              :else 1)
+        k (when (and (number? raw) (>= (double raw) 1.0)) (long raw))]
+    (or k 1)))
 
-(defn- relative-precisions [proposal actions prior-var prior-prec]
-  (let [ctx {:precs (:precisions proposal) :vars (:vars proposal)
-             :prior-var prior-var :prior-prec prior-prec}]
-    (into {}
-          (for [a actions
-                :let [p (arbiter-abs-precision a ctx)]]
-            [a (/ (double p) prior-prec)]))))
+(defn- arbiter-relative-precision [a proposal prior-var]
+  (let [precs (:precisions proposal)
+        vars (:vars proposal)
+        k (double (arbiter-feature-count a proposal))
+        prior-total-var (* k (double prior-var))
+        eps 1.0e-12]
+    (cond
+      (and (map? precs) (contains? precs a))
+      (* (nonneg :arbiter-precision (get precs a))
+         (+ prior-total-var eps))
+      (and (map? vars) (number? (get vars a)))
+      (/ (+ prior-total-var eps)
+         (+ (nonneg :arbiter-variance (get vars a)) eps))
+      :else 1.0)))
+
+(defn- relative-precisions [proposal actions prior-var]
+  (into {}
+        (for [a actions]
+          [a (arbiter-relative-precision a proposal prior-var)])))
 
 (defn arbiter-term-proposal
   "Normalize an arbiter proposal/state into a fusion proposal: prefer Thompson
   `:scores` over `:means`/:values/:probs; compute raw precision relative to
-  prior-var (absolute precision divided by prior precision 1/prior-var, never
-  divided by the action mean)."
+  the candidate's prior total precision over its active feature count (summed
+  feature variances are normalized by k*prior-var, never divided by the
+  action mean or double-counting prior-var)."
   ([proposal] (arbiter-term-proposal proposal 0.01))
   ([proposal prior-var]
    (when-not (map? proposal)
      (invalid! "arbiter proposal must be a map" {:arbiter proposal}))
    (let [scores (score-map :arbiter (proposal-raw-scores proposal))
          prior-var (nonneg :prior-var (or prior-var (:prior-var proposal) 0.01))
-         prior-prec (/ 1.0 (+ prior-var 1.0e-12))
-         rel (relative-precisions proposal (keys scores) prior-var prior-prec)]
+         rel (relative-precisions proposal (keys scores) prior-var)]
      {:scores scores :precisions rel :prior-var prior-var
       :source (if (map? (:scores proposal)) :thompson :mean-or-raw)
       :normalized? true})))
@@ -133,22 +146,31 @@
 
 (defn- merge-log-extra [combine tm-prop tm-weight]
   (let [existing (or (:log-extra-weights combine) {})
-        tmw (nonneg :tm-weight (or tm-weight 0.25))]
+        tmw (when tm-prop
+              (nonneg :tm-weight
+                      (if (some? tm-weight)
+                        tm-weight
+                        (or (when (contains? existing :tm-motor)
+                              (:tm-motor existing))
+                            0.25))))]
     (cond-> existing
-      tm-prop (assoc :tm-motor tmw))))
+      tm-prop (assoc :tm-motor (double tmw)))))
 
 (defn- policy-props
   [{:keys [opts hab arb skill tm-prop combine]}]
-  (let [base {:habitual hab :arbiter arb :skill skill
+  (let [log-extra (merge-log-extra combine tm-prop (:tm-weight opts))
+        base {:habitual hab :arbiter arb :skill skill
               :habitual-step (long (or (:habitual-step opts)
                                        (:step (:habitual opts)) 0))
               :planning-uncertainty
               (double (or (:planning-uncertainty opts)
                           (:uncertainty (:efe opts) 0.0)))
-              :log-extra-weights
-              (merge-log-extra combine tm-prop (:tm-weight opts))}
-        extra (merge-extra (:extra-proposals opts) tm-prop)]
-    (cond-> (merge base combine {:combination-mode :log-linear})
+              :log-extra-weights log-extra}
+        extra (merge-extra (:extra-proposals opts) tm-prop)
+        merged (merge base combine {:combination-mode :log-linear})]
+    (cond-> (assoc merged
+                   :action-space (:action-space opts)
+                   :log-extra-weights log-extra)
       (seq extra) (assoc :extra-proposals extra))))
 
 (defn policy-posterior

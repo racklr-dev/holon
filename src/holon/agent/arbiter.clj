@@ -316,6 +316,9 @@
             (recur (inc j) (+ m (aget out 0)) (+ v (aget out 1))))
         (do (aset out 0 m) (aset out 1 v))))))
 
+(defn- feature-counts [fmap]
+  (into {} (for [[id fs] fmap] [id (long (count fs))])))
+
 (defn- candidate-features [ids features-by-id w]
   (loop [xs (seq ids) out (transient {})]
     (if xs
@@ -392,7 +395,8 @@
         :vars vars*
         :sds sds*
         :precisions precisions*
-        :scores scores*}])))
+        :scores scores*
+        :feature-counts (feature-counts fmap)}])))
 
 (defn value-estimates
   "Read-only greedy posterior mean value per active candidate for sparse
