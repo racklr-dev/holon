@@ -67,19 +67,29 @@
         scale (max (double floor) ema)]
     [ema (if (pos? scale) (/ (double x) scale) 0.0)]))
 
-(defn- compose-channel-normalized [credit signals cn rate]
+(defn- normalized-channel-steps [credit signals cn rate]
   (let [floor (double (:scale-floor credit))
         channels [[:drive :drive-reduction :w-drive]
                   [:env :env-reward :w-env]
                   [:feedback :feedback :w-feedback]
-                  [:curiosity :curiosity :w-curiosity]]
-        stepped (into {}
-                      (for [[key signal-k weight-k] channels
-                            :let [[ema norm] (channel-step rate floor
-                                                           (get cn key 0.0)
-                                                           (get signals signal-k 0.0))]]
-                        [key {:ema ema :norm norm
-                              :weight (double (get credit weight-k 0.0))}]))
+                  [:curiosity :curiosity :w-curiosity]]]
+    (into {}
+          (for [[key signal-k weight-k] channels
+                :let [[ema norm] (channel-step rate floor (get cn key 0.0)
+                                               (get signals signal-k 0.0))]]
+            [key {:ema ema :norm norm
+                  :weight (double (get credit weight-k 0.0))}]))))
+
+(defn- channel-ema-map [stepped cn]
+  (cond-> {:drive (get-in stepped [:drive :ema])
+           :env (get-in stepped [:env :ema])
+           :feedback (get-in stepped [:feedback :ema])}
+    (contains? cn :curiosity)
+    (assoc :curiosity (get-in stepped [:curiosity :ema]))))
+
+(defn- compose-channel-normalized [credit signals cn rate]
+  (let [floor (double (:scale-floor credit))
+        stepped (normalized-channel-steps credit signals cn rate)
         raw-norm (reduce + 0.0
                          (map (fn [[_ v]] (* (double (:weight v)) (double (:norm v))))
                               stepped))
@@ -87,13 +97,46 @@
                (* (double rate) (Math/abs raw-norm)))
         scale (max (double floor) ema)
         scaled (if (pos? scale) (/ raw-norm scale) 0.0)
-        cn' (cond-> {:drive (get-in stepped [:drive :ema])
-                     :env (get-in stepped [:env :ema])
-                     :feedback (get-in stepped [:feedback :ema])}
-              (contains? cn :curiosity)
-              (assoc :curiosity (get-in stepped [:curiosity :ema])))]
+        cn' (channel-ema-map stepped cn)]
     [(assoc credit :ema ema :scale scale :last-raw raw-norm :channel-ema cn')
      scaled]))
+
+(defn- compose-plain [credit raw rate]
+  (let [floor (double (:scale-floor credit))
+        ema (+ (* (- 1.0 rate) (double (:ema credit)))
+               (* rate (Math/abs raw)))
+        scale (max floor ema)
+        scaled (if (pos? scale) (/ raw scale) 0.0)]
+    [(assoc credit :ema ema :scale scale :last-raw raw) scaled]))
+
+(defn- compose-centered [credit raw rate]
+  (let [rc (:reward-centering credit)
+        floor (double (:scale-floor credit))
+        clip (double (:clip rc))
+        old-loc (:loc rc)
+        first? (nil? old-loc)
+        old-ema (double (:ema credit))
+        robust (max floor old-ema)
+        clipped (if first? raw
+                  (Math/max (- (double old-loc) (* clip robust))
+                            (Math/min (+ (double old-loc) (* clip robust)) raw)))
+        loc (if first? raw
+              (+ (double old-loc) (* rate (- (double clipped) (double old-loc)))))
+        dev (- raw loc)
+        ema (+ (* (- 1.0 rate) old-ema) (* rate (Math/abs dev)))
+        scale (max floor ema)
+        scaled (if (pos? scale) (/ dev scale) 0.0)
+        rc' (assoc rc :loc loc :samples (inc (long (:samples rc)))
+                   :last-clipped clipped :last-dev dev :last-scaled scaled)]
+    [(assoc credit :ema ema :scale scale :last-raw raw :reward-centering rc') scaled]))
+(defn- compose-rate [credit signals eta-scale]
+  (let [rate (* (double (:scale-rate credit)) eta-scale)
+        raw (raw-reward credit signals)]
+    (if (:channel-ema credit)
+      (compose-channel-normalized credit signals (:channel-ema credit) rate)
+      (if (:reward-centering credit)
+        (compose-centered credit raw rate)
+        (compose-plain credit raw rate)))))
 
 (defn compose
   "Combine signals and update the running scale. Returns [credit' reward]
@@ -120,46 +163,6 @@
   Optional `opts` {:eta-scale s} temporarily scales the adaptive EMA learning
   rate :scale-rate by s for this compose call (stored :scale-rate is
   unchanged); default 1.0 preserves bit-identical behavior."
-  ([credit signals] (compose credit signals nil))
+  ([credit signals] (compose-rate credit signals 1.0))
   ([credit signals opts]
-   (let [eta-scale (double (or (:eta-scale opts) 1.0))
-         rate (* (double (:scale-rate credit)) eta-scale)
-         floor (double (:scale-floor credit))
-         cn (:channel-ema credit)
-         rc (:reward-centering credit)]
-    (if cn
-      (compose-channel-normalized credit signals cn rate)
-      (let [raw (raw-reward credit signals)]
-        (if-not rc
-          (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))
-                       (* rate (Math/abs raw)))
-                scale (max floor ema)
-                scaled (if (pos? scale) (/ raw scale) 0.0)]
-            [(assoc credit :ema ema :scale scale :last-raw raw) scaled])
-          (let [clip (double (:clip rc))
-                old-loc (:loc rc)
-                first? (nil? old-loc)
-                old-ema (double (:ema credit))
-                robust (max floor old-ema)
-                clipped (if first?
-                          raw
-                          (Math/max (- (double old-loc) (* clip robust))
-                                    (Math/min (+ (double old-loc) (* clip robust))
-                                              raw)))
-                loc (if first?
-                      raw
-                      (+ (double old-loc) (* rate (- (double clipped)
-                                                     (double old-loc)))))
-                dev (- raw loc)
-                ema (+ (* (- 1.0 rate) old-ema) (* rate (Math/abs dev)))
-                scale (max floor ema)
-                scaled (if (pos? scale) (/ dev scale) 0.0)
-                rc' (assoc rc
-                           :loc loc
-                           :samples (inc (long (:samples rc)))
-                           :last-clipped clipped
-                           :last-dev dev
-                           :last-scaled scaled)]
-            [(assoc credit :ema ema :scale scale :last-raw raw
-                    :reward-centering rc')
-             scaled])))))))
+   (compose-rate credit signals (double (or (:eta-scale opts) 1.0)))))

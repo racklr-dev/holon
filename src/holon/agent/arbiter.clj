@@ -451,6 +451,79 @@
       r
       (+ r (* g (reduce max (vals (value-estimates arb next-features-by-id))))))))
 
+(defn- observe-eta-scale [opts]
+  (let [raw (get opts :eta-scale 1.0)
+        eta-scale (double raw)]
+    (if (and (number? raw) (== eta-scale eta-scale) (pos? eta-scale)
+             (< (Math/abs eta-scale) Double/POSITIVE_INFINITY))
+      eta-scale
+      (throw (ex-info "arbiter :eta-scale must be positive finite"
+                      {:eta-scale raw})))))
+
+(defn- observe-state [arb id features]
+  (let [w (long (:feature-width arb))
+        fs (sparse-features features w)
+        st (get-in arb [:active id])
+        new-clock (inc (long (:clock arb)))
+        local (- new-clock (long (:offset st)))]
+    {:fs fs :forget (double (:forget arb)) :prior (double (:prior-var arb))
+     :s2 (double (:sigma2 arb)) :st st :new-clock new-clock :local local
+     :feat (:feat st) :out (double-array 2)}))
+
+(defn- gather-feature-stats [feat fs {:keys [local out mbuf vbuf] :as stat-opts}]
+  (let [^doubles out out
+        ^doubles mbuf mbuf
+        ^doubles vbuf vbuf
+        k (count fs)]
+    (loop [i 0 macc 0.0 vacc 0.0]
+      (if (< i k)
+        (let [f (long (nth fs i))
+              _ (feature-stat feat f local stat-opts)
+              mu-f (aget out 0)
+              v (aget out 1)]
+          (aset mbuf i mu-f)
+          (aset vbuf i v)
+          (recur (inc i) (+ macc mu-f) (+ vacc v)))
+        [macc vacc]))))
+
+(defn- update-feature-posterior
+  [feat fs {:keys [local s2 denom err eta-scale sum-v mbuf vbuf]}]
+  (let [^doubles mbuf mbuf
+        ^doubles vbuf vbuf
+        k (count fs)]
+    (loop [i 0 fm feat]
+      (if (< i k)
+        (let [f (long (nth fs i))
+              v (aget vbuf i)
+              mu-step (* (/ v denom) err)
+              new-mu (+ (aget mbuf i)
+                        (if (== eta-scale 1.0)
+                          mu-step
+                          (* eta-scale mu-step)))
+              new-v (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom)))]
+          (recur (inc i) (assoc fm f [new-mu new-v local])))
+        fm))))
+
+(defn- observe-apply [arb id features {:keys [y eta-scale]}]
+  (when-not (contains? (:active arb) id)
+    (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
+  (let [{:keys [fs forget prior s2 st new-clock local feat out]}
+        (observe-state arb id features)
+        mbuf (double-array (count fs))
+        vbuf (double-array (count fs))
+        stat-opts {:forget forget :prior prior :local local :out out
+                   :mbuf mbuf :vbuf vbuf}
+        [m sum-v] (gather-feature-stats feat fs stat-opts)
+        denom (+ s2 sum-v)
+        err (- (double y) m)
+        feat' (update-feature-posterior
+               feat fs (assoc stat-opts :s2 s2 :denom denom :err err
+                              :eta-scale eta-scale :sum-v sum-v))
+        st' (assoc st :feat feat')]
+    (-> arb
+        (assoc :clock new-clock)
+        (assoc-in [:active id] st'))))
+
 (defn observe
   "Observe reward y for active candidate id on its sparse active features.
   If forget != 1, forgetting is applied lazily per feature in closed form only
@@ -461,57 +534,6 @@
   features. Optional opts {:eta-scale s} scales the posterior-mean update
   gain (default 1.0 bit-identical; variance posterior update is unchanged).
   Returns a new arbiter; does not mutate input arrays or maps."
-  ([arb id features y] (observe arb id features y nil))
+  ([arb id features y] (observe-apply arb id features {:y y :eta-scale 1.0}))
   ([arb id features y opts]
-   (when-not (contains? (:active arb) id)
-     (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
-   (let [w (long (:feature-width arb))
-         fs (sparse-features features w)
-         forget (double (:forget arb))
-         prior (double (:prior-var arb))
-         s2 (double (:sigma2 arb))
-         yy (double y)
-         eta-scale (double (or (:eta-scale opts) 1.0))
-         _ (when-not (and (number? eta-scale)
-                          (== eta-scale eta-scale)
-                          (pos? eta-scale)
-                          (< (Math/abs eta-scale) Double/POSITIVE_INFINITY))
-             (throw (ex-info "arbiter :eta-scale must be positive finite"
-                             {:eta-scale eta-scale})))
-         new-clock (inc (long (:clock arb)))
-        st (get-in arb [:active id])
-        local (- new-clock (long (:offset st)))
-        feat (:feat st)
-        k (count fs)
-        out (double-array 2)
-        forget-opts {:forget forget :prior prior :out out}
-        vbuf (double-array k)
-        mbuf (double-array k)
-        [m sum-v]
-        (loop [i 0 macc 0.0 vacc 0.0]
-          (if (< i k)
-            (let [_ (feature-stat feat (long (nth fs i)) local forget-opts)
-                  mu-f (aget out 0)
-                  v (aget out 1)]
-              (aset mbuf i mu-f)
-              (aset vbuf i v)
-              (recur (inc i) (+ macc mu-f) (+ vacc v)))
-            [macc vacc]))
-        denom (+ s2 sum-v)
-        err (- yy m)
-        feat' (loop [i 0 fm feat]
-                (if (< i k)
-                  (let [f (long (nth fs i))
-                        v (aget vbuf i)
-                        mu-step (* (/ v denom) err)
-                        new-mu (+ (aget mbuf i)
-                                  (if (== eta-scale 1.0)
-                                    mu-step
-                                    (* eta-scale mu-step)))
-                        new-v (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom)))]
-                    (recur (inc i) (assoc fm f [new-mu new-v local])))
-                  fm))
-        st' (assoc st :feat feat')]
-    (-> arb
-        (assoc :clock new-clock)
-        (assoc-in [:active id] st')))))
+   (observe-apply arb id features {:y y :eta-scale (observe-eta-scale opts)})))

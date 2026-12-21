@@ -360,9 +360,7 @@
   bootstrap and clears eligibility traces). Optional opts map: :selected-action
   (defaults to action), :greedy-action (validated behavior greedy action),
   :cut-traces? (force Watkins trace cut when selected action was strictly
-  suboptimal at decision time), :eta-scale positive learning-rate multiplier
-  (default 1.0; scales eta without changing the reward/TD target).
-  Strictly suboptimal actions cut traces before
+  suboptimal at decision time). Strictly suboptimal actions cut traces before
   adding current features; tied actions do not. Sparse weights and eligibility
   traces stay as EDN-safe nested maps and are updated directly with sparse
   Watkins semantics (no dense actions*n-inputs arrays or scans per call).
@@ -383,12 +381,7 @@
              (throw (ex-info "habitual reward must be finite"
                              {:error :invalid-habitual :reward reward})))
          gamma (double (:gamma habitual))
-         eta0 (double (:eta habitual))
-         eta-scale (double (or (:eta-scale opts) 1.0))
-         _ (when-not (and (finite-number? eta-scale) (pos? eta-scale))
-             (throw (ex-info "habitual :eta-scale must be positive finite"
-                             {:error :invalid-habitual :eta-scale eta-scale})))
-         eta (if (== eta-scale 1.0) eta0 (* eta0 eta-scale))
+         eta (* (double (:eta habitual)) (double (get opts :eta-scale 1.0)))
          norm (max 1.0 (double (count phi)))
          eta-eff (if (== norm 1.0) eta (/ eta norm))
          t (inc (long (:step habitual)))

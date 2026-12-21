@@ -1169,21 +1169,14 @@
   original child array when all children are observed (or there are none)."
   [nodes obs node]
   (let [^longs ch (:child-idx node)
-        nch (alength ch)]
-    (if (zero? nch)
+        nch (alength ch)
+        kept (filterv (fn [j]
+                        (let [ci (aget ch j)]
+                          (contains? obs (:id (nth nodes (long ci))))))
+                      (range nch))]
+    (if (= (count kept) nch)
       ch
-      (let [kept (long-array nch)
-            k (loop [j 0 k 0]
-                (if (< j nch)
-                  (let [ci (aget ch j)]
-                    (if (contains? obs (:id (nth nodes (long ci))))
-                      (do (aset kept k ci)
-                          (recur (inc j) (inc k)))
-                      (recur (inc j) k)))
-                  k))]
-        (if (= (long k) nch)
-          ch
-          (java.util.Arrays/copyOf kept (int k)))))))
+      (long-array (map (fn [j] (aget ch (long j))) kept)))))
 
 (defn- observe-predict-node!
   [pctx ^long i write?]
@@ -1213,22 +1206,25 @@
                 (:hflat pctx) (:ybarflat pctx) (:lamflat pctx) (:calibflat pctx)
                 (:src node) ch ip (:pi-dp pctx)))))
 
-(defn- observe-predict-sparse! [model active-idxs update-slots small? obs perceptual?]
+(defn- predict-ctx [model small? obs perceptual?]
   (let [cfg (:config model)
         C (long (:channels cfg))
         sc (* (count (:decays cfg)) C)
-        scratch (:scratch model)
-        ^doubles pi-dp (:pi-dp scratch)
-        pctx {:nodes (:nodes model) :C C :sc sc :small? small?
-              :obs obs :perceptual? perceptual?
-              :hflat (:h-flat scratch) :ybarflat (:ybar-flat scratch)
-              :lamflat (:lam-flat scratch) :calibflat (:calib-flat scratch)
-              :pi-ip (:pi-ip scratch) :pi-dp pi-dp
-              :ctx-lam-own (:ctx-lam-own scratch)
-              :ctx-lam (:ctx-lam scratch)
-              :ctx-lam-ch (:ctx-lam-ch scratch)
-              :ctx-chsum (:ctx-chsum scratch)
-              :ctx-calib-pred (:ctx-calib-pred scratch)}]
+        scratch (:scratch model)]
+    {:cfg cfg :nodes (:nodes model) :C C :sc sc :small? small?
+     :obs obs :perceptual? perceptual?
+     :hflat (:h-flat scratch) :ybarflat (:ybar-flat scratch)
+     :lamflat (:lam-flat scratch) :calibflat (:calib-flat scratch)
+     :pi-ip (:pi-ip scratch) :pi-dp (:pi-dp scratch)
+     :ctx-lam-own (:ctx-lam-own scratch)
+     :ctx-lam (:ctx-lam scratch)
+     :ctx-lam-ch (:ctx-lam-ch scratch)
+     :ctx-chsum (:ctx-chsum scratch)
+     :ctx-calib-pred (:ctx-calib-pred scratch)}))
+
+(defn- observe-predict-sparse! [pctx active-idxs update-slots]
+  (let [cfg (:cfg pctx)
+        ^doubles pi-dp (:pi-dp pctx)]
     (aset pi-dp 0 (double (:max-growth cfg)))
     (aset pi-dp 1 (double (:max-branching cfg)))
     (if update-slots
@@ -1249,7 +1245,8 @@
    (observe-predict! model active-idxs update-slots sparse? small? nil false))
   ([model active-idxs update-slots sparse? small? obs perceptual?]
    (if sparse?
-     (observe-predict-sparse! model active-idxs update-slots small? obs perceptual?)
+     (observe-predict-sparse! (predict-ctx model small? obs perceptual?)
+                              active-idxs update-slots)
      (do (predict-all! model nil)
          (fill-issued! model (:order model))))))
 
@@ -1801,53 +1798,41 @@
                         (long (:k node)) C sc max-growth cap))))
   nil)
 
-(defn- rate-node-into!
-  [^doubles ratesflat ^doubles hf ^doubles yf node ^longs ch ^long nch
-   ^long i ^long C ^long sc ^double max-growth ^double max-branching]
-  (k/rate-node! ratesflat hf yf (:alpha node) (:mu node) (:ybar node)
-                (:kappa node) (:loss-own node) (:loss-ch node)
-                (:src node) ch nch i (long (:k node)) C sc
-                max-growth max-branching))
+(defn- child-activity-share ^double [po child]
+  (let [co (aget ^doubles (:obs child) 0)]
+    (Math/min 1.0 (Math/max 0.0 (/ co po)))))
+
+(defn- activity-entries [nodes ^longs ch ^double po]
+  (mapv (fn [j]
+          (let [ci (aget ch j)]
+            [ci (child-activity-share po (nth nodes (long ci)))]))
+        (range (alength ch))))
+
+(defn- weight-result [ch entries]
+  (let [kept (filterv (fn [[_ w]] (> (double w) 0.0)) entries)
+        all-one? (every? (fn [[_ w]] (== 1.0 (double w))) kept)]
+    (cond
+      (empty? kept) [(long-array 0) nil]
+      (and all-one? (= (count kept) (alength ch))) [ch nil]
+      all-one? [(long-array (map first kept)) nil]
+      :else [(long-array (map first kept))
+             (double-array (map second kept))])))
+
+(defn- all-same-activity? [nodes ^longs ch ^double po]
+  (every? (fn [j]
+            (let [ci (aget ch (long j))]
+              (== po (aget ^doubles (:obs (nth nodes (long ci))) 0))))
+          (range (alength ch))))
 
 (defn- child-activity-weights
-  "Activity shares of `node`'s children: per-child `:obs` over the parent's
-  observations, clamped to [0,1] (1.0 when the parent has no observations).
-  Calendar/zero-filled children share every parent observation so weights stay
-  1; perceptual children are observed selectively so shares sum like a
-  mixture. Zero-share children are dropped. Returns [child-idx weights] with
-  nil weights when every kept weight is 1.0."
+  "Per-child activity shares of parent observations: :obs ratio clamped to
+  [0,1], dropping zero-share children; nil weights when all shares are 1."
   [nodes node ^longs ch]
   (let [nch (alength ch)
         po (aget ^doubles (:obs node) 0)]
-    (if (or (zero? nch) (<= po 0.0)
-            (loop [j 0]
-              (if (< j nch)
-                (let [ci (aget ch j)]
-                  (if (== po (aget ^doubles (:obs (nth nodes (long ci))) 0))
-                    (recur (inc j))
-                    false))
-                true)))
+    (if (or (zero? nch) (<= po 0.0) (all-same-activity? nodes ch po))
       [ch nil]
-      (let [kept (long-array nch)
-            ws (double-array nch)
-            [k all-one?]
-            (loop [j 0 k 0 all-one? true]
-              (if (< j nch)
-                (let [ci (aget ch j)
-                      co (aget ^doubles (:obs (nth nodes (long ci))) 0)
-                      w (Math/min 1.0 (Math/max 0.0 (/ co po)))]
-                  (if (> w 0.0)
-                    (do (aset kept k ci)
-                        (aset ws k w)
-                        (recur (inc j) (inc k) (and all-one? (== w 1.0))))
-                    (recur (inc j) k all-one?)))
-                [k all-one?]))]
-        (cond
-          (zero? (long k)) [(long-array 0) nil]
-          (and all-one? (= (long k) nch)) [ch nil]
-          all-one? [(java.util.Arrays/copyOf kept (int k)) nil]
-          :else [(java.util.Arrays/copyOf kept (int k))
-                 (java.util.Arrays/copyOf ws (int k))])))))
+      (weight-result ch (activity-entries nodes ch po)))))
 
 (defn predict-rates
   "Projected one-step-ahead rates for every node, map id -> double-array,
@@ -1931,20 +1916,22 @@
                node (nodes i)
                [^longs ch weights] (child-activity-weights nodes node (:child-idx node))
                nch (alength ch)]
-           (if (nil? weights)
-             (rate-node-into! ratesflat hf yf node ch nch i C sc
-                              max-growth max-branching)
-             (let [saved (double-array (* nch C))]
-               (dotimes [j nch]
-                 (let [sb (* (long j) C)
-                       csb (* (long (aget ch j)) C)
-                       w (aget weights j)]
-                   (dotimes [c C]
-                     (let [v (aget ratesflat (+ csb (long c)))]
-                       (aset saved (+ sb (long c)) v)
-                       (aset ratesflat (+ csb (long c)) (* w v))))))
-               (rate-node-into! ratesflat hf yf node ch nch i C sc
-                                max-growth max-branching)
+           (let [saved (when (some? weights)
+                         (let [a (double-array (* nch C))]
+                           (dotimes [j nch]
+                             (let [sb (* (long j) C)
+                                   csb (* (long (aget ch j)) C)
+                                   w (aget weights j)]
+                               (dotimes [c C]
+                                 (let [v (aget ratesflat (+ csb (long c)))]
+                                   (aset a (+ sb (long c)) v)
+                                   (aset ratesflat (+ csb (long c)) (* w v))))))
+                           a))]
+             (k/rate-node! ratesflat hf yf (:alpha node) (:mu node)
+                           (:ybar node) (:kappa node) (:loss-own node)
+                           (:loss-ch node) (:src node) ch nch i
+                           (long (:k node)) C sc max-growth max-branching)
+             (when saved
                (dotimes [j nch]
                  (System/arraycopy saved (* (long j) C) ratesflat
                                    (* (long (aget ch j)) C) (int C)))))

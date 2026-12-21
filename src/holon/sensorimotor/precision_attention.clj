@@ -47,26 +47,25 @@
                  (/ (reduce + 0.0 (map :surprise es)) (double (count es)))
                  0.0)}))
 
+(defn- entry-pool [channel-entries region-entries]
+  (let [cp (map (fn [[[_ cid] entry]] {:id cid :entry entry})
+                (sort-by (fn [[k _]] (pr-str k)) channel-entries))
+        rp (map (fn [[rid entry]] {:id rid :entry entry})
+                (sort-by (fn [[k _]] (pr-str k)) region-entries))]
+    (vec (if (seq cp) cp rp))))
+
+(defn- block-pool-entry [pool bid i]
+  (let [direct (some (fn [{:keys [id entry]}] (when (= bid id) entry)) pool)]
+    (or direct (:entry (nth pool (mod (long i) (count pool)))))))
+
 (defn- block-entry-map [blocks channel-entries region-entries]
-  (let [blocks (vec blocks)
-        channel-pool (vec (map (fn [[[_ cid] entry]]
-                                 {:id cid :entry entry})
-                               (sort-by (fn [[k _]] (pr-str k)) channel-entries)))
-        region-pool (vec (map (fn [[rid entry]]
-                                {:id rid :entry entry})
-                              (sort-by (fn [[k _]] (pr-str k)) region-entries)))
-        pool (if (seq channel-pool) channel-pool region-pool)
-        n (count pool)]
-    (if (or (zero? n) (empty? blocks))
+  (let [pool (entry-pool channel-entries region-entries)]
+    (if (or (empty? pool) (empty? blocks))
       {}
       (into {}
-            (for [[i bid] (map-indexed vector blocks)
-                  :let [direct (some (fn [{:keys [id entry]}]
-                                       (when (= bid id) entry))
-                                     pool)
-                        entry (or direct
-                                  (:entry (nth pool (mod (long i) n))))]]
-              [bid entry])))))
+            (map-indexed (fn [i bid]
+                           [bid (block-pool-entry pool bid i)])
+                         blocks)))))
 
 (defn attention-maps [ctx]
   (let [regions (get-in ctx [:regions :regions] {})

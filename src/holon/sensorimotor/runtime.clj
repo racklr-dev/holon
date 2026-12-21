@@ -702,14 +702,6 @@
                [a (arbiter-features-for config ctx phi a)]))
     {}))
 
-(defn- arbiter-observe
-  ([arb action features target]
-   (arbiter/observe arb action features target))
-  ([arb action features target eta-scale]
-   (if (and eta-scale (not (== 1.0 (double eta-scale))))
-     (arbiter/observe arb action features target {:eta-scale eta-scale})
-     (arbiter/observe arb action features target))))
-
 (defn- arbiter-update-pending
   [{:keys [arb config ctx phi pending eta-scale]}]
   (if (and arb (arbiter-bootstrap? config) (:arbiter-features pending))
@@ -717,24 +709,25 @@
           target (arbiter/td-target arb (:reward pending)
                                     (arbiter-gamma config)
                                     {:next-features-by-id next-fm})]
-      (arbiter-observe arb (:action pending)
-                       (:arbiter-features pending) target eta-scale))
+      (arbiter/observe arb (:action pending) (:arbiter-features pending) target
+                       (when eta-scale {:eta-scale eta-scale})))
     arb))
 
 (defn- arbiter-update-current
   [{:keys [arb config ctx phi action credited done? supplied? next-phi eta-scale]}]
   (if-not arb
     nil
-    (let [fs (arbiter-features-for config ctx phi action)]
+    (let [fs (arbiter-features-for config ctx phi action)
+          opts (when eta-scale {:eta-scale eta-scale})]
       (cond
-        done? (arbiter-observe arb action fs credited eta-scale)
+        done? (arbiter/observe arb action fs credited opts)
         supplied?
         (let [next-fm (arbiter-feature-map config ctx arb next-phi)
               target (arbiter/td-target arb credited (arbiter-gamma config)
                                         {:next-features-by-id next-fm})]
-          (arbiter-observe arb action fs target eta-scale))
+          (arbiter/observe arb action fs target opts))
         (arbiter-bootstrap? config) arb
-        :else (arbiter-observe arb action fs credited eta-scale)))))
+        :else (arbiter/observe arb action fs credited opts)))))
 
 (defn- sample-combine-mode? [combine-cfg]
   (or (= :sample (:selection-mode combine-cfg))
@@ -1024,11 +1017,12 @@
             :greedy-action (:greedy-action prop)
             :cut-traces? (boolean (strictly-suboptimal-selection? prop action))})))
 
-(defn- pending-learn-opts [pending trace-opts]
+(defn- pending-learn-opts [pending trace-opts eta-scale]
   (merge trace-opts
          {:selected-action (:action pending)
           :greedy-action (:greedy-action pending)
-          :cut-traces? (boolean (:cut-traces? pending))}))
+          :cut-traces? (boolean (:cut-traces? pending))
+          :eta-scale eta-scale}))
 
 (defn- next-habitual-pending [opts phi action reward]
   {:phi (vec phi) :action action :reward reward
@@ -1068,15 +1062,12 @@
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        precision? (boolean (:precision-gain? config))
-        gain (if precision?
-               (double ((:gain-factor @precision-fns) config ctx))
+        gain (if (:precision-gain? config)
+               ((:gain-factor @precision-fns) config ctx)
                1.0)
-        signals (learn-signals config ctx env-result reward)
-        [credit' credited0] (if precision?
-                              (credit/compose (:credit ctx) signals
-                                              {:eta-scale gain})
-                              (credit/compose (:credit ctx) signals))
+        [credit' credited0] (credit/compose (:credit ctx)
+                                             (learn-signals config ctx env-result reward)
+                                             {:eta-scale gain})
         credited credited0
         outcome-goals (outcome-goals-for config ctx env-result)
         pending (:habitual-pending ctx)
@@ -1088,16 +1079,13 @@
                          :pending pending :eta-scale gain})
         habitual0 (:habitual ctx)
         trace-opts (trace-cut-opts config)
-        eta-opts (if precision? {:eta-scale gain} {})
         habitual1 (if pending
                     (habitual/learn habitual0 (:phi pending) (:action pending)
                                     (:reward pending) phi false
-                                    (merge (pending-learn-opts pending trace-opts)
-                                           eta-opts))
+                                    (pending-learn-opts pending trace-opts gain))
                     habitual0)
-        opts (cond-> (assoc (learn-update-opts config ctx action)
-                            :arbiter-features arb-features)
-               precision? (assoc :eta-scale gain))
+        opts (assoc (learn-update-opts config ctx action)
+                    :arbiter-features arb-features :eta-scale gain)
         [hab' pending']
         (cond
           done?
