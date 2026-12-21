@@ -116,3 +116,36 @@
                                           :mean-inference-free-energy]))))
           (is (zero? (double (get-in arms [:legacy-hierarchy
                                            :mean-inference-free-energy])))))))))
+
+
+(deftest learning-canary-reports-model-and-action-deltas
+  (let [s (bench/run-all {:seeds [11] :episodes 2
+                          :arms (take 2 bench/arms)
+                          :scenarios [:wide_multiroom]})
+        learned (get-in s [:scenarios :wide_multiroom :arms :hierarchical
+                           :learning-canary])
+        frozen (get-in s [:scenarios :wide_multiroom :arms :frozen-hierarchical
+                          :learning-canary])]
+    (is (seq learned))
+    (is (seq frozen))
+    (doseq [row (concat learned frozen)]
+      (is (contains? row :log-g-before))
+      (is (contains? row :log-g-after))
+      (is (contains? row :coupling-counts-before))
+      (is (contains? row :coupling-counts-after))
+      (is (contains? row :emission-evidence-before))
+      (is (contains? row :emission-evidence-after))
+      (is (contains? row :action-posterior-before))
+      (is (contains? row :action-posterior-after)))
+    (is (some :log-g-changed? learned)
+        "learning changes the empirical coupling model")
+    (is (some #(pos? (double (:coupling-learning-delta %))) learned)
+        "learning adds evidence beyond structural coupling seeds")
+    (is (some #(pos? (double (:emission-evidence-delta %))) learned)
+        "learning accumulates emission evidence")
+    (is (some #(pos? (double (:action-posterior-delta %))) learned)
+        "the action posterior changes after experience")
+    (is (every? #(zero? (double (:coupling-learning-delta %))) frozen)
+        "frozen inference adds no evidence beyond structural coupling seeds")
+    (is (every? #(zero? (double (:emission-evidence-delta %))) frozen)
+        "frozen inference leaves emission evidence unchanged")))
