@@ -146,8 +146,8 @@
     (is (= fast-ev slow-ev)
         "fast scalar path records the same per-region decision evidence as slow")
     (is (contains? fast-ev r0))
-    (is (contains? fast-ev r1)
-        "inactive region evidence is not dropped by the fast path")
+    (is (not (contains? fast-ev r1))
+        "both paths restrict scalar evidence to active regions")
     (doseq [r [r0 r1]]
       (is (= (get-in fast [:regions r :channels :p])
              (get-in slow [:regions r :channels :p]))))))
