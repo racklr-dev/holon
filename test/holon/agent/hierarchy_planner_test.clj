@@ -438,3 +438,17 @@
         "root reach candidate reports the supplied cost")
     (is (= 0.0 (double (get-in r0 [:efe :candidate-scores 1 :terms :cost])))
         "absent costs stay zero")))
+
+(deftest option-outcome-preserves-signed-external-reward
+  (let [schema (grounding/make-outcome-schema
+                [] [] {:factored? true :reward {:id :external}})
+        level {:outcome-schema schema}]
+    (is (= {:reward/external 2}
+           (levels/encode-outcome
+            level {:reward 1.0 :need-deltas {} :events []})))
+    (is (= {:reward/external 0}
+           (levels/encode-outcome
+            level {:reward -1.0 :need-deltas {} :events []})))
+    (is (= {:reward/external 1}
+           (levels/encode-outcome
+            level {:reward 0.0 :need-deltas {} :events []})))))

@@ -127,8 +127,10 @@
   (let [schema (:outcome-schema level)]
     (if (and schema (or (grounding/factored-schema? schema)
                         (seq (:entries schema))))
-      (grounding/encode-outcome schema (:need-deltas accum {})
-                                (set (:events accum [])))
+      (grounding/encode-observation-outcome
+       schema {:need-deltas (:need-deltas accum {})
+               :events (set (:events accum []))
+               :reward (:reward accum 0.0)})
       0)))
 
 (defn- chain-next-basin [coord lvl b]
