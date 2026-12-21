@@ -764,7 +764,7 @@
         basal-in (merge-basal-context tm (:active-cells tm) action-in)
         pred (basal-predicted-for-action tm basal-in cp)
         overlap (alength (sorted-intersection pred apical-cells))
-        denom (max 1 (alength pred) (alength apical-cells))]
+        denom (max 1 (alength pred))]
     (/ (double overlap) (double denom))))
 
 (defn score-action-sdrs
@@ -772,8 +772,10 @@
   action id -> action SDR bits, or sequential SDRs). Computes apical
   goal-depolarized cells once from opts :apical-input (default current
   :prev-apical-input) and, per candidate action, merges the action bits into
-  the current active-cell basal context and scores overlap of basal-predicted
-  cells with apical goal cells. No RNG, learning or generation mutation."
+  the current active-cell basal context and scores overlap/|predicted||
+  against apical goal cells, so a full predicted match scores 1.0 regardless
+  of how many apical goal cells are active while broad noisy predictions are
+  penalized. No RNG, learning or generation mutation."
   ([tm action-sdrs] (score-action-sdrs tm action-sdrs {}))
   ([tm action-sdrs {:keys [apical-input]}]
    (check-gen! tm)

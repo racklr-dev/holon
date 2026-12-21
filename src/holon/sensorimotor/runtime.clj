@@ -776,12 +776,14 @@
   (let [w (double (or (:tm-motor-weight config) 0.1))
         combine (or combine {})]
     (if (= :log-linear (:combination-mode combine))
-      (update combine :log-extra-weights
-              (fn [m] (assoc (or m {}) :tm-motor w)))
-      (let [hi (merge {:efe 0.7 :habitual 0.2 :arbiter 0.1}
-                      (:weights-high combine) {:tm-motor w})
-            lo (merge {:efe 0.2 :habitual 0.5 :arbiter 0.3}
-                      (:weights-low combine) {:tm-motor w})]
+      (assoc combine :log-extra-weights
+             (assoc (or (:log-extra-weights combine) {}) :tm-motor w))
+      (let [hi (assoc (or (:weights-high combine)
+                          {:efe 0.7 :habitual 0.2 :arbiter 0.1})
+                      :tm-motor w)
+            lo (assoc (or (:weights-low combine)
+                          {:efe 0.2 :habitual 0.5 :arbiter 0.3})
+                      :tm-motor w)]
         (assoc combine :weights-high hi :weights-low lo)))))
 
 (defn- decision-call-opts
