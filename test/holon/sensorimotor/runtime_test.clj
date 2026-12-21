@@ -303,15 +303,20 @@
         ammo {:id :ammo :setpoint 1.0 :range [0.8 1.0] :weight 1.0
               :exponent 1.0 :floor 0.1 :floor-penalty 1.0}
         needs [health ammo]
-        schema (grounding/make-outcome-schema needs [] {:threshold 0.05})
-        am (-> (belief/make-action-model {:actions 2 :states 2 :outcomes 6
-                                          :prior 1.0 :forget 1.0})
+        schema (grounding/make-outcome-schema needs [] {:factored? true
+                                                        :threshold 0.05})
+        health-counts (vec (for [a (range 2) _ (range 2) o (range 3)]
+                             (* 100.0 (if (= o (if (zero? a) 2 1)) 1.0 0.0))))
+        ammo-counts (vec (for [a (range 2) _ (range 2) o (range 3)]
+                           (* 100.0 (if (= o (if (zero? a) 1 2)) 1.0 0.0))))
+        am (-> (belief/make-action-model
+                {:actions 2 :states 2 :outcome-schema schema
+                 :prior 1.0 :forget 1.0})
                (assoc :transition-counts
                       (vec (for [a (range 2) st (range 2) sp (range 2)]
                              (* 100.0 (if (= st sp) 1.0 0.0)))))
-               (assoc :outcome-counts
-                      (vec (for [a (range 2) st (range 2) o (range 6)]
-                             (* 100.0 (if (= o (if (zero? a) 2 5)) 1.0 0.0))))))
+               (assoc :modality-counts {:need/health health-counts
+                                        :need/ammo ammo-counts}))
         rs (assoc-in (get-in base [:initial :regions]) [:action-model] am)
         env {:initial {:room :scope/a :health 0.1 :ammo 0.6}
              :observe (fn [{:keys [room health ammo]}]
