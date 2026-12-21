@@ -63,8 +63,14 @@
     (testing "grounding defaults to the fine scope id when no state-fn is supplied"
       (is (some? (get-in r1 [:grounding :registry :id->state fine-id])))
       (is (= fine-id (get-in r1 [:grounding :current-id])))
-      (is (= fine-id (get-in r1 [:grounding :last-grounded :state-id])))
-      (is (= fine-id (get-in r1 [:grounding :last-grounded :next-state-id]))))
+      (is (= fine-id (get-in r1 [:grounding-pending :state-id]))
+          "scope-grounded transition stays pending until next observation")
+      (is (nil? (get-in r1 [:grounding :last-grounded])))
+      (let [r2 (rt/step r1)
+            fine2 (get-in r2 [:stage-info :scope :path 1])]
+        (is (= fine-id (get-in r2 [:grounding :last-grounded :state-id])))
+        (is (= fine2 (get-in r2 [:grounding :last-grounded :next-state-id]))
+            "closed transition uses the next observed scope state")))
     (testing "explicit grounding state-fn keeps precedence over scope id"
       (let [env2 (:env base)
             opts2 (-> base
