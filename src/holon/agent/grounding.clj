@@ -265,6 +265,27 @@
 (defn- schema-fail [msg data]
   (throw (ex-info msg (assoc data :error :invalid-outcome-schema))))
 
+(defn- reward-modality [spec]
+  (when spec
+    (let [spec (if (map? spec) spec {:id spec})
+          id (or (:id spec) :external)
+          edges (vec (or (:bin-edges spec) [-1.0e-9 1.0e-9]))
+          outcomes (vec (or (:outcomes spec)
+                            (mapv (fn [i] {:id (keyword (str "bin-" i))})
+                                  (range (inc (count edges))))))]
+      (when-not (and (keyword? id)
+                     (every? canon/finite-number? edges)
+                     (apply < edges)
+                     (= (count outcomes) (inc (count edges))))
+        (schema-fail "reward modality requires sorted finite bin edges and matching outcomes"
+                     {:reward spec}))
+      {:id (modality-key "reward" id)
+       :source :reward :reward id :type :categorical
+       :K (count outcomes)
+       :precision 1.0
+       :bin-edges edges
+       :outcomes outcomes})))
+
 (defn- apply-modality-weights [modalities opts]
   (if-let [weights (:modality-weights opts)]
     (do (canon/check-nonneg-keyed-map (map :id modalities) weights schema-fail)
@@ -278,7 +299,9 @@
         needs (vec needs)
         specs (mapv event-spec (or events []))
         modalities (apply-modality-weights
-                    (into (need-modalities needs) (map event-modality specs))
+                    (vec (concat (need-modalities needs)
+                                 (map event-modality specs)
+                                 (when-let [r (reward-modality (:reward opts))] [r])))
                     opts)]
     {:schema-version factored-schema-version
      :mode :factored
@@ -392,17 +415,31 @@
       :binary (if (pos? n) 1 0)
       0)))
 
-(defn- factored-modality-outcome [modality deltas events th]
+(defn- reward-outcome-index [modality reward]
+  (let [x (double (or reward 0.0))]
+    (count (filter #(<= (double %) x) (:bin-edges modality)))))
+
+(defn- factored-modality-outcome [modality deltas events th reward]
   (case (:source modality)
     :need (need-outcome-index th (get deltas (:need modality) 0.0))
     :event (event-modality-outcome modality events)
+    :reward (reward-outcome-index modality reward)
     0))
 
-(defn- factored-encode-outcome [schema deltas events]
+(defn- factored-encode-outcome [schema deltas events reward]
   (let [th (double (:threshold schema 0.05))]
     (into {}
           (for [m (:modalities schema)]
-            [(:id m) (factored-modality-outcome m deltas events th)]))))
+            [(:id m) (factored-modality-outcome m deltas events th reward)]))))
+
+(defn encode-observation-outcome
+  "Encode one observation map with :need-deltas, :events and optional :reward.
+  Factored schemas return every modality independently, including signed reward
+  bins when configured. Legacy schemas preserve winner-take-all behavior."
+  [schema {:keys [need-deltas events reward]}]
+  (if (factored-schema? schema)
+    (factored-encode-outcome schema (or need-deltas {}) (or events #{}) reward)
+    (legacy-encode-outcome schema (or need-deltas {}) (or events #{}))))
 
 (defn encode-outcome
   "Encode observations to an outcome. Legacy flat schema returns a single
@@ -411,7 +448,7 @@
   need/event modality, preserving simultaneous events and per-need deltas."
   [schema deltas events]
   (if (factored-schema? schema)
-    (factored-encode-outcome schema deltas events)
+    (factored-encode-outcome schema deltas events nil)
     (legacy-encode-outcome schema deltas events)))
 
 (defn- need-inside? [need h]
@@ -491,11 +528,28 @@
             (:outcomes modality))
       (vec (repeat (long (:K modality)) 0.0)))))
 
+(defn- explicit-outcome-utilities [opts modality]
+  (let [um (or (:outcome-utilities opts) (:outcome-preferences opts) {})
+        ks [(:id modality) (:event modality) (:reward modality)]
+        u (some #(get um %) ks)]
+    (when (some? u)
+      (let [v (vec u)]
+        (if-not (= (count v) (long (:K modality)))
+          (throw (ex-info "outcome utility vector has wrong modality cardinality"
+                          {:modality (:id modality)
+                           :expected (long (:K modality))
+                           :actual (count v)}))
+          (mapv double v))))))
+
 (defn- event-modality-utilities [opts modality]
-  (let [u (event-utility opts (:event modality))
+  (let [explicit (explicit-outcome-utilities opts modality)
+        u (event-utility opts (or (:reward modality) (:event modality)))
         K (long (:K modality))]
-    (if (= :count (:type modality))
+    (cond
+      explicit explicit
+      (= :count (:type modality))
       (vec (for [k (range K)] (* (double k) u)))
+      :else
       (vec (for [o (range K)] (if (zero? (long o)) 0.0 u))))))
 
 (defn- factored-outcome-utilities [schema needs values opts]
@@ -507,6 +561,7 @@
                               {:schema schema :needs needs :values values
                                :opts opts :modality m})
                        :event (event-modality-utilities opts m)
+                       :reward (event-modality-utilities opts m)
                        (vec (repeat (long (:K m)) 0.0)))]))))
 
 (defn outcome-utilities

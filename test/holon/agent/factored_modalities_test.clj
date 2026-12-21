@@ -720,3 +720,50 @@
         (is (thrown? Exception
                      (hmodel/factored-preferences
                       {:need/health [0.0 0.0 1.0]} (:modalities schema))))))))
+
+
+(deftest signed-reward-modality-roundtrip
+  (let [schema (gr/make-outcome-schema
+                [] [] {:factored? true
+                       :reward {:id :external :bin-edges [-0.001 0.001]}})
+        negative (gr/encode-observation-outcome schema {:reward -5.0})
+        neutral (gr/encode-observation-outcome schema {:reward 0.0})
+        positive (gr/encode-observation-outcome schema {:reward 5.0})
+        model0 (belief/make-action-model
+                {:actions 2 :states 2 :outcome-schema schema
+                 :prior 1.0 :forget 1.0})
+        model (-> model0
+                  (belief/action-model-update 0 0 1 positive)
+                  (belief/action-model-update 1 0 1 negative))
+        prefs (gr/preferences-from-needs
+               schema [] {} {:outcome-utilities {:reward/external [-2.0 0.0 2.0]}})
+        good (efe/select-action
+          model {:state 0 :preferences (gr/log-preferences prefs) :horizon 2})
+        flipped (efe/select-action
+                 model {:state 0 :preferences {:reward/external [2.0 0.0 -2.0]}
+                        :horizon 2})
+        sm0 (-> (sm/make-model {:outcome-schema schema :states [:a :b]
+                                :prior 1.0 :forget 1.0})
+                (sm/set-local-options :a [:b])
+                (sm/set-local-options :b [:a]))
+        sm1 (sm/observe-option sm0 :a (sm/stay-option-id :a) :a positive 1)
+        sm2 (sm/observe-option sm1 :a (sm/reach-option-id :a :b) :b negative 2)
+        merged (sm/merge-models sm1 sm2)
+        restored (sm/validate-model (edn/read-string (pr-str merged)))]
+    (is (= :reward/external (first (map :id (:modalities schema))))
+        "reward is a first-class factored modality")
+    (is (= 0 (:reward/external negative)))
+    (is (= 1 (:reward/external neutral)))
+    (is (= 2 (:reward/external positive)))
+    (is (= 1.0 (get-in model [:modality-counts :reward/external 2]))
+        "positive reward increments the positive outcome bin")
+    (is (= 1.0 (get-in model [:modality-counts :reward/external 6]))
+        "negative reward increments the negative outcome bin")
+    (is (= 0 (:action good)))
+    (is (= 1 (:action flipped))
+        "reversing reward preferences reverses EFE action selection")
+    (is (= #{:reward/external} (set (keys (sm/outcome-probs
+                                            sm2 :a (sm/stay-option-id :a)))))
+        "semi-Markov likelihoods preserve the reward modality")
+    (is (= merged restored)
+        "semi-Markov reward counts survive merge and snapshot restore")))
