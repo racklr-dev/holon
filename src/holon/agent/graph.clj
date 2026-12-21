@@ -393,8 +393,8 @@
                                      (for [[t p] (get rows s {})]
                                        (* (double p)
                                           (double (get current t 0.0)))))
-                      val (+ (double (get base s 0.0))
-                             (* (double decay) spread))]
+                      val (max (double (get base s 0.0))
+                               (* (double decay) spread))]
                   (when (not= 0.0 val) [s val]))))
         states))
 
@@ -407,8 +407,11 @@
 (defn diffuse-potential
   "Backward-diffuse sparse potential `V` over normalized transition `rows`
   (state -> {next prob}) with configurable `:steps` (default 0) and `:decay`
-  (default 0.85, in [0,1]): V_{k+1}(s) = V(s) + decay * sum_t P(t|s)V_k(t).
-  steps=0 returns V unchanged; nonzero states are emitted deterministically."
+  (default 0.85, in [0,1]): Bellman-style max backup
+  V_{k+1}(s) = max(V(s), decay * sum_t P(t|s)V_k(t)), so potential stays
+  bounded by max V and self-looping targets/portals cannot inflate
+  geometrically. steps=0 returns V unchanged; nonzero states are emitted
+  deterministically."
   ([rows V] (diffuse-potential rows V {}))
   ([rows V opts]
    (let [{:keys [steps decay]} (diffusion-opts opts)]
