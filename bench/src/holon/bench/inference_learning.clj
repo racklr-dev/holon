@@ -242,11 +242,12 @@
 
 (defn- growth-benchmark []
   (let [c0 (free-energy-coord)
-        c-fuel0 (reduce free-energy-step c0 (repeat 4 1.0))
-        c-none0 (reduce free-energy-step c0 (repeat 4 0.0))
+        fuel-seq [0.0 1.0 1.0 1.0 1.0]
+        c-fuel0 (reduce free-energy-step c0 fuel-seq)
+        c-none0 (reduce free-energy-step c0 (repeat 5 0.0))
         t0 (now-ms)
         c-fuel2 (h/consolidate
-                 (reduce free-energy-step c0 (repeat 4 1.0)))
+                 (reduce free-energy-step c0 fuel-seq))
         t1 (now-ms)
         c-fuel (h/consolidate c-fuel0)
         c-none (h/consolidate c-none0)]
