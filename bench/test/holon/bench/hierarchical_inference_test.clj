@@ -64,6 +64,28 @@
           (is (contains? sweep :configs))
           (is (contains? sweep :comparisons)))))))
 
+(deftest single-path-recorded-artifact-roundtrip
+  (let [path "bench/results/hierarchical-inference-single-path/summary.edn"
+        text (slurp path)
+        s (edn/read-string text)]
+    (is (= text (str (canon/canonical-edn s) "\n"))
+        "current single-path artifact is canonical")
+    (is (= 1 (:schema-version s)))
+    (is (= :hierarchical-inference (:benchmark s)))
+    (is (= bench/seeds (:seeds s)))
+    (is (= bench/episodes (:episodes s)))
+    (is (= (mapv :arm bench/arms) (vec (:arms s))))
+    (is (= (set bench/scenarios) (set (keys (:scenarios s)))))
+    (doseq [kind bench/scenarios
+            :let [sc (get-in s [:scenarios kind])]]
+      (is (= (set (map :arm bench/arms)) (set (keys (:arms sc)))))
+      (is (true? (every? true? (vals (:checks sc)))))
+      (is (true? (get-in sc [:latency :within-budget?])))
+      (doseq [arm (map :arm (rest bench/arms))]
+        (is (number? (get-in sc [:contrasts arm :mean]))))
+      (is (pos? (double (get-in sc [:arms :hierarchical
+                                    :mean-inference-free-energy])))))))
+
 (deftest historical-stage4-recorded-artifact-roundtrip
   (let [path "bench/results/hierarchical-inference/summary.edn"
         text (slurp path)
