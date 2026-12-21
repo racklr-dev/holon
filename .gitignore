@@ -3,6 +3,7 @@ target/
 .jolt/
 *.build/
 .nrepl-port
+.worktrees/
 native/*.so
 native/*.dylib
 native/*.a
