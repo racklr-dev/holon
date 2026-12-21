@@ -98,3 +98,54 @@
     (is (sm/validate-state
          (dissoc rt2 :holon.sensorimotor.runtime/config
                  :holon.sensorimotor.runtime/collaborators)))))
+
+(deftest stable-curiosity-key-passes-full-context-to-state-fn
+  (testing "fallback state-fn sees full post-scope context and defaults grounding"
+    (let [seen (atom nil)
+          state-fn (fn [ctx] (reset! seen ctx) :custom/stable)
+          config {:grounding {:state-fn state-fn}}
+          runtime {:curiosity {}
+                   :grounding {:schema-version 1 :registry {}
+                               :outcome-schema {}}}
+          ctx {:env-observation {}
+               :sensory-observation {}
+               :runtime runtime
+               :config config
+               :scope-fine-id :scope/fine-1
+               :features [1 2 3]
+               :spatial-columns [4 5]
+               :htm {:lru-step 0}}
+          key ((var-get (resolve 'holon.sensorimotor.runtime/stable-curiosity-key))
+               config ctx)]
+      (is (= :custom/stable key))
+      (is (= :scope/fine-1 (:scope-fine-id @seen)))
+      (is (= [1 2 3] (vec (:features @seen))))
+      (is (= [4 5] (vec (:spatial-columns @seen))))
+      (is (map? (:htm @seen)))
+      (is (= (:grounding runtime) (:grounding @seen)))))
+  (testing "runtime passes post-scope context on the decision-time curiosity key"
+    (let [calls (atom [])
+          state-fn (fn [ctx]
+                     (swap! calls conj
+                            {:scope-fine-id (:scope-fine-id ctx)
+                             :features-count (count (:features ctx))
+                             :spatial-count (count (:spatial-columns ctx))
+                             :htm? (map? (:htm ctx))
+                             :grounding? (some? (:grounding ctx))}))
+          base (synthetic-opts)
+          opts (-> base
+                   (assoc-in [:config :curiosity]
+                             {:beta 0.5 :max-bonus 1.0 :critical-drive 10.0
+                              :max-keys 16})
+                   (assoc-in [:config :grounding]
+                             {:max-active 4 :threshold 0.05
+                              :outcome-schema (grounding/make-outcome-schema [] [:hit])
+                              :state-fn state-fn}))
+          r1 (rt/step (rt/make-runtime opts))
+          post-scope (filter #(and (pos? (long (:features-count %)))
+                                   (pos? (long (:spatial-count %)))
+                                   (:htm? %) (:grounding? %))
+                             @calls)]
+      (is (some? r1))
+      (is (seq post-scope)
+          "state-fn invoked by post-scope stable-curiosity-key sees full ctx"))))
