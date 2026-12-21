@@ -168,33 +168,10 @@
          m)))
    model row))
 
-(defn- seed-outcome-row [model total]
-  (let [O (max 1 (long (:outcomes model 1)))
-        share (/ (double total) (double O))]
-    (into {} (for [o (range O)] [o share]))))
-
-(defn- seed-duration-node [model total]
-  (let [{:keys [shape rate]} (or (:duration-prior model) {})
-        shape (double (or shape 1.0))
-        rate (double (or rate 1.0))]
-    {:shape shape :rate (+ rate (double total))
-     :prior-shape shape :prior-rate rate
-     :observations (long (Math/round (double total)))}))
-
-(defn- seed-row-evidence [model k row]
-  (let [total (reduce + 0.0 (vals row))]
-    (if (pos? total)
-      (-> model
-          (assoc-in [:outcome-counts k] (seed-outcome-row model total))
-          (assoc-in [:durations k]
-                    (seed-duration-node model total)))
-      model)))
-
 (defn- seed-spawned-evidence [model]
-  (let [m1 (reduce-kv seed-row-evidence model (:transition-counts model))
-        total (reduce + 0.0
-                      (mapcat vals (vals (:transition-counts m1))))]
-    (assoc m1 :observations (long (Math/round total)))))
+  (let [total (reduce + 0.0
+                      (mapcat vals (vals (:transition-counts model))))]
+    (assoc model :observations (long (Math/round total)))))
 
 (defn- seed-spawned-model [model candidate counts]
   (let [m2b (:micro->basin candidate)
@@ -213,18 +190,6 @@
     (assoc lvl :semimarkov model
                :options (planner/option-records model))))
 
-(defn- sync-level-goal-sdr
-  "Refresh the goal SDR block for repartitioned level `idx` from its current
-  option, or clear the block when no current option exists, so retired option
-  bits are never broadcast to TM apical/features after option archiving."
-  [coord idx lvl]
-  (if-let [oid (get-in lvl [:current :option])]
-    (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
-      (-> coord
-          (assoc :goal-ids gids)
-          (assoc-in [:goal-sdrs (long idx)] bits)))
-    (update coord :goal-sdrs dissoc (long idx))))
-
 (defn- spawn-level [coord partition counts tick]
   (let [candidate (assoc partition :portals (candidate-portals partition counts))
         idx (count (:levels coord))
@@ -233,7 +198,7 @@
                    (assoc :levels (conj (:levels coord) lvl))
                    (update-in [:stats :dormant-ticks] assoc idx 0)
                    (levels/bump-stat :spawns 1)
-                   (sync-level-goal-sdr idx lvl)
+                   (hsync/sync-level-goal-sdr idx lvl)
                    (assoc-in [:spawn :pending-candidate] nil)
                    (assoc-in [:spawn :pending-count] 0)
                    (assoc-in [:spawn :last-result]
@@ -299,10 +264,6 @@
       (let [idx (dec n)]
         {:idx idx :top (nth levels idx) :child (nth levels (dec idx))}))))
 
-(defn- archive-option-goals [coord old-level lvl]
-  (update coord :goal-ids goals/archive-retired
-          (map :id (:options old-level)) (map :id (:options lvl))))
-
 (defn- level1-transfer-stats [old-part new-part cfg]
   (let [stats (transfer-stats
                (transfer-descriptors-for old-part new-part cfg))]
@@ -315,8 +276,8 @@
         {:keys [splits merges]} (level1-transfer-stats (:basin-map top)
                                                        candidate cfg)]
     (-> coord
-        (archive-option-goals top lvl)
-        (sync-level-goal-sdr idx lvl)
+        (hsync/archive-level-goals top lvl)
+        (hsync/sync-level-goal-sdr idx lvl)
         (assoc-in [:levels idx] lvl)
         (assoc-in [:levels idx :consolidation :pending-transfer] nil)
         (update-in [:stats :splits] (fnil + 0) splits)
@@ -421,8 +382,8 @@
 (defn- apply-level1-transfer [coord old-level lvl {:keys [part splits merges]}]
   (let [tick (long (get-in coord [:clock :tick] 0))]
     (-> coord
-        (archive-option-goals old-level lvl)
-        (sync-level-goal-sdr 1 lvl)
+        (hsync/archive-level-goals old-level lvl)
+        (hsync/sync-level-goal-sdr 1 lvl)
         (assoc-in [:levels 1] lvl)
         (assoc-in [:levels 1 :consolidation :evidence-count]
                   (long (:evidence-count part 0)))

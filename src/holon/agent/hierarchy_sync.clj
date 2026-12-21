@@ -218,13 +218,23 @@
                   :option oid :target (:target opt) :kind (:kind opt)
                   :start-micro micro :last-micro micro))))
 
-(defn- register-goal [coord idx oid]
-  (if (nil? oid)
-    coord
+(defn archive-level-goals
+  "Archive option goal IDs retired by replacing `old-level` with `lvl`."
+  [coord old-level lvl]
+  (update coord :goal-ids goals/archive-retired
+          (map :id (:options old-level)) (map :id (:options lvl))))
+
+(defn sync-level-goal-sdr
+  "Refresh the goal SDR block for repartitioned level `idx` from its current
+  option, or clear the block when no current option exists, so retired option
+  bits are never broadcast to TM apical/features after option archiving."
+  [coord idx lvl]
+  (if-let [oid (get-in lvl [:current :option])]
     (let [[gids bits] (goals/ensure-goal-sdr (:goal-ids coord) oid)]
       (-> coord
           (assoc :goal-ids gids)
-          (assoc-in [:goal-sdrs (long idx)] bits)))))
+          (assoc-in [:goal-sdrs (long idx)] bits)))
+    (update coord :goal-sdrs dissoc (long idx))))
 
 (defn- validated-higher-model [base old-lvl lower-transfer]
   (let [model0 (:semimarkov base)
@@ -280,8 +290,10 @@
         lvl (resynced-level
              {:old-lvl old-lvl :new-part new-part :micro micro
               :lower-transfer lower-transfer :base base})
-        coord1 (register-goal (assoc-in coord [:levels idx] lvl)
-                              idx (get-in lvl [:current :option]))]
+        coord1 (-> coord
+                   (assoc-in [:levels idx] lvl)
+                   (archive-level-goals old-lvl lvl)
+                   (sync-level-goal-sdr idx lvl))]
     {:coord coord1 :old-part old-part :new-part new-part
      :basin-transfer btransfer}))
 

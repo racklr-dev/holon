@@ -493,25 +493,36 @@
          :relabel? (boolean (:relabel? res))
          :relabel-option (:relabel-option res)))
 
-(defn- close-terminal-level [coord idx data]
+(defn- close-terminal-level [coord {:keys [idx data next-id summary]}]
   (let [level (get-in coord [:levels idx])
         cur (:current level)
-        lvl1 (accum-step level data)]
+        lvl0 (if (some? summary) (accum-summary level summary) (accum-step level data))]
     (if-not (and (:basin cur) (:option cur))
-      (assoc-in coord [:levels idx] lvl1)
-      (let [spec (terminal-spec {:coord coord :idx idx :level lvl1
-                                        :cur cur :data data})
-            res (interrupts/apply-boundary-model lvl1 spec)]
-        (-> coord
-            (assoc-in [:levels idx] (model-updated-level lvl1 spec res))
-            (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
-            (levels/record-event (terminal-event (:current lvl1) spec res)))))))
+      {:coord (assoc-in coord [:levels idx] lvl0)
+       :next-basin (or (levels/mapped-basin lvl0 next-id) (:basin cur))
+       :summary (get-in lvl0 [:current :accum])}
+      (let [spec (terminal-spec {:coord coord :idx idx :level lvl0 :cur cur
+                                 :data (assoc data :next-state-id next-id)})
+            res (interrupts/apply-boundary-model lvl0 spec)]
+        {:coord (-> coord
+                    (assoc-in [:levels idx] (model-updated-level lvl0 spec res))
+                    (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
+                    (levels/record-event (terminal-event (:current lvl0) spec res)))
+         :next-basin (:next-basin spec)
+         :summary (get-in lvl0 [:current :accum])}))))
 
 (defn- terminal-episode-step [coord data]
   (let [tick (long (:tick data))
         c1 (assoc-in coord [:clock :tick] tick)
-        c2 (reduce (fn [c idx] (close-terminal-level c idx data))
-                   c1 (range 1 (count (:levels c1))))]
+        next-id0 (or (:next-state-id data) (:prev-state-id data))
+        c2 (loop [c c1 idx 1 next-id next-id0 summary nil]
+             (if (>= (long idx) (count (:levels c1)))
+               c
+               (let [r (close-terminal-level
+                        c {:idx idx :data data
+                           :next-id next-id :summary summary})]
+                 (recur (:coord r) (inc (long idx))
+                        (:next-basin r) (:summary r)))))]
     (reset-episode c2 tick)))
 
 (defn- step-pipeline [coord data]
