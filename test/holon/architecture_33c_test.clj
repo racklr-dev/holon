@@ -149,3 +149,74 @@
       (is (some? r1))
       (is (seq post-scope)
           "state-fn invoked by post-scope stable-curiosity-key sees full ctx"))))
+
+(deftest sojourn-cost-uses-multi-need-total-drive-preference-order
+  (let [health {:id :health :setpoint 1.0 :range [0.5 1.0]
+                :weight 1.0 :exponent 1.0 :floor 0.1}
+        energy {:id :energy :setpoint 1.0 :range [0.5 1.0]
+                :weight 1.0 :exponent 1.0}
+        needs [health energy]
+        schema (grounding/make-outcome-schema needs [:danger] {:threshold 0.05})
+        values {:health 0.3 :energy 0.9}
+        opts {:sojourn-cost-weight 1.0 :event-utilities {:danger -1.0}}
+        utilities (grounding/outcome-utilities schema needs values opts)
+        prefs (grounding/preferences-from-needs schema needs values
+                                               (assoc opts :beta 1.0))
+        idx (fn [pred]
+              (first (keep-indexed (fn [i e] (when (pred e) i)) (:entries schema))))
+        health-gain (idx #(and (= :health (:need %)) (= 1 (long (:bin %)))))
+        health-stable (idx #(and (= :health (:need %)) (zero? (long (:bin %)))))
+        energy-stable (idx #(and (= :energy (:need %)) (zero? (long (:bin %)))))
+        danger (idx #(= :danger (:event %)))]
+    (is (= (grounding/outcome-utilities schema needs values)
+           (grounding/outcome-utilities schema needs values
+                                        {:sojourn-cost-weight 0.0}))
+        "zero sojourn weight preserves exact default utilities")
+    (is (> (double (nth utilities health-gain))
+           (double (nth utilities energy-stable)))
+        "distressed healing must outrank healthy neutral under sojourn cost")
+    (is (> (double (nth utilities health-gain))
+           (double (nth utilities health-stable))))
+    (is (> (double (nth utilities energy-stable))
+           (double (nth utilities danger))))
+    (is (> (double (nth prefs health-gain))
+           (double (nth prefs energy-stable)))
+        "softmax preference order follows total-drive sojourn shaping")
+    (is (> (double (nth prefs energy-stable))
+           (double (nth prefs danger))))))
+
+(deftest runtime-forwards-top-level-anti-dwell-and-distill-config
+  (let [base (synthetic-opts)
+        top {:anti-dwell-weight 0.5 :anti-dwell-scale 0.25
+             :settle-weight 0.25 :anti-dwell-drive 0.9
+             :habitual-distill-rate 0.5
+             :habitual-distill-min-confidence 0.3
+             :habitual-distill-min-margin 0.0
+             :habitual-distill-max-uncertainty 1.0
+             :habitual-distill-max-delta 0.05}
+        top-opts (merge base top)
+        nested-opts (update base :config merge top)
+        rt-top (rt/make-runtime top-opts)
+        rt-nested (rt/make-runtime nested-opts)
+        cfg-top (:config (:holon.sensorimotor.runtime/config rt-top))
+        cfg-nested (:config (:holon.sensorimotor.runtime/config rt-nested))
+        merged (hr/merge-decision-opts
+                cfg-top {:total-drive 0.9 :drive-features {:total-drive 0.9}}
+                nil {:preferences [0.0 0.0] :state 0})]
+    (doseq [k (keys top)]
+      (is (= (get top k) (get cfg-top k))
+          (str "top-level " k " forwarded into runtime config")))
+    (is (= (select-keys cfg-top (keys top))
+           (select-keys cfg-nested (keys top))))
+    (is (= 0.5 (double (:anti-dwell-weight merged))))
+    (is (= 0.25 (double (:anti-dwell-scale merged))))
+    (is (= 0.25 (double (:settle-weight merged))))
+    (is (= 0.9 (double (:anti-dwell-drive merged))))
+    (let [a (rt/step (rt/step (rt/make-runtime top-opts)))
+          b (rt/step (rt/step (rt/make-runtime nested-opts)))
+          off (rt/step (rt/step (rt/make-runtime base)))]
+      (is (= (:habitual a) (:habitual b))
+          "top-level habitual distill config matches nested config behavior")
+      (is (pos? (long (or (get-in a [:habitual :distill-step]) 0))))
+      (is (not= (:weights (:habitual a))
+                (:weights (:habitual off)))))))
