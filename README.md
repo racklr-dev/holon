@@ -85,7 +85,10 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   unified log-linear policy refinement, always-present `:inference` state/EDN
   block, derived telemetry (`F_t`, per-level `Pi_l`, novelty mass, sweeps,
   convergence, policy complexity), shock/damage gating and held-out
-  `holon.sweep` evaluation ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md)).
+  `holon.sweep` evaluation; current single-path sweep artifact is
+  `bench/results/hierarchical-inference-single-path/summary.edn`
+  ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md),
+  [docs/CUTOVER-CLEANUP-MAP.md](docs/CUTOVER-CLEANUP-MAP.md)).
 - `holon.bench.hierarchical-inference`: single-path held-out paired-seed
   ablation matrix and diagnostics over Doom-shaped and multi-room scenarios.
   The pre-cutover Stage 4/5a artifacts and gate evidence

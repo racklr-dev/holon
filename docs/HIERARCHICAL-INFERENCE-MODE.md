@@ -81,6 +81,51 @@ On each decision tick:
    semi-Markov timing; sparse caps and EDN purity; habitual/arbiter/credit/
    agenda and existing hierarchy/meta-stable/transfer mechanics.
 
+## Unified architecture and math
+
+The promoted engine is one active-inference loop over a factorized generative
+model and a single precision-weighted policy posterior:
+
+- **Hierarchical latent chain.** Variables `c_l` run from grounded states
+  `l=0` through the active hierarchy basins `l>=1`. Unary log potentials
+  `psi_l(c_l)` combine sparse Bernoulli emission likelihoods, Level-0
+  action-model transition/region-channel predictive factors, and Gamma-Poisson
+  semi-Markov sojourn hazards plus Dirichlet exit rows at higher levels.
+  Pairwise conditionals are tempered empirical coupling priors
+  `log Gtilde_l(c|p,Pi_l) = Pi_l log G_l(c|p) - log Z_l(p,Pi_l)`, where
+  `N_l(p,c)` counts update from pairwise joints with forgetting, pruning and
+  `log G_l` resynchronization. Exact single-pass upward/downward sum-product
+  tree BP returns normalized marginals, parent-child joints, log partition/free
+  energy `F_t`, and bounded precision-sweep gradients (`Pi_l` in
+  `[min-pi,max-pi]`).
+- **Sparse emission and novelty.** For each grounded state `s`, active SDR bit
+  counts `c_{s,j}` give predictive rates
+  `p_{s,j}=(alpha0+c_{s,j})/(alpha0+beta0+n_s)` and a sparse log-likelihood
+  `Z_s + sum_{j in x} log(p_{s,j}/(1-p_{s,j}))`; a virtual prior-rate novelty
+  state produces `:novelty-mass`. Counts prune below thresholds and obey
+  `:emission :max-bits-per-state`/`:max-observe-bits` caps.
+- **Control channel.** The active hierarchy option defines `G_l(c|p)` and a
+  subgoal seed `V0` (stay uses `G_l`; reach blends target prior and empirical
+  portal exit probabilities). `V0` diffuses backward with bounded Bellman-max
+  backup over action-model transition rows. Control precision is
+  `Pi_ctrl = Pi_l (1-u_plan) g_safe`, where `g_safe` combines shock attenuation,
+  negative-recovery-velocity penalty, and the canonical
+  `goals/attenuate-top-down-precision` drive/floor/urgency/surprise/escape gate.
+  The resulting sparse state prior and precision enter EFE.
+- **Decision/policy posterior.** EFE supplies scored actions (`-total-efe`,
+  higher better) over recursive rollout with anti-dwell/settle and risk terms.
+  The log-linear policy fuses EFE likelihood, habitual warmup prior,
+  center-precision-weighted arbiter scores, spread-scaled skill, counterfactual
+  TM and generic extra proposals: logits are summed centered log terms, one
+  softmax gives action probabilities, and `KL(combined||habitual)` is
+  `:policy-complexity`. Optional sampling uses persistent `:rng-state`.
+- **Preserved control/safety/approximation modules** are separated from the
+  removed ad hoc seams by `docs/CUTOVER-CLEANUP-MAP.md`: canonical safety gate,
+  Bellman portal/control diffusion, anti-dwell/settle/sojourn shaping, risk
+  penalties, deterministic greedy/beam EFE/option search, CUSUM `g_safe`,
+  exact conjugate filters, Gamma-Poisson semi-Markov timing, sparse caps and
+  EDN purity.
+
 ### Sparse caps and bounded latency
 
 `:hierarchical-inference` defaults bound every per-tick loop:
@@ -139,6 +184,48 @@ ablations `:fixed-G`, `:fixed-Pi`, `:top-down-only`, `:no-emission`,
 `:no-habit-prior`, `:no-F-growth`, `:shuffled-coupling`, `:zero-Pi`,
 `:no-coupling`, `:shuffled-goal`. No legacy inference-mode comparator arms
 remain runnable.
+
+Recorded canonical artifact:
+`bench/results/hierarchical-inference-single-path/summary.edn` (SHA-256
+`de809ba0c28ede869f2cf635e0d6e6122817acb539c3425090b9297f45df368d`;
+latency fields are host-specific). Mean reward / success rate:
+
+| Scenario | hierarchical | frozen | random | no-habit-prior | shuffled-goal |
+|---|---:|---:|---:|---:|---:|
+| basic | 0.044 / 0.60 | 0.044 / 0.60 | -0.050 / 0.50 | 0.044 / 0.60 | 0.044 / 0.60 |
+| health_gathering | 2.350 / 0.50 | 2.350 / 0.50 | 1.840 / 1.00 | -0.200 / 0.00 | 2.350 / 0.50 |
+| defend_the_center | 0.599 / 0.20 | 0.599 / 0.20 | -0.610 / 0.30 | -0.812 / 0.10 | 0.599 / 0.20 |
+| wide_multiroom | 0.898 / 1.00 | 0.898 / 1.00 | 0.228 / 0.40 | 0.542 / 0.70 | 0.906 / 1.00 |
+| multi_room_sparse | 0.464 / 0.60 | 0.464 / 0.60 | -0.028 / 0.20 | 0.464 / 0.60 | 0.464 / 0.60 |
+
+Paired-seed hierarchical minus random-exploration contrasts: basic
+`+0.094 [-0.144, 0.332]`, health_gathering `+0.510 [0.510, 0.510]`,
+defend_the_center `+1.209 [-0.303, 3.930]`, wide_multiroom
+`+0.670 [0.196, 1.144]`, multi_room_sparse `+0.492 [-0.008, 0.992]`.
+The `no-habit-prior` ablation is the largest consistent driver (health
+`+2.550`, defend `+1.411`, wide `+0.356`); most other short-horizon ablations
+tie the full arm, and `zero-Pi`/`shuffled-goal` differ only on wide_multiroom
+(`-0.008 [-0.016, 0.000]`). All capacity-cap checks (`coupling-entries`,
+`emission-bits`, `outer-sweeps`) are true; hierarchical mean step latency is
+2.80-6.33 ms across scenarios, within the 25 ms budget and within ~1.2x of
+the frozen-inference baseline.
+
+### Limitations
+
+- All benchmark scenarios are deterministic offline pure-Jolt stand-ins shaped
+  like Doom/multi-room tasks; no ViZDoom simulator runs or external sidecar
+  validation are claimed here.
+- Short horizons make several mechanism ablations tie the full arm; the
+  multi-level chain and F-growth routing are exercised by focused unit tests
+  rather than long-horizon benchmark separation.
+- Exact tree BP is exact on the active level chain; it does not replace
+  general loopy graphical inference. Sparse caps intentionally trade exact
+  full-table counts for bounded memory/latency.
+- `:inference-gain?`, `:tm-motor-proposal?`, `:hierarchical-inference
+  :ablate` and habitual-distillation rate thresholds remain opt-in controls;
+  default behavior is the ablation-free single path. Habitual/arbiter/skill/
+  curiosity objective-stream unification is deferred to `holon-qdz.10`
+  pending empirical retirement evidence.
 
 ### Frozen pre-cutover Stage 4/5a evidence
 

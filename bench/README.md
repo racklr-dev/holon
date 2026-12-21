@@ -30,7 +30,8 @@ Contents:
   `bench/results/inference-learning/`), `hierarchical_inference`
   (`holon-qdz.5`; single-path since `holon-qdz.7`;
   `docs/HIERARCHICAL-INFERENCE-MODE.md`;
-  `bench/results/hierarchical-inference-single-path/` for current runs).
+  `bench/results/hierarchical-inference-single-path/summary.edn` for the
+  current recorded single-path ablation run).
   Pre-cutover Stage 4/5a artifacts remain frozen at
   `bench/results/hierarchical-inference/` and
   `bench/results/inference-promotion/` (`holon-qdz.6`,
