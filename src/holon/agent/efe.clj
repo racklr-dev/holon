@@ -32,21 +32,47 @@
 (def preference-distribution math/preference-distribution)
 (def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
 
+(defn- prepared-legacy-extras [model A S]
+  {:schema-version 1
+   :outcomes (long (:outcomes model))
+   :outcome-likelihoods (vec (for [a (range A)]
+                               (belief/action-outcome-likelihood model a)))
+   :parameter-novelty
+   (vec (for [a (range A)]
+          (vec (for [s (range S)] (math/dirichlet-row-novelty model a s))))) })
+
+(defn- factored-likelihoods [model A mods]
+  (let [by-action (mapv #(belief/action-outcome-likelihood model %) (range A))]
+    (into {}
+          (for [m mods
+                :let [mid (:id m)]]
+            [mid (mapv #(get % mid) by-action)]))))
+
+(defn- factored-novelty [model A S mods]
+  (into {}
+        (for [m mods
+              :let [mid (:id m)]]
+          [mid (vec (for [a (range A)]
+                      (vec (for [s (range S)]
+                             (math/modality-dirichlet-row-novelty model mid a s)))))])))
+
+(defn- prepared-factored-extras [model A S]
+  (let [mods (:modalities model)]
+    {:schema-version 2 :mode :factored :modalities mods
+     :modality-outcome-likelihoods (factored-likelihoods model A mods)
+     :parameter-novelty (factored-novelty model A S mods)}))
+
 (defn- build-prepared-model [model]
   (let [A (long (:actions model))
         S (long (:states model))
-        O (long (:outcomes model))
-        tms (vec (for [a (range A)] (belief/action-transition-matrix model a)))
-        rows (vec (for [a (range A)] (belief/action-outcome-likelihood model a)))
-        novs (vec (for [a (range A)]
-                    (vec (for [s (range S)]
-                           (math/dirichlet-row-novelty model a s)))))]
-    {:schema-version 1
-     :actions A :states S :outcomes O
-     :observations (long (:observations model 0))
-     :transition-matrices tms
-     :outcome-likelihoods rows
-     :parameter-novelty novs}))
+        common {:actions A :states S
+                :observations (long (:observations model 0))
+                :transition-matrices
+                (vec (for [a (range A)]
+                       (belief/action-transition-matrix model a)))}]
+    (if (belief/factored-action-model? model)
+      (merge common (prepared-factored-extras model A S))
+      (merge common (prepared-legacy-extras model A S)))))
 
 (defn prepare-model
   "Precompute transition matrices, outcome likelihood rows and Dirichlet
@@ -62,38 +88,53 @@
         (when holder (vreset! holder prep))
         prep))))
 
+(defn- update-common-row [prep model a s]
+  (-> prep
+      (assoc-in [:transition-matrices a s]
+                (vec (belief/transition-probs model a s)))
+      (assoc :observations (long (:observations model 0)))))
+
+(defn- update-legacy-rows [prep model a s]
+  (-> prep
+      (assoc-in [:outcome-likelihoods a s]
+                (vec (belief/outcome-probs model a s)))
+      (assoc-in [:parameter-novelty a s]
+                (math/dirichlet-row-novelty model a s))))
+
+(defn- update-factored-rows [prep model a s]
+  (reduce (fn [p m]
+            (let [mid (:id m)]
+              (-> p
+                  (assoc-in [:modality-outcome-likelihoods mid a s]
+                            (vec (belief/modality-outcome-probs model mid a s)))
+                  (assoc-in [:parameter-novelty mid a s]
+                            (math/modality-dirichlet-row-novelty model mid a s)))))
+          prep (:modalities prep)))
+
 (defn update-prepared-cache
   "Incrementally refresh a cached prepared model after one action-model row
   update, sharing unaffected action matrices and state rows."
-  [{:keys [model prep action state]}]
-  (let [a (long action)
-        s (long state)
-        prep' (-> prep
-                  (assoc-in [:transition-matrices a s]
-                            (vec (belief/transition-probs model a s)))
-                  (assoc-in [:outcome-likelihoods a s]
-                            (vec (belief/outcome-probs model a s)))
-                  (assoc-in [:parameter-novelty a s]
-                            (math/dirichlet-row-novelty model a s))
-                  (assoc :observations (long (:observations model 0))))]
-    (belief/with-prepared-cache model prep')))
-
-(defn- step-efe-prepared
-  [prep action state-belief preferences opts]
-  (math/step-efe-prepared prep {:action action :state-belief state-belief
-                                :preferences preferences :opts opts}))
+  [ctx]
+  (let [{:keys [model prep action state]} ctx
+        a (long action) s (long state)
+        prep' (update-common-row prep model a s)
+        prep'' (if (belief/factored-action-model? model)
+                 (update-factored-rows prep' model a s)
+                 (update-legacy-rows prep' model a s))]
+    (belief/with-prepared-cache model prep'')))
 
 (defn step-efe
   "One-step EFE terms for `action` under current state belief. Options:
-  :preferences (log-preference vector C_g), :beta, :risk-weight,
-  :info-gain-weight, :parameter-novelty-weight, :cost-weight,
-  :intrinsic-weight (default 1.0), :costs, :action-space. Returns {:action :terms {:expected-utility
-  :pragmatic-cost :risk :ambiguity :info-gain :parameter-novelty :kl
-  :entropy :cost :efe :total-efe} ...} where :efe is the latent-state
-  risk+ambiguity decomposition and :total-efe includes cost minus the
-  Dirichlet parameter-novelty epistemic term."
+  :preferences (log-preference vector or factored modality->vector map),
+  :modality-weights, :preferences-fn/:modality-preferences-fns dynamic
+  providers, :depth, :beta, :risk-weight, :info-gain-weight,
+  :parameter-novelty-weight, :cost-weight, :intrinsic-weight (default 1.0),
+  :costs, :action-space. Returns {:action :terms {...} ...}; factored models
+  also report :modality-terms additive per-modality contributions."
   [model action state-belief preferences opts]
-  (step-efe-prepared (prepare-model model) action state-belief preferences opts))
+  (math/step-efe-prepared (prepare-model model)
+                          {:action action :state-belief state-belief
+                           :preferences preferences :opts opts}))
 
 (defn- validate-horizon ^long [h]
   (when-not (and (integer? h) (<= (long min-horizon) (long h) (long max-horizon)))
@@ -161,12 +202,20 @@
     (math/check-vector :state-belief (:state-belief opts) S)
     :else (vec (repeat (long S) (/ 1.0 (double S))))))
 
+(defn- rollout-preferences [model opts]
+  (cond
+    (contains? opts :preferences)
+    (math/validate-preferences model (:preferences opts))
+    (math/dynamic-preferences? opts) nil
+    :else (math/validate-preferences model nil)))
+
 (defn- rollout-setup [model opts]
   (let [A (long (:actions model))
         S (long (:states model))
-        O (long (:outcomes model))
+        factored? (belief/factored-action-model? model)
+        O (when-not factored? (long (:outcomes model)))
         {:keys [horizon gamma temp beam-width]} (rollout-scalars opts)
-        prefs (math/check-vector :preferences (:preferences opts) O)
+        prefs (rollout-preferences model opts)
         actions (checked-actions :candidate (or (:actions opts) (range A)) A)
         cont-actions (checked-actions :continuation
                                       (or (:continuation-actions opts) (range A)) A)
@@ -190,6 +239,28 @@
        :sequence (conj (:sequence path) a)
        :steps (conj (:steps path) step)})))
 
+(defn- step-options [ctx depth]
+  (assoc (dissoc (:opts ctx) :intrinsic-bonus)
+         :depth (long depth) :horizon (:horizon ctx) :gamma (:gamma ctx)))
+
+(defn- continuation-step [ctx action state depth]
+  (math/step-efe-prepared
+   (:prep ctx)
+   {:action action :state-belief state :preferences (:prefs ctx)
+    :opts (step-options ctx depth)}))
+
+(defn- expand-beam [ctx beam depth gamma-pow]
+  (vec
+   (for [path beam a (:cont-actions ctx)
+         :let [step (continuation-step ctx a (:state path) (inc (long depth)))]]
+     (beam-step-result (assoc ctx :gamma-pow gamma-pow) path a step))))
+
+(defn- initial-beam [ctx b]
+  (if (:duration? ctx)
+    [{:state b :total 0.0 :sequence [] :steps []
+      :discount (double (:initial-discount ctx))}]
+    [{:state b :total 0.0 :sequence [] :steps []}]))
+
 (defn- beam-best-continuation
   "Beam search for the minimum cumulative total-EFE continuation sequence
   over `remaining` option steps. Continuation options strip the root
@@ -198,24 +269,13 @@
   [ctx b remaining]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
-    (loop [depth 0
-           beam (if (:duration? ctx)
-                  [{:state b :total 0.0 :sequence [] :steps []
-                    :discount (double (:initial-discount ctx))}]
-                  [{:state b :total 0.0 :sequence [] :steps []}])
-           gamma-pow 1.0
-           evaluated 0]
+    (loop [depth 0 beam (initial-beam ctx b) gamma-pow 1.0 evaluated 0]
       (if (= (long depth) (long remaining))
         (best-beam-result beam evaluated)
-        (let [node-ctx (assoc ctx :gamma-pow gamma-pow)
-              nodes (vec
-                     (for [path beam a (:cont-actions ctx)
-                           :let [step (step-efe-prepared
-                                       (:prep ctx) a (:state path) (:prefs ctx)
-                                       (dissoc (:opts ctx) :intrinsic-bonus))]]
-                       (beam-step-result node-ctx path a step)))
+        (let [nodes (expand-beam ctx beam depth gamma-pow)
               beam' (ordered-beam nodes (:beam-width ctx))]
-          (recur (inc (long depth)) beam' (* gamma-pow (double (:gamma ctx)))
+          (recur (inc (long depth)) beam'
+                 (* gamma-pow (double (:gamma ctx)))
                  (+ (long evaluated) (count nodes))))))))
 
 (defn- step-terms-projection [st]
@@ -283,9 +343,57 @@
     {:ordered ordered :chosen chosen :margin margin :entropy entropy
      :uncertainty uncertainty :probs probs}))
 
+(defn- rollout-ctx [model opts setup]
+  (assoc setup :prep (prepare-model model) :opts opts
+               :evaluated (volatile! 0)
+               :duration? (ext/duration-opts? opts)))
+
+(defn- root-step [ctx a]
+  (math/step-efe-prepared
+   (:prep ctx)
+   {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
+    :opts (assoc (:opts ctx) :depth 0
+                 :horizon (:horizon ctx) :gamma (:gamma ctx))}))
+
+(defn- rollout-candidate [ctx a]
+  (let [step (root-step ctx a)
+        cont (beam-best-continuation
+              {:prep (:prep ctx)
+               :cont-actions (:cont-actions ctx)
+               :prefs (:prefs ctx) :opts (:opts ctx)
+               :gamma (:gamma ctx) :beam-width (:beam-width ctx)
+               :duration? (:duration? ctx)
+               :initial-discount (:duration-discount step)}
+              (:next-state-belief step)
+              (dec (long (:horizon ctx))))
+        _ (vswap! (:evaluated ctx) + (inc (long (:evaluated cont))))]
+    (build-candidate ctx a step cont)))
+
+(defn- rollout-result [ctx setup candidates]
+  (let [fin (rollout-final ctx candidates)
+        ordered (:ordered fin)]
+    {:method :recursive-efe-rollout
+     :fallback? (boolean (some #(get-in % [1 :fallback?]) ordered))
+     :step-methods (vec (sort (distinct (mapcat #(get-in % [1 :step-methods]) ordered))))
+     :horizon (:horizon setup) :beam-width (:beam-width setup)
+     :evaluated-steps @(:evaluated ctx)
+     :gamma (:gamma setup)
+     :preferences (:prefs setup)
+     :state-belief (:b setup)
+     :candidate-scores candidates
+     :scores (into {} (map (fn [[a v]] [a (:score v)]) ordered))
+     :efes (into {} (map (fn [[a v]] [a (:efe v)]) ordered))
+     :chosen (:chosen fin) :action (:chosen fin)
+     :margin (:margin fin)
+     :entropy (:entropy fin)
+     :uncertainty (:uncertainty fin)
+     :action-probs (into {} (map (fn [a p] [a p]) (:actions setup) (:probs fin)))}))
+
 (defn rollout
   "Recursive/beam EFE action rollout. Options: :state or :state-belief,
-  :actions, :continuation-actions, :horizon (2..5), :gamma, :preferences,
+  :actions, :continuation-actions, :horizon (2..5), :gamma, :preferences
+  (legacy vector or factored modality->vector map), :modality-weights,
+  :preferences-fn/:modality-preferences-fns dynamic per-depth/state providers,
   :beta, :costs, :cost-weight, :risk-weight, :info-gain-weight,
   :parameter-novelty-weight, :intrinsic-weight, :intrinsic-bonus,
   :planning-temperature, :beam-width, optional :action-durations,
@@ -295,46 +403,11 @@
   :evaluated-steps."
   [model opts]
   (let [setup (rollout-setup model opts)
-        ctx (assoc setup :prep (prepare-model model) :opts opts
-                   :evaluated (volatile! 0)
-                   :duration? (ext/duration-opts? opts))
+        ctx (rollout-ctx model opts setup)
         candidates (into {}
-                         (for [a (:actions setup)
-                               :let [step (step-efe-prepared
-                                           (:prep ctx) a (:b ctx) (:prefs ctx) opts)
-                                     cont (beam-best-continuation
-                                           {:prep (:prep ctx)
-                                            :cont-actions (:cont-actions ctx)
-                                            :prefs (:prefs ctx) :opts opts
-                                            :gamma (:gamma ctx)
-                                            :beam-width (:beam-width ctx)
-                                            :duration? (:duration? ctx)
-                                            :initial-discount (:duration-discount step)}
-                                           (:next-state-belief step)
-                                           (dec (long (:horizon ctx))))
-                                     _ (vswap! (:evaluated ctx) +
-                                               (inc (long (:evaluated cont))))]]
-                           (build-candidate ctx a step cont)))
-        fin (rollout-final ctx candidates)
-        ordered (:ordered fin)]
-    {:method :recursive-efe-rollout
-     :fallback? (boolean (some #(get-in % [1 :fallback?]) ordered))
-     :step-methods (vec (sort (distinct (mapcat #(get-in % [1 :step-methods]) ordered))))
-     :horizon (:horizon setup)
-     :beam-width (:beam-width setup)
-     :evaluated-steps @(:evaluated ctx)
-     :gamma (:gamma setup)
-     :preferences (:prefs setup)
-     :state-belief (:b setup)
-     :candidate-scores candidates
-     :scores (into {} (map (fn [[a v]] [a (:score v)]) ordered))
-     :efes (into {} (map (fn [[a v]] [a (:efe v)]) ordered))
-     :chosen (:chosen fin)
-     :action (:chosen fin)
-     :margin (:margin fin)
-     :entropy (:entropy fin)
-     :uncertainty (:uncertainty fin)
-     :action-probs (into {} (map (fn [a p] [a p]) (:actions setup) (:probs fin)))}))
+                         (for [a (:actions setup)]
+                           (rollout-candidate ctx a)))]
+    (rollout-result ctx setup candidates)))
 
 (defn counterfactual-scores
   "Map candidate action -> {:efe :score :terms :continuation :trace}."

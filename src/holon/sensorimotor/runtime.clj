@@ -487,7 +487,7 @@
                           :beta (double (or (:beta ground-cfg) 1.0)))
               p (grounding/preferences-from-needs
                  schema (vec needs) need-values opts)]
-          (mapv #(Math/log (max 1.0e-12 (double %))) p))))))
+          (grounding/log-preferences p))))))
 
 (defn- grounded-curiosity-id [config ctx]
   (when-let [f (get-in config [:grounding :state-fn])]

@@ -6,7 +6,8 @@
             [holon.region.schema :as schema]
             [holon.region.input :as input]
             [holon.region.calibration :as cal]
-            [holon.lattice.ledger :as ledger]))
+            [holon.lattice.ledger :as ledger]
+            [holon.region.belief-action-model :as am]))
 
 (def default-forget 0.99)
 (def default-shock-discount 0.25)
@@ -225,308 +226,41 @@
       (assoc channels cid (make-channel-node channel-schema-map)))))
 
 ;; --- action-conditioned transition/outcome belief model ---------------------
+;; Flat legacy v1 counts and opt-in factored v2 modalities live in
+;; holon.region.belief-action-model; these aliases preserve the public
+;; holon.region.belief action-model API.
 
-(def action-model-schema-version 1)
-(def prepared-cache-key ::prepared-cache)
-
-(defn prepared-cache-holder [model]
-  (get (meta model) prepared-cache-key))
-
-(defn with-prepared-cache [model prep]
-  (with-meta model (assoc (meta model) prepared-cache-key (volatile! prep))))
-
-(defn reset-prepared-cache [model]
-  (with-prepared-cache model nil))
-
-(defn- validate-action-model-extras!
-  [{:keys [states active-state-indices novelty-prior]}]
-  (when (some? active-state-indices)
-    (let [S (long states)
-          idxs (vec active-state-indices)]
-      (when-not (and (every? #(and (integer? %) (<= 0 (long %) (dec S))) idxs)
-                     (= (count idxs) (count (distinct idxs))))
-        (throw (ex-info "action model active-state-indices invalid"
-                        {:error :invalid-action-model
-                         :active-state-indices active-state-indices})))))
-  (when (some? novelty-prior)
-    (when-not (and (canon/finite-number? novelty-prior)
-                   (pos? (double novelty-prior)))
-      (throw (ex-info "action model novelty-prior must be positive finite"
-                      {:error :invalid-action-model :novelty-prior novelty-prior}))))
-  true)
-
-(defn set-active-state-indices [model indices]
-  (let [idxs (vec (sort (distinct (map long indices))))]
-    (validate-action-model-extras! {:states (:states model)
-                                    :active-state-indices idxs})
-    (if (= idxs (:active-state-indices model))
-      model
-      (reset-prepared-cache (assoc model :active-state-indices idxs)))))
-
-(defn- action-model-int [label x]
-  (when-not (and (integer? x) (pos? (long x)))
-    (throw (ex-info (str "action model " label " must be a positive integer")
-                    {:error :invalid-action-model :field label :value x})))
-  (long x))
-
-(defn make-action-model
-  "Create a generic action-conditioned discrete belief model with
-  transition likelihoods P(s'|s,a) and outcome likelihoods P(o|s,a) as
-  Dirichlet-Multinomial count tables (`:transition-counts` and
-  `:outcome-counts`) with symmetric prior `:prior` and exponential
-  `:forget`. Default-off opt-in helper; EDN-safe."
-  [{:keys [actions states outcomes prior forget active-state-indices novelty-prior]
-    :or {prior 1.0 forget default-forget}}]
-  (let [A (action-model-int :actions actions)
-        S (action-model-int :states states)
-        O (action-model-int :outcomes outcomes)
-        p (double prior)
-        r (double forget)]
-    (when-not (and (number? prior) (== p p) (> p 0.0)
-                   (< (Math/abs p) Double/POSITIVE_INFINITY))
-      (throw (ex-info "action model :prior must be a positive finite number"
-                      {:error :invalid-action-model :prior prior})))
-    (when-not (and (number? forget) (== r r) (<= 0.0 r 1.0))
-      (throw (ex-info "action model :forget must be in [0,1]"
-                      {:error :invalid-action-model :forget forget})))
-    (validate-action-model-extras! {:states S :active-state-indices active-state-indices
-                                    :novelty-prior novelty-prior})
-    (-> {:schema-version action-model-schema-version
-         :type :action-model
-         :actions A :states S :outcomes O
-         :prior p :forget r
-         :transition-counts (vec (repeat (* A S S) 0.0))
-         :outcome-counts (vec (repeat (* A S O) 0.0))
-         :observations 0}
-        (cond-> (some? active-state-indices)
-          (assoc :active-state-indices
-                 (vec (sort (distinct (map long active-state-indices))))))
-        (cond-> (some? novelty-prior)
-          (assoc :novelty-prior (double novelty-prior)))
-        (with-meta {prepared-cache-key (volatile! nil)}))))
-
-(defn- check-action-model [model]
-  (when-not (and (map? model) (= :action-model (:type model)))
-    (throw (ex-info "expected an action model" {:error :invalid-action-model})))
-  (when-not (= action-model-schema-version (:schema-version model))
-    (throw (ex-info "unsupported action model schema version"
-                    {:error :invalid-action-model
-                     :schema-version (:schema-version model)})))
-  (validate-action-model-extras! model)
-  model)
-
-(defn validate-action-model
-  "Validate and return an action model map; throws on malformed input."
-  [model]
-  (check-action-model model))
-
-(defn- check-action-model-indices [model action state outcome]
-  (check-action-model model)
-  (let [A (long (:actions model))
-        S (long (:states model))
-        O (long (:outcomes model))
-        a (long action) s (long state) o (long outcome)]
-    (when-not (and (>= a 0) (< a A))
-      (throw (ex-info "action model action out of range"
-                      {:error :invalid-action-model :action action :actions A})))
-    (when-not (and (>= s 0) (< s S))
-      (throw (ex-info "action model state out of range"
-                      {:error :invalid-action-model :state state :states S})))
-    (when-not (and (>= o 0) (< o O))
-      (throw (ex-info "action model outcome out of range"
-                      {:error :invalid-action-model :outcome outcome :outcomes O})))
-    [a s o]))
-
-(defn- refresh-updated-cache [model old-model action state]
-  (let [holder (prepared-cache-holder old-model)
-        prep (when holder @holder)]
-    (if (and holder prep)
-      (if-let [updater (resolve 'holon.agent.efe/update-prepared-cache)]
-        (updater {:model model :prep prep :action action :state state})
-        (reset-prepared-cache model))
-      (with-prepared-cache model nil))))
-
-(defn- union-active-indices [model s s']
-  (when (contains? model :active-state-indices)
-    (vec (sort (distinct (conj (vec (:active-state-indices model)) s s'))))))
+(def action-model-schema-version am/action-model-schema-version)
+(def prepared-cache-key am/prepared-cache-key)
+(def prepared-cache-holder am/prepared-cache-holder)
+(def with-prepared-cache am/with-prepared-cache)
+(def reset-prepared-cache am/reset-prepared-cache)
+(def set-active-state-indices am/set-active-state-indices)
+(def make-action-model am/make-action-model)
+(def factored-action-model? am/factored-action-model?)
+(def validate-action-model am/validate-action-model)
+(def forget-action-model am/forget-action-model)
+(def shock-discount-action-model am/shock-discount-action-model)
+(def compatible-action-models? am/compatible?)
+(def combine-action-models am/combine-action-models)
+(def transition-probs am/transition-probs)
+(def outcome-probs am/outcome-probs)
+(def modality-outcome-probs am/modality-outcome-probs)
+(def action-outcome-likelihood am/action-outcome-likelihood)
+(def action-transition-matrix am/action-transition-matrix)
+(def factored-outcome-likelihood am/factored-outcome-likelihood)
+(def outcome-row-alphas am/outcome-row-alphas)
+(def modality-row-alphas am/modality-row-alphas)
 
 (defn action-model-update
-  "Observe one action-conditioned transition and outcome:
-  (s, a) -> (s', o). Existing counts decay by :forget before the new counts
-  are incremented. When :active-state-indices is tracked, union state and
-  next-state into the active set and reset the prepared cache on change;
-  otherwise refresh the cached row incrementally."
+  "Observe one action-conditioned transition and outcome (legacy flat index or
+  factored modality outcome map)."
   [model action state next-state outcome]
-  (let [[a s o] (check-action-model-indices model action state outcome)
-        S (long (:states model))
-        O (long (:outcomes model))
-        s' (long next-state)]
-    (when-not (and (>= s' 0) (< s' S))
-      (throw (ex-info "action model next-state out of range"
-                      {:error :invalid-action-model :next-state next-state :states S})))
-    (let [r (double (:forget model))
-          tc (:transition-counts model)
-          oc (:outcome-counts model)
-          t-base (* (+ (* a S) s) S)
-          o-base (* (+ (* a S) s) O)
-          tidx (+ t-base s')
-          oidx (+ o-base o)
-          tc' (if (== r 1.0)
-                tc
-                (reduce (fn [v sp]
-                          (let [idx (+ t-base (long sp))]
-                            (assoc v idx (* r (double (nth v idx))))))
-                        tc (range S)))
-          oc' (if (== r 1.0)
-                oc
-                (reduce (fn [v k]
-                          (let [idx (+ o-base (long k))]
-                            (assoc v idx (* r (double (nth v idx))))))
-                        oc (range O)))
-          updated (assoc model
-                         :transition-counts (assoc tc' tidx (inc (double (nth tc' tidx))))
-                         :outcome-counts (assoc oc' oidx (inc (double (nth oc' oidx))))
-                         :observations (inc (long (:observations model 0))))
-          active' (union-active-indices model s s')]
-      (if (and active' (not= active' (:active-state-indices model)))
-        (reset-prepared-cache (assoc updated :active-state-indices active'))
-        (refresh-updated-cache updated model a s)))))
-
-(defn forget-action-model
-  "Discount all action-model counts by factor in [0,1]."
-  [model factor]
-  (check-action-model model)
-  (let [r (double factor)]
-    (when-not (and (number? factor) (== r r) (<= 0.0 r 1.0))
-      (throw (ex-info "action model forgetting factor must be in [0,1]"
-                      {:error :invalid-action-model :factor factor})))
-    (if (== r 1.0)
-      model
-      (reset-prepared-cache
-       (assoc model
-              :transition-counts (mapv #(* r (double %)) (:transition-counts model))
-              :outcome-counts (mapv #(* r (double %)) (:outcome-counts model)))))))
-
-(defn shock-discount-action-model
-  "Temper all action transition/outcome counts after an explicit whole-model
-  shock. Prefer shock-discount-action-model-row for scoped shocks."
-  [model factor]
-  (forget-action-model model factor))
+  (am/update-action-model model {:action action :state state
+                                 :next-state next-state :outcome outcome}))
 
 (defn shock-discount-action-model-row
-  "Shock-discount only the visited (action, state) transition/outcome rows,
-  leaving unrelated states/actions untouched."
+  "Shock-discount only the visited (action, state) transition/outcome rows."
   [model factor action state]
-  (check-action-model model)
-  (let [[a s _] (check-action-model-indices model action state 0)
-        r (double factor)
-        _ (when-not (and (number? factor) (== r r) (<= 0.0 r 1.0))
-            (throw (ex-info "action model shock factor must be in [0,1]"
-                            {:error :invalid-action-model :factor factor})))
-        S (long (:states model)) O (long (:outcomes model))
-        t-base (* (+ (* a S) s) S)
-        o-base (* (+ (* a S) s) O)]
-    (if (== r 1.0)
-      model
-      (reset-prepared-cache
-       (assoc model
-              :transition-counts
-              (reduce (fn [v sp] (let [idx (+ t-base (long sp))]
-                                   (assoc v idx (* r (double (nth v idx))))))
-                      (:transition-counts model) (range S))
-              :outcome-counts
-              (reduce (fn [v k] (let [idx (+ o-base (long k))]
-                                  (assoc v idx (* r (double (nth v idx))))))
-                      (:outcome-counts model) (range O)))))))
-
-(defn compatible-action-models?
-  [a b]
-  (and (check-action-model a) (check-action-model b)
-       (= (:schema-version a) (:schema-version b))
-       (= (:actions a) (:actions b))
-       (= (:states a) (:states b))
-       (= (:outcomes a) (:outcomes b))
-       (= (:prior a) (:prior b))
-       (= (:forget a) (:forget b))
-       (= (:active-state-indices a) (:active-state-indices b))
-       (= (:novelty-prior a) (:novelty-prior b))))
-
-(defn combine-action-models
-  "Combine two compatible action models additively; returns [model status]."
-  [a b]
-  (if-not (compatible-action-models? a b)
-    [nil :incompatible]
-    [(reset-prepared-cache
-      (assoc a
-             :transition-counts (mapv + (:transition-counts a) (:transition-counts b))
-             :outcome-counts (mapv + (:outcome-counts a) (:outcome-counts b))
-             :observations (+ (long (:observations a 0))
-                              (long (:observations b 0)))))
-     :combined]))
-
-(defn- dirichlet-probs [counts prior offset n]
-  (canon/dirichlet-vector counts (double prior) (long offset) (long n)))
-
-(defn- active-transition-probs [model ^long offset]
-  (let [S (long (:states model)) prior (double (:prior model))
-        counts (:transition-counts model) active (:active-state-indices model)
-        counted (for [i (range S) :when (not (zero? (double (nth counts (+ offset i)))))]
-                  i)
-        active-set (into (set active) counted) na (count active-set)
-        unseen (- S na)
-        active-sum (reduce + 0.0
-                           (for [i active-set]
-                             (double (nth counts (+ offset i)))))
-        novelty (double (or (:novelty-prior model) prior))
-        denom (+ (* na prior) (if (pos? unseen) novelty 0.0) active-sum)
-        unseen-each (if (pos? unseen)
-                      (/ (/ novelty (double unseen)) denom) 0.0)]
-    (vec (for [i (range S)]
-           (if (contains? active-set i)
-             (/ (+ prior (double (nth counts (+ offset i)))) denom)
-             unseen-each)))))
-
-(defn- transition-row-probs [model ^long offset]
-  (if (some? (:active-state-indices model))
-    (active-transition-probs model offset)
-    (dirichlet-probs (:transition-counts model) (double (:prior model))
-                     offset (long (:states model)))))
-
-(defn- action-predictive-probs
-  "Posterior predictive vector for :transition (P(s'|s,a)) or :outcome
-  (P(o|s,a)) under the action model."
-  [model action state kind]
-  (let [[a s _] (check-action-model-indices model action state 0)
-        S (long (:states model))
-        O (long (:outcomes model))]
-    (if (= kind :transition)
-      (transition-row-probs model (* (+ (* a S) s) S))
-      (dirichlet-probs (:outcome-counts model) (:prior model)
-                       (* (+ (* a S) s) O) O))))
-
-(defn transition-probs
-  "Posterior predictive P(s'|s,a) vector over next states."
-  [model action state]
-  (action-predictive-probs model action state :transition))
-
-(defn outcome-probs
-  "Posterior predictive P(o|s,a) vector over outcomes."
-  [model action state]
-  (action-predictive-probs model action state :outcome))
-
-(defn- likelihood-matrix
-  "Rows over states for `kind` likelihood (:transition or :outcome)."
-  [model action kind]
-  (check-action-model model)
-  (mapv #(action-predictive-probs model action % kind)
-        (range (long (:states model)))))
-
-(defn action-transition-matrix
-  "Transition probability matrix [state][next-state] under `action`."
-  [model action]
-  (likelihood-matrix model action :transition))
-
-(defn action-outcome-likelihood
-  "Outcome likelihood rows [state][outcome] under `action`."
-  [model action]
-  (likelihood-matrix model action :outcome))
+  (am/discount-model-row model {:factor factor :action action
+                                :state state}))

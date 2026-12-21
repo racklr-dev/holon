@@ -8,6 +8,7 @@
   categories; EFE preference distributions derive from goals/log-preference
   drive reduction. Default-off, EDN-safe/checkpointable, no domain tokens."
   (:require [holon.agent.goals :as goals]
+            [holon.canonical :as canon]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]))
 
@@ -106,6 +107,15 @@
     (= s si) (if (= ri si) [si] [si ri])
     :else [s]))
 
+(defn- merged-counts
+  [{:keys [counts A S D merge-last? si ri]}]
+  (vec (for [a (range A) s (range S) d (range D)
+             :let [ss (merge-state-sources si ri s)
+                   ds (if merge-last? (merge-state-sources si ri d) [d])]]
+         (reduce + 0.0
+                 (for [s0 ss d0 ds]
+                   (double (nth counts (+ (* (+ (* a S) s0) D) d0))))))))
+
 (defn- merge-state-count-vector [model si ri merge-last?]
   (let [A (long (:actions model))
         S (long (:states model))
@@ -113,21 +123,29 @@
         counts (vec (get model (if merge-last?
                                  :transition-counts
                                  :outcome-counts)))]
-    (vec (for [a (range A) s (range S) d (range D)
-               :let [ss (merge-state-sources si ri s)
-                     ds (if merge-last? (merge-state-sources si ri d) [d])]]
-           (reduce + 0.0
-                   (for [s0 ss d0 ds]
-                     (double (nth counts (+ (* (+ (* a S) s0) D) d0)))))))))
+    (merged-counts {:counts counts :A A :S S :D D
+                    :merge-last? merge-last? :si si :ri ri})))
 
 (defn- registry-state-indices [registry]
   (vec (sort (distinct (keep #(get-in registry [:id->state %])
                               (:active registry))))))
 
+(defn- merge-factored-outcome-counts [model si ri]
+  (let [A (long (:actions model)) S (long (:states model))]
+    (into {}
+          (for [m (:modalities model)
+                :let [mid (:id m) K (long (:K m))
+                      counts (get-in model [:modality-counts mid])]]
+            [mid (merged-counts {:counts counts :A A :S S :D K
+                                 :merge-last? false :si si :ri ri})]))))
+
 (defn- merge-model-states [model si ri]
-  (assoc model
-         :transition-counts (merge-state-count-vector model si ri true)
-         :outcome-counts (merge-state-count-vector model si ri false)))
+  (let [base (assoc model
+                    :transition-counts
+                    (merge-state-count-vector model si ri true))]
+    (if (belief/factored-action-model? model)
+      (assoc base :modality-counts (merge-factored-outcome-counts model si ri))
+      (assoc base :outcome-counts (merge-state-count-vector model si ri false)))))
 
 (defn sync-action-model-indices
   "Sync action-model :active-state-indices with active registry state indices.
@@ -192,29 +210,119 @@
         reg (reduce (fn [r id] (archive-state r id)) reg dead)]
     reg))
 
+(def factored-schema-version 2)
+
+(defn factored-schema? [schema]
+  (and (map? schema)
+       (= factored-schema-version (:schema-version schema))
+       (= :factored (:mode schema))))
+
+(defn- id-name [x]
+  (cond
+    (keyword? x) (name x)
+    (symbol? x) (name x)
+    :else (str x)))
+
+(defn- modality-key [prefix id]
+  (keyword prefix (id-name id)))
+
+(defn- need-modalities [needs]
+  (vec (for [need needs
+             :let [id (:id need)]]
+         {:id (modality-key "need" id)
+          :source :need :need id :type :categorical :K 3 :precision 1.0
+          :outcomes [{:id :loss :bin -1}
+                     {:id :stable :bin 0}
+                     {:id :gain :bin 1}]})))
+
+(defn- event-spec [ev]
+  (if (map? ev)
+    (do (when (nil? (:id ev))
+          (throw (ex-info "event modality requires :id"
+                          {:error :invalid-outcome-schema :event ev})))
+        (merge {:type :binary} ev))
+    {:id ev :type :binary}))
+
+(defn- event-outcomes [type max-count]
+  (if (= type :count)
+    (vec (for [k (range (inc max-count))]
+           {:id (keyword (str "count-" k)) :count k}))
+    [{:id :absent :value 0} {:id :present :value 1}]))
+
+(defn- event-modality [spec]
+  (let [id (:id spec)
+        type (:type spec :binary)
+        max-count (when (= type :count) (long (or (:max-count spec) 0)))]
+    (when-not (contains? #{:binary :count} type)
+      (throw (ex-info "event modality type must be :binary or :count"
+                      {:error :invalid-outcome-schema :event id :type type})))
+    (when (and (= type :count) (neg? max-count))
+      (throw (ex-info "count modality :max-count must be non-negative"
+                      {:error :invalid-outcome-schema :event id
+                       :max-count max-count})))
+    (cond-> {:id (modality-key "event" id)
+             :source :event :event id :type type :precision 1.0
+             :outcomes (event-outcomes type (or max-count 0))}
+      (= type :count) (assoc :K (inc max-count) :max-count max-count)
+      (= type :binary) (assoc :K 2))))
+
+(defn- valid-modality-weight? [w]
+  (and (number? w) (canon/finite-number? w) (>= (double w) 0.0)))
+
+(defn- schema-fail [msg data]
+  (throw (ex-info msg (assoc data :error :invalid-outcome-schema))))
+
+(defn- apply-modality-weights [modalities opts]
+  (if-let [weights (:modality-weights opts)]
+    (do (canon/check-nonneg-keyed-map (map :id modalities) weights schema-fail)
+        (mapv (fn [m]
+                (if (contains? weights (:id m))
+                  (assoc m :precision (double (get weights (:id m))))
+                  m))
+              modalities))
+    modalities))(defn- make-factored-schema [needs events {:keys [threshold] :as opts}]
+  (let [th (double (or threshold 0.05))
+        needs (vec needs)
+        specs (mapv event-spec (or events []))
+        modalities (apply-modality-weights
+                    (into (need-modalities needs) (map event-modality specs))
+                    opts)]
+    {:schema-version factored-schema-version
+     :mode :factored
+     :needs needs
+     :events (mapv :id specs)
+     :threshold th
+     :modalities modalities}))
+
+(defn- legacy-outcome-schema [needs events threshold]
+  (let [th (double (or threshold 0.05))
+        needs (vec needs)
+        event-ids (vec events)
+        per (vec (for [need needs
+                       bin [-1 0 1]
+                       :let [id (:id need)
+                             k (str (name id) ":" (if (neg? bin) :loss
+                                                      (if (pos? bin) :gain :stable)))]]
+                   {:id k :need id :bin bin :threshold th}))
+        entries (vec (concat (map-indexed (fn [i b] (assoc b :index i)) per)
+                             (map-indexed (fn [i ev]
+                                            {:id (str "event:" (name ev)) :event ev
+                                             :index (+ (count per) i)})
+                                          event-ids)))]
+    {:schema-version schema-version :needs needs :events event-ids
+     :threshold th :entries entries :size (count entries)}))
+
 (defn make-outcome-schema
-  "Outcome schema from needs: per-need delta bins (-,0,+ below/stable/above
-  thresholds) plus optional event categories. Returns {:needs [...] :events
-  [...] :bins [...] :size n} with stable outcome indices."
+  "Outcome schema from needs and events. Legacy flat mode (default) returns
+  winner-take-all bin/event entries with stable flat indices. With
+  :factored? true returns schema v2 with named independent modalities:
+  per-need categorical loss/stable/gain and per-event binary/count."
   ([needs] (make-outcome-schema needs [] {}))
   ([needs events] (make-outcome-schema needs events {}))
-  ([needs events {:keys [threshold]}]
-   (let [th (double (or threshold 0.05))
-         needs (vec needs)
-         event-ids (vec events)
-         per (vec (for [need needs
-                        bin [-1 0 1]
-                        :let [id (:id need)
-                              k (str (name id) ":" (if (neg? bin) :loss
-                                                       (if (pos? bin) :gain :stable)))]]
-                    {:id k :need id :bin bin :threshold th}))
-         entries (vec (concat (map-indexed (fn [i b] (assoc b :index i)) per)
-                              (map-indexed (fn [i ev]
-                                             {:id (str "event:" (name ev)) :event ev
-                                              :index (+ (count per) i)})
-                                           event-ids)))]
-     {:schema-version schema-version :needs needs :events event-ids
-      :threshold th :entries entries :size (count entries)})))
+  ([needs events opts]
+   (if (:factored? opts)
+     (make-factored-schema needs events opts)
+     (legacy-outcome-schema needs events (:threshold opts)))))
 
 (defn- need-span [need]
   (let [[lo hi] (goals/need-range need)
@@ -254,12 +362,7 @@
             (:index e)))
         entries))
 
-(defn encode-outcome
-  "Encode per-need deltas + event set to a deterministic outcome index:
-  changed need bin (largest range-span-normalized |delta|, ties by schema
-  order) wins, else a matching event category, else the first present need's
-  stable bin, else 0."
-  [schema deltas events]
+(defn- legacy-encode-outcome [schema deltas events]
   (let [th (double (:threshold schema 0.05))
         entries (:entries schema)
         changed (changed-outcome-candidates entries deltas th
@@ -268,6 +371,55 @@
         event-index (event-outcome-index entries (set events))
         stable-index (stable-outcome-index entries deltas)]
     (or (:index best) event-index stable-index 0)))
+
+(defn- need-outcome-index [th delta]
+  (let [d (double delta) th (double th)]
+    (cond
+      (> d th) 2
+      (< d (- th)) 0
+      :else 1)))
+
+(defn- event-count [events event-id]
+  (cond
+    (map? events)
+    (let [v (get events event-id 0.0)]
+      (cond
+        (number? v) (double v)
+        (true? v) 1.0
+        :else 0.0))
+    (or (set? events) (sequential? events))
+    (if (some #(= event-id %) events) 1.0 0.0)
+    :else 0.0))
+
+(defn- event-modality-outcome [modality events]
+  (let [n (event-count events (:event modality))]
+    (case (:type modality)
+      :count (min (long (:max-count modality 0))
+                  (max 0 (long n)))
+      :binary (if (pos? n) 1 0)
+      0)))
+
+(defn- factored-modality-outcome [modality deltas events th]
+  (case (:source modality)
+    :need (need-outcome-index th (get deltas (:need modality) 0.0))
+    :event (event-modality-outcome modality events)
+    0))
+
+(defn- factored-encode-outcome [schema deltas events]
+  (let [th (double (:threshold schema 0.05))]
+    (into {}
+          (for [m (:modalities schema)]
+            [(:id m) (factored-modality-outcome m deltas events th)]))))
+
+(defn encode-outcome
+  "Encode observations to an outcome. Legacy flat schema returns a single
+  deterministic winner-take-all outcome index (or first stable bin/0). Factored
+  schema returns a modality-id -> outcome-index map covering every independent
+  need/event modality, preserving simultaneous events and per-need deltas."
+  [schema deltas events]
+  (if (factored-schema? schema)
+    (factored-encode-outcome schema deltas events)
+    (legacy-encode-outcome schema deltas events)))
 
 (defn- need-inside? [need h]
   (let [[lo hi] (goals/need-range need)]
@@ -307,67 +459,150 @@
         (- (double base) (* (double w) (double total))))
       base)))
 
+(defn- legacy-outcome-utilities [schema needs values opts]
+  (let [by-id (into {} (for [n needs] [(:id n) n]))
+        th (double (:threshold schema 0.05))
+        opts (or opts {})
+        sw (goals/top-down-number :sojourn-cost-weight
+                                  (get opts :sojourn-cost-weight 0.0))]
+    (vec
+     (for [e (:entries schema)]
+       (double
+        (cond
+          (:event e) (event-utility opts (:event e))
+          (:need e) (if-let [need (get by-id (:need e))]
+                      (need-outcome-utility
+                       need (:bin e)
+                       {:h (double (get values (:need e) 0.0))
+                        :th th :w sw :needs needs :values values})
+                      0.0)
+          :else 0.0))))))
+
+(defn- sojourn-weight [opts]
+  (goals/top-down-number :sojourn-cost-weight
+                         (get (or opts {}) :sojourn-cost-weight 0.0)))
+
+(defn- need-modality-utilities
+  [{:keys [schema needs values opts modality]}]
+  (let [by-id (into {} (for [n needs] [(:id n) n]))
+        need-id (:need modality)
+        need (get by-id need-id)
+        sw (sojourn-weight opts)
+        th (double (:threshold schema 0.05))]
+    (if need
+      (mapv (fn [outcome]
+              (double (need-outcome-utility
+                       need (:bin outcome)
+                       {:h (double (get values need-id 0.0))
+                        :th th :w sw :needs needs :values values})))
+            (:outcomes modality))
+      (vec (repeat (long (:K modality)) 0.0)))))
+
+(defn- event-modality-utilities [opts modality]
+  (let [u (event-utility opts (:event modality))
+        K (long (:K modality))]
+    (if (= :count (:type modality))
+      (vec (for [k (range K)] (* (double k) u)))
+      (vec (for [o (range K)] (if (zero? (long o)) 0.0 u))))))
+
+(defn- factored-outcome-utilities [schema needs values opts]
+  (let [needs (vec needs)]
+    (into {}
+          (for [m (:modalities schema)]
+            [(:id m) (case (:source m)
+                       :need (need-modality-utilities
+                              {:schema schema :needs needs :values values
+                               :opts opts :modality m})
+                       :event (event-modality-utilities opts m)
+                       (vec (repeat (long (:K m)) 0.0)))]))))
+
 (defn outcome-utilities
-  "Utility per outcome entry: need outcomes score drive reduction, with
-  span-normalized setpoint-shaped utility for movement inside the healthy
-  zero-drive range so health loss is negative and gain positive. Opt-in
-  :sojourn-cost-weight (default 0.0) subtracts w times the post-move total
-  drive across all needs (other needs held at current values, span-scaled h2)
-  from every need outcome bin so lingering unmet needs cost neutral outcomes
-  and healing outranks doing nothing. Event outcomes use opts
-  :event-utilities/:event-preferences (default 0.0)."
+  "Utility per outcome. Legacy flat schema returns a vector over flat entries:
+  need outcomes score drive reduction with span-normalized setpoint shaping
+  inside the healthy range, plus optional :sojourn-cost-weight total-drive
+  shaping; event outcomes use :event-utilities/:event-preferences. Factored
+  schema returns {modality-id [utility ...]} independently per modality."
   ([schema needs values] (outcome-utilities schema needs values {}))
   ([schema needs values opts]
-   (let [by-id (into {} (for [n needs] [(:id n) n]))
-         th (double (:threshold schema 0.05))
-         opts (or opts {})
-         sw (goals/top-down-number :sojourn-cost-weight
-                                   (get opts :sojourn-cost-weight 0.0))]
-     (vec
-      (for [e (:entries schema)]
-        (double
-         (cond
-           (:event e) (event-utility opts (:event e))
-           (:need e) (if-let [need (get by-id (:need e))]
-                       (need-outcome-utility
-                        need (:bin e)
-                        {:h (double (get values (:need e) 0.0))
-                         :th th :w sw :needs needs :values values})
-                       0.0)
-           :else 0.0)))))))
+   (if (factored-schema? schema)
+     (factored-outcome-utilities schema needs values opts)
+     (legacy-outcome-utilities schema needs values opts))))
+
+(defn- check-beta [beta]
+  (let [b (double beta)]
+    (when-not (and (number? beta) (canon/finite-number? beta) (pos? b))
+      (throw (ex-info "preference beta must be positive finite"
+                      {:error :invalid-preference :beta beta})))
+    b))
+
+(defn- softmax-preferences [utilities beta]
+  (let [b (check-beta beta)
+        u (vec utilities)
+        n (count u)
+        z (double-array n)]
+    (dotimes [i n] (aset z i (* b (double (nth u i)))))
+    (vec (numeric/softmax-region n z))))
+
+(defn- factored-preferences
+  [{:keys [schema needs values opts beta]}]
+  (let [utilities (factored-outcome-utilities schema needs values opts)]
+    (into {}
+          (for [[mid u] utilities]
+            [mid (softmax-preferences u beta)]))))
 
 (defn preferences-from-needs
   "P_g(o)=softmax(beta * utility(o)) derived from goals/log-preference drive
-  reduction; returns preference probability vector over outcomes. The fourth
-  argument may be a beta number or an opts map including :beta and
-  outcome-utilities options such as :event-utilities or
-  :sojourn-cost-weight."
+  reduction. Legacy flat schema returns one probability vector; factored schema
+  returns {modality-id probability-vector} with each modality owning its own
+  preference distribution. Fourth argument may be beta or an opts map with
+  :beta and outcome-utilities options (:event-utilities/:event-preferences,
+  :sojourn-cost-weight)."
   ([schema needs values] (preferences-from-needs schema needs values 1.0))
   ([schema needs values beta-or-opts]
    (let [opts (if (map? beta-or-opts) beta-or-opts {})
          beta (if (map? beta-or-opts)
                 (double (:beta beta-or-opts 1.0))
-                (double beta-or-opts))
-         u (outcome-utilities schema needs values opts)
-         n (count u)
-         z (double-array n)]
-     (dotimes [i n] (aset z i (* beta (double (nth u i)))))
-     (vec (numeric/softmax-region n z)))))
+                (double beta-or-opts))]
+     (if (factored-schema? schema)
+       (factored-preferences {:schema schema :needs needs :values values
+                              :opts opts :beta beta})
+       (softmax-preferences
+        (legacy-outcome-utilities schema needs values opts) beta)))))
+
+(defn- log-pref-vector [p]
+  (mapv #(Math/log (max 1.0e-12 (double %))) p))
+
+(defn log-preferences
+  "Convert preference probability vector (legacy) or {modality-id vector}
+  (factored) to log preferences clamped at 1e-12."
+  [prefs]
+  (if (map? prefs)
+    (into {} (for [[mid p] prefs] [mid (log-pref-vector p)]))
+    (log-pref-vector prefs)))
+
+(defn- grounded-action-inputs [registry opts]
+  (let [{:keys [actions outcomes prior forget novelty-prior]} opts
+        S (max 1 (long (:max-active registry 64)))
+        p (or prior 1.0)
+        base {:actions actions :states S
+              :prior p :forget (or forget 0.99)
+              :active-state-indices (registry-state-indices registry)
+              :novelty-prior (or novelty-prior p)}]
+    (cond
+      (contains? opts :outcome-schema)
+      (assoc base :outcome-schema (:outcome-schema opts))
+      (contains? opts :modalities)
+      (assoc base :modalities (:modalities opts))
+      :else
+      (assoc base :outcomes outcomes))))
 
 (defn grounded-action-model
   "Create an action model sized for bounded registry states and fixed action
-  count; unknown/unseen state resolves to prior rows (ensure-state on first
-  observed transition). Tracks currently allocated registry state indices and
-  an explicit novelty-prior allowance for unallocated states so symmetric
-  prior mass does not dilute visited transition rows."
-  [registry {:keys [actions outcomes prior forget novelty-prior]}]
-  (let [S (max 1 (long (:max-active registry 64)))
-        p (or prior 1.0)]
-    (belief/make-action-model
-     {:actions actions :states S :outcomes outcomes
-      :prior p :forget (or forget 0.99)
-      :active-state-indices (registry-state-indices registry)
-      :novelty-prior (or novelty-prior p)})))
+  count. Legacy options use :outcomes (flat schema v1); factored options accept
+  :outcome-schema (factored v2) or :modalities. Tracks allocated registry state
+  indices and an explicit novelty-prior allowance for unallocated states."
+  [registry opts]
+  (belief/make-action-model (grounded-action-inputs registry opts)))
 
 (defn learn-grounded-transition
   "Update registry/action-model from an observed external-ID transition:

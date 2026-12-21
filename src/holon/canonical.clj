@@ -185,3 +185,17 @@
   "Distinct values sorted by canonical-key."
   [xs]
   (vec (sort-by canonical-key (distinct xs))))
+
+(defn check-nonneg-keyed-map
+  "Validate `m` is a map with keys in `allowed` and finite non-negative values.
+  Calls `(fail message data)` on invalid input and returns `m`."
+  [allowed m fail]
+  (when-not (map? m)
+    (fail "weight map must be a map" {:weights m}))
+  (let [allowed (set allowed)]
+    (doseq [[k v] m]
+      (when-not (contains? allowed k)
+        (fail "unknown weight key" {:key k}))
+      (when-not (and (finite-number? v) (>= (double v) 0.0))
+        (fail "weight must be finite non-negative" {:key k :weight v}))))
+  m)

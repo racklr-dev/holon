@@ -354,13 +354,28 @@
       (fail! "state :curiosity-bonus must be finite non-negative"
              {:curiosity-bonus (:curiosity-bonus state)}))))
 
+(defn- valid-factored-schema? [schema]
+  (and (= :factored (:mode schema))
+       (sequential? (:modalities schema))
+       (seq (:modalities schema))
+       (every? (fn [m]
+                 (and (map? m) (some? (:id m))
+                      (integer? (:K m)) (pos? (long (:K m)))))
+               (:modalities schema))))
+
+(defn- valid-outcome-schema? [schema]
+  (and (map? schema)
+       (case (:schema-version schema)
+         1 true
+         2 (valid-factored-schema? schema)
+         false)))
+
 (defn- check-grounding! [state]
   (when (some? (:grounding state))
     (let [g (:grounding state)]
       (when-not (and (map? g) (map? (:registry g))
                      (= 1 (get-in g [:registry :schema-version]))
-                     (map? (:outcome-schema g))
-                     (= 1 (get-in g [:outcome-schema :schema-version])))
+                     (valid-outcome-schema? (:outcome-schema g)))
         (fail! "state :grounding malformed" {:grounding g})))))
 
 (defn- valid-skill-table? [t]

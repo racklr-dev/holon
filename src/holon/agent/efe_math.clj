@@ -3,6 +3,7 @@
   action-model rollouts and sparse option-aware predictive steps."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.preference :as preference]
+            [holon.canonical :as canon]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]))
 
@@ -89,21 +90,7 @@
            (- (* (/ 1.0 252.0) iv2 iv2 iv2)))))))
 
 (defn- dirichlet-row-alphas [model action state]
-  (belief/validate-action-model model)
-  (let [S (long (:states model))
-        O (long (:outcomes model))
-        a (long action)
-        s (long state)
-        _ (when-not (and (>= a 0) (< a (long (:actions model))))
-            (throw (ex-info "action model action out of range"
-                            {:error :invalid-action-model :action action})))
-        _ (when-not (and (>= s 0) (< s S))
-            (throw (ex-info "action model state out of range"
-                            {:error :invalid-action-model :state state})))
-        prior (double (:prior model))
-        base (* (+ (* a S) s) O)]
-    (vec (for [o (range O)]
-           (+ prior (double (nth (:outcome-counts model) (+ base o))))))))
+  (belief/outcome-row-alphas model action state))
 
 (defn- dirichlet-novelty-value [alphas]
   (let [total (reduce + 0.0 alphas)
@@ -122,6 +109,12 @@
   one additional outcome draw (closed-form expected entropy difference)."
   ^double [model action state]
   (dirichlet-novelty-value (dirichlet-row-alphas model action state)))
+
+(defn modality-dirichlet-row-novelty
+  "Expected parameter information gain for one modality Dirichlet row."
+  ^double [model modality action state]
+  (dirichlet-novelty-value
+   (belief/modality-row-alphas model modality action state)))
 
 (defn dirichlet-parameter-novelty
   "Public helper: posterior Dirichlet parameter novelty for (action,state)."
@@ -274,6 +267,8 @@
 
 (defn- step-terms [{:keys [dp td risk ad] :as m}]
   (cond-> (merge (base-terms m) (risk-terms risk))
+    (:modality-terms m)
+    (assoc :modality-terms (:modality-terms m))
     dp (assoc :expected-duration (:expected-duration dp)
               :duration-discount (:duration-discount dp)
               :duration-cost (:duration-cost dp))
@@ -281,10 +276,12 @@
               :state-prior-scalar (:state-prior-scalar td))
     ad (merge (ext/anti-dwell-term ad))))
 
-(defn- step-result [{:keys [action b b-next rows q-o fb? method dp terms]}]
+(defn- step-result
+  [{:keys [action b b-next rows q-o fb? method dp terms modality-terms]}]
   (cond-> {:action action :state-belief b :outcome-dist q-o
            :outcome-likelihood rows :next-state-belief b-next
            :fallback? (boolean fb?) :method method :terms terms}
+    modality-terms (assoc :modality-terms modality-terms)
     dp (assoc :duration (:expected-duration dp)
               :duration-discount (:duration-discount dp))))
 
@@ -315,33 +312,233 @@
         terms (step-terms {:pv pv :info info :pn pn :cost (:cost cd)
                            :intrinsic intrinsic :latent-efe latent
                            :total-efe total :fallback? fb? :method method
-                           :dp (:dp cd) :td td :risk risk :ad ad})]
+                           :dp (:dp cd) :td td :risk risk :ad ad
+                           :modality-terms (:modality-terms ctx)})]
     (step-result {:action action :b b :b-next b-next :rows rows :q-o q-o
-                  :fb? fb? :method method :dp (:dp cd) :terms terms})))
+                  :fb? fb? :method method :dp (:dp cd) :terms terms
+                  :modality-terms (:modality-terms ctx)})))
+
+(defn- factored-prep? [prep]
+  (= :factored (:mode prep)))
+
+(defn- check-pref-map-keys [mods prefs]
+  (when-not (map? prefs)
+    (throw (ex-info "factored preferences must be a modality map"
+                    {:error :invalid-efe-input :preferences prefs})))
+  (let [ids (set (map :id mods))]
+    (doseq [mid (keys prefs)]
+      (when-not (contains? ids mid)
+        (throw (ex-info "unknown preference modality"
+                        {:error :invalid-efe-input :modality mid}))))
+    prefs))
+
+(defn validate-preferences
+  "Validate static EFE preferences for a legacy model (vector of length O) or
+  factored model/prepared map (modality-id -> vector of length K)."
+  [target prefs]
+  (if (factored-prep? target)
+    (let [mods (:modalities target)]
+      (check-pref-map-keys mods prefs)
+      (let [ids (set (map :id mods))]
+        (when-not (= ids (set (keys prefs)))
+          (throw (ex-info "preferences must cover every modality"
+                          {:error :invalid-efe-input
+                           :modalities ids :got (set (keys prefs))}))))
+      (into {}
+            (for [m mods
+                  :let [mid (:id m)
+                        p (get prefs mid)]]
+              [mid (check-vector :preferences p (long (:K m)))])))
+    (check-vector :preferences prefs (long (:outcomes target)))))
+
+(defn dynamic-preferences?
+  "True when opts supplies dynamic preference providers for EFE steps."
+  [opts]
+  (boolean (or (some? (:preferences-fn opts))
+               (some? (:modality-preferences-fns opts)))))
+
+(defn- provider-context [{:keys [opts a b b-next]}]
+  {:depth (long (or (:depth opts) 0))
+   :action (long a)
+   :state-belief b
+   :next-state-belief b-next
+   :horizon (long (or (:horizon opts) default-horizon))
+   :gamma (double (or (:gamma opts) default-gamma))})
+
+(defn- invoke-pref-fn [f ctx label]
+  (when-not (fn? f)
+    (throw (ex-info "EFE preference provider must be a function"
+                    {:error :invalid-efe-input :provider label})))
+  (f ctx))
+
+(defn- preference-fn-map [mods opts]
+  (if-let [raw (:modality-preferences-fns opts)]
+    (do
+      (when-not (map? raw)
+        (throw (ex-info "modality-preferences-fns must be a map"
+                        {:error :invalid-efe-input
+                         :modality-preferences-fns raw})))
+      (let [ids (set (map :id mods))]
+        (doseq [[mid f] raw]
+          (when-not (contains? ids mid)
+            (throw (ex-info "unknown preference provider modality"
+                            {:error :invalid-efe-input :modality mid})))
+          (when-not (fn? f)
+            (throw (ex-info "EFE preference provider must be a function"
+                            {:error :invalid-efe-input :modality mid}))))
+        raw))
+    {}))
+
+(defn- base-preference-map [mods opts ctx prefs]
+  (let [raw (if (some? (:preferences-fn opts))
+              (invoke-pref-fn (:preferences-fn opts) ctx :preferences-fn)
+              prefs)]
+    (if (some? raw)
+      (check-pref-map-keys mods raw)
+      {})))
+
+(defn- modality-preference-value [m base fns ctx]
+  (let [mid (:id m)
+        raw (if-let [f (get fns mid)]
+              (invoke-pref-fn f ctx mid)
+              (get base mid))]
+    (when (nil? raw)
+      (throw (ex-info "missing EFE modality preferences"
+                      {:error :invalid-efe-input :modality mid})))
+    (check-vector :preferences raw (long (:K m)))))
+
+(defn- resolve-factored-preferences [target prefs opts ctx]
+  (let [mods (:modalities target)
+        base (base-preference-map mods opts ctx prefs)
+        fns (preference-fn-map mods opts)]
+    (into {}
+          (for [m mods]
+            [(:id m) (modality-preference-value m base fns ctx)]))))
+
+(defn- resolve-legacy-preferences [target prefs opts ctx]
+  (when (some? (:modality-preferences-fns opts))
+    (throw (ex-info "per-modality preference providers require factored model"
+                    {:error :invalid-efe-input})))
+  (let [raw (if (some? (:preferences-fn opts))
+              (invoke-pref-fn (:preferences-fn opts) ctx :preferences-fn)
+              prefs)]
+    (check-vector :preferences raw (long (:outcomes target)))))
+
+(defn- resolve-preferences [{:keys [target prefs opts ctx]}]
+  (if (factored-prep? target)
+    (resolve-factored-preferences target prefs opts ctx)
+    (resolve-legacy-preferences target prefs opts ctx)))
+
+(defn- efe-input-fail [msg data]
+  (throw (ex-info msg (assoc data :error :invalid-efe-input))))
+
+(defn- modality-weight [m raw]
+  (let [mid (:id m)
+        raw-w (get raw mid (or (:precision m) 1.0))
+        w (double raw-w)]
+    (when-not (and (finite-number? raw-w) (>= w 0.0))
+      (throw (ex-info "modality weight must be finite non-negative"
+                      {:error :invalid-efe-input :modality mid :weight raw-w})))
+    w))
+
+(defn- modality-weights [prep opts]
+  (let [mods (:modalities prep)
+        raw (or (:modality-weights opts) {})]
+    (canon/check-nonneg-keyed-map (map :id mods) raw efe-input-fail)
+    (into {} (for [m mods] [(:id m) (modality-weight m raw)]))))
+
+(defn- modality-predictive [{:keys [rows novs b pref beta]}]
+  (let [pv (predictive-values rows b pref beta)
+        info (preference/info-gain rows b)
+        pn (reduce + 0.0
+                   (for [s (range (count b))]
+                     (* (double (nth b s)) (double (nth novs s)))))]
+    {:pv pv :info info :pn pn}))
+
+(defn- weighted-modality-term [raw weight]
+  (let [pv (:pv raw) w (double weight)]
+    {:weight w
+     :expected-utility (* w (double (:exp-util pv)))
+     :pragmatic (* w (double (:pragmatic pv)))
+     :risk (* w (double (:risk pv)))
+     :ambiguity (* w (double (:ambiguity pv)))
+     :info-gain (* w (double (:info raw)))
+     :parameter-novelty (* w (double (:pn raw)))
+     :entropy (* w (double (:entropy-q pv)))
+     :q-o (:q-o pv)}))
+
+(defn- factored-model-terms [{:keys [prep a b prefs opts]}]
+  (let [wmap (modality-weights prep opts)
+        beta (double (or (:beta opts) default-beta))]
+    (into {}
+          (for [m (:modalities prep)
+                :let [mid (:id m)
+                      raw (modality-predictive
+                           {:rows (get-in prep [:modality-outcome-likelihoods mid a])
+                            :novs (get-in prep [:parameter-novelty mid a])
+                            :b b :pref (get prefs mid) :beta beta})]]
+            [mid (weighted-modality-term raw (get wmap mid))]))))
+
+(defn- aggregate-factored-terms [terms]
+  (let [sum (fn [k]
+              (reduce + 0.0 (map #(double (get % k 0.0)) (vals terms))))]
+    {:pv {:q-o (into {} (map (fn [[mid t]] [mid (:q-o t)]) terms))
+          :exp-util (sum :expected-utility)
+          :pragmatic (sum :pragmatic)
+          :risk (sum :risk)
+          :ambiguity (sum :ambiguity)
+          :entropy-q (sum :entropy)}
+     :info (sum :info-gain)
+     :pn-raw (sum :parameter-novelty)}))
+
+(defn- factored-likelihood-rows [prep a]
+  (into {}
+        (for [m (:modalities prep)
+              :let [mid (:id m)]]
+          [mid (get-in prep [:modality-outcome-likelihoods mid a])])))
+
+(defn- factored-predictive [ctx]
+  (let [terms (factored-model-terms ctx)
+        agg (aggregate-factored-terms terms)]
+    (assoc agg :modality-terms terms
+           :rows (factored-likelihood-rows (:prep ctx) (:a ctx)))))
+
+(defn- legacy-prepared-row
+  [{:keys [action b b-next prefs beta rows novs]}]
+  (let [pv (predictive-values rows b prefs beta)
+        pn-raw (reduce + 0.0
+                       (for [s (range (count b))]
+                         (* (double (nth b s)) (double (nth novs s)))))]
+    {:action action :b b :b-next b-next :rows rows :pv pv
+     :info (preference/info-gain rows b) :pn-raw pn-raw}))
 
 (defn- prepared-row [prep a opts]
-  (let [rows (get-in prep [:outcome-likelihoods a])
+  (let [b (normalize-belief prep (:state-belief opts))
         tm (get-in prep [:transition-matrices a])
-        novs (get-in prep [:parameter-novelty a])
-        b (normalize-belief prep (:state-belief opts))
-        prefs (check-vector :preferences (:preferences opts) (long (:outcomes prep)))
-        beta (double (or (:beta opts) default-beta))
-        pv (predictive-values rows b prefs beta)
         b-next (next-belief tm b)
-        pn-raw (reduce + 0.0
-                       (for [s (range (long (:states prep)))]
-                         (* (double (nth b s)) (double (nth novs s)))))]
-    {:action a :b b :b-next b-next :rows rows :pv pv
-     :info (preference/info-gain rows b) :pn-raw pn-raw}))
+        ctx (provider-context {:opts opts :a a :b b :b-next b-next})
+        prefs (resolve-preferences {:target prep :prefs (:preferences opts)
+                                    :opts opts :ctx ctx})
+        beta (double (or (:beta opts) default-beta))]
+    (if (factored-prep? prep)
+      (merge (factored-predictive {:prep prep :a a :b b :prefs prefs :opts opts})
+             {:action a :b b :b-next b-next})
+      (legacy-prepared-row
+       {:action a :b b :b-next b-next :prefs prefs :beta beta
+        :rows (get-in prep [:outcome-likelihoods a])
+        :novs (get-in prep [:parameter-novelty a])}))))
 
 (defn step-efe-prepared
   [prep {:keys [action state-belief preferences opts]}]
   (let [a (check-index! "action" action (:actions prep))
-        r (prepared-row prep a {:state-belief state-belief
-                                :preferences preferences :beta (:beta opts)})]
+        opts (or opts {})
+        r (prepared-row prep a
+                        (assoc opts :state-belief state-belief
+                               :preferences preferences))]
     (assemble-step (merge r {:q-o (:q-o (:pv r)) :info (:info r)
                              :pn-raw (:pn-raw r) :action a
                              :observations (long (:observations prep 0))
+                             :modality-terms (:modality-terms r)
                              :opts opts}))))
 
 (defn- one-hot-belief [S s]
