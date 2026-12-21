@@ -56,6 +56,7 @@
             [holon.architecture-n4o-s3-test]
             [holon.architecture-n4o-s4-test]
             [holon.architecture-n4o-s5-test]
+            [holon.architecture-33c-test]
             [holon.eval.suite-test]
             [holon.layout-test]
             [holon.source-hygiene-test]
@@ -165,6 +166,7 @@
     holon.architecture-n4o-s3-test
     holon.architecture-n4o-s4-test
     holon.architecture-n4o-s5-test
+    holon.architecture-33c-test
     holon.eval.suite-test
     holon.layout-test
     holon.source-hygiene-test
