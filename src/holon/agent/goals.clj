@@ -162,14 +162,40 @@
                            (double span))))
     0.0))
 
+(defn- recovery-velocity [need {:keys [d span prev-values velocity]}]
+  (let [id (:id need)
+        prev-h (when (and prev-values (contains? prev-values id))
+                 (double (get prev-values id)))]
+    (if prev-h
+      (let [prev-d (double (drive need prev-h))
+            mag (Math/abs (double velocity))]
+        (cond (> prev-d d) mag
+              (< prev-d d) (- mag)
+              :else 0.0))
+      0.0)))
+
+(defn- floor-proximity [need h span lo]
+  (if-let [f (:floor need)]
+    (let [f (double f)
+          cap (double (or (:floor-penalty need) floor-penalty-cap))
+          margin (max 1e-12
+                      (double (or (:floor-margin need)
+                                  (max 1e-12 (min (max 1.0 (* 0.1 span))
+                                                  (* 0.5 (max 0.0 (- lo f))))))))
+          t (max 0.0 (min 1.0 (/ (- (+ f margin) h) margin)))
+          s (* t t (- 3.0 (* 2.0 t)))]
+      (* cap s))
+    0.0))
+
 (defn drive-features
   "Explicit normalized homeostatic drive feature readout per need: bounded
   value fraction in range, deficit distance, drive magnitude, urgency
-  (unsigned rate-of-change magnitude from optional prev-values), signed
-  span-normalized velocity (+ when the need value is recovering, - when
-  crashing, clamped to [-1,1]) and floor proximity (bounded smooth, zero
-  inside the healthy range). Also returns total drive and log-preference map;
-  one need/drive source of truth."
+  (unsigned rate-of-change magnitude from optional prev-values), raw signed
+  span-normalized velocity (+ when the need value rises, - when it falls,
+  clamped to [-1,1]), drive-oriented recovery-velocity (+ when drive falls,
+  - when drive rises; correct even for needs where higher values are worse)
+  and floor proximity (bounded smooth, zero inside the healthy range). Also
+  returns total drive and log-preference map; one need/drive source of truth."
   ([needs values] (drive-features needs values nil))
   ([needs values prev-values]
    (let [per-need
@@ -188,19 +214,13 @@
                                      (Math/abs (- h (double (get prev-values id h))))
                                      0.0)
                            velocity (signed-velocity id h span prev-values)
-                           floor-p (if-let [f (:floor need)]
-                                     (let [f (double f)
-                                           cap (double (or (:floor-penalty need) floor-penalty-cap))
-                                           margin (max 1e-12
-                                                       (double (or (:floor-margin need)
-                                                                   (max 1e-12 (min (max 1.0 (* 0.1 span))
-                                                                                   (* 0.5 (max 0.0 (- lo f))))))))
-                                           t (max 0.0 (min 1.0 (/ (- (+ f margin) h) margin)))
-                                           s (* t t (- 3.0 (* 2.0 t)))]
-                                       (* cap s))
-                                     0.0)]]
+                           rec-vel (recovery-velocity
+                                    need {:d d :span span :prev-values prev-values
+                                          :velocity velocity})
+                           floor-p (floor-proximity need h span lo)]]
                  [id {:value h :normalized norm :deficit deficit :drive d
                       :urgency urgency :velocity velocity
+                      :recovery-velocity rec-vel
                       :floor-proximity floor-p}]))]
      {:needs per-need
       :drives (into {} (for [[id v] per-need] [id (:drive v)]))
@@ -278,14 +298,19 @@
 (defn- inverse-smooth-gate [x]
   (- 1.0 (smoothstep01 x)))
 
+(defn- velocity-entry [need]
+  (when (map? need)
+    (if (contains? need :recovery-velocity)
+      (:recovery-velocity need)
+      (:velocity need))))
+
 (defn- top-down-velocity [opts df]
-  (let [raw (if (contains? opts :velocity)
+  (let [vs (keep velocity-entry (vals (get df :needs {})))
+        raw (if (contains? opts :velocity)
               (:velocity opts)
-              (let [vs (keep #(when (map? %) (:velocity %))
-                             (vals (get df :needs {})))]
-                (if (seq vs)
-                  (/ (reduce + 0.0 (map double vs)) (double (count vs)))
-                  0.0)))
+              (if (seq vs)
+                (/ (reduce + 0.0 (map double vs)) (double (count vs)))
+                0.0))
         x (when (number? raw) (double raw))]
     (when-not (and x (== x x) (< (Math/abs x) Double/POSITIVE_INFINITY))
       (throw (ex-info "top-down velocity must be finite"
@@ -333,14 +358,19 @@
                   :urgency-gate urgency-gate :surprise-gate surprise-gate}
      :gate (* drive-gate floor-gate urgency-gate surprise-gate)}))
 
-(defn- escape-gate [opts inputs gate scales]
+(defn- escape-gate [opts {:keys [inputs gate components scales]}]
   (let [e (double (:escape-floor scales 0.0))
         active? (and (= :reach (:option-kind opts)) (pos? e))]
     (if active?
       (let [recovery (smoothstep01 (max 0.0 (min 1.0
                                            (double (:velocity inputs 0.0)))))
-            floor (* e (- 1.0 recovery))]
-        {:gate (max (double gate) floor) :floor floor
+            floor (* e (- 1.0 recovery))
+            dg (max (double (:drive-gate components 0.0)) floor)
+            gate' (* dg
+                     (double (:floor-gate components 1.0))
+                     (double (:urgency-gate components 1.0))
+                     (double (:surprise-gate components 1.0)))]
+        {:gate gate' :floor floor :drive-gate dg
          :velocity (:velocity inputs)})
       {:gate gate})))
 
@@ -349,19 +379,23 @@
   floor-proximity, urgency and surprise: returns {:precision :gate :raw
   :components}. Components are in [0,1] with 1 = fully trusted and 0 =
   threat/surprise veto; explicit inputs override drive-features values.
-  Opt-in :option-kind :reach with :escape-drive-floor e in [0,1] keeps at
-  least floor e of trust under unresolved high drive, faded smoothly by
-  positive signed velocity (need values recovering / drive falling)."
+  Opt-in :option-kind :reach with :escape-drive-floor e in [0,1] relaxes
+  only the drive-gate to max(drive-gate, e*(1-recovery)) under unresolved
+  high drive; floor, urgency and surprise vetoes stay hard. Recovery uses
+  positive oriented velocity (drive falling; see drive-features
+  :recovery-velocity, falling back to explicit/raw :velocity)."
   [opts]
   (let [opts (or opts {})
         scales (top-down-scales opts)
         inputs (top-down-inputs opts (:drive-features opts))
         {:keys [components gate]} (top-down-gates inputs scales)
-        esc (escape-gate opts inputs gate scales)
+        esc (escape-gate opts {:inputs inputs :gate gate
+                                :components components :scales scales})
         gate' (double (:gate esc))
         components' (cond-> components
                       (contains? esc :floor)
                       (assoc :escape-floor (double (:floor esc))
+                             :drive-gate (double (:drive-gate esc))
                              :velocity (double (:velocity esc))))]
     {:raw (:raw inputs) :gate gate'
      :precision (* (double (:raw inputs)) gate')
