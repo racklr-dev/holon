@@ -296,10 +296,8 @@
                     {:feature j :feature-width fw})))
   (long j))
 
-(defn- sparse-features [features fw]
-  (let [fw (long fw)
-        fs (if (vector? features) features (vec features))
-        n (count fs)]
+(defn- sparse-features-unordered [fs fw]
+  (let [n (count fs)]
     (loop [i 0 seen #{}]
       (if (< i n)
         (let [j (checked-feature (nth fs i) fw)]
@@ -308,6 +306,21 @@
                             {:features fs})))
           (recur (inc i) (conj seen j)))
         fs))))
+
+(defn- sparse-features-in-order? [fs fw]
+  (loop [i 0 prev -1]
+    (if (< i (count fs))
+      (if (> (checked-feature (nth fs i) fw) prev)
+        (recur (inc i) (checked-feature (nth fs i) fw))
+        false)
+      true)))
+
+(defn- sparse-features [features fw]
+  (let [fw (long fw)
+        fs (if (vector? features) features (vec features))]
+    (if (sparse-features-in-order? fs fw)
+      fs
+      (sparse-features-unordered fs fw))))
 
 (defn- box-muller! ^double [^longs r]
   (let [u1 (double (rng/next-double! r))
@@ -339,13 +352,15 @@
         (do (aset out 0 m) (aset out 1 v))))))
 
 (defn- candidate-features [ids features-by-id w]
-  (into {}
-        (for [id ids]
-          (do
-            (when-not (contains? features-by-id id)
-              (throw (ex-info "missing features for active candidate"
-                              {:id id})))
-            [id (sparse-features (get features-by-id id) w)]))))
+  (loop [xs (seq ids) out (transient {})]
+    (if xs
+      (let [id (first xs)]
+        (when-not (contains? features-by-id id)
+          (throw (ex-info "missing features for active candidate"
+                          {:id id})))
+        (recur (next xs)
+               (assoc! out id (sparse-features (get features-by-id id) w))))
+      (persistent! out))))
 
 (defn select
   "Select one action/candidate over all active candidates using
