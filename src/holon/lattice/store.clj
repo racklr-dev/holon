@@ -29,7 +29,8 @@
   [:prior :mu-share :h :obs :ybar :mu :smu :tmu :alpha :sa :ta :r
    :lam-own :lam :calib-pred :lam-ch :chsum :kappa :sk :tk :loss-own
    :loss-ch :disp :cal-n :cal-pos :cal-scale :frac :res-hist :res-scale
-   :res-total :cusum-pos :cusum-neg :regime-strength :action-sum :action-exp])
+   :res-total :cusum-pos :cusum-neg :regime-strength :action-sum :action-exp
+   :child-coobs])
 
 (def saved-long-keys [:regime-flag :regime-last])
 

@@ -112,24 +112,28 @@
   (n-clip (+ (* widx own) (* omw b)) cap))
 
 (defn- child-sum-pure ^double
-  [^doubles flat ^longs ch ^long choff ^long nch ^long C ^long c]
-  (loop [j 0 acc 0.0]
-    (if (< j nch)
-      (recur (inc j)
-             (+ acc (aget flat (+ (* (long (aget ch (+ choff j))) C) c))))
-      acc)))
+  [^doubles flat ^longs ch ^doubles chw ^long choff ^long nch ^long C ^long c]
+  (let [weighted? (pos? (alength chw))]
+    (loop [j 0 acc 0.0]
+      (if (< j nch)
+        (let [w (if weighted? (aget chw (+ choff j)) 1.0)]
+          (recur (inc j)
+                 (+ acc (* w (aget flat (+ (* (long (aget ch (+ choff j))) C) c))))))
+        acc))))
 
-(defnative n-child-sum [flat ch choff nch C c]
-  (loop [j 0 acc 0.0]
-    (if (< j nch)
-      (recur (inc j)
-             (+ acc (aget flat (+ (* (aget ch (+ choff j)) C) c))))
-      acc)))
+(defnative n-child-sum [flat ch chw choff nch C c]
+  (let [weighted? (> (alength chw) 0)]
+    (loop [j 0 acc 0.0]
+      (if (< j nch)
+        (let [w (if weighted? (aget chw (+ choff j)) 1.0)]
+          (recur (inc j)
+                 (+ acc (* w (aget flat (+ (* (aget ch (+ choff j)) C) c))))))
+        acc))))
 
 (defn- proj-issued-channel-pure ^double
   [^doubles alpha ^doubles h ^longs src ^doubles ybarflat ^doubles ybar
    ^doubles mu ^doubles kappa ^doubles lo ^doubles lc
-   ^doubles childflat ^longs ch ^long nch
+   ^doubles childflat ^longs ch ^doubles chw ^long nch
    ^long C ^long sc ^long k ^long c
    ^double max-growth ^double max-branching]
   (let [ksc (* k sc)
@@ -143,7 +147,7 @@
         own (clip-pure own0 growth-cap)]
     (if (zero? nch)
       own
-      (let [cs (child-sum-pure childflat ch 0 nch C c)
+      (let [cs (child-sum-pure childflat ch chw 0 nch C c)
             l1 (aget lo c)
             l2 (aget lc c)
             widx (blend-widx-pure l1 l2)
@@ -151,7 +155,7 @@
         (blend-v-pure widx (- 1.0 widx) own b growth-cap)))))
 
 (defnative n-proj-issued-channel
-  [alpha h src ybarflat ybar mu kappa lo lc childflat ch nch
+  [alpha h src ybarflat ybar mu kappa lo lc childflat ch chw nch
    C sc k c max-growth max-branching]
   (let [ksc (* k sc)
         total (n-proj-total alpha 0 src 0 ybarflat C sc k ksc c)
@@ -164,7 +168,7 @@
         own (n-clip own0 growth-cap)]
     (if (= nch 0)
       own
-      (let [cs (n-child-sum childflat ch 0 nch C c)
+      (let [cs (n-child-sum childflat ch chw 0 nch C c)
             l1 (aget lo c)
             l2 (aget lc c)
             widx (n-blend-widx l1 l2)
@@ -189,7 +193,7 @@
         own (clip-pure own0 growth-cap)]
     (if (zero? nch)
       own
-      (let [cs (child-sum-pure childflat ch choff nch C c)
+      (let [cs (child-sum-pure childflat ch (double-array 0) choff nch C c)
             l1 (aget lo (+ off c))
             l2 (aget lc (+ off c))
             widx (blend-widx-pure l1 l2)
@@ -212,7 +216,7 @@
         own (n-clip own0 growth-cap)]
     (if (= nch 0)
       own
-      (let [cs (n-child-sum childflat ch choff nch C c)
+      (let [cs (n-child-sum childflat ch (double-array 0) choff nch C c)
             l1 (aget lo (+ off c))
             l2 (aget lc (+ off c))
             widx (n-blend-widx l1 l2)
@@ -245,7 +249,7 @@
 
 (defn blend-pure!
   [^doubles lam ^doubles lam-ch ^doubles chsum ^doubles own ^doubles kappa
-   ^doubles lo ^doubles lc ^doubles ybar ^doubles lamflat ^longs ch
+   ^doubles lo ^doubles lc ^doubles ybar ^doubles lamflat ^longs ch ^doubles chw
    ^long nch ^long idx ^long C ^double max-growth]
   (if (zero? nch)
     (dotimes [c C]
@@ -255,7 +259,7 @@
         (aset lam c val)
         (aset lamflat (+ (* idx C) c) val)))
     (dotimes [c C]
-      (let [cs (child-sum-pure lamflat ch 0 nch C c)
+      (let [cs (child-sum-pure lamflat ch chw 0 nch C c)
             l1 (aget lo c)
             l2 (aget lc c)
             widx (blend-widx-pure l1 l2)
@@ -270,11 +274,11 @@
 
 (defn blend!
   [^doubles lam ^doubles lam-ch ^doubles chsum ^doubles own ^doubles kappa
-   ^doubles lo ^doubles lc ^doubles ybar ^doubles lamflat ^longs ch
+   ^doubles lo ^doubles lc ^doubles ybar ^doubles lamflat ^longs ch ^doubles chw
    ^long nch ^long idx ^long C ^double max-growth]
   (native [^doubles lam ^doubles lam-ch ^doubles chsum ^doubles own
            ^doubles kappa ^doubles lo ^doubles lc ^doubles ybar ^doubles lamflat
-           ^longs ch ^long nch ^long idx ^long C ^double max-growth]
+           ^longs ch ^doubles chw ^long nch ^long idx ^long C ^double max-growth]
     (if (= nch 0)
       (dotimes [c C]
         (aset chsum c 0.0)
@@ -283,7 +287,7 @@
           (aset lam c val)
           (aset lamflat (+ (* idx C) c) val)))
       (dotimes [c C]
-        (let [cs (n-child-sum lamflat ch 0 nch C c)
+        (let [cs (n-child-sum lamflat ch chw 0 nch C c)
               l1 (aget lo c)
               l2 (aget lc c)
               widx (n-blend-widx l1 l2)
@@ -301,31 +305,37 @@
 (defn fill-issued-pure!
   [^doubles out ^doubles mu ^doubles alpha ^doubles ybar ^doubles kappa
    ^doubles lo ^doubles lc ^doubles hflat ^doubles ybarflat ^doubles calibflat
-   ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-   ^double max-growth ^double max-branching]
-  (dotimes [c C]
-    (let [res (proj-issued-channel-pure
-               alpha hflat src ybarflat ybar mu kappa lo lc
-               calibflat ch nch C sc k c max-growth max-branching)]
-      (aset out c res)
-      (aset calibflat (+ (* idx C) c) res)))
+   ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+   ^doubles dpar]
+  (let [max-growth (aget dpar 0)
+        max-branching (aget dpar 1)
+        base (* (long idx) C)]
+    (dotimes [c C]
+      (let [res (proj-issued-channel-pure
+                 alpha hflat src ybarflat ybar mu kappa lo lc
+                 calibflat ch chw nch C sc k c max-growth max-branching)]
+        (aset out c res)
+        (aset calibflat (+ base c) res))))
   nil)
 
 (defn fill-issued!
   [^doubles out ^doubles mu ^doubles alpha ^doubles ybar ^doubles kappa
    ^doubles lo ^doubles lc ^doubles hflat ^doubles ybarflat ^doubles calibflat
-   ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-   ^double max-growth ^double max-branching]
+   ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+   ^doubles dpar]
   (native [^doubles out ^doubles mu ^doubles alpha ^doubles ybar ^doubles kappa
            ^doubles lo ^doubles lc ^doubles hflat ^doubles ybarflat ^doubles calibflat
-           ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-           ^double max-growth ^double max-branching]
-    (dotimes [c C]
-      (let [res (n-proj-issued-channel
-                 alpha hflat src ybarflat ybar mu kappa lo lc
-                 calibflat ch nch C sc k c max-growth max-branching)]
-        (aset out c res)
-        (aset calibflat (+ (* idx C) c) res)))
+           ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+           ^doubles dpar]
+    (let [max-growth (aget dpar 0)
+          max-branching (aget dpar 1)
+          base (* (long idx) C)]
+      (dotimes [c C]
+        (let [res (n-proj-issued-channel
+                   alpha hflat src ybarflat ybar mu kappa lo lc
+                   calibflat ch chw nch C sc k c max-growth max-branching)]
+          (aset out c res)
+          (aset calibflat (+ base c) res))))
     nil))
 
 ;; --- refresh node --------------------------------------------------------------------------
@@ -579,29 +589,33 @@
 (defn rate-node-pure!
   [^doubles ratesflat ^doubles hflat ^doubles ybarflat ^doubles alpha ^doubles mu
    ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
-   ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-   ^double max-growth ^double max-branching]
-  (dotimes [c C]
-    (let [res (proj-issued-channel-pure
-               alpha hflat src ybarflat ybar mu kappa lo lc
-               ratesflat ch nch C sc k c max-growth max-branching)]
-      (aset ratesflat (+ (* idx C) c) res)))
+   ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+   ^doubles dpar]
+  (let [max-growth (aget dpar 0)
+        max-branching (aget dpar 1)]
+    (dotimes [c C]
+      (let [res (proj-issued-channel-pure
+                 alpha hflat src ybarflat ybar mu kappa lo lc
+                 ratesflat ch chw nch C sc k c max-growth max-branching)]
+        (aset ratesflat (+ (* idx C) c) res))))
   nil)
 
 (defn rate-node!
   [^doubles ratesflat ^doubles hflat ^doubles ybarflat ^doubles alpha ^doubles mu
    ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
-   ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-   ^double max-growth ^double max-branching]
+   ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+   ^doubles dpar]
   (native [^doubles ratesflat ^doubles hflat ^doubles ybarflat ^doubles alpha
            ^doubles mu ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
-           ^longs src ^longs ch ^long nch ^long idx ^long k ^long C ^long sc
-           ^double max-growth ^double max-branching]
-    (dotimes [c C]
-      (let [res (n-proj-issued-channel
-                 alpha hflat src ybarflat ybar mu kappa lo lc
-                 ratesflat ch nch C sc k c max-growth max-branching)]
-        (aset ratesflat (+ (* idx C) c) res)))
+           ^longs src ^longs ch ^doubles chw ^long nch ^long idx ^long k ^long C ^long sc
+           ^doubles dpar]
+    (let [max-growth (aget dpar 0)
+          max-branching (aget dpar 1)]
+      (dotimes [c C]
+        (let [res (n-proj-issued-channel
+                   alpha hflat src ybarflat ybar mu kappa lo lc
+                   ratesflat ch chw nch C sc k c max-growth max-branching)]
+          (aset ratesflat (+ (* idx C) c) res))))
     nil))
 
 ;; --- RNG samplers (bit-exact ports of augur.math draws) -------------------------------------
@@ -1234,7 +1248,7 @@
 (defn rate-step-pre-pure!
   [^doubles ratesflat ^doubles sim-hf ^doubles mueff ^doubles gcap
    ^doubles kappaflat ^doubles widxflat ^doubles omwflat ^doubles effalpha ^longs alphaoff
-   ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^longs choff
+   ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^doubles chwflat ^longs choff
    ^longs chcnt ^longs order ^longs ip]
   (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)]
     (dotimes [oi norder]
@@ -1253,7 +1267,7 @@
                 own (clip-pure own0 gc)
                 res (if (zero? nch)
                       own
-                      (let [cs (child-sum-pure ratesflat chflat co nch C c)
+                      (let [cs (child-sum-pure ratesflat chflat chwflat co nch C c)
                             b (* (aget kappaflat bc) cs)]
                         (blend-v-pure (aget widxflat bc) (aget omwflat bc)
                                       own b gc)))]
@@ -1263,11 +1277,11 @@
 (defn rate-step-pre!
   [^doubles ratesflat ^doubles sim-hf ^doubles mueff ^doubles gcap
    ^doubles kappaflat ^doubles widxflat ^doubles omwflat ^doubles effalpha ^longs alphaoff
-   ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^longs choff
+   ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^doubles chwflat ^longs choff
    ^longs chcnt ^longs order ^longs ip]
   (native [^doubles ratesflat ^doubles sim-hf ^doubles mueff ^doubles gcap
            ^doubles kappaflat ^doubles widxflat ^doubles omwflat ^doubles effalpha ^longs alphaoff
-           ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^longs choff
+           ^longs srcflat ^longs srcoff ^longs srccnt ^longs chflat ^doubles chwflat ^longs choff
            ^longs chcnt ^longs order ^longs ip]
     (let [C (aget ip 0) sc (aget ip 1) norder (aget ip 2)]
       (dotimes [oi norder]
@@ -1286,7 +1300,7 @@
                   own (n-clip own0 gc)
                   res (if (= nch 0)
                         own
-                        (let [cs (n-child-sum ratesflat chflat co nch C c)
+                        (let [cs (n-child-sum ratesflat chflat chwflat co nch C c)
                               b (* (aget kappaflat bc) cs)]
                           (n-blend-v (aget widxflat bc) (aget omwflat bc)
                                      own b gc)))]
@@ -1303,7 +1317,7 @@
   [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf ^doubles stateflat
    ^doubles pflat ^doubles alphaflat ^doubles calnflat ^doubles calposflat
    ^doubles calscale ^doubles auxflat ^doubles factors ^longs lflat
-   ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
+   ^doubles chwflat ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
    ^longs ip ^doubles dpar]
   (let [C (aget ip 0) sc (aget ip 1) S (aget ip 2) norder (aget ip 3)
         sims (aget ip 4) horizon (aget ip 5) from (aget ip 6) to (aget ip 7)
@@ -1430,10 +1444,11 @@
                   (dotimes [c C] (aset chsum c 0.0))
                   (dotimes [j nch]
                     (let [cs (aget lflat (+ li-ch co j))
-                          cb2 (* cs C)]
+                          cb2 (* cs C)
+                          w (aget chwflat (+ co j))]
                       (dotimes [c C]
                         (aset chsum c (+ (aget chsum c)
-                                         (aget stateflat (+ cb2 c))))))))
+                                         (* w (aget stateflat (+ cb2 c)))))))))
                 (when (> step 0.0)
                   (dotimes [c C]
                     (aset stateflat (+ level-base cb c)
@@ -1573,12 +1588,12 @@
   [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf ^doubles stateflat
    ^doubles pflat ^doubles alphaflat ^doubles calnflat ^doubles calposflat
    ^doubles calscale ^doubles auxflat ^doubles factors ^longs lflat
-   ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
+   ^doubles chwflat ^doubles decays ^doubles edges ^doubles totalsflat ^doubles pathsflat
    ^longs ip ^doubles dpar]
   (native [^doubles g ^doubles gs ^doubles base-hf ^doubles sim-hf
            ^doubles stateflat ^doubles pflat ^doubles alphaflat
            ^doubles calnflat ^doubles calposflat ^doubles calscale
-           ^doubles auxflat ^doubles factors ^longs lflat ^doubles decays
+           ^doubles auxflat ^doubles factors ^longs lflat ^doubles chwflat ^doubles decays
            ^doubles edges ^doubles totalsflat ^doubles pathsflat ^longs ip
            ^doubles dpar]
     (let [C (aget ip 0) sc (aget ip 1) S (aget ip 2) norder (aget ip 3)
@@ -1660,10 +1675,11 @@
                     (dotimes [c C] (aset chsum c 0.0))
                     (dotimes [j nch]
                       (let [cs (aget lflat (+ li-ch co j))
-                            cb2 (* cs C)]
+                            cb2 (* cs C)
+                            w (aget chwflat (+ co j))]
                         (dotimes [c C]
                           (aset chsum c (+ (aget chsum c)
-                                           (aget stateflat (+ cb2 c))))))))
+                                           (* w (aget stateflat (+ cb2 c)))))))))
                   (when (> step 0.0)
                     (dotimes [c C]
                       (aset stateflat (+ level-base cb c)
@@ -1809,7 +1825,7 @@
   [^doubles lamown ^doubles lam ^doubles lamch ^doubles chsum ^doubles calibpred
    ^doubles mu ^doubles alpha ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
    ^doubles hflat ^doubles ybarflat ^doubles lamflat ^doubles calibflat
-   ^longs src ^longs ch ^longs ip ^doubles dp]
+   ^longs src ^longs ch ^doubles chw ^longs ip ^doubles dp]
   (let [k (aget ip 0) C (aget ip 1) sc (aget ip 2) nch (aget ip 3) idx (aget ip 4)
         max-growth (aget dp 0) max-branching (aget dp 1)
         ksc (* k sc)]
@@ -1826,7 +1842,7 @@
           (aset lam c val)
           (aset lamflat (+ (* idx C) c) val)))
       (dotimes [c C]
-        (let [cs (child-sum-pure lamflat ch 0 nch C c)
+        (let [cs (child-sum-pure lamflat ch chw 0 nch C c)
               l1 (aget lo c)
               l2 (aget lc c)
               widx (blend-widx-pure l1 l2)
@@ -1841,7 +1857,7 @@
     (dotimes [c C]
       (let [res (proj-issued-channel-pure
                  alpha hflat src ybarflat ybar mu kappa lo lc
-                 calibflat ch nch C sc k c max-growth max-branching)]
+                 calibflat ch chw nch C sc k c max-growth max-branching)]
         (aset calibpred c res)
         (aset calibflat (+ (* idx C) c) res)))
     nil))
@@ -1850,12 +1866,12 @@
   [^doubles lamown ^doubles lam ^doubles lamch ^doubles chsum ^doubles calibpred
    ^doubles mu ^doubles alpha ^doubles ybar ^doubles kappa ^doubles lo ^doubles lc
    ^doubles hflat ^doubles ybarflat ^doubles lamflat ^doubles calibflat
-   ^longs src ^longs ch ^longs ip ^doubles dp]
+   ^longs src ^longs ch ^doubles chw ^longs ip ^doubles dp]
   (native [^doubles lamown ^doubles lam ^doubles lamch ^doubles chsum
            ^doubles calibpred ^doubles mu ^doubles alpha ^doubles ybar
            ^doubles kappa ^doubles lo ^doubles lc ^doubles hflat
            ^doubles ybarflat ^doubles lamflat ^doubles calibflat
-           ^longs src ^longs ch ^longs ip ^doubles dp]
+           ^longs src ^longs ch ^doubles chw ^longs ip ^doubles dp]
     (let [k (aget ip 0) C (aget ip 1) sc (aget ip 2) nch (aget ip 3) idx (aget ip 4)
           max-growth (aget dp 0) max-branching (aget dp 1)
           ksc (* k sc)]
@@ -1870,7 +1886,7 @@
             (aset lam c val)
             (aset lamflat (+ (* idx C) c) val)))
         (dotimes [c C]
-          (let [cs (n-child-sum lamflat ch 0 nch C c)
+          (let [cs (n-child-sum lamflat ch chw 0 nch C c)
                 l1 (aget lo c)
                 l2 (aget lc c)
                 widx (n-blend-widx l1 l2)
@@ -1884,7 +1900,7 @@
       (dotimes [c C]
         (let [res (n-proj-issued-channel
                    alpha hflat src ybarflat ybar mu kappa lo lc
-                   calibflat ch nch C sc k c max-growth max-branching)]
+                   calibflat ch chw nch C sc k c max-growth max-branching)]
           (aset calibpred c res)
           (aset calibflat (+ (* idx C) c) res))))
     nil))
