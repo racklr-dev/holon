@@ -113,21 +113,19 @@
       (> (double (get m :boundary-flux 1.0)) max-flux)
       (conj :high-boundary-flux))))
 
-(defn- partition-timescale-reasons [cfg cand]
+(defn- partition-evidence-reasons [cfg cand]
   (let [m (:metrics cand)
-        min-sep (double (:min-timescale-separation cfg 1.5))
-        horizon (long (:level-horizon cfg 2))]
+        gain (double (get m :log-evidence-gain 0.0))
+        posterior (double (get m :model-posterior 0.0))]
     (cond-> []
-      (<= (double (get m :spectral-gap 0.0)) 0.0)
-      (conj :no-spectral-gap)
-      (< (double (get m :timescale-separation 0.0)) min-sep)
-      (conj :low-timescale-separation)
-      (<= (long (get m :micro-diameter 0)) horizon)
-      (conj :diameter-within-horizon))))
+      (<= gain 0.0)
+      (conj :no-model-evidence)
+      (<= posterior 0.5)
+      (conj :weak-model-evidence))))
 
 (defn- partition-reasons [cfg cand]
   (vec (concat (partition-shape-reasons cfg cand)
-               (partition-timescale-reasons cfg cand))))
+               (partition-evidence-reasons cfg cand))))
 
 (defn- spawn-reasons [coord {:keys [partition counts]}]
   (let [cfg (:config coord)

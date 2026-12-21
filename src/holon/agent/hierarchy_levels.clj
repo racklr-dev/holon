@@ -198,10 +198,9 @@
 (defn metastable-opts [cfg]
   (select-keys cfg
                [:max-basins :max-basin-ids :min-basin-size :min-clusters
-                :max-clusters :min-timescale-separation :min-dwell-ratio
-                :max-boundary-flux :min-edge-count :likelihood-tau
-                :consolidation-interval :min-evidence-observations
-                :partition-hysteresis]))
+                :max-clusters :min-dwell-ratio :max-boundary-flux
+                :min-edge-count :structure-penalty :consolidation-interval
+                :min-evidence-observations :partition-hysteresis]))
 
 (defn record-event [coord event]
   (let [max-e (long (get-in coord [:config :max-events] 128))

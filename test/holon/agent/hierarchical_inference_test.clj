@@ -440,7 +440,7 @@
         edn-inf (edn/read-string (pr-str inf))]
     (is (= :hierarchical-inference (:type inf)))
     (is (= 1 (:schema-version inf)))
-    (is (= [2 2] (get-in inf [:learner :model :sizes]))
+    (is (= [4 2] (get-in inf [:learner :model :sizes]))
         "hierarchy level-1 partition syncs the two-level inference chain")
     (is (= 2 (count (:levels (:hierarchy r6)))))
     (is (pos? (long (get-in inf [:emission :observations] 0))))
@@ -475,7 +475,7 @@
     (testing "soft inference belief and control channel drive the decision"
       (is (= (get-in inf [:last-decision :state-belief])
              (vec (get-in r6 [:decision :efe :state-belief]))))
-      (is (= 2 (count (get-in r6 [:decision :efe :state-belief]))))
+      (is (= 4 (count (get-in r6 [:decision :efe :state-belief]))))
       (let [cands (vals (get-in r6 [:decision :efe :candidate-scores]))]
         (is (some #(contains? (:terms %) :top-down) cands))
         (is (some #(> (double (get-in % [:terms :state-prior-scalar] 0.0))
@@ -581,7 +581,7 @@
             belief (get-in r [:inference :last-decision :state-belief])]
         (is (empty? @called))
         (is (vector? belief))
-        (is (= 2 (count belief)))
+        (is (= 4 (count belief)))
         (is (= belief (vec (get-in r [:decision :efe :state-belief]))))
         (is (approx? 1.0 (reduce + 0.0 belief) 1e-9))
         (is (number? (get-in r [:telemetry :inference :free-energy])))
@@ -656,7 +656,7 @@
           model (get-in r6 [:inference :learner :model])
           counts (get model :coupling-counts)
           expected (inf/coupling-log-G model counts 1.0)]
-      (is (= [2 2] (:sizes model)))
+      (is (= [4 2] (:sizes model)))
       (is (not= expected (:log-G model)))
       (is (false? (get-in r6 [:inference :config :learner :update-coupling?])))
       (is (sm/validate-state (state-only r6)))))
@@ -670,10 +670,16 @@
       (is (not= b-ex b-td))
       (is (= b-td (vec (get-in td [:decision :efe :state-belief])))))))
 
+(defn- no-spawn-opts [hinf-cfg]
+  (-> (hierarchical-opts hinf-cfg)
+      (update-in [:config :hierarchy] merge
+                 {:consolidation-interval 100
+                  :min-evidence-observations 100})))
+
 (deftest free-energy-growth-routing-ablation
-  (let [on (rt/advance (rt/make-runtime (hierarchical-opts)) 5)
+  (let [on (rt/advance (rt/make-runtime (no-spawn-opts {})) 5)
         off (rt/advance (rt/make-runtime
-                         (hierarchical-opts
+                         (no-spawn-opts
                           {:ablate {:free-energy-growth? false}})) 5)]
     (is (pos? (double (get-in on [:inference :last-metrics :tree-free-energy]))))
     (is (some? (get-in on [:hierarchy :spawn :fe-baseline]))

@@ -53,7 +53,9 @@
      :metrics {:n-micro n :n-basins (count basin-ids)
                :micro-diameter (dec n) :basin-diameter (dec n)
                :internal-dwell-ratio 0.9 :boundary-flux 0.1
-               :spectral-gap 0.2 :timescale-separation 2.0}
+               :modularity 0.5 :block-null-gain 4.0
+               :complexity-penalty 1.0 :log-evidence-gain 3.0
+               :bayes-factor 20.0855 :model-posterior 0.9526}
      :status :partition
      :canonical-order (canon/sort-canonical micros)}))
 
@@ -186,7 +188,7 @@
           c1 (h/consolidate c)]
       (is (= 2 (count (:levels c1))))
       (is (= :rejected (get-in c1 [:spawn :last-result :status])))
-      (is (some #{:flat :no-spectral-gap :diameter-within-horizon}
+      (is (some #{:flat :no-model-evidence}
                 (get-in c1 [:spawn :last-result :reasons])))
       (is (= 1 (count (get-in c1 [:spawn :rejected]))))))
   (testing "no sustained residual blocks spawn"
@@ -618,7 +620,9 @@
                :micro-diameter (max 0 (dec (count micros)))
                :basin-diameter (max 0 (dec (count ids)))
                :internal-dwell-ratio 0.9 :boundary-flux 0.1
-               :spectral-gap 0.2 :timescale-separation 2.0}
+               :modularity 0.5 :block-null-gain 4.0
+               :complexity-penalty 1.0 :log-evidence-gain 3.0
+               :bayes-factor 20.0855 :model-posterior 0.9526}
      :status :partition :canonical-order micros}))
 
 (defn- sync-cfg []
@@ -796,12 +800,14 @@
         cand (:metrics (:partition cand-res))
         c4 (h/consolidate c3)]
     (is (= :partition (:status (:partition cand-res))))
-    (is (pos? (double (:spectral-gap cand)))
-        "two disconnected weak components retain positive spectral gap")
-    (is (>= (double (:timescale-separation cand)) 1.2))
+    (is (pos? (double (:log-evidence-gain cand)))
+        "block-model comparison supports separating the two components")
+    (is (> (double (:modularity cand)) 0.3))
     (is (= 3 (count (:levels c4))) "disconnected components spawn level 2")
     (is (= :spawned (get-in c4 [:spawn :last-result :status])))
-    (is (= 4 (get-in c4 [:levels 2 :basin-map :metrics :n-basins])))
+    (is (= 2 (get-in c4 [:levels 2 :basin-map :metrics :n-basins])))
+    (is (pos? (double (get-in c4 [:levels 2 :basin-map :metrics
+                                  :log-evidence-gain]))))
     (is (h/validate-coordinator c4))
     (is (= c4 (h/restore (h/snapshot c4))))))
 

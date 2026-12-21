@@ -17,6 +17,7 @@
    :ensure-state 'holon.agent.grounding/ensure-state
    :make-outcome-schema 'holon.agent.grounding/make-outcome-schema
    :make-state-registry 'holon.agent.grounding/make-state-registry
+   :encode-outcome 'holon.agent.grounding/encode-outcome
    :make-habitual 'holon.agent.habitual/make-habitual
    :pipeline-observe 'holon.sensory/pipeline-observe
    :make-pipeline 'holon.sensory/make-pipeline

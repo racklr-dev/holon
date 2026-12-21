@@ -1,19 +1,28 @@
 (ns holon.agent.metastable-discovery
-  "Deterministic generic metastable-basin partitioner: configurable spectral
-  clustering on empirical transition graphs, portals and partition validation."
+  "Deterministic generic metastable-basin partitioner.
+
+  Candidate partitions are selected by Bayesian/BIC model comparison against a
+  degree-corrected block-model null: the configuration-null log-likelihood gain
+  M*Q (modularity, excluding diagonal self-transitions so visit-frequency skew
+  does not split off high-mass states) minus a BIC complexity penalty
+  0.5*K*(K-1)*log(1+M). Deterministic greedy agglomeration over valid
+  partitions (min-basin-size/max-basins/min-clusters) replaces spectral
+  eigendecomposition/k-means and fixed timescale-gap thresholds; dwell/flux
+  remain explicit sojourn-quality controls."
   (:require [holon.agent.graph :as graph]
             [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
 
 (def schema-version 1)
+(def structure-penalty-weight 0.05)
 (def defaults
   {:max-basins 8 :min-basin-size 2 :min-clusters 2 :max-clusters 8
-   :min-timescale-separation 1.5 :min-dwell-ratio 0.75 :max-boundary-flux 0.25
-   :min-edge-count 1.0 :likelihood-tau 1.0
+   :min-dwell-ratio 0.75 :max-boundary-flux 0.25
+   :min-edge-count 1.0 :structure-penalty structure-penalty-weight
    :consolidation-interval 64 :min-evidence-observations 20
    :partition-hysteresis {:cadences 2 :min-overlap 0.5}
-   :kmeans-max-iter 50 :max-history 8 :max-transfers 32})
+   :max-history 8 :max-transfers 32})
 
 (defn invalid! [msg data]
   (throw (ex-info msg (merge {:error :invalid-metastable} data))))
@@ -49,10 +58,7 @@
                    [:consolidation-interval check-positive-int!]
                    [:max-history check-positive-int!]
                    [:max-transfers check-positive-int!]
-                   [:kmeans-max-iter check-positive-int!]
-                   [:min-edge-count check-positive-num!]
-                   [:likelihood-tau check-positive-num!]
-                   [:min-timescale-separation check-positive-num!]]]
+                   [:min-edge-count check-positive-num!]]]
     (lim (name k) (get cfg k)))
   (when (> (long (:min-clusters cfg)) (long (:max-clusters cfg)))
     (invalid! "min-clusters exceeds max-clusters" {:config cfg}))
@@ -60,147 +66,147 @@
     (check-positive-int! "max-basin-ids" (:max-basin-ids cfg)))
   (check-unit-num! "min-dwell-ratio" (:min-dwell-ratio cfg))
   (check-unit-num! "max-boundary-flux" (:max-boundary-flux cfg))
+  (when-not (and (canon/finite-number? (:structure-penalty cfg))
+                 (>= (double (:structure-penalty cfg)) 0.0))
+    (invalid! "structure-penalty must be finite non-negative"
+              {:structure-penalty (:structure-penalty cfg)}))
   cfg)
 
-(defn- mode-timescale [lambda tau]
-  (let [a (Math/abs (double lambda))]
-    (cond
-      (<= a 1.0e-12) 0.0
-      (>= a (- 1.0 1.0e-12)) (* 1.0e6 (double tau))
-      :else (/ (- (double tau)) (Math/log a)))))
+(defn- offdiag-counts [counts]
+  (into {}
+        (keep (fn [[from row]]
+                (let [kept (into {}
+                                 (filter (fn [[to w]]
+                                           (and (not= from to)
+                                                (pos? (double w)))))
+                                 row)]
+                  (when (seq kept) [from kept]))))
+        counts))
 
-(defn- implied-timescales [values tau]
-  (mapv #(mode-timescale % tau) (rest values)))
+(defn- edge-totals [offdiag]
+  (let [kout (reduce-kv
+              (fn [m from row]
+                (assoc m from (reduce + 0.0 (map double (vals row)))))
+              {} offdiag)
+        kin (reduce-kv
+             (fn [m from row]
+               (reduce-kv (fn [m2 to w]
+                            (update m2 to (fnil + 0.0) (double w)))
+                          m row))
+             {} offdiag)
+        m (reduce + 0.0 (vals kout))]
+    {:kout kout :kin kin :m m}))
 
-(defn- gap-ratio [values k tau]
-  (let [n (count values)]
-    (cond
-      (<= (long k) 1) nil
-      (< (long k) (long n))
-      (let [slow (mode-timescale (nth values (dec k)) tau)
-            fast (mode-timescale (nth values k) tau)]
-        (cond
-          (and (pos? slow) (pos? fast)) (/ slow fast)
-          (pos? slow) 1.0e6
-          :else 0.0))
-      (= (long k) (long n))
-      (/ (mode-timescale (nth values (dec n)) tau)
-         (max 1.0e-12 (double tau)))
-      :else nil)))
+(defn- assignment [clusters]
+  (into {} (for [c clusters m c] [m c])))
 
-(defn- candidate-range [n opts]
-  (let [max-k (min (long (:max-clusters opts 8))
-                   (if (= n 2) 2 (max 1 (dec n))))
-        min-k (long (:min-clusters opts 2))]
-    (range min-k (inc max-k))))
+(defn- block-score
+  [{:keys [offdiag totals active penalty-weight]} clusters]
+  (let [{:keys [kout kin m]} totals]
+    (if-not (pos? m)
+      {:gain 0.0 :modularity 0.0 :penalty 0.0 :score 0.0}
+      (let [part (assignment clusters)
+            q (reduce
+               + 0.0
+               (for [s active
+                     t active
+                     :when (= (get part s) (get part t))
+                     :let [w (double (get-in offdiag [s t] 0.0))
+                           expected (/ (* (double (get kout s 0.0))
+                                          (double (get kin t 0.0)))
+                                       m)]]
+                 (- w expected)))
+            modularity (/ q m)
+            gain (* m modularity)
+            k (count clusters)
+            penalty (* (double penalty-weight) 0.5 k (dec k)
+                       (Math/log (+ 1.0 m)))
+            score (- gain penalty)]
+        {:gain gain :modularity modularity :penalty penalty :score score}))))
 
-(defn- candidate-ks [values n opts]
-  (let [tau (double (:likelihood-tau opts 1.0))
-        min-sep (double (:min-timescale-separation opts 1.5))]
-    (->> (candidate-range n opts)
-         (keep (fn [k]
-                 (when-let [r (gap-ratio values k tau)]
-                   (when (>= (double r) min-sep) [k (double r)]))))
-         (sort-by (fn [[k r]] [(- (double r)) (long k)]))
-         vec)))
+(defn- valid-partition? [clusters opts isolated]
+  (let [min-size (long (:min-basin-size opts 2))
+        n-total (+ (count clusters) (count isolated))]
+    (and (>= n-total (long (:min-clusters opts 2)))
+         (or (empty? isolated) (<= min-size 1))
+         (every? #(>= (count %) min-size) clusters))))
 
-(defn- max-gap [values n opts]
-  (let [tau (double (:likelihood-tau opts 1.0))
-        ratios (keep #(gap-ratio values % tau) (candidate-range n opts))]
-    (reduce max 1.0 (map double ratios))))
+(defn- cluster-sort-key [c]
+  (canon/canonical-key (first (canon/sort-canonical c))))
 
-(defn- sq-dist [a b]
-  (let [ds (map (fn [x y] (- (double x) (double y))) a b)]
-    (reduce + 0.0 (map #(* % %) ds))))
+(defn- merge-clusters [clusters i j]
+  (let [[a b] (sort-by cluster-sort-key [(nth clusters i) (nth clusters j)])
+        merged (into a b)]
+    (vec (sort-by cluster-sort-key
+                  (concat [merged]
+                          (keep-indexed (fn [idx c]
+                                          (when-not (or (= idx i) (= idx j))
+                                            c))
+                                        clusters))))))
 
-(defn- nearest-sq-dist [p centers]
-  (reduce min Double/POSITIVE_INFINITY (map #(sq-dist p %) centers)))
+(defn- best-merge [clusters score-fn]
+  (let [n (count clusters)
+        cands (for [i (range n) j (range (inc i) n)
+                    :let [merged (merge-clusters clusters i j)
+                          sc (:score (score-fn merged))]]
+                {:score sc
+                 :tie [(cluster-sort-key (nth clusters i))
+                       (cluster-sort-key (nth clusters j))]
+                 :merged merged})]
+    (when (seq cands)
+      (:merged
+       (reduce (fn [best c]
+                 (if (or (> (double (:score c))
+                            (+ (double (:score best)) 1.0e-12))
+                         (and (<= (Math/abs (- (double (:score c))
+                                              (double (:score best))))
+                                  1.0e-12)
+                              (neg? (compare (:tie c) (:tie best)))))
+                   c best))
+               (first cands) (rest cands))))))
 
-(defn- farthest-index [dists]
-  (reduce (fn [bi i]
-            (if (> (double (nth dists i)) (double (nth dists bi))) i bi))
-          0 (range (count dists))))
+(defn- greedy-evidence-clusters
+  [offdiag states opts]
+  (let [totals (edge-totals offdiag)
+        has-degree? (fn [s]
+                      (or (some pos? (vals (get offdiag s {})))
+                          (some #(pos? (double (get-in offdiag [% s] 0.0)))
+                                states)))
+        active (vec (filter has-degree? states))
+        isolated (vec (remove has-degree? states))
+        score-fn (partial block-score
+                          {:offdiag offdiag :totals totals :active active
+                           :penalty-weight (double (or (:structure-penalty opts)
+                                                       structure-penalty-weight))})
+        start (vec (sort-by cluster-sort-key (map hash-set active)))
+        step (fn [{:keys [clusters best best-score]}]
+               (if (> (count clusters) 1)
+                 (let [nxt (best-merge clusters score-fn)
+                       sc (:score (score-fn nxt))
+                       valid? (valid-partition? nxt opts isolated)]
+                   {:clusters nxt
+                    :best (if (and valid? (> (double sc) (double best-score)))
+                            nxt best)
+                    :best-score (if (and valid? (> (double sc)
+                                                   (double best-score)))
+                                  sc best-score)})
+                 {:clusters clusters :best best :best-score best-score}))
+        init (let [sc (:score (score-fn start))
+                   valid? (valid-partition? start opts isolated)]
+               {:clusters start
+                :best (if valid? start nil)
+                :best-score (if valid? sc -1.0e300)})]
+    {:init init :step step :active active :isolated isolated
+     :score-fn score-fn :totals totals}))
 
-(defn- init-centers [points k]
-  (loop [centers [(nth points 0)]]
-    (if (>= (count centers) (long k))
-      centers
-      (let [dists (mapv #(nearest-sq-dist % centers) points)]
-        (recur (conj centers (nth points (farthest-index dists))))))))
-
-(defn- assign-points [points centers]
-  (vec (for [p points]
-         (let [ds (mapv #(sq-dist p %) centers)]
-           (reduce (fn [bi i]
-                     (if (< (double (nth ds i)) (double (nth ds bi))) i bi))
-                   0 (range (count centers)))))))
-
-(defn- mean-point [points idxs]
-  (let [d (count (first points))
-        n (double (count idxs))]
-    (vec (for [j (range d)]
-           (/ (reduce + 0.0 (map #(double (nth (nth points %) j)) idxs)) n)))))
-
-(defn- update-centers [points assign centers k]
-  (let [groups (reduce (fn [m [i a]] (update m a (fnil conj []) i))
-                       {} (map-indexed vector assign))]
-    (vec (for [c (range (long k))]
-           (if-let [idxs (get groups c)]
-             (mean-point points idxs)
-             (nth centers c))))))
-
-(defn- kmeans [points k max-iter]
-  (loop [centers (init-centers points k) assign nil iter 0]
-    (let [a (assign-points points centers)]
-      (if (or (= a assign) (>= (long iter) (long max-iter)))
-        a
-        (recur (update-centers points a centers k) a (inc (long iter)))))))
-
-(defn- unit-row [raw]
-  (let [norm (Math/sqrt (reduce + 0.0 (map #(* % %) raw)))]
-    (if (> norm 1.0e-12)
-      (mapv #(/ % norm) raw)
-      raw)))
-
-(defn- embedding-points
-  "Ng-Jordan-Weiss embedding: undo the stationary sqrt(pi) weighting of the
-  normalized symmetric eigenvectors, then row-normalize state points so
-  k-means clusters follow connectivity rather than visit frequency."
-  [vectors comp pi k]
-  (vec (for [i (range (count comp))
-             :let [s (nth comp i)
-                   scale (Math/sqrt (max 1.0e-12
-                                         (double (get pi s 1.0e-12))))
-                   raw (vec (for [j (range k)]
-                              (/ (double (nth (nth vectors j) i))
-                                 scale)))]]
-         (unit-row raw))))
-
-(defn- spectral-clusters [points comp k max-iter]
-  (let [assign (kmeans points k max-iter)
-        groups (reduce (fn [m [i a]]
-                         (update m a (fnil conj []) (nth comp i)))
-                       {} (map-indexed vector assign))]
-    (mapv (fn [a] (vec (sort-by canon/canonical-key (get groups a []))))
-          (range (long k)))))
-
-(defn- discover-component [rows pi comp opts]
-  (let [n (count comp)
-        min-size (long (:min-basin-size opts 2))
-        max-iter (long (:kmeans-max-iter opts 50))]
-    (if (< n 2)
-      {:clusters [comp] :gap 1.0}
-      (let [matrix (graph/symmetric-lazy-matrix rows pi comp)
-            {:keys [values vectors]} (graph/symmetric-eigen matrix)
-            ks (candidate-ks values n opts)
-            found (some (fn [[k ratio]]
-                          (let [points (embedding-points vectors comp pi k)
-                                cl (spectral-clusters points comp k max-iter)]
-                            (when (and (= (long k) (count cl))
-                                       (every? #(>= (count %) min-size) cl))
-                              {:clusters cl :gap ratio})))
-                        ks)]
-        (or found {:clusters [comp] :gap (max-gap values n opts)})))))
+(defn- run-greedy [ctx opts]
+  (loop [state (:init ctx)]
+    (let [nxt ((:step ctx) state)]
+      (if (= (count (:clusters nxt)) 1)
+        nxt
+        (if (= (:clusters nxt) (:clusters state))
+          nxt
+          (recur nxt))))))
 
 (defn- basin-id [members]
   [:basin (first (canon/sort-canonical members))])
@@ -252,40 +258,20 @@
 (defn- build-basins [ctx clusters]
   (vec (for [members clusters
              :let [id (basin-id members)]]
-         {:id id :members members :size (count members)
+         {:id id :members (vec (sort-by canon/canonical-key members))
+          :size (count members)
           :confidence (basin-confidence (:rows ctx) (:pi ctx) members)})))
 
-(defn- spectral-gap-metric [values components]
-  (let [n (count values)
-        c (max 1 (long components))]
-    (cond
-      (< (long n) 2) 0.0
-      (>= (long c) (long n)) 1.0
-      :else (- 1.0 (Math/abs (double (nth values (long c))))))))
-
-(defn- build-metrics [ctx micro->basin n-basins timescale-sep]
-  (let [values (:values ctx)
-        dwell-flux-v (dwell-flux (:rows ctx) (:pi ctx) micro->basin)
-        adj (basin-adjacency (:counts ctx) micro->basin
-                             (set (vals micro->basin)))]
-    {:spectral-gap (spectral-gap-metric values (:components ctx 1))
-     :eigenvalues (vec values)
-     :implied-timescales (vec (:timescales ctx))
-     :internal-dwell-ratio (double (first dwell-flux-v))
-     :boundary-flux (double (second dwell-flux-v))
-     :timescale-separation (double timescale-sep)
-     :micro-diameter (graph/shortest-path-diameter (:micro-adj ctx))
-     :basin-diameter (graph/shortest-path-diameter adj)
-     :n-micro (count (:states ctx))
-     :n-basins (long n-basins)}))
-
-(defn- partition-map [ctx clusters status timescale-sep]
+(defn- partition-map
+  [ctx clusters status evidence]
   (let [states (:states ctx)
         basins (build-basins ctx clusters)
         micro->basin (into {} (for [b basins, m (:members b)] [m (:id b)]))
         basin->micros (into {} (map (juxt :id :members) basins))
         basins-map (into {} (map (juxt :id identity) basins))
-        adj (basin-adjacency (:counts ctx) micro->basin (keys basin->micros))]
+        adj (basin-adjacency (:counts ctx) micro->basin (keys basin->micros))
+        [dwell flux] (dwell-flux (:rows ctx) (:pi ctx) micro->basin)
+        gain (double (:score evidence 0.0))]
     {:schema-version schema-version
      :type :partition
      :micro->basin micro->basin
@@ -293,71 +279,85 @@
      :basins basins-map
      :adjacency adj
      :portals {}
-     :metrics (build-metrics ctx micro->basin (count basins) timescale-sep)
+     :metrics {:modularity (double (:modularity evidence 0.0))
+               :block-null-gain (double (:gain evidence 0.0))
+               :complexity-penalty (double (:penalty evidence 0.0))
+               :log-evidence-gain gain
+               :bayes-factor (Math/exp (max -700.0 (min 700.0 gain)))
+               :model-posterior (/ 1.0 (+ 1.0 (Math/exp (- gain))))
+               :internal-dwell-ratio (double dwell)
+               :boundary-flux (double flux)
+               :micro-diameter (graph/shortest-path-diameter (:adjacency ctx))
+               :basin-diameter (graph/shortest-path-diameter adj)
+               :n-micro (count states)
+               :n-basins (count basins)}
      :status status
      :canonical-order (vec states)}))
-
-(defn- zero-metrics [n-micro]
-  {:spectral-gap 0.0 :eigenvalues [] :implied-timescales []
-   :internal-dwell-ratio 0.0 :boundary-flux 0.0
-   :timescale-separation 1.0 :micro-diameter 0 :basin-diameter 0
-   :n-micro (long n-micro) :n-basins 0})
 
 (defn- empty-partition [states status]
   {:schema-version schema-version :type :partition
    :micro->basin {} :basin->micros {} :basins {} :adjacency {}
-   :portals {} :metrics (zero-metrics (count states))
+   :portals {}
+   :metrics {:modularity 0.0 :block-null-gain 0.0 :complexity-penalty 0.0
+             :log-evidence-gain 0.0 :bayes-factor 1.0 :model-posterior 0.5
+             :internal-dwell-ratio 0.0 :boundary-flux 0.0
+             :micro-diameter 0 :basin-diameter 0
+             :n-micro (count states) :n-basins 0}
    :status status :canonical-order (vec states)})
 
-(defn- discovery-ctx [tg cfg]
-  (let [states (:states tg) counts (:counts tg)
-        rows (:rows tg) pi (:stationary tg)
-        values (if (empty? counts)
-                 []
-                 (:values (graph/symmetric-eigen
-                           (graph/symmetric-lazy-matrix rows pi states))))
-        timescales (implied-timescales values (double (:likelihood-tau cfg)))
-        components (graph/weak-components rows states)
-        results (mapv #(discover-component rows pi % cfg) components)
-        base-gap (reduce max 1.0 (map :gap results))
-        gap (if (> (count components) 1) (max 1.0e6 base-gap) base-gap)]
-    {:states states :counts counts :rows rows :pi pi :values values
-     :components (count components)
-     :timescales timescales :micro-adj (:adjacency tg)
-     :clusters (vec (mapcat :clusters results))
-     :gap gap}))
+(defn- flat-partition [ctx]
+  (let [states (:states ctx)
+        clusters (if (seq states) [(set states)] [])]
+    (partition-map ctx clusters :flat
+                   {:score 0.0 :modularity 0.0 :gain 0.0 :penalty 0.0})))
 
-(defn- choose-partition [cfg ctx clusters gap]
-  (let [cand (partition-map ctx clusters :partition gap)
-        m (:metrics cand)]
-    (if (and (>= (count clusters) 2)
-             (>= (double (:internal-dwell-ratio m))
-                 (double (:min-dwell-ratio cfg)))
-             (<= (double (:boundary-flux m))
-                 (double (:max-boundary-flux cfg))))
-      cand
-      (partition-map ctx [(:states ctx)] :flat gap))))
+(defn- within-dwell-flux? [cfg metrics]
+  (and (>= (double (:internal-dwell-ratio metrics 0.0))
+           (double (:min-dwell-ratio cfg 0.75)))
+       (<= (double (:boundary-flux metrics 1.0))
+           (double (:max-boundary-flux cfg 0.25)))))
 
 (defn discover-partition
   "Discover a deterministic metastable partition from transition-model
-  evidence and options. See docs/HIERARCHICAL-PLANNING.md §3.3."
+  evidence using Bayesian/BIC comparison of degree-corrected block partitions
+  against the configuration null. Returns a validated partition map."
   [evidence opts]
   (let [cfg (merge-config opts)
         _ (check-config cfg)
         tg (graph/transition-graph evidence cfg)
         states (:states tg)
-        counts (:counts tg)]
+        counts (:counts tg)
+        rows (:rows tg)
+        pi (:stationary tg)]
     (if (empty? states)
       (empty-partition states :no-partition)
-      (let [ctx (discovery-ctx tg cfg)
-            clusters (:clusters ctx)]
-        (cond
-          (empty? counts)
-          (partition-map ctx [states] :flat 1.0)
-          (> (count clusters) (long (:max-basins cfg 8)))
-          (empty-partition states :no-partition)
-          :else
-          (choose-partition cfg ctx clusters (:gap ctx)))))))
+      (let [ctx {:states states :counts counts :rows rows :pi pi
+                 :adjacency (:adjacency tg)}]
+        (if (empty? counts)
+          (flat-partition ctx)
+          (let [offdiag (offdiag-counts counts)
+                greedy (greedy-evidence-clusters offdiag states cfg)
+                final (run-greedy greedy cfg)
+                clusters (:best final)
+                isolated (:isolated greedy)
+                min-size (long (:min-basin-size cfg 2))]
+            (if (or (nil? clusters)
+                    (< (count clusters) 1)
+                    (and (seq isolated) (> min-size 1))
+                    (<= (double (:best-score final)) 1.0e-12))
+              (flat-partition ctx)
+              (let [all-clusters (vec (sort-by cluster-sort-key
+                                               (concat clusters
+                                                       (map hash-set isolated))))
+                    ev ((:score-fn greedy) clusters)
+                    cand (partition-map ctx all-clusters :partition ev)]
+                (cond
+                  (> (count all-clusters) (long (:max-basins cfg 8)))
+                  (empty-partition states :no-partition)
+                  (and (>= (count all-clusters) (long (:min-clusters cfg 2)))
+                       (within-dwell-flux? cfg (:metrics cand)))
+                  cand
+                  :else (flat-partition ctx))))))))))
 
 (defn- partition-header-types? [p]
   (and (map? p) (= schema-version (:schema-version p))
@@ -431,4 +431,3 @@
     (if (pos? total)
       (into {} (for [[k v] row] [k (/ (double v) total)]))
       {})))
-

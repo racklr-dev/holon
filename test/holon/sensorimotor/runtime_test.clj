@@ -1106,6 +1106,12 @@
         "snapshot/restore preserves terminal soft-reset state")))
 
 
+(def ^:private hierarchy-micro-seq [1 0 2 3 2 3 0 1])
+
+(defn- hierarchy-next-micro [tick]
+  (long (nth hierarchy-micro-seq (mod (dec (long tick))
+                                     (count hierarchy-micro-seq)))))
+
 (defn- hierarchy-runtime-opts []
   (let [base (synthetic-opts)
         env {:initial {:micro 0 :tick 0}
@@ -1116,7 +1122,7 @@
                          :attention {:focus []}})
              :step (fn [env _]
                      (let [t (inc (long (:tick env 0)))
-                           next-micro (case (mod t 4) 1 0 2 1 3 1 0 0)
+                           next-micro (hierarchy-next-micro t)
                            m (long (:micro env 0))]
                        {:env (assoc env :micro next-micro :tick t)
                         :reward 0.0 :terminal? false
@@ -1133,11 +1139,14 @@
               :max-boundary-flux 0.65 :min-edge-count 1.0
               :consolidation-interval 4 :min-evidence-observations 4
               :partition-hysteresis {:cadences 1 :min-overlap 0.5}
-              :level-horizon 2 :option-exploration-weight 1.0}]
+              :level-horizon 2 :option-exploration-weight 1.0}
+        am (belief/make-action-model {:actions 2 :states 4 :outcomes 2
+                                      :prior 1.0 :forget 0.99})]
     (-> base
         (assoc :env env)
         (assoc-in [:config :grounding] ground)
-        (assoc-in [:config :hierarchy] hcfg))))
+        (assoc-in [:config :hierarchy] hcfg)
+        (assoc-in [:initial :regions :action-model] am))))
 
 (deftest runtime-default-off-has-no-hierarchy-state
   (let [r (rt/advance (rt/make-runtime (synthetic-opts)) 2)]
@@ -1458,14 +1467,15 @@
                      (let [t (inc (long (:tick env 0)))
                            m (long (:micro env 0))
                            terminal? (= t 5)
-                           next-micro (cond terminal? 1
-                                            (> t 5) 1
-                                            :else (case (mod t 4)
-                                                    1 0 2 1 3 1 0 0))]
+                           next-micro (if (or terminal? (> t 5))
+                                        1
+                                        (hierarchy-next-micro t))]
                        {:env (assoc env :tick t :micro next-micro)
                         :reward 0.0 :terminal? terminal?
                         :outcome 0
-                        :transition {:action 0 :outcome 0 :reward 0.0}}))}]
+                        :transition {:action 0 :state m :next-state next-micro
+                                     :outcome 0 :reward 0.0
+                                     :state-id m :next-state-id next-micro}}))}]
     (-> base
         (assoc-in [:config :grounding] ground)
         (assoc :env env))))
