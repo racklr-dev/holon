@@ -147,7 +147,19 @@
         "only signed-velocity block bits differ")
     (is (> (count (in-signed? bits-signed-rec signed-block))
            (count (in-signed? bits-signed-crash signed-block)))
-        "recovering need activates more signed lane bits than crashing need")))
+        "recovering need activates more signed lane bits than crashing need")
+    (testing "recovery velocity is oriented by drive direction even when high is bad"
+      (let [threat {:id :threat :setpoint 0.0 :range [0.0 0.1]
+                    :weight 1.0 :exponent 1.0 :floor 0.0}
+            worse (goals/drive-features [threat] {:threat 0.5} {:threat 0.4})
+            better (goals/drive-features [threat] {:threat 0.3} {:threat 0.4})
+            heal-up (goals/drive-features [need] {:health 0.3} {:health 0.2})]
+        (is (> (double (get-in worse [:needs :threat :velocity])) 0.0))
+        (is (< (double (get-in worse [:needs :threat :recovery-velocity])) 0.0)
+            "rising threat need means drive is worsening")
+        (is (> (double (get-in better [:needs :threat :recovery-velocity])) 0.0))
+        (is (> (double (get-in heal-up [:needs :health :recovery-velocity])) 0.0)
+            "normal need moving toward healthy range is recovering")))))
 
 (deftest anti-dwell-plan-and-step-terms-are-conditional
   (let [opt-plan (ext/anti-dwell-plan
@@ -429,7 +441,24 @@
         crash-att (goals/attenuate-top-down-precision
                    (assoc base-opts :option-kind :reach
                           :escape-drive-floor 0.5
-                          :drive-features (drive-df -0.5)))]
+                          :drive-features (drive-df -0.5)))
+        surprise-att (goals/attenuate-top-down-precision
+                      (assoc base-opts :option-kind :reach
+                             :escape-drive-floor 0.5 :surprise 5.0))
+        floor-att (goals/attenuate-top-down-precision
+                   (assoc base-opts :option-kind :reach
+                          :escape-drive-floor 0.5 :floor-proximity 1.0))
+        urgency-att (goals/attenuate-top-down-precision
+                     (assoc base-opts :option-kind :reach
+                            :escape-drive-floor 0.5 :urgency 5.0))
+        oriented-df {:total-drive 1.0
+                     :needs {:health {:drive 1.0 :floor-proximity 0.0
+                                      :urgency 0.0 :velocity 0.5
+                                      :recovery-velocity -0.5}}}
+        worsen-att (goals/attenuate-top-down-precision
+                    (assoc base-opts :option-kind :reach
+                           :escape-drive-floor 0.5
+                           :drive-features oriented-df))]
     (is (approx= 0.0 (double (:precision base-att))))
     (is (= base-att stay-att)
         "escape floor does not change default stay attenuation")
@@ -440,6 +469,17 @@
         "positive signed velocity (drive falling) fades escape floor")
     (is (> (double (:gate recover-att)) 0.0))
     (is (approx= 0.5 (double (:gate crash-att))))
+    (is (approx= 0.5 (double (:gate crash-att)))
+        "negative velocity is unresolved, not treated as recovery")
+    (is (< (double (:gate surprise-att)) 0.05)
+        "escape floor cannot bypass surprise veto")
+    (is (approx= 0.0 (double (:gate floor-att)))
+        "escape floor cannot bypass floor-proximity veto")
+    (is (approx= 0.0 (double (:precision floor-att))))
+    (is (approx= 0.0 (double (:gate urgency-att)))
+        "escape floor cannot bypass urgency veto")
+    (is (approx= 0.5 (double (:gate worsen-att)))
+        "oriented worsening recovery-velocity keeps full escape floor")
     (is (thrown? Exception
                  (goals/attenuate-top-down-precision
                   (assoc base-opts :escape-drive-floor -0.1))))
