@@ -19,6 +19,7 @@
 (def schema-version im/schema-version)
 (def make-model im/make-model)
 (def update-coupling-counts im/update-coupling-counts)
+(def coupling-log-G im/coupling-log-G)
 (def snapshot im/snapshot)
 (def restore im/restore)
 

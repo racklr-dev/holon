@@ -285,6 +285,44 @@
                             (param-at (:innovations params) l))))
                   (range (count counts)))))))
 
+(defn- checked-coupling-row [counts-l prior p nchild]
+  (let [row (mapv (fn [c]
+                    (let [v (double (get counts-l [p c] 0.0))]
+                      (when-not (and (finite-number? v) (>= v 0.0))
+                        (fail! "coupling count invalid"
+                               {:p p :c c :value v}))
+                      v))
+                  (range nchild))
+        total (+ (* (double prior) nchild) (reduce + 0.0 row))]
+    (mapv (fn [v] (Math/log (/ (+ (double prior) (double v)) total)))
+          row)))
+
+(defn- coupling-edge-log-G [counts-l prior nchild nparent]
+  (when-not (map? counts-l)
+    (fail! "coupling counts edge must be a map" {}))
+  (mapv (fn [p] (checked-coupling-row counts-l prior p nchild))
+        (range nparent)))
+
+(defn coupling-log-G
+  "Convert sparse coupling counts N_l(p,c) to log conditional matrices
+  log G_l(c|p) with a symmetric Dirichlet prior (default 1.0). Accepts an
+  explicit counts vector or reads the model's :coupling-counts."
+  ([model] (coupling-log-G model (:coupling-counts model) 1.0))
+  ([model prior] (coupling-log-G model (:coupling-counts model) prior))
+  ([model counts prior]
+   (let [prior (validate-hyper-number "coupling-prior" prior pos?)
+         sizes (:sizes model)
+         edges (dec (count sizes))
+         counts (if (and (map? counts) (= 1 edges)) [counts] counts)]
+     (when-not (and (sequential? counts) (= edges (count counts)))
+       (fail! "coupling counts edge count mismatch"
+              {:expected edges :got (when (sequential? counts) (count counts))}))
+     (mapv (fn [l]
+             (coupling-edge-log-G (nth counts l) prior
+                                  (long (nth sizes l))
+                                  (long (nth sizes (inc l)))))
+           (range edges)))))
+
 (defn snapshot
   "EDN-safe deterministic snapshot of the pure model state."
   [model]

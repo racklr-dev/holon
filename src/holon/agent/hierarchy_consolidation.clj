@@ -46,6 +46,9 @@
         explicit (double (or (:drive-residual step-data)
                              (:critic-residual step-data)
                              (:td-residual step-data)
+                             (:tree-free-energy step-data)
+                             (:free-energy step-data)
+                             (:cumulative-free-energy step-data)
                              (:residual step-data)
                              0.0))]
     (max 0.0 total explicit)))
@@ -412,7 +415,8 @@
 (defn- residual-data? [data]
   (boolean (some #(contains? data %)
                  [:drive-features :drive-residual :critic-residual
-                  :td-residual :residual])))
+                  :td-residual :tree-free-energy :free-energy
+                  :cumulative-free-energy :residual])))
 
 (defn consolidate-now [coord data]
   (let [tick (long (or (:tick data) (get-in coord [:clock :tick] 0)))

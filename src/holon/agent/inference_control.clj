@@ -11,7 +11,8 @@
             [holon.agent.hierarchy-consolidation :as hcons]
             [holon.agent.hierarchy-model :as hmodel]
             [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.canonical :as canon]
+            [holon.region.calibration :as calibration]))
 
 (set! *unchecked-math* true)
 
@@ -161,9 +162,81 @@
          (when (contains? ctx :option-kind)
            {:option-kind (:option-kind ctx)})))
 
-(defn- shock-factor [ctx shock-gate]
-  (let [severity (unit-or :shock-severity (:shock-severity ctx) 0.0)]
-    (if (:shock? ctx) (* shock-gate (- 1.0 severity)) 1.0)))
+(defn- calibration-shock? [m]
+  (and (map? m)
+       (or (= :shock (:regime m))
+           (some? (:last-alarm m))
+           (and (number? (:cusum-pos m))
+                (>= (double (:cusum-pos m)) (double calibration/cusum-h)))
+           (and (number? (:cusum-neg m))
+                (>= (double (:cusum-neg m)) (double calibration/cusum-h))))))
+
+(defn- region-shock? [ctx]
+  (let [root (or (:regions (:regions ctx)) (:regions ctx))
+        cals (filter map? [(:channel-calibration root)
+                           (:region-calibration ctx)
+                           (:calibrations ctx)])
+        vals1 (mapcat vals cals)
+        channel-maps (mapcat (fn [r] (mapcat (fn [ch] (if (map? (:calibration ch))
+                                                         [(:calibration ch)]
+                                                         []))
+                                             (vals (or (:channels r) {}))))
+                             (vals (or (:regions root) {})))]
+    (boolean (some calibration-shock? (concat vals1 channel-maps)))))
+
+(defn- hierarchy-shock? [ctx]
+  (let [h (:hierarchy ctx)
+        s (:shock h)
+        tick (get-in h [:clock :tick])
+        lst (:last-shock-tick s)]
+    (boolean (or (some? (get-in s [:detector :last-alarm]))
+                 (and (some? lst) (or (nil? tick) (= (long lst) (long tick))))))))
+
+(defn- threat-flags [ctx]
+  {:region? (region-shock? ctx)
+   :hier? (hierarchy-shock? ctx)
+   :cusum? (or (some? (:shock-alarm ctx))
+               (some? (get-in ctx [:cusum :last-alarm])))
+   :explicit? (boolean (:shock? ctx))
+   :damage (nonneg-or :damage (or (:damage ctx) (:damage-event ctx)) 0.0)})
+
+(defn- threat-severity [ctx flags cfg]
+  (let [dmg (:damage flags)
+        scale (max 1.0e-12
+                   (nonneg-or :damage-shock-scale
+                              (or (:damage-shock-scale cfg)
+                                  (get-in cfg [:top-down :damage-shock-scale]))
+                              1.0))
+        dmg-sev (if (pos? dmg) (min 1.0 (/ dmg scale)) 0.0)
+        exp-sev (if (contains? ctx :shock-severity)
+                  (unit-or :shock-severity (:shock-severity ctx) 0.0)
+                  0.0)]
+    (max exp-sev dmg-sev)))
+
+(defn- threat-sources [flags]
+  (vec (cond-> []
+         (:explicit? flags) (conj :explicit)
+         (:region? flags) (conj :region-calibration)
+         (:hier? flags) (conj :hierarchy-shock)
+         (:cusum? flags) (conj :cusum)
+         (pos? (:damage flags)) (conj :damage))))
+
+(defn assess-threat
+  "Collect shock/damage evidence from region calibration regimes/CUSUM,
+  hierarchy interrupt detector alarms, explicit CUSUM/no-shock flags and
+  damage events into {:shock? :shock-severity :sources}."
+  [ctx]
+  (let [cfg (or (:config ctx) {})
+        flags (threat-flags ctx)
+        sev (threat-severity ctx flags cfg)
+        sources (threat-sources flags)]
+    {:shock? (boolean (or (:explicit? flags) (:region? flags) (:hier? flags)
+                          (:cusum? flags) (pos? (:damage flags))))
+     :shock-severity sev
+     :sources sources}))
+
+(defn- shock-factor [shock? shock-gate severity]
+  (if shock? (* shock-gate (- 1.0 (double severity))) 1.0))
 
 (defn- recovery-factor [rv neg-weight]
   (if (neg? rv) (max 0.0 (- 1.0 (* neg-weight (- rv)))) 1.0))
@@ -180,16 +253,18 @@
         {:keys [top-down shock-gate neg-weight]} (safe-config ctx)
         drive-features (or (:drive-features ctx) {:needs {} :total-drive 0.0})
         rv (double (recovery-velocity-of ctx))
+        threat (assess-threat ctx)
         att (goals/attenuate-top-down-precision
              (attenuation-opts ctx top-down rv drive-features))
-        sg (shock-factor ctx shock-gate)
+        sg (shock-factor (:shock? threat) shock-gate
+                         (:shock-severity threat))
         rg (recovery-factor rv neg-weight)
         g-safe (* (double (:gate att)) sg rg)
         precision (* pi (- 1.0 u) g-safe)]
     {:precision precision :pi pi :u-plan u :g-safe g-safe
      :base-gate (double (:gate att)) :shock-gate sg
      :recovery-gate rg :option-kind (:option-kind ctx)
-     :attenuation att}))
+     :attenuation att :threat threat :shock? (:shock? threat)}))
 
 (defn efe-goal-opts
   "Convert a goal potential V and control precision into EFE rollout options
