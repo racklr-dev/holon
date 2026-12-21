@@ -1,0 +1,255 @@
+(ns holon.agent.inference-learning-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.hierarchy-consolidation :as hcons]
+            [holon.agent.inference :as inf]
+            [holon.agent.inference-control :as ctrl]
+            [holon.agent.inference-learning :as learn]
+            [holon.agent.hierarchy-transfer :as htransfer]
+            [holon.canonical :as canon]))
+
+(defn- approx? [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
+(defn- two-level []
+  (inf/make-model
+   {:sizes [2 2]
+    :G [[[0.6 0.4] [0.4 0.6]]]
+    :precisions [1.0]
+    :pi0 1.0 :lambda 0.2 :min-pi 0.05 :max-pi 5.0
+    :coupling-forget 0.9 :coupling-prune 1.0e-12
+    :step-size 0.2 :max-sweeps 1 :max-backtracks 4}))
+
+(deftest coupling-log-g-and-seeded-counts
+  (let [m (two-level)
+        counts {[0 0] 3.0 [1 1] 1.0}
+        lg (inf/coupling-log-G m counts 1.0)]
+    (is (= 1 (count lg)))
+    (let [rows (first lg)
+          row0 (first rows)
+          row1 (second rows)
+          z0 (+ (Math/exp (double (nth row0 0)))
+                (Math/exp (double (nth row0 1))))
+          z1 (+ (Math/exp (double (nth row1 0)))
+                (Math/exp (double (nth row1 1))))]
+      (is (approx? 1.0 z0 1e-10))
+      (is (approx? 1.0 z1 1e-10))
+      (is (approx? (/ 4.0 5.0) (Math/exp (double (nth row0 0))) 1e-10))
+      (is (approx? (/ 1.0 5.0) (Math/exp (double (nth row0 1))) 1e-10))
+      (is (approx? (/ 2.0 3.0) (Math/exp (double (nth row1 1))) 1e-10)))
+    (let [uniform (inf/coupling-log-G m {} 1.0)]
+      (is (approx? 0.5 (Math/exp (double (get-in uniform [0 0 0]))) 1e-10))
+      (is (approx? 0.5 (Math/exp (double (get-in uniform [0 1 1]))) 1e-10)))
+    (testing "partition seeding and seam merge"
+      (let [part {:micro->basin {0 0 1 0 2 1 3 1}}
+            m4 (inf/make-model
+                {:sizes [4 2]
+                 :G [[[0.25 0.25 0.25 0.25] [0.25 0.25 0.25 0.25]]]
+                 :precisions [1.0]})
+            seeded (learn/seed-counts
+                    m4 {:partition part :micros [0 1 2 3] :basins [0 1]
+                        :counts {0 2.0 1 1.0 2 0.0 3 0.0}})
+            seam (learn/seed-counts
+                  (assoc-in m4 [:coupling-counts 0] {[0 0] 1.0})
+                  {:partition part :micros [0 1 2 3] :basins [0 1]
+                   :counts {0 2.0 1 1.0}})]
+        (is (= {[0 0] 2.0 [0 1] 1.0 [1 2] 1.0 [1 3] 1.0}
+               (first (:coupling-counts seeded))))
+        (is (= 3.0 (get-in seam [:coupling-counts 0 [0 0]]))
+            "seam adds partition counts to existing counts")
+        (is (= (inf/coupling-log-G (:model (learn/make-learner
+                                            {:model seeded}))
+                                  (first (:coupling-counts seeded)) 1.0)
+               (get-in (learn/make-learner {:model seeded}) [:model :log-G])))
+        (is (thrown? Exception (learn/seed-counts m4 {:partition {:bad 1} :micros [0] :basins [0] :counts {}})))))))
+
+(deftest innovation-weighted-counts-and-dwelling
+  (let [psi [[0.2 -0.1] [-0.3 0.4]]
+        base (learn/make-learner {:model (two-level)
+                                  :dwell-innovation 0.25
+                                  :update-precisions? false})
+        r0 (inf/tree-bp (:model base) psi)
+        s1 (learn/observe-step base {:log-psi psi :state-changed? true})
+        c1 (first (get-in s1 [:model :coupling-counts]))
+        expected1 (into {}
+                        (for [p (range 2) c (range 2)
+                              :let [v (* 0.9 (double (get-in (:model base)
+                                                             [:coupling-counts 0
+                                                              [p c]] 0.0)))]]
+                          [[p c] v]))
+        expected1 (reduce (fn [m [p row]]
+                            (reduce (fn [m2 [c q]]
+                                      (let [k [p c]]
+                                        (assoc m2 k (+ (double (get m2 k 0.0))
+                                                       (* 1.0 (double q))))))
+                                    m (map-indexed vector row)))
+                          expected1 (map-indexed vector (first (:joints r0))))
+        s2 (learn/observe-step (:learner s1)
+                               {:log-psi psi :state-changed? false})
+        r1 (inf/tree-bp (:model (:learner s1)) psi)
+        c2 (first (get-in s2 [:model :coupling-counts]))
+        expected2 (reduce (fn [m [p row]]
+                            (reduce (fn [m2 [c q]]
+                                      (let [k [p c]]
+                                        (assoc m2 k (+ (double (get m2 k 0.0))
+                                                       (* 0.25 (double q))))))
+                                    m (map-indexed vector row)))
+                          (into {} (for [[k v] c1] [k (* 0.9 (double v))]))
+                          (map-indexed vector (first (:joints r1))))]
+    (is (= 1.0 (double (get-in s1 [:metrics :innovation]))))
+    (is (= 0.25 (double (get-in s2 [:metrics :innovation]))))
+    (doseq [[k v] expected1]
+      (is (approx? v (double (get c1 k 0.0)) 1e-10) (str "step1 " k)))
+    (doseq [[k v] expected2]
+      (is (approx? v (double (get c2 k 0.0)) 1e-10) (str "step2 " k)))
+    (is (= (inf/coupling-log-G (:model (:learner s1)) c1 1.0)
+           (get-in (:learner s1) [:model :log-G]))
+        "empirical coupling prior G_l updates from accumulated N_l")
+    (let [s1b (learn/observe-step base {:log-psi psi :boundary? true})]
+      (is (= 1.0 (double (get-in s1b [:metrics :innovation])))))))
+
+(deftest nonstationary-adaptation-and-precision-bounds
+  (let [m (two-level)
+        p0 [[1.0 -1.0] [0.0 0.0]]
+        p1 [[-1.0 1.0] [0.0 0.0]]
+        learner (learn/make-learner
+                 {:model m :dwell-innovation 0.1
+                  :precision-sweeps 1})
+        frozen (learn/make-learner
+                {:model (assoc m :coupling-forget 1.0)
+                 :update-precisions? false :coupling-forget 1.0})
+        train (fn [l n psi]
+                (reduce (fn [l _] (:learner (learn/observe-step l {:log-psi psi})))
+                        l (range n)))
+        adapted (train learner 20 p0)
+        adapted (train adapted 40 p1)
+        frozen-l (train frozen 20 p0)
+        frozen-l (train frozen-l 40 p1)
+        res-a (inf/tree-bp (:model adapted) p1)
+        res-f (inf/tree-bp (:model frozen-l) p1)]
+    (is (< (double (:free-energy res-a))
+           (double (:free-energy res-f)))
+        "learner adapts empirical coupling/precision to changed context")
+    (is (not= (get-in adapted [:model :log-G])
+              (get-in frozen-l [:model :log-G])))
+    (testing "shock safety and bounds over long runs"
+      (let [pre (ctrl/control-precision
+                 {:pi 1.0 :u-plan 0.0 :recovery-velocity 0.0
+                  :floor-proximity 0.0
+                  :drive-features {:needs {} :total-drive 0.0}})
+            region-shock (ctrl/control-precision
+                          {:pi 1.0 :u-plan 0.0 :recovery-velocity 0.0
+                           :floor-proximity 0.0
+                           :regions {:channel-calibration
+                                     {:c {:regime :shock}}}
+                           :drive-features {:needs {} :total-drive 0.0}})
+            damage-shock (ctrl/control-precision
+                          {:pi 1.0 :u-plan 0.0 :recovery-velocity 0.0
+                           :floor-proximity 0.0 :damage 1.0
+                           :drive-features {:needs {} :total-drive 0.0}})
+            hierarchy-shock (ctrl/control-precision
+                             {:pi 1.0 :u-plan 0.0 :recovery-velocity 0.0
+                              :floor-proximity 0.0
+                              :hierarchy {:clock {:tick 5}
+                                          :shock {:last-shock-tick 5}}
+                              :drive-features {:needs {} :total-drive 0.0}})]
+        (is (pos? (double (:precision pre))))
+        (is (< (double (:precision region-shock))
+               (* 0.2 (double (:precision pre)))))
+        (is (< (double (:precision damage-shock))
+               (* 0.2 (double (:precision pre)))))
+        (is (< (double (:precision hierarchy-shock))
+               (* 0.2 (double (:precision pre))))))
+      (let [l0 (learn/make-learner {:model m :precision-sweeps 1})
+            shock-l (:learner (learn/observe-step l0 {:log-psi p0 :damage 1.0}))
+            alarm-l (:learner (learn/observe-step l0 {:log-psi p0
+                                                     :shock-residual 6.0}))]
+        (is (true? (get-in shock-l [:metrics :shock?])))
+        (is (< (double (get-in shock-l [:metrics :pi-control]))
+               (double (get-in shock-l [:metrics :base-control-precision]))))
+        (is (true? (get-in alarm-l [:metrics :shock?]))
+            "CUSUM residual alarm triggers immediate control attenuation"))
+      (let [l (reduce (fn [l i]
+                        (:learner (learn/observe-step
+                                   l {:log-psi (if (even? (long i)) p0 p1)})))
+                      (learn/make-learner {:model m :precision-sweeps 1})
+                      (range 10000))]
+        (is (= 10000 (long (:timestep l))))
+        (is (every? #(and (canon/finite-number? %)
+                          (<= 0.05 (double %) 5.0))
+                    (get-in l [:model :precisions])))
+        (is (every? #(and (canon/finite-number? %)
+                          (>= (double %) 0.0))
+                    (vals (first (get-in l [:model :coupling-counts])))))
+        (is (every? true?
+                    (map #(and (canon/finite-number? %)
+                               (<= 0.05 (double %) 5.0))
+                         (get-in l [:metrics :precision]))))
+        (is (every? #(and (canon/finite-number? %)
+                          (< (Math/abs (double %)) Double/POSITIVE_INFINITY))
+                    (get-in l [:metrics :free-energy-history])))))))
+
+(defn- full-partition [m2b]
+  (let [b2m (reduce-kv (fn [m micro basin]
+                         (update m basin (fnil conj []) micro))
+                       {} m2b)
+        basins (into {} (for [[b ms] b2m]
+                          [b {:id b :members (vec ms) :size (count ms)
+                              :confidence 1.0}]))]
+    {:schema-version 1 :type :partition
+     :micro->basin m2b :basin->micros b2m :basins basins
+     :adjacency {} :portals {}
+     :metrics {:n-micro (count m2b) :n-basins (count b2m)
+               :micro-diameter 1 :basin-diameter 1
+               :internal-dwell-ratio 0.9 :boundary-flux 0.1
+               :spectral-gap 0.2 :timescale-separation 2.0}
+     :status :partition
+     :canonical-order (canon/sort-canonical (keys m2b))}))
+
+(deftest coupling-count-transfer-across-split-and-merge
+  (let [old-part (full-partition {:m0 :a :m1 :a :m2 :b :m3 :b})
+        split-part (full-partition {:m0 :a1 :m1 :a2 :m2 :b :m3 :b})
+        merge-part (full-partition {:m0 :m :m1 :m :m2 :m :m3 :m})
+        m0 (assoc (two-level) :coupling-counts
+                  [{[0 0] 2.0 [0 1] 4.0 [1 0] 6.0 [1 1] 8.0}])
+        old-parents [:a :b] new-parents [:a1 :a2 :b]
+        split (learn/transfer-across-partition
+               m0 {:old-partition old-part
+                   :old-parents old-parents
+                   :new-partition split-part
+                   :new-parents new-parents})
+        merged (learn/transfer-across-partition
+                m0 {:old-partition old-part
+                    :old-parents old-parents
+                    :new-partition merge-part
+                    :new-parents [:m]})]
+    (is (= 3 (get-in split [:model :sizes 1])))
+    (is (= 1 (get-in merged [:model :sizes 1])))
+    (let [c0 (first (get-in split [:model :coupling-counts]))]
+      (is (approx? 1.0 (get c0 [0 0] 0.0) 1e-10))
+      (is (approx? 2.0 (get c0 [0 1] 0.0) 1e-10))
+      (is (approx? 1.0 (get c0 [1 0] 0.0) 1e-10))
+      (is (approx? 2.0 (get c0 [1 1] 0.0) 1e-10))
+      (is (approx? 6.0 (get c0 [2 0] 0.0) 1e-10))
+      (is (approx? 8.0 (get c0 [2 1] 0.0) 1e-10))
+      (is (= (inf/coupling-log-G (:model split) c0 1.0)
+             (get-in split [:model :log-G]))))
+    (let [cm (first (get-in merged [:model :coupling-counts]))]
+      (is (approx? 8.0 (get cm [0 0] 0.0) 1e-10))
+      (is (approx? 12.0 (get cm [0 1] 0.0) 1e-10)))
+    (is (map? (htransfer/partition-transfer-map old-part split-part {})))))
+
+(deftest free-energy-routes-into-consolidation-residual-window
+  (let [coord {:config {:level-horizon 2 :spawn-min-evidence 4}
+               :spawn {:evidence-window []}}
+        c1 (hcons/record-residual
+            coord {:drive-features {:needs {} :total-drive 0.0}
+                   :tree-free-energy 0.75})
+        c2 (hcons/record-residual
+            c1 {:drive-features {:needs {} :total-drive 0.0}
+                :free-energy 0.25})]
+    (is (= [0.75] (get-in c1 [:spawn :evidence-window])))
+    (is (= [0.75 0.25] (get-in c2 [:spawn :evidence-window])))
+    (is (= [0.0] (get-in (hcons/record-residual coord {:drive-features
+                                                       {:needs {}
+                                                        :total-drive 0.0}})
+                         [:spawn :evidence-window])))))
