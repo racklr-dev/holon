@@ -477,7 +477,7 @@
         p2 (p/update! p2 1.0)
         w2 ^doubles (get-in p2 [:groups 0 :weights])
         decay (* 0.9 0.8)
-        rho1 (min 1.0 (* 2.0 pi1))
+        rho1 (* 2.0 pi1)
         rho2 (* 2.0 pi0)
         row1 [(* rho1 (- pi0)) (* rho1 pi0)]
         grad0 [pi1 (- pi1)]
@@ -510,7 +510,7 @@
         p2 (p/update! p2 1.0)
         w2 ^doubles (get-in p2 [:groups 0 :weights])
         decay (* 0.9 0.8)
-        rho1 (min 1.0 (* 2.0 pi1))
+        rho1 (* 2.0 pi1)
         rho2 (* 2.0 pi0)
         row1 [(* rho1 (- pi0)) (* rho1 pi0)]
         carried0 [(* decay rho2 (nth row1 0))
@@ -620,8 +620,10 @@
               rho (if (and r (pos? eps))
                     (let [pa (aget probs a*)
                           b (+ (* (- 1.0 eps) pa) (/ eps (double na)))]
-                      (min 1.0 (if (pos? b) (/ pa b) 0.0)))
+                      (if (pos? b) (/ pa b) 0.0))
                     1.0)
+              rho-carry (min 1.0 rho)
+              carry-ratio (if (pos? rho) (/ rho-carry rho) 0.0)
               hist-g (when track? (get rho-hist id {}))
               chosen (long-array [a*])
               old-map (get traces id {})
@@ -640,7 +642,7 @@
                                       rho-gap (if track?
                                                 (ref-rho-product hist-g s (dec t))
                                                 1.0)]
-                                  (aset factors i (* base rho-gap))
+                                  (aset factors i (* base rho-gap carry-ratio))
                                   (System/arraycopy arr 0 trbuf (* (long i) na) na))
                                 (aset factors i 1.0))))
                           (if (== rho 1.0)
@@ -658,7 +660,7 @@
                               nm)))
                         old-map)
               rho-hist' (if track?
-                          (assoc rho-hist id (ref-append-rho hist-g t rho))
+                          (assoc rho-hist id (ref-append-rho hist-g t rho-carry))
                           rho-hist)]
           (recur (next gs)
                  (assoc traces id new-map)
@@ -996,7 +998,7 @@
     (is (< (double (get norms 999)) (* 5.0 (double (get norms 499))))
         "trace norm does not grow exponentially once rho is clipped")))
 
-(deftest policy-rho-clipped-to-one-in-trace-updates
+(deftest policy-rho-current-increment-unclipped-carried-clipped
   (let [pi0 (/ 1.0 (+ 1.0 (Math/exp 4.0)))
         pi1 (- 1.0 pi0)
         phi (long-array [0])
@@ -1005,9 +1007,13 @@
         pol0 (make-logit-policy 1 2 [{0 0.0 1 4.0}] opts)
         r (rng/make-rng seed)
         [p1 o1] (p/act! pol0 phi r)
-        e1 (:v (p/trace-entry p1 :a 0))]
-    ;; chosen action1 has raw rho = 2*pi1 > 1 -> clipped to 1
+        e1 (:v (p/trace-entry p1 :a 0))
+        rho-raw (* 2.0 pi1)]
+    ;; chosen action1 has raw rho = 2*pi1 > 1; the new increment uses it
+    ;; unclipped while the rho-history carries the clipped ratio.
     (is (= [1] (:actions o1)))
-    (is (< (Math/abs (- (- pi0) (double (first e1)))) 1e-9))
-    (is (< (Math/abs (- pi0 (double (second e1)))) 1e-9)
-        "raw rho above one is clipped to one in trace updates")))
+    (is (< (Math/abs (- (- (* rho-raw pi0)) (double (first e1)))) 1e-9))
+    (is (< (Math/abs (- (* rho-raw pi0) (double (second e1)))) 1e-9)
+        "current-step increment uses unclipped pi/b")
+    (is (= 0.0 (double (get-in p1 [:rho-history :a 1 :log])))
+        "carried rho history stays clipped at one for future traces")))
