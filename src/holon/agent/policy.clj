@@ -9,13 +9,14 @@
                               + (1[a = a*_g] - pi_g[a]))
       W_g[a, i] += eta * delta * trace_g[i, a]
 
-  With mixed epsilon-greedy behavior b(a)=(1-eps)*pi(a)+eps/|A|, updates use
-  per-decision importance weighting rho_t=pi(a*_t)/b(a*_t) on both the new
-  trace increment and carried eligibility traces (including inactive features
-  via lazy rho-product history), so a low-probability exploratory action
-  attenuates old traces and E_b[rho*(e_a*-pi)] = E_pi[e_a*-pi] (zero drift for
-  constant advantage; no drift toward uniform). With epsilon 0/absent rho=1
-  and the update is the usual on-policy softmax policy gradient.
+  With mixed epsilon-greedy behavior b(a)=(1-eps)*pi(a)+eps/|A|, the new
+  current-step increment uses the unclipped importance ratio rho_t=pi(a*_t)/b(a*_t)
+  while carried eligibility traces (including inactive features via lazy
+  rho-product history) use min(1, rho_t), so a low-probability exploratory
+  action attenuates old traces and E_b[rho*(e_a*-pi)] = E_pi[e_a*-pi] (zero
+  drift for constant advantage; no drift toward uniform) with ratio bounded by
+  1/(1-eps). With epsilon 0/absent rho=1 and the update is the usual on-policy
+  softmax policy gradient.
 
   Traces live in a bounded sparse table keyed by (group, feature) with one
   action-sized vector and a timestamp, decayed lazily by gamma*lambda per
@@ -828,10 +829,10 @@
   "Select one action per group for sparse features `phi`. `rng` may be nil
   for greedy argmax; otherwise actions are sampled from the mixed behavior
   distribution (epsilon uniform, else softmax logits/tau). For epsilon > 0
-  and a sampled action the trace update is importance-weighted by the
-  clipped V-trace/Retrace-style ratio rho = min(1, pi(a*)/b(a*)) applied to
-  both the carried trace and the new policy gradient increment; inactive
-  traces are lazily adjusted in update! using per-step clipped rho history.
+  and a sampled action the new policy gradient increment is weighted by the
+  unclipped ratio pi(a*)/b(a*) while the carried trace uses the clipped
+  V-trace/Retrace-style ratio min(1, pi(a*)/b(a*)); inactive traces are
+  lazily adjusted in update! using per-step clipped rho history.
   Also records :step-norm = max(1, |phi|) for update! step-size normalization
   unless :step-normalize? is false. Updates eligibility traces for the active
   features and returns [policy' {:actions [..] :probs [double-array ..]
@@ -877,8 +878,10 @@
                     (let [pa (aget probs a*)
                           b (+ (* (- 1.0 eps) pa)
                                (/ eps (double na)))]
-                      (min 1.0 (if (pos? b) (/ pa b) 0.0)))
+                      (if (pos? b) (/ pa b) 0.0))
                     1.0)
+              rho-carry (min 1.0 rho)
+              carry-ratio (if (pos? rho) (/ rho-carry rho) 0.0)
               hist-g (when track? (get rho-hist id {}))
               chosen (long-array [a*])
               old-table (get traces id {})
@@ -907,7 +910,7 @@
                                                        (rho-product-between
                                                         hist-g s (dec t))
                                                        1.0)]
-                                         (* base rho-gap)))]
+                                         (* base rho-gap carry-ratio)))]
                           (aset ^longs slots k0 slot)
                           (aset ^doubles factors k0 factor)
                           (aset ts slot t)
@@ -925,7 +928,7 @@
                       table0)
               new-table (if (zero? m) old-table table)
               rho-hist' (if track?
-                          (assoc rho-hist id (append-rho hist-g t rho))
+                          (assoc rho-hist id (append-rho hist-g t rho-carry))
                           rho-hist)]
           (recur (next gs)
                  (assoc traces id new-table)

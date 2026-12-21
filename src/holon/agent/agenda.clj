@@ -71,6 +71,12 @@
 (defn- cooling? [cooldowns tick id]
   (<= (long tick) (long (get cooldowns id 0))))
 
+(defn- prune-cooldowns [cooldowns tick]
+  (into {}
+        (filter (fn [[_ expiry]]
+                  (<= (long tick) (long expiry)))
+                cooldowns)))
+
 (defn- eviction-key [[id e]]
   [(case (:status e)
      :expired 0
@@ -225,6 +231,7 @@
         log (vec (take-last 128 (concat (:log agenda) transition-events)))]
     (assoc ticked :entries entries' :active chosen
            :active-since (if (= chosen active-id) (long (:active-since ticked 0)) tick)
+           :cooldowns (prune-cooldowns cooldowns tick)
            :log log :overflow (+ (long (:overflow agenda 0)) (long evicted)))))
 
 (defn resolve-concern

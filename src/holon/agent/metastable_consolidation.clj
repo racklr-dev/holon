@@ -12,17 +12,17 @@
 
 (def schema-version disc/schema-version)
 
-(defn- jaccard [a b]
+(defn- containment-overlap [a b]
   (let [inter (count (set/intersection a b))
-        union (count (set/union a b))]
-    (if (zero? union) 0.0 (/ (double inter) (double union)))))
+        smaller (min (count a) (count b))]
+    (if (zero? smaller) 0.0 (/ (double inter) (double smaller)))))
 
 (defn- overlap-map [old-members new-members min-overlap]
   (into {}
         (for [[ob oms] old-members]
           (let [hits (into {}
                            (keep (fn [[nb nms]]
-                                   (let [j (jaccard oms nms)]
+                                   (let [j (containment-overlap oms nms)]
                                      (when (>= j (double min-overlap))
                                        [nb j]))))
                            new-members)]

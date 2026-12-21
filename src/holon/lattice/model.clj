@@ -1361,10 +1361,32 @@
     (aset ^doubles (:kappa node) c
           (/ (+ wu (aget sk c)) (+ wu (aget tk c))))))
 
+(defn- active-child-lam [ctx ^longs ch ^long j ^long c]
+  (let [child (nth (:nodes ctx) (long (aget ch j)))]
+    (if (contains? (:obs ctx) (:id child))
+      (aget ^doubles (:lam child) c)
+      0.0)))
+
+(defn- active-child-lam-ch! [lctx node]
+  (let [^longs ch (:child-idx node)
+        nch (alength ch)
+        ctx {:nodes (:nodes lctx) :obs (:obs lctx)}
+        C (long (:C lctx))
+        ^doubles lam-ch (:lam-ch node)
+        ^doubles chsum (:chsum node)
+        ^doubles kappa (:kappa node)]
+    (dotimes [c C]
+      (let [cs (reduce (fn [acc j] (+ acc (active-child-lam ctx ch j c)))
+                       0.0 (range nch))]
+        (aset chsum c cs)
+        (aset lam-ch c (* (aget kappa c) cs))))))
+
 (defn- observe-blend-track! [lctx node ^doubles y]
   (let [^longs ch (:child-idx node)
         nch (alength ch)]
     (when (pos? nch)
+      (when (:perceptual? lctx)
+        (active-child-lam-ch! lctx node))
       (observe-child-sums! lctx ch nch)
       (dotimes [c (long (:C lctx))]
         (observe-blend-channel! lctx node y c)))))
@@ -1620,7 +1642,7 @@
                (aset cd-dp 4 disp-rate-min)
                (aset cd-dp 5 unit))
          lctx {:nodes nodes :active-idxs active-idxs :obs obs :ys ys
-               :update-slots update-slots
+               :update-slots update-slots :perceptual? perceptual?
                :scratch scratch :small? small? :C C :sc sc
                :ip (:ip scratch) :dp (:dp scratch) :unit unit :calib? calib?
                :cov-config? cov-config? :pnb? pnb? :const-disp? const-disp?
