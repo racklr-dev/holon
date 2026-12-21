@@ -364,22 +364,26 @@
      :efes (into {} (for [c ordered] [(act c) (:efe c)]))
      :action-probs (into {} (map (fn [c p] [(act c) p]) ordered probs))}))
 
+(defn- belief-vector [pm belief-map]
+  (vec (for [b (:basins pm)]
+         (double (get belief-map b 0.0)))))
+
 (defn- rollout-final [rctx candidates ordered]
   (let [m (rollout-metrics rctx ordered)
         chosen (chosen-root ordered)
-        action (long (:action chosen))]
+        action (long (:action chosen))
+        belief (if-let [bm (:belief-map rctx)]
+                 (belief-vector (:pm rctx) bm)
+                 (one-hot (long (:states (:pm rctx)))
+                          (long (:root-state rctx))))]
     (merge
      {:method :option-aware-efe-rollout
       :fallback? (boolean (some :fallback? ordered))
       :step-methods (vec (sort (distinct (mapcat :step-methods ordered))))
-      :horizon (long (:horizon rctx))
-      :beam-width (long (:beam-width rctx))
+      :horizon (long (:horizon rctx)) :beam-width (long (:beam-width rctx))
       :evaluated-steps (long @(:eval-count rctx))
-      :gamma (double (:gamma rctx))
-      :preferences (:preferences (:common rctx))
-      :state-belief (one-hot (long (:states (:pm rctx)))
-                             (long (:root-state rctx)))
-      :candidate-scores candidates
+      :gamma (double (:gamma rctx)) :preferences (:preferences (:common rctx))
+      :state-belief belief :candidate-scores candidates
       :chosen action :action action
       :margin (double (:margin m))
       :entropy (:entropy m) :uncertainty (:uncertainty m)}
@@ -391,6 +395,36 @@
   (when (empty? oids)
     (invalid! "no relational options for current basin" {:basin basin})))
 
+(defn- belief-values [raw basins]
+  (cond
+    (map? raw)
+    (do
+      (doseq [k (keys raw)]
+        (when-not (some #(= k %) basins)
+          (invalid! "inferred-belief key is not a level basin" {:basin k})))
+      (mapv #(double (get raw % 0.0)) basins))
+    (sequential? raw)
+    (do (when-not (= (count basins) (count raw))
+          (invalid! "inferred-belief length mismatch"
+                    {:expected (count basins) :got (count raw)}))
+        (mapv double raw))
+    :else (invalid! "inferred-belief must be a map or vector" {})))
+
+(defn- parsed-belief [raw pm]
+  (let [basins (:basins pm)
+        vals (belief-values raw basins)
+        _ (doseq [p vals]
+            (when-not (and (canon/finite-number? p) (>= p 0.0))
+              (invalid! "inferred-belief entries must be finite non-negative" {})))
+        total (reduce + 0.0 vals)]
+    (when-not (pos? total)
+      (invalid! "inferred-belief must have positive mass" {}))
+    (zipmap basins (mapv #(/ (double %) total) vals))))
+
+(defn- inferred-belief [ctx pm]
+  (when (contains? ctx :inferred-belief)
+    (parsed-belief (:inferred-belief ctx) pm)))
+
 (defn- rollout-context [level ctx cfg oids]
   (let [pm (planning-model level)
         basin (get-in level [:current :basin])
@@ -401,6 +435,7 @@
           rctx (merge scalars
                       {:pm pm :common common :ctx ctx :cfg cfg
                        :duration? (ext/duration-opts? common)
+                       :belief-map (inferred-belief ctx pm)
                        :root-state root-state
                        :eval-count (atom 0)})]
       {:rctx rctx :pm pm :scalars scalars :basin basin})))
@@ -419,13 +454,72 @@
                               :root-bonus (root-bonus pm cfg root-state oid)
                               :plans plans :horizon horizon})]))))
 
+(defn- basin-option-row [pm b idx]
+  (let [sidx (get (:basin-index pm) b)
+        oids (get-in pm [:state-options b] [])
+        oid (nth oids (long idx) nil)]
+    (when (and (some? sidx) (some? oid))
+      (let [row (get-in pm [:rows-by-index [(long sidx) oid]])]
+        (when row {:state-index (long sidx) :oid oid :row row})))))
+
+(defn- basin-root-entry
+  [rctx {:keys [idx plans horizon]} b q]
+  (when-let [br (basin-option-row (:pm rctx) b idx)]
+    (let [pm (:pm rctx) cfg (:cfg rctx)
+          sidx (:state-index br)
+          res (root-candidate
+               rctx
+               {:root-state sidx :idx idx :row (:row br)
+                :root-bonus (root-bonus pm cfg sidx (:oid br))
+                :plans plans :horizon horizon})]
+      {:basin b :mass (double q) :result res})))
+
+(defn- root-summary [contribs mass idx]
+  (let [total (/ (reduce + 0.0
+                         (map #(* (double (:mass %))
+                                  (double (get-in % [:result :efe])))
+                              contribs))
+                 mass)
+        rep (:result
+             (first (sort-by (fn [c] [(- (double (:mass c)))
+                                      (canon/canonical-key (:basin c))])
+                             contribs)))]
+    (assoc rep :action (long idx)
+           :efe total :score (- (double total))
+           :basin-weights (into {}
+                                (for [c contribs]
+                                  [(:basin c) (/ (double (:mass c)) mass)])))))
+
+(defn- belief-root-candidate [rctx belief {:keys [idx plans horizon]}]
+  (let [ctl {:idx idx :plans plans :horizon horizon}
+        contribs (vec (keep (fn [[b q]] (basin-root-entry rctx ctl b q))
+                            belief))
+        mass (reduce + 0.0 (map :mass contribs))]
+    (when (pos? mass)
+      (root-summary contribs mass idx))))
+
+(defn- plan-candidates-belief [rctx oids plans horizon]
+  (let [belief (:belief-map rctx)
+        n (count oids)]
+    (into {}
+          (keep (fn [idx]
+                  (when-let [res (belief-root-candidate
+                                  rctx belief {:idx idx :plans plans
+                                               :horizon horizon})]
+                    [(long idx) res])))
+          (range n))))
+
 (defn option-rollout
   "Run option-aware multi-hop EFE rollout from `level`'s current basin over
-  `oids` root options. Root action indices map directly onto `oids`."
+  `oids` root options. Root action indices map directly onto `oids`; optional
+  soft continuation / :inferred-belief q_l expectation preserves one-hot
+  legacy compatibility."
   [level ctx cfg oids]
   (let [{:keys [rctx scalars basin]} (rollout-context level ctx cfg oids)
         plans (continuation-plans rctx (:horizon scalars))
-        candidates (plan-candidates rctx oids plans (:horizon scalars))
+        candidates (if (:belief-map rctx)
+                     (plan-candidates-belief rctx oids plans (:horizon scalars))
+                     (plan-candidates rctx oids plans (:horizon scalars)))
         ordered (vec (sort-by :action (vals candidates)))]
     (when (empty? ordered)
       (invalid! "root options unavailable in current basin"

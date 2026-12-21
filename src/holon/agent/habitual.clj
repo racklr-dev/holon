@@ -145,6 +145,29 @@
     (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
     (vec (numeric/softmax-region A z))))
 
+(defn- proposal-choice [habitual A greedy explore?]
+  (let [eps (double (:epsilon habitual 0.0))
+        rng0 (long (:rng-state habitual 1))]
+    (if (and explore? (pos? eps))
+      (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
+            rng1 (next-rng rng0)]
+        (if (< u eps)
+          (let [u2 (mod (next-rng rng1) A)]
+            [(long u2) (next-rng rng1)])
+          [greedy rng1]))
+      [greedy rng0])))
+
+(defn- proposal-result
+  [{:keys [chosen greedy rng1 vals probs phi]}]
+  {:action chosen
+   :greedy-action greedy
+   :rng-state rng1
+   :explored? (not= chosen greedy)
+   :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
+   :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
+   :values (vec (map double vals))
+   :phi (vec phi)})
+
 (defn propose
   "Fast habitual proposal for sparse features `phi`. Returns {:action
   :scores :probs :values :phi} and with opts :explore? true applies optional
@@ -157,24 +180,9 @@
          vals (action-values habitual phi)
          greedy (long (numeric/argmax (double-array vals)))
          probs (policy-probs habitual vals)
-         eps (double (:epsilon habitual 0.0))
-         rng0 (long (:rng-state habitual 1))
-         [chosen rng1] (if (and explore? (pos? eps))
-                         (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
-                               rng1 (next-rng rng0)]
-                           (if (< u eps)
-                             (let [u2 (mod (next-rng rng1) A)]
-                               [(long u2) (next-rng rng1)])
-                             [greedy rng1]))
-                         [greedy rng0])]
-     {:action chosen
-      :greedy-action greedy
-      :rng-state rng1
-      :explored? (not= chosen greedy)
-      :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
-      :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
-      :values (vec (map double vals))
-      :phi (vec phi)})))
+         [chosen rng1] (proposal-choice habitual A greedy explore?)]
+     (proposal-result {:chosen chosen :greedy greedy :rng1 rng1
+                       :vals vals :probs probs :phi phi}))))
 
 (defn- sparse-map [m kind]
   (cond
