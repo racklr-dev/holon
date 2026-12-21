@@ -13,6 +13,7 @@ jolt -A:bench -m holon.bench.perception # hierarchical perception benchmark
 jolt -A:bench -m holon.bench.control    # control-channel / policy-loop benchmark
 jolt -A:bench -m holon.bench.inference-learning # online learning / shock / growth benchmark
 jolt -A:bench -m holon.bench.hierarchical-inference # single-path hierarchical active-inference ablation sweep
+jolt -A:bench -m holon.bench.retirement-ablation # post-cutover competing-loop retirement ablations
 jolt -M:bench-test                     # benchmark tests (holon.bench.lm-test)
 jolt test                              # engine suite
 jolt bench-test                        # benchmark suite
@@ -31,7 +32,9 @@ Contents:
   (`holon-qdz.5`; single-path since `holon-qdz.7`;
   `docs/HIERARCHICAL-INFERENCE-MODE.md`;
   `bench/results/hierarchical-inference-single-path/summary.edn` for the
-  current recorded single-path ablation run).
+  current recorded single-path ablation run), `retirement_ablation`
+  (`holon-qdz.10`; `docs/POST-CUTOVER-UNIFICATION.md`,
+  `bench/results/retirement-ablation/`).
   Pre-cutover Stage 4/5a artifacts remain frozen at
   `bench/results/hierarchical-inference/` and
   `bench/results/inference-promotion/` (`holon-qdz.6`,

@@ -223,9 +223,13 @@ the frozen-inference baseline.
   full-table counts for bounded memory/latency.
 - `:inference-gain?`, `:tm-motor-proposal?`, `:hierarchical-inference
   :ablate` and habitual-distillation rate thresholds remain opt-in controls;
-  default behavior is the ablation-free single path. Habitual/arbiter/skill/
-  curiosity objective-stream unification is deferred to `holon-qdz.10`
-  pending empirical retirement evidence.
+  default behavior is the ablation-free single path. The `holon-qdz.10`
+  retirement ablation (`bench/results/retirement-ablation/summary.edn`) kept
+  the habit prior, arbiter and skill proposals (each beats removal) and kept
+  TD habitual learning ahead of opt-in posterior distillation; runtime
+  distillation now targets the unified policy posterior. Curiosity/credit and
+  TM/scope/lattice factors are explicitly justified retained streams; see
+  [POST-CUTOVER-UNIFICATION.md](POST-CUTOVER-UNIFICATION.md).
 
 ### Frozen pre-cutover Stage 4/5a evidence
 

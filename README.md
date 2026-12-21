@@ -88,7 +88,9 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   `holon.sweep` evaluation; current single-path sweep artifact is
   `bench/results/hierarchical-inference-single-path/summary.edn`
   ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md),
-  [docs/CUTOVER-CLEANUP-MAP.md](docs/CUTOVER-CLEANUP-MAP.md)).
+  [docs/CUTOVER-CLEANUP-MAP.md](docs/CUTOVER-CLEANUP-MAP.md)); post-cutover
+  retirement ablation evidence and loop retention decisions are in
+  [docs/POST-CUTOVER-UNIFICATION.md](docs/POST-CUTOVER-UNIFICATION.md).
 - `holon.bench.hierarchical-inference`: single-path held-out paired-seed
   ablation matrix and diagnostics over Doom-shaped and multi-room scenarios.
   The pre-cutover Stage 4/5a artifacts and gate evidence
@@ -171,7 +173,7 @@ unchanged:
   `KL(combined || habitual)` as `:policy-complexity` (also in telemetry).
   `:extra-proposals` slots pass through `decide`/combination;
   `habitual/distill` performs a clipped sparse policy update toward confident
-  EFE posteriors gated by confidence/margin/uncertainty, with the clipped
+  unified policy posteriors gated by confidence/margin/uncertainty, with the clipped
   delta divided by `max(1, distinct active phi count)` per feature so total
   Q movement stays bounded by `:max-delta` at any SDR width; enabled by
   `:habitual-distill-rate` (default 0) with runtime `:habitual-distill-*`
