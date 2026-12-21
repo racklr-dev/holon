@@ -315,25 +315,28 @@
         rad (Math/sqrt (* -2.0 (Math/log (max u1 1.0e-12))))]
     (* rad (Math/cos (* 2.0 pi u2)))))
 
-(defn- feature-stat [feat f local {:keys [forget prior]}]
-  (if-let [e (get feat f)]
-    (let [dt (- local (long (nth e 2)))
-          mu0 (double (nth e 0))
-          v0 (double (nth e 1))]
-      (if (or (== forget 1.0) (<= dt 0))
-        [mu0 v0]
-        (let [gp (if (== dt 1) forget
-                     (Math/pow forget (double dt)))
-              v' (forget-v-gp v0 prior gp)]
-          [(forget-mean-gp mu0 v0 v' gp) v'])))
-    [0.0 prior]))
+(defn- feature-stat [feat f local {:keys [forget prior] :as opts}]
+  (let [^doubles out (:out opts)]
+    (if-let [e (get feat f)]
+      (let [dt (- local (long (nth e 2)))
+            mu0 (double (nth e 0))
+            v0 (double (nth e 1))]
+        (if (or (== forget 1.0) (<= dt 0))
+          (do (aset out 0 mu0) (aset out 1 v0))
+          (let [gp (if (== dt 1) forget
+                       (Math/pow forget (double dt)))
+                v' (forget-v-gp v0 prior gp)]
+            (aset out 0 (forget-mean-gp mu0 v0 v' gp))
+            (aset out 1 v'))))
+      (do (aset out 0 0.0) (aset out 1 prior)))))
 
-(defn- mean-var [fs feat local forget-opts]
-  (loop [j 0 m 0.0 v 0.0]
-    (if (< j (count fs))
-      (let [[fm fv] (feature-stat feat (long (nth fs j)) local forget-opts)]
-        (recur (inc j) (+ m fm) (+ v fv)))
-      [m v])))
+(defn- mean-var [fs feat local opts]
+  (let [^doubles out (:out opts)]
+    (loop [j 0 m 0.0 v 0.0]
+      (if (< j (count fs))
+        (do (feature-stat feat (long (nth fs j)) local opts)
+            (recur (inc j) (+ m (aget out 0)) (+ v (aget out 1))))
+        (do (aset out 0 m) (aset out 1 v))))))
 
 (defn- candidate-features [ids features-by-id w]
   (into {}
@@ -365,7 +368,8 @@
           tau (double (:tau arb))
           r (long-array [(rng/state (:rng arb))])
           n (count ids)
-          forget-opts {:forget forget :prior prior}
+          out (double-array 2)
+          forget-opts {:forget forget :prior prior :out out}
           fmap (candidate-features ids features-by-id w)
           means (transient {})
           vars (transient {})
@@ -381,7 +385,9 @@
                     feat (:feat st)
                     local (- clock (long (:offset st)))
                     fs (get fmap id)
-                    [m pv0] (mean-var fs feat local forget-opts)
+                    _ (mean-var fs feat local forget-opts)
+                    m (aget out 0)
+                    pv0 (aget out 1)
                     pv (max 0.0 pv0)
                     sd (Math/sqrt (max pv 1.0e-12))
                     sd-info (Math/sqrt (max 0.0 pv))
@@ -452,14 +458,16 @@
         local (- new-clock (long (:offset st)))
         feat (:feat st)
         k (count fs)
-        forget-opts {:forget forget :prior prior}
+        out (double-array 2)
+        forget-opts {:forget forget :prior prior :out out}
         vbuf (double-array k)
         mbuf (double-array k)
         [m sum-v]
         (loop [i 0 macc 0.0 vacc 0.0]
           (if (< i k)
-            (let [[mu-f v] (feature-stat feat (long (nth fs i))
-                                         local forget-opts)]
+            (let [_ (feature-stat feat (long (nth fs i)) local forget-opts)
+                  mu-f (aget out 0)
+                  v (aget out 1)]
               (aset mbuf i mu-f)
               (aset vbuf i v)
               (recur (inc i) (+ macc mu-f) (+ vacc v)))
