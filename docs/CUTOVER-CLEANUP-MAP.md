@@ -52,9 +52,12 @@ Before (reviewed baseline from clean archive `2733f46`):
 - files=407, functions=7117, loc=135092, queue=926 (331 critical / 595
   warning), lints=91, duplicate families=128, duplicate-top-level-defs=0.
 
-After `holon-qdz.11` cleanup (clean archive verified in Stage 6):
+After `holon-qdz.11` cleanup (verified from clean archive `1e2d5cf`; engine
+1029 tests / 206,285 assertions, bench 55 / 3,702, Doom unit 109 / 3,971
+(sidecar skipped, not claimed), C0 PASS 20/20 with summary/rows/calibration
+hashes unchanged and quality selftest 15 / 76):
 
-- files=407, functions=7108, loc=135001, queue=925 (331 critical / 594
+- files=407, functions=7108, loc=135005, queue=925 (331 critical / 594
   warning), lints=91, duplicate families=128, duplicate-top-level-defs=0.
 - Queue delta vs baseline: fixed=1, improved=0, worse=0, new=0. Lint delta:
   new-or-worse warning/error=0, new-info=0. Duplicate-family delta: new=0,
