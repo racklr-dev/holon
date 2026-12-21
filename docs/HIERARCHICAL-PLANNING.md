@@ -1253,28 +1253,40 @@ All hierarchy extensions are opt-in/default-off and keep the flat step-0
 top-down projection, default preferences, and accepted artifacts unchanged.
 
 - **Portal/potential diffusion:** `holon.agent.graph/diffuse-potential`
-  backward-diffuses sparse potential over normalized transition `:rows`:
-  `V_{k+1}(s) = V(s) + decay * sum_t P(t|s) * V_k(t)` with deterministic
-  state ordering and validation (`:steps` non-negative integer, `:decay` in
-  [0,1]); `steps=0` returns the input potential unchanged. `:top-down
-  :portal-diffusion-steps` (default 0) and `:portal-diffusion-decay` (default
-  0.85) are validated by `hierarchy-validation`. `hierarchy-portal/graph-rows`
-  builds `graph/transition-graph` rows from primitive partitioner counts at
-  Level 1 and from child-level semi-Markov basin transition counts
-  (`hierarchy-consolidation/level-transition-counts`) for Level 2+, so
-  Level2+ diffusion has edges over its child basins. The resulting sparse `V`
-  is stored in the top-down map and `refresh-top-down`/`project-for-level`
-  only re-index/re-attenuate it (no per-tick graph traversal).
+  backward-diffuses sparse potential over normalized transition `:rows` with
+  Bellman max backup `V_{k+1}(s) = max(V0(s), decay * sum_t P(t|s) * V_k(t))`
+  (bounded by `max V0`, so self-looping portals/targets cannot inflate
+  geometrically), deterministic state ordering and validation (`:steps`
+  non-negative integer, `:decay` in [0,1]); `steps=0` returns the input
+  potential unchanged. `:top-down :portal-diffusion-steps` (default 0) and
+  `:portal-diffusion-decay` (default 0.85) are validated by
+  `hierarchy-validation`. `hierarchy-portal/graph-rows` builds
+  `graph/transition-graph` rows from primitive partitioner counts at Level 1
+  and from child-level semi-Markov basin transition counts
+  (`hierarchy-consolidation/level-transition-counts`) for Level 2+, so Level2+
+  diffusion has edges over its child basins. The resulting sparse `V` is
+  stored in the top-down map and `refresh-top-down`/`project-for-level` only
+  re-index/re-attenuate it (no per-tick graph traversal).
 - **Hierarchy preference/option EFE options:** grounding `:sojourn-cost-weight`
-  is threaded through `hierarchy-runtime/prefs-for`; hierarchy config
+  subtracts `w` times multi-need post-move total drive (other needs held at
+  current values, span-scaled `h2`) from every need outcome bin and is threaded
+  through `hierarchy-runtime/prefs-for`; hierarchy config
   `:anti-dwell-weight`, `:anti-dwell-scale`, `:settle-weight` forward to option
   planning with `:anti-dwell-drive` from total drive; `:top-down
   :escape-drive-floor` preserves reach escape precision across refresh with
   persisted option `:kind` while keeping floor/urgency/surprise vetoes hard.
+  Runtime make-runtime also forwards top-level `:anti-dwell-*`/`:settle-weight`
+  and `:habitual-distill-*` keys into the merged config.
 - **Evaluation plan:** on/off/random-exploration-placebo paired-seed sweeps
   use `holon.sweep/run-sweep` + `summarize-sweep` (see Stage 5 test and
   `SENSORIMOTOR-ARCHITECTURE.md`); existing accepted `hierarchy`/v5/C0
   artifacts are not regenerated or modified.
+- **Review follow-up (`holon-33c`):** `.13` replaces additive Neumann portal
+  diffusion with the Bellman max backup above; `.10` uses multi-need total
+  drive for sojourn preference shaping and forwards top-level runtime
+  anti-dwell/distill keys; `.4` closes deferred-grounding pending and current
+  terminal hierarchy transitions in order. Defaults and accepted hierarchy/C0
+  artifacts remain unchanged.
 
 ## 10. Research references (URLs)
 

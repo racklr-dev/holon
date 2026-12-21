@@ -753,9 +753,11 @@ C0 hashes and accepted artifacts remain byte-identical.
 - **Sojourn cost and signed recovery velocity (Stage 1/3):**
   `grounding/outcome-utilities` with `:sojourn-cost-weight w` scores a need
   bin at `h2 = h + bin*threshold*span` as
-  `U_move(need,h) - w*drive(need,h2)`, so a stable outcome while drive is
-  elevated has negative ongoing log-evidence; runtime `:grounding` and
-  hierarchy `:grounding` preference configs thread the option. Raw
+  `U_move(need,h) - w*total_drive(post-values)`, where post-values shifts the
+  binned need to `h2` and holds other needs at current values, so every need
+  outcome bin carries ongoing total-drive cost and multi-need healing outranks
+  healthy-neutral/event outcomes; runtime `:grounding` and hierarchy
+  `:grounding` preference configs thread the option. Raw
   `goals/drive-features :velocity = clamp((h-prev)/span,-1,1)` is paired with
   drive-oriented `:recovery-velocity` (positive when drive falls, including
   needs where higher values are worse); `drive-block-descriptors` appends a
@@ -769,7 +771,9 @@ C0 hashes and accepted artifacts remain byte-identical.
   are non-zero (`:anti-dwell` key omitted otherwise). Runtime config keys
   `:anti-dwell-weight`, `:anti-dwell-scale`, `:settle-weight` forward
   `:anti-dwell-drive` from `:total-drive`; hierarchy config forwards the same
-  keys into option planning.
+  keys into option planning, and runtime make-runtime forwards top-level
+  `:anti-dwell-*`/`:settle-weight`/`:habitual-distill-*` keys into its merged
+  config.
 - **Escape drive floor (Stage 1):**
   `:top-down :escape-drive-floor e` for `:option-kind :reach` replaces only
   the drive gate with `max(drive-gate, e*(1-recovery))` where recovery is
@@ -780,43 +784,78 @@ C0 hashes and accepted artifacts remain byte-identical.
 - **Precision-weighted habit/EFE fusion (Stage 2):**
   `habitual/arbiter-proposal` carries posterior `:precisions`; default
   `decision/combine-proposals` keeps the threshold-gated linear mixture
-  bit-identical. Opt-in `:combination-mode :log-linear` uses explicit keys
-  `:log-habitual-weight` (ramped by `:log-habitual-warmup` over
-  `:habitual-step`), `:log-efe-precision` times continuous planning precision
+  bit-identical. Opt-in `:combination-mode :log-linear` normalizes every
+  proposal first (bare maps/vectors, `:scores`/`:means`/`:values`/`:probs`
+  including arbiter and skill) and uses explicit keys `:log-habitual-weight`
+  (ramped by `:log-habitual-warmup` over `:habitual-step`),
+  `:log-efe-precision` times continuous planning precision
   `floor+(1-floor)*(1-planning-uncertainty)`, `:log-efe-temperature`,
-  `:log-arbiter-precision` on relative-precision centered arbiter means,
-  `:log-skill-weight` and `:log-extra-weights` centered spreads, and
-  `:log-prob-floor`; one softmax over logits gives combined probabilities,
-  and `KL(combined||habitual)` with floor is `:policy-complexity` (linear path
-  omits it and telemetry attaches it only when present). Generic
-  `:extra-proposals` slots flow through `decide`/combination in both modes.
-  `habitual/distill` applies a pure clipped sparse update
-  `delta_a = rate*(target_a - policy_a)` on active features, gated by
+  `:log-arbiter-precision` on absolute-precision-weighted centered arbiter
+  scores (Thompson `:scores` preferred over `:means`, overall precision scale
+  preserved rather than mean-normalized), `:log-skill-weight` and
+  `:log-extra-weights` centered spreads, and `:log-prob-floor`; one softmax
+  over logits gives combined probabilities, and `KL(combined||habitual)` with
+  floor is `:policy-complexity` (linear path omits it and telemetry attaches it
+  only when present). Generic `:extra-proposals` slots flow through
+  `decide`/combination in both modes. `habitual/distill` applies a pure
+  clipped sparse update `delta_a = rate*(target_a - policy_a)` clipped to
+  `:max-delta` total per action and divided by
+  `max(1, distinct active phi count)` per active feature, gated by
   `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`;
   runtime `:habitual-distill-rate` defaults 0 and `ctx5` includes `:selection`
   and `:efe` so distillation tracks high-confidence EFE posteriors.
 - **Read-only TM motor scoring (Stage 4):**
   `temporal-memory/score-action-sdrs` computes apical goal-depolarized cells
   once from the apical input and basal predicted cells per candidate action
-  SDR using `merge-basal-context` and `conn/activity`; score is bounded overlap
-  with apical cells. It performs no learning/RNG/generation mutation. Runtime
+  SDR using `merge-basal-context` and `conn/activity`; score is
+  `overlap / max(1, |predicted|)` against apical cells, so a full predicted
+  match scores 1.0 regardless of apical set size and broad noisy predictions
+  are penalized. It performs no learning/RNG/generation mutation. Runtime
   `:tm-motor-proposal?` (default false) precomputes action-space SDRs and feeds
   `:extra-proposals {:tm-motor ...}` with `:tm-motor-weight` (default 0.1),
-  stored in decision state and telemetry only when active.
+  stored in decision state and telemetry only when active; `tm-combine-config`
+  assocs `:tm-motor` onto custom `:weights-high`/`:weights-low` profiles
+  without resurrecting omitted keys.
 - **Continuous precision-gain attention (Stage 5):**
   `attention/kl-surprise` is pure normalized `KL(post||pre)` with a 1e-12
   floor; `precision-gain = (0.1+0.9*precision)*(1+(1-exp(-surprise)))` is
-  bounded in [0.1,2]. `:precision-salience?` scales observed salience with
-  region/belief `precision-norm` plus pre/post KL surprise (STI stays conserved
-  because wages are fund-paid). `:precision-gain?` bypasses hard focus-gating
-  masks so peripheral threat features survive, scales EFE risk weight and
-  credit learning rate by the region gain, and lazily resolves the optional
-  precision helper functions only when enabled.
+  bounded in [0.1,2]. `:precision-salience?` computes per-channel precision
+  and pre/post KL surprise and maps distinct channels/regions to sensory blocks
+  (direct block id match or deterministic pairing; count channels retain
+  documented precision-norm=1 and zero KL), scaling observed salience while STI
+  stays conserved because wages are fund-paid. `:precision-gain?` bypasses
+  hard focus-gating masks so peripheral threat features survive, scales EFE
+  risk weight and learning rates (habitual eta, arbiter posterior-mean eta,
+  credit adaptive rate) by the region gain while composed reward/TD targets
+  stay intact, and lazily resolves the optional precision helper functions only
+  when enabled.
 - **Evaluation plan:** paired-seed comparisons use `holon.sweep/run-sweep` and
   `summarize-sweep` with baseline/off, feature-on and random-exploration
   placebo configs, reporting primary metric means with paired bootstrap CIs
   (the Stage 5 suite exercises on/off/placebo sweep summaries; Doom/MDP
   at-scale arms remain separate pre-registered evaluations).
+
+Review follow-up `holon-33c` fixes seam findings across these mechanisms and
+the earlier stack:
+- telemetry progress diagnostics pool within-block noise (`:noise` source and
+  finite reward filtering), capacity indicators guard spatial-pooler/RL
+  heads, multi-seed pooling deep-pools nested snapshots, and sweep per-seed
+  means/summary/report edge handling ignores missing seeds/NaN/nil kinds;
+- runtime hierarchy runs closed pending then terminal current contexts after a
+  deferred grounding tick, and `stable-curiosity-key` passes full post-scope
+  ctx to custom grounding `state-fn`;
+- perceptual lattice observed-parent blending uses only currently observed
+  children and `predict-rates` weights children by activity share; polar frame
+  scales tolerance from largest singular value and Gram-Schmidt completes
+  rank-deficient frames;
+- `grounding/outcome-utilities` uses multi-need post-move total drive for
+  sojourn cost; runtime forwards top-level anti-dwell/distill config; graph
+  diffusion and hierarchy portal diffusion use Bellman max backup; precision-gain
+  scales learning rates not reward, with per-block channel precision/surprise;
+  log-linear fusion reads normalized proposals with absolute arbiter precision
+  (Thompson `:scores` preferred), habitual distill divides by active `phi`
+  count, TM action scores divide by predicted cells and preserve custom combine
+  weights, and `make-policy` documents the unclipped current-step rho.
 
 ## Hierarchy epic (`holon-e7h`): opt-in event-driven multi-timescale integration
 

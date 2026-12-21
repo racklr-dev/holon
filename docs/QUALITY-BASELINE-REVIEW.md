@@ -25,6 +25,51 @@ SHA-256 is
   the `holon-csr.8` bead evidence. Older baseline details below are retained
   for history.
 
+## Clean-archive verification: review follow-up `holon-33c.1`–`.15` (2026-12-21)
+
+Verified from a clean `git archive 5144bd1` extraction outside the working
+tree (no dirty or uncommitted files involved). Baseline unchanged at
+`ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`; no
+baseline refresh was requested.
+
+- Engine: **987 tests / 205,658 assertions**, zero failures/errors,
+  including layout and source-hygiene guards.
+- Bench: **42 tests / 2,832 assertions**, zero failures.
+- Doom unit: **109 tests / 3,971 assertions**, zero failures; sidecar
+  integration tests skipped (`DOOM_PYTHON`/ViZDoom unavailable; no sidecar
+  pass claimed).
+- Quality selftest: **15 tests / 76 assertions** green.
+- Quality gate: **PASS** against unchanged schema-2 baseline: files=377,
+  unreadable=0, functions=6431, loc=126921, maintainability-avg=56.245,
+  queue=932 (332 critical / 600 warning), lints=91, duplicates=128,
+  duplicate-top-level-defs=0; queue delta fixed=7, improved=10, worse=0,
+  new=0; lint new-or-worse=0, new-info=0; duplicate-family new=0, fixed=0.
+- C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+  `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+  `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+  only timing fields vary. Accepted `v5`/`v5-post-remediation`/`tuning-r1`/
+  `rfn`/`hierarchy`/`spatial-s1b2` artifacts are unchanged.
+- Accepted artifacts and parked paths unchanged from `ca04e65`: zero diff
+  under `demos/doom/results/`, `bench/results/`, `demos/doom/fixtures/`,
+  `bench/src/holon/bench/spatial_e6.clj`,
+  `demos/doom/src/doom/spatial_e6.clj`, and
+  `demos/doom/results/spatial-s1b2/`. The explicit `.7` authorization edited
+  only `src/holon/spatial/online.clj` and
+  `test/holon/spatial_online_test.clj` (rank-deficient polar-frame
+  tolerance/Gram-Schmidt tests and fix); no other parked paths were touched.
+- Child evidence: `.1`–`.3` verified already fixed in current HEAD by
+  `6fbd508`/`d25baa5` with existing telemetry/sweep regression tests; `.4`
+  `d65c854`/`3189164`; `.5` `4caf886`/`674d664`; `.6`
+  `f316700`/`ffeba48`; `.7` `031f72c`/`19f9fa2`; `.8` `54d0a80`; `.10`
+  `7937c3f`/`60ab781`/`db93f21`; `.11` `57fc9c0`/`2731db7`; `.12`
+  `8e1cd42`/`7383efe`; `.13` `06702de`/`9fc6f4f`; `.14`
+  `3b1821e`/`dbf8f46`; `.15` `9f29362`/`d3d81be`; quality refactor
+  `5144bd1` (verified code HEAD above). `.9` docs/provenance this commit.
+- Fixes and default-preservation notes are summarized in `README.md`,
+  `docs/SENSORIMOTOR-ARCHITECTURE.md` (`holon-33c`), and
+  `docs/HIERARCHICAL-PLANNING.md`.
+
 ## Clean-archive verification: Friston active-inference batch `holon-n4o` Stages 1-5 (2026-12-21)
 
 Verified from a clean `git archive 42a0fc0` extraction outside the working
