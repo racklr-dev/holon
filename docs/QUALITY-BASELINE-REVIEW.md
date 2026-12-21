@@ -1,6 +1,71 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `6465e84` (2026-12-21)
+## Current baseline: refreshed from clean commit `14428af` (2026-12-21)
+
+Refreshed from a clean archive of commit `14428af` (post-audit runtime/math
+defect fixes `holon-51n.1`–`.8` plus the calibrated free-energy growth
+benchmark) using `jolt -M:quality baseline` with pinned jolt-metrics v0.9.0
+and the deterministic static profile (`:git false :abstractions false`). The
+baseline was generated outside the working tree and copied back unchanged; no
+source code was changed for the refresh. The refreshed
+`quality/metrics-baseline.edn` SHA-256 is
+`e4526eab9232f77e2169f3144a751e2fcb0f7be4c1317ed8f182ab7c78952e88`.
+
+- Clean analysis at `14428af`: files=410, unreadable=0, functions=7207,
+  loc=136961, maintainability-avg=56.521, queue=925 (331 critical /
+  594 warning), lints=91 (new-or-worse warning/error=0, new-info=0),
+  duplicate families=128, duplicate-top-level-defs=0.
+- Relative to previous baseline `42b702b2ef1840139c251352ef2315caa5cf8ebd17f85e154f7b5394cb923278`:
+  queue delta fixed=0, improved=0, worse=0, new=0, unchanged=925; lint delta
+  new-or-worse warning/error=0, new-info=0, fixed=0; duplicate-family delta
+  new=0, fixed=0, unchanged=128.
+- Clean-archive verification at `14428af`:
+  - Engine: **1065 tests / 206,488 assertions**, zero failures/errors.
+  - Bench: **58 tests / 3,860 assertions**, zero failures/errors.
+  - Doom unit: **109 tests / 3,971 assertions**, zero failures/errors;
+    sidecar skipped (`DOOM_PYTHON` not set).
+  - Quality gate: **PASS** (zero queue/lint/duplicate deltas); selftest
+    **15 / 76** green.
+  - C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+    byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+    `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+    `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+    only timing fields vary. Accepted pre-cutover Stage 4/5a artifacts and
+    parked paths remain unchanged.
+
+### Post-audit defect fixes (`holon-51n`) verified
+
+- `.1`: refined decisions carry action-space and merged TM extra weights, never
+  reuse stale first-pass action vectors/SDRs, and arbiter precision normalizes
+  by active feature count and prior variance.
+- `.2`: Level0 emission nodes key by allocated slot index, unallocated slots
+  are masked from psi/novelty/update, novelty mass applies `sdr-precision`, and
+  external-id binding remaps preserve coupling counts.
+- `.3`: parent mapping uses corrected new-parent lookup and current-tick region
+  channels.
+- `.4`: uncertainty maps to the surprise control veto through learner step
+  data; coupling decay scales per parent by responsibility so unvisited counts
+  persist.
+- `.5`: spawn residuals calibrate free-energy excess against a running
+  baseline; control diffusion uses sparse empirical transition counts; goal
+  flattening weights by learned `G_l`.
+- `.6`: runtime forwards `:factored?`/`:modality-weights`; hierarchy and
+  semimarkov reject factored outcome schemas explicitly instead of crashing or
+  silently returning 0.
+- `.7`: semimarkov hazards/priors condition on the active option; channel
+  potentials use current per-state regions; observation projection preserves
+  high-offset blocks; attention maps are per block; inferred `q_l` reaches
+  option planning.
+- `.8`: deferred pending shock includes env-observation and region-calibration
+  sources; calendar lattice modes ignore child co-observation weights; lattice
+  store format 3 loads legacy format-2 blobs without `:child-coobs`; frozen
+  `change-hints` rebuilds masks on a copy so later repulsion honors hints.
+- The inference-learning benchmark growth fixture now records a calm baseline
+  followed by free-energy spikes (`[1.0 0.98 0.9604 0.941192]`), updating the
+  recorded benchmark summary; intentional control/safety mechanisms and C0
+  artifacts are unchanged.
+
+## Prior baseline: refreshed from clean commit `6465e84` (2026-12-21)
 
 Refreshed from a clean archive of commit `6465e84` (post-active-inference
 cleanup `holon-k9t.1`–`.4`: perceptual child-weight forecasts, deferred-grounding

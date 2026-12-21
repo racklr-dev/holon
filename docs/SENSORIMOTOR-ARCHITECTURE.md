@@ -1136,3 +1136,17 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   artifacts remain unchanged; quality baseline provenance is recorded in
   `docs/QUALITY-BASELINE-REVIEW.md`, and the post-cutover cleanup audit map is
   in [CUTOVER-CLEANUP-MAP.md](CUTOVER-CLEANUP-MAP.md).
+
+
+Post-audit runtime/math cleanup (`holon-51n`) also fixes: refined decisions
+keep action-vector/SDR consistent with the refined action and forward
+action-space/TM extra weights; arbiter precision normalizes by active feature
+count/prior variance; deferred pending shock captures env-observation and
+region-calibration sources; calendar lattice weights are unweighted and store
+format 3 remains backward-compatible with format-2 blobs; factored grounding
+options are forwarded by runtime while unsupported hierarchy/semimarkov
+consumers reject explicitly; spatial frozen mask rebuilds are copy-on-write;
+and the inference-learning benchmark records calibrated free-energy excess
+growth. Intentional control/safety tradeoffs (top-down attenuation gates,
+CUSUM/shock safety, empirical control rows, active-option timing, learned
+`G_l` weighting) remain intact.

@@ -259,3 +259,30 @@ artifact: health_gathering `+2.550 [2.550, 2.550]`, defend_the_center
 `+1.511 [0.000, 4.331]`, wide_multiroom `+0.240 [0.040, 0.440]`, basic
 `+0.082 [-0.042, 0.230]`. Capacity checks were all true with zero
 pressure/saturation flags and latency stayed within the 25 ms budget.
+
+
+## Post-audit defect fixes (`holon-51n`)
+
+- **Level 0 state/emission allocation:** emission nodes are keyed by allocated
+  slot index; unallocated slots are masked from Level-0 psi and novelty mass,
+  emission updates touch only active slots, novelty mass applies
+  `emission/sdr-precision`, and external-id binding preserves slot coupling
+  counts.
+- **Perception/control seams:** Level-0 channel potentials use current-tick
+  regions and state-specific region channel nodes; Level-1 temporal priors
+  condition hazards and exits on the active hierarchy option; observation-bit
+  caps project across all feature blocks instead of chopping high-offset
+  blocks; attention maps are computed per sensory block from predictive support
+  and novelty.
+- **Learning/control:** uncertainty maps to the surprise veto in control
+  precision and learner step data; coupling-count decay is scaled per parent
+  by responsibility so unvisited rows persist; free-energy spawn residuals are
+  calibrated as excess over a running baseline; control diffusion uses sparse
+  empirical transition rows; hierarchy option planning receives inferred `q_l`
+  and skips legacy parent top-down state-prior merging when present.
+- **Boundaries:** runtime forwards `:factored?`/`:modality-weights` when
+  building a default outcome schema; hierarchy and semimarkov explicitly reject
+  factored schemas that only support flat outcome indices; lattice store format
+  3 loads legacy format-2 blobs without `:child-coobs` by zero-initializing
+  them; calendar lattice mode ignores child co-observation weights; frozen
+  spatial maps rebuild skip masks on a copy.
