@@ -50,6 +50,9 @@
 (defn- run-episode-count []
   (long (or (:episodes *run-opts*) episodes)))
 
+(defn- run-scenarios []
+  (vec (or (:scenarios *run-opts*) scenarios)))
+
 (defn- episode-loop [r max-n]
   (loop [r r n 0 reward 0.0 lat []]
     (if (or (>= n (long max-n)) (and (pos? n) (:terminal? r)))
@@ -261,21 +264,28 @@
      :latency (latency-check summaries)
      :sweep (deterministic-sweep-summary kind sw)}))
 
+(defn run-matrix
+  "Run a sweep matrix with optional :seeds/:episodes/:arms/:scenarios
+  overrides. Defaults are the recorded Stage 4 protocol."
+  [opts]
+  (binding [*run-opts* (or opts {})]
+    {:schema-version 1
+     :benchmark :hierarchical-inference-mode
+     :seeds (run-seeds) :episodes (run-episode-count)
+     :held-out-seeds true
+     :note (str "Offline deterministic pure-Jolt Doom-shaped stand-ins "
+                "(basic/health_gathering/defend_the_center) plus synthetic "
+                "multi-room navigation; not ViZDoom simulator runs.")
+     :arms (mapv :arm (run-arms))
+     :scenarios (into {} (for [k (run-scenarios)]
+                           [k (scenario-summary k)]))}))
+
 (defn run-all
   "Run the held-out sweep matrix. Optional opts may override :seeds,
-  :episodes or :arms for bounded tests; defaults are the recorded protocol."
+  :episodes, :arms or :scenarios for bounded tests; defaults are the
+  recorded Stage 4 protocol."
   ([] (run-all {}))
-  ([opts]
-   (binding [*run-opts* (or opts {})]
-     {:schema-version 1
-      :benchmark :hierarchical-inference-mode
-      :seeds (run-seeds) :episodes (run-episode-count)
-      :held-out-seeds true
-      :note (str "Offline deterministic pure-Jolt Doom-shaped stand-ins "
-                 "(basic/health_gathering/defend_the_center) plus wide "
-                 "multi-room navigation; not ViZDoom simulator runs.")
-      :arms (mapv :arm (run-arms))
-      :scenarios (into {} (for [k scenarios] [k (scenario-summary k)]))})))
+  ([opts] (run-matrix opts)))
 
 (defn run-and-write!
   ([out-dir] (run-and-write! out-dir (run-all)))

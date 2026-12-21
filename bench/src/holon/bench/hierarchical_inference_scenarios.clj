@@ -30,14 +30,17 @@
                         {:id :aim :setpoint 0.0 :range [0.0 0.12]
                          :weight 4.0 :exponent 1.0 :floor nil}]
     :wide_multiroom [{:id :energy :setpoint 1.0 :range [0.5 1.0]
-                      :weight 0.05 :exponent 1.0 :floor 0.1}]))
+                      :weight 0.05 :exponent 1.0 :floor 0.1}]
+    :multi_room_sparse [{:id :energy :setpoint 1.0 :range [0.5 1.0]
+                         :weight 0.05 :exponent 1.0 :floor 0.1}]))
 
 (defn scenario-states [kind]
   (case kind
     :basic [:explore :combat]
     :health_gathering [:far :near :pickup]
     :defend_the_center [:left :center :right]
-    :wide_multiroom [0 1 2 3 4 5]))
+    :wide_multiroom [0 1 2 3 4 5]
+    :multi_room_sparse [0 1 2 3]))
 
 (defn- scenario-groups [kind]
   (case kind
@@ -48,14 +51,16 @@
     [{:id :turn :actions [:left :still :right]}
      {:id :move :actions [:still :forward]}]
     :wide_multiroom
+    [{:id :move :actions [:back :stay :forward]}]
+    :multi_room_sparse
     [{:id :move :actions [:back :stay :forward]}]))
 
 (defn action-count [kind]
   (reduce * (map #(count (:actions %)) (scenario-groups kind))))
 
 (defn max-steps [kind]
-  (case kind :basic 10 :health_gathering 10
-    :defend_the_center 12 :wide_multiroom 12))
+  (case kind :basic 10 :health_gathering 10 :defend_the_center 12
+    :wide_multiroom 12 :multi_room_sparse 14))
 
 (defn initial-state [kind seed ep]
   (case kind
@@ -67,7 +72,9 @@
                         :bearing (dec (mod (+ (long seed) (long ep)) 3))
                         :health 100.0 :episode-reached? false :step 0}
     :wide_multiroom {:state-id (mod (long seed) 2)
-                     :episode-reached? false :step 0}))
+                     :episode-reached? false :step 0}
+    :multi_room_sparse {:state-id (mod (long seed) 2)
+                        :episode-reached? false :step 0}))
 
 (defn- state-index [kind state]
   (let [ids (scenario-states kind)]
@@ -80,7 +87,8 @@
     :health_gathering {:health (double (:health state 92.0))}
     :defend_the_center {:health (double (:health state 100.0))
                         :aim (Math/abs (double (:bearing state 0)))}
-    :wide_multiroom {:energy (/ (double (:state-id state 0)) 5.0)}))
+    :wide_multiroom {:energy (/ (double (:state-id state 0)) 5.0)}
+    :multi_room_sparse {:energy (/ (double (:state-id state 0)) 3.0)}))
 
 (defn- observe-spec [kind env seed]
   (let [state (if (:episode-start? env)
@@ -172,21 +180,41 @@
                   :events (if hit? [:goal] [])
                   :damage (if hurt? 1.0 0.0) :shock? hurt?})))
 
-(defn- wide-step [state action seed step]
+(defn- room-goal? [max-room s0 s1]
+  (and (= s1 (long max-room)) (not= s0 (long max-room))))
+
+(defn- room-next-index [s0 action max-room]
+  (case (long action) 0 (max 0 (dec s0)) 1 s0
+    2 (min (long max-room) (inc s0))))
+
+(defn- sparse-sticky? [s0 action seed step]
+  (and (= s0 1) (= (long action) 2) (< (unit-rand seed step 7) 0.5)))
+
+(defn- room-step
+  [{:keys [state action seed step sticky? max-room]}]
   (let [s0 (long (:state-id state 0))
-        s1 (case (long action) 0 (max 0 (dec s0)) 1 s0 2 (min 5 (inc s0)))
-        goal? (and (= s1 5) (not= s0 5))
+        sticky2? (and sticky? (sparse-sticky? s0 action seed step))
+        s1 (if sticky2? s0 (room-next-index s0 action max-room))
+        goal? (room-goal? max-room s0 s1)
         reached? (or (:episode-reached? state) goal?)
-        nxt {:state-id s1 :episode-reached? reached?
-             :step (inc (long step))}
+        nxt {:state-id s1 :episode-reached? reached? :step (inc (long step))}
         reward (if goal? 1.0 -0.02)]
     (step-result {:next nxt :state-id s0 :reward reward
                   :terminal? goal? :reached? reached?
                   :events (if goal? [:goal] [])})))
 
+(defn- wide-step [state action seed step]
+  (room-step {:state state :action action :seed seed :step step
+              :sticky? false :max-room 5}))
+
+(defn- sparse-step [state action seed step]
+  (room-step {:state state :action action :seed seed :step step
+              :sticky? true :max-room 3}))
+
 (def ^:private step-fns
   {:basic basic-step :health_gathering health-step
-   :defend_the_center defend-step :wide_multiroom wide-step})
+   :defend_the_center defend-step :wide_multiroom wide-step
+   :multi_room_sparse sparse-step})
 
 (defn- env-next [{:keys [kind env res step seed]}]
   (let [terminal? (or (:terminal? res) (>= (inc step) (max-steps kind)))
@@ -283,7 +311,8 @@
 
 (def ^:private trans-fns
   {:wide_multiroom wide-trans :health_gathering health-trans
-   :basic flat-trans :defend_the_center flat-trans})
+   :basic flat-trans :defend_the_center flat-trans
+   :multi_room_sparse wide-trans})
 
 (defn- transition-model [kind states actions]
   (let [S (count states)
@@ -424,17 +453,29 @@
    :scope-observation-fn
    (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))})
 
+(defn- hierarchical-base [config]
+  {:inference-mode :hierarchical
+   :hierarchical-inference
+   {:emission {:max-bits-per-state 64 :forget 0.98}
+    :max-observe-bits 32 :max-coupling-entries 128
+    :diffusion-steps 6 :diffusion-decay 0.85
+    :learner {:precision-sweeps 1 :max-sweeps 1
+              :dwell-innovation 0.25}
+    :learn? (not (boolean (:freeze? config)))}})
+
+(defn- deep-merge [a b]
+  (reduce-kv (fn [m k v]
+               (if (map? v) (update m k merge v) (assoc m k v)))
+             (or a {}) b))
+
 (defn- inference-overrides [config]
-  (let [base {:inference-mode :hierarchical
-              :hierarchical-inference
-              {:emission {:max-bits-per-state 64 :forget 0.98}
-               :max-observe-bits 32 :max-coupling-entries 128
-               :diffusion-steps 6 :diffusion-decay 0.85
-               :learner {:precision-sweeps 1 :max-sweeps 1
-                         :dwell-innovation 0.25}
-               :learn? (not (boolean (:freeze? config)))}}]
-    (cond-> base (:ablate config)
-            (assoc-in [:hierarchical-inference :ablate] (:ablate config)))))
+  (let [base (hierarchical-base config)
+        h1 (if-let [extra (:hinf config)]
+             (update base :hierarchical-inference deep-merge extra)
+             base)]
+    (if (:ablate config)
+      (assoc-in h1 [:hierarchical-inference :ablate] (:ablate config))
+      h1)))
 
 (defn- random-decision [as seed]
   (fn [ctx]
@@ -464,7 +505,9 @@
     (= :hierarchical (:inference-mode config))
     (merge opts (inference-overrides config))
     :else
-    (let [legacy (assoc opts :inference-mode :legacy)]
+    (let [legacy (cond-> (assoc opts :inference-mode :legacy)
+                   (:scope-soft? config)
+                   (assoc-in [:config :state-belief-mode] :scope-soft))]
       (if (:noskill? config)
         (-> legacy
             (update :config dissoc :skill)

@@ -86,6 +86,11 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   derived telemetry (`F_t`, per-level `Pi_l`, novelty mass, sweeps,
   convergence, policy complexity), shock/damage gating and held-out
   `holon.sweep` evaluation ([docs/HIERARCHICAL-INFERENCE-MODE.md](docs/HIERARCHICAL-INFERENCE-MODE.md)).
+- `holon.bench.inference-promotion`: Stage 5a pre-registered ablation matrix
+  and promotion gate over held-out seeds/scenarios; gate decision `:promote`
+  for Stage 5b cutover only with no Stage 5a defaults change
+  ([docs/S5A-PREREGISTRATION.md](docs/S5A-PREREGISTRATION.md),
+  [docs/INFERENCE-PROMOTION-GATE.md](docs/INFERENCE-PROMOTION-GATE.md)).
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
 and HTM wiring, grounded action-model normalization/active-state indices and
