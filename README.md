@@ -70,6 +70,11 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   transition priors, Gamma-Poisson semi-Markov hazard/sojourn Level1+ priors,
   metastable coupling-count seeding and the synthetic perception benchmark
   ([docs/PERCEPTION-BENCHMARK.md](docs/PERCEPTION-BENCHMARK.md)).
+- `holon.agent.inference-control` / `holon.agent.inference-policy`: opt-in
+  separated perceptual prior G_l and control goal V0 projection, bounded
+  Bellman-max goal diffusion, Pi_ctrl threat gates, soft-q option rollout and
+  unified log-linear policy posterior with habitual distillation and TM motor
+  closure ([docs/CONTROL-CHANNEL-BENCHMARK.md](docs/CONTROL-CHANNEL-BENCHMARK.md)).
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
 and HTM wiring, grounded action-model normalization/active-state indices and
