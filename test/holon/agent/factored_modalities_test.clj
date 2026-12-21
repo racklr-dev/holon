@@ -3,6 +3,10 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.efe :as efe]
             [holon.agent.grounding :as gr]
+            [holon.agent.hierarchy-levels :as hlevels]
+            [holon.agent.hierarchy-model :as hmodel]
+            [holon.agent.hierarchy-runtime :as hruntime]
+            [holon.agent.semimarkov :as sm]
             [holon.region.belief :as belief]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensorimotor.runtime-test]))
@@ -657,3 +661,47 @@
     (is (pos? (long (get-in r2 [:regions :action-model :observations]))))
     (is (= (:modalities schema)
            (get-in r2 [:regions :action-model :modalities])))))
+
+(deftest runtime-forwards-factored-outcome-schema-options
+  (let [base ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        opts (assoc-in base [:config :grounding]
+                       {:factored? true :threshold 0.05 :events [:hit]
+                        :modality-weights {:event/hit 2.5}})
+        r0 (rt/make-runtime opts)
+        schema (get-in r0 [:grounding :outcome-schema])
+        hit (first (filter #(= :event/hit (:id %)) (:modalities schema)))]
+    (is (gr/factored-schema? schema)
+        "runtime constructs a factored schema when requested")
+    (is (= 2.5 (double (:precision hit)))
+        "runtime forwards modality weights into the default schema"))
+  (testing "hierarchy rejects factored schema explicitly"
+    (let [base ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+          opts (-> base
+                   (assoc-in [:config :grounding]
+                             {:factored? true :events [:hit]})
+                   (assoc-in [:config :hierarchy] {:enabled? true}))]
+      (is (thrown-with-msg? Exception #"factored outcome schema"
+                            (rt/make-runtime opts))))))
+
+(deftest factored-schema-boundaries-reject-cleanly
+  (let [schema (test-schema)
+        pref (var-get (resolve 'holon.agent.hierarchy-runtime/prefs-for))]
+    (is (thrown-with-msg? Exception #"factored outcome schema"
+                          (hlevels/encode-outcome
+                           {:outcome-schema schema}
+                           {:need-deltas {:health 0.2} :events []})))
+    (is (thrown-with-msg? Exception #"factored outcome schema"
+                          (sm/make-model {:outcome-schema schema})))
+    (is (thrown-with-msg? Exception #"factored outcome schema"
+                          (hlevels/level0
+                           {:outcome-schema schema
+                            :registry (gr/make-state-registry {:max-active 4})
+                            :actions 2}
+                           {})))
+    (is (thrown-with-msg? Exception #"factored outcome schema"
+                          (pref nil {:config {:needs [(need :health)]}
+                                    :grounding {:outcome-schema schema}
+                                    :next-need-values {:health 0.8}})))
+    (is (thrown? Exception
+                 (hmodel/preference-vector
+                  {:preferences {:need/health [0.0 0.0 1.0]}} 3)))))
