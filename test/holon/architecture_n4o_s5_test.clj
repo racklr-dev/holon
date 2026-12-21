@@ -1,5 +1,6 @@
 (ns holon.architecture-n4o-s5-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [holon.agent.attention :as attention]
             [holon.region.belief :as belief]
             [holon.sensorimotor.precision-attention :as precision]
@@ -137,3 +138,29 @@
     (let [cmp (get-in sum [:comparisons (key-of :on)])]
       (is (contains? cmp :diff))
       (is (contains? cmp :ci)))))
+
+(deftest default-precision-flags-avoid-precision-resolution
+  (let [base (synthetic-opts)
+        orig requiring-resolve
+        called (atom [])]
+    (with-redefs [requiring-resolve
+                  (fn [sym]
+                    (when (str/includes? (str sym) "precision-attention")
+                      (swap! called conj sym)
+                      (throw (ex-info "unexpected precision resolve" {})))
+                    (orig sym))]
+      (is (some? (rt/step (rt/make-runtime base)))))
+    (is (empty? @called)
+        "default-off precision flags do not resolve precision-attention helpers"))
+  (let [ctx (precision-ctx)
+        orig requiring-resolve
+        calls (atom 0)]
+    (with-redefs [requiring-resolve
+                  (fn [sym]
+                    (when (str/includes? (str sym) "holon.region.belief")
+                      (swap! calls inc))
+                    (orig sym))]
+      (precision/gain-factor {:precision-gain? true} ctx)
+      (precision/gain-factor {:precision-gain? true} ctx))
+    (is (<= (long @calls) 2)
+        "belief precision helpers are cached once per process")))
