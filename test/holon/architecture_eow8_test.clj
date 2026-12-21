@@ -37,7 +37,19 @@
         "deferred/blocked entries cannot re-elect when active resolves")
     (is (empty? (agenda/ranking a3)))
     (is (= :deferred (get-in a3 [:entries :parked :status])))
-    (is (= :blocked (get-in a3 [:entries :blocked :status])))))
+    (is (= :blocked (get-in a3 [:entries :blocked :status])))
+    (testing "candidate status updates can pin existing concerns"
+      (let [b0 (agenda/make-agenda {:max-entries 8 :floor 0.001
+                                    :decay-rate 0.0 :aging-rate 0.0
+                                    :ttl 100 :hysteresis 0.0})
+            b1 (agenda/update-agenda b0 {:health {:drive 0.8 :kind :need}
+                                         :ammo {:drive 0.2 :kind :need}})
+            b2 (agenda/update-agenda b1 {:health {:drive 0.8 :kind :need
+                                                  :status :blocked}
+                                         :ammo {:drive 0.2 :kind :need}})]
+        (is (= :blocked (get-in b2 [:entries :health :status])))
+        (is (not= :health (:active b2)))
+        (is (not-any? #{:health} (map :id (agenda/ranking b2))))))))
 
 (deftest runtime-attention-includes-sensory-blocks-and-regions
   (let [opts (e8-synthetic-opts)

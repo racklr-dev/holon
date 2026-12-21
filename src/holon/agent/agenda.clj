@@ -109,9 +109,13 @@
                     (if old
                       (let [old-status (:status old)
                             reopened? (contains? #{:resolved :expired} old-status)
+                            candidate-status (:status c)
+                            pinned-status (contains? #{:resolved :expired
+                                                       :deferred :blocked}
+                                                     candidate-status)
                             status (cond
+                                     pinned-status candidate-status
                                      reopened? :pending
-                                     (contains? #{:resolved :expired} (:status c)) (:status c)
                                      :else old-status)
                             reset-wait? (or reopened?
                                             (not= status old-status)
