@@ -1818,10 +1818,14 @@
   (let [{:keys [values vectors]}
         (graph/symmetric-eigen (mat3-mul (mat3-transpose c) c))
         sigmas (mapv #(Math/sqrt (max 0.0 (double %))) values)
-        tol (* 1.0e-9 (max 1.0 (double (or (peek sigmas) 0.0))))
+        tol (* 1.0e-5 (max 1.0 (double (or (first sigmas) 0.0))))
         us (reduce (fn [acc [sigma v]]
                      (if (> (double sigma) tol)
-                       (conj acc (normalize3 (mat3-vec c v) [0.0 0.0 0.0]))
+                       (let [u (reduce residual3 (mat3-vec c v) acc)
+                             n (norm3 u)]
+                         (if (> n tol)
+                           (conj acc (normalize3 u [0.0 0.0 0.0]))
+                           (conj acc (orthogonal-completion acc))))
                        (conj acc (orthogonal-completion acc))))
                    [] (map vector sigmas vectors))
         [u0 u1 u2] us
