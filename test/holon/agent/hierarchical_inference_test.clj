@@ -45,7 +45,11 @@
     (is (false? (get-in cfg [:ablate :goal?])))
     (is (approx? 0.25 (get-in cfg [:learner :dwell-innovation]) 1e-12))
     (is (true? (get-in cfg [:learner :update-coupling?])))
-    (is (false? (get-in cfg [:learner :update-precisions?]))))
+    (is (false? (get-in cfg [:learner :update-precisions?])))
+    (is (not (contains? hinf/defaults :max-states))
+        "unused max-states option is not part of the inference config")
+    (is (not (contains? hinf/defaults :max-basins))
+        "unused max-basins option is not part of the inference config"))
   (doseq [bad [{:hierarchical-inference {:max-observe-bits 0}}
                {:hierarchical-inference {:ablate {:emission? :no}}}
                {:hierarchical-inference {:emission {:max-bits-per-state 0}}}

@@ -110,12 +110,10 @@
   (is (= [:medium :noskill :habit-major] sc/diagnosis-variant-order))
   (let [n (sc/eval-opts :noskill :flat)
         h (sc/eval-opts :habit-major :flat)]
-    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}
-           (get-in n [:model :combine :weights-high])))
-    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}
-           (get-in n [:model :combine :weights-low])))
-    (is (= (get-in h [:model :combine :weights-high])
-           (get-in h [:model :combine :weights-low]))))
+    (is (== 0.0 (double (get-in n [:model :combine :log-skill-weight]))))
+    (is (== 2.0 (double (get-in h [:model :combine :log-habitual-weight]))))
+    (is (== 0.5 (double (get-in h [:model :combine :log-efe-precision]))))
+    (is (== 0.0 (double (get-in h [:model :combine :log-skill-weight])))))
   (let [rows (vec (for [variant [:medium :noskill :habit-major]
                         seed [1 2] ep [0 1]
                         :let [label (sc/arm-label variant :flat)]]
@@ -156,16 +154,15 @@
         soft (sc/eval-opts :soft :flat)
         events (sc/eval-opts :events :flat)
         calm (sc/eval-opts :calm :flat)]
-    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}
-           (get-in flip [:model :combine :weights-high])))
-    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}
-           (get-in flip [:model :combine :weights-low])))
+    (is (== 0.25 (double (get-in flip [:model :combine
+                                       :log-habitual-weight]))))
+    (is (== 2.0 (double (get-in flip [:model :combine
+                                      :log-efe-precision]))))
     (is (== 0.25 (double (get-in sharp [:model :combine
                                         :proposal-temperature :habitual]))))
     (is (== 0.5 (double (get-in sharp [:model :combine
                                        :proposal-temperature :arbiter]))))
-    (is (= 0.0 (get-in noarb [:model :combine :weights-high :arbiter])))
-    (is (= 0.0 (get-in noarb [:model :combine :weights-low :arbiter])))
+    (is (= 0.0 (get-in noarb [:model :combine :log-arbiter-precision])))
     (is (= :soft (get-in soft [:model :habitual-trace-cut])))
     (is (== 0.5 (double (get-in soft [:model :habitual-trace-cut-decay]))))
     (is (= 5.0 (get-in events [:model :preferences
