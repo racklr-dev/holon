@@ -10,7 +10,7 @@
             [jdbc.core :as jdbc]
             [clojure.string :as str]))
 
-(def schema
+(def model-schema
   ["create table if not exists model_parts (
       name text primary key,
       value text not null,
@@ -20,6 +20,53 @@
       level integer not null,
       links text not null,
       data blob not null)"])
+
+(def episodic-schema
+  ["create table if not exists episodes (
+      ep_id text primary key,
+      level integer not null,
+      cell_id integer,
+      cell_p2 integer,
+      cell_p1 integer,
+      layout_epoch integer not null,
+      regime_epoch integer not null,
+      episode_number integer not null,
+      start_tick integer not null,
+      end_tick integer not null,
+      time_bucket integer not null,
+      state_id text,
+      action_or_option text,
+      outcome text,
+      need_deltas text,
+      duration real not null,
+      reward real not null,
+      damage real not null,
+      failure_p integer not null,
+      surprise real not null,
+      salience real not null,
+      repeat_count integer not null,
+      recall_count integer not null,
+      last_recalled_tick integer,
+      cue_sdr text not null,
+      payload text not null,
+      landmark_p integer not null)"
+   "create index if not exists episodes_level_cell_end
+    on episodes (level, cell_id, end_tick)"
+   "create index if not exists episodes_level_p2_end
+    on episodes (level, cell_p2, end_tick)"
+   "create index if not exists episodes_level_p1_end
+    on episodes (level, cell_p1, end_tick)"
+   "create index if not exists episodes_level_state_action_end
+    on episodes (level, state_id, action_or_option, end_tick)"
+   "create index if not exists episodes_level_p1_salience_end
+    on episodes (level, cell_p1, salience, end_tick)"
+   "create table if not exists episodic_cue_bits (
+      level integer not null,
+      bit_id integer not null,
+      ep_id text not null,
+      primary key (level, bit_id, ep_id))"])
+
+(def schema (into model-schema episodic-schema))
 
 (defn- now-ms [] (System/currentTimeMillis))
 

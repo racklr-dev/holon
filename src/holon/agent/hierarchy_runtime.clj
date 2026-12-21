@@ -192,6 +192,11 @@
     :terminal? (boolean (:terminal? ctx))
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
+    :beliefs (:beliefs ctx)
+    :episodic-store (:episodic-store ctx)
+    :active-columns (:spatial-columns ctx)
+    :interoceptive-bits (:interoceptive-bits ctx)
+    :spacetime-frame (:spacetime-frame ctx)
     :outcome-schema (outcome-schema-of state ctx)}
    (step-preference-providers state ctx)))
 

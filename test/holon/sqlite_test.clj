@@ -90,3 +90,9 @@
         (is (= {:format store/format-version} (store/read-part s :header)))
         (finally (sqlite/close db))))
     (doseq [suffix ["" "-wal" "-shm"]] (io/delete-file (str path suffix) true))))
+
+
+(deftest episodic-schema-is-additive-to-model-store
+  (is (= 2 (count sqlite/model-schema)))
+  (is (= sqlite/model-schema (vec (take 2 sqlite/schema))))
+  (is (every? #(not (re-find #"model_(parts|nodes)" %)) sqlite/episodic-schema)))

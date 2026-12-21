@@ -2,7 +2,8 @@
   "Event-driven hierarchy stage: bounded event clock, boundary crossing
   detection, sojourn aggregation, top-down selection/projection, semi-Markov
   option updates, interrupts, hindsight relabeling and slow consolidation."
-  (:require [holon.agent.grounding :as grounding]
+  (:require [holon.agent.episodic :as episodic]
+            [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy-consolidation :as consolidation]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-interrupts :as interrupts]
@@ -103,7 +104,7 @@
         (assoc-in [:levels idx] (:level out))
         (levels/bump-stat :boundary-crossings 1)
         (cond-> (:relabel? out) (levels/bump-stat :relabels 1))
-        (levels/record-event (:event out))
+        (levels/record-event (:event out) (:ctx spec))
         (levels/set-current-basin {:level-index idx :basin (:next-basin spec)
                                    :micro (:next-micro spec) :tick tick}))))
 
@@ -509,7 +510,8 @@
         {:coord (-> coord
                     (assoc-in [:levels idx] (model-updated-level lvl0 spec res))
                     (cond-> (:relabel? res) (levels/bump-stat :relabels 1))
-                    (levels/record-event (terminal-event (:current lvl0) spec res)))
+                    (levels/record-event (terminal-event (:current lvl0) spec res)
+                                         (:ctx spec)))
          :next-basin (:next-basin spec)
          :summary (get-in lvl0 [:current :accum])}))))
 
@@ -544,6 +546,45 @@
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
 
+(defn- first-attempt? [data]
+  (if (contains? data :first-attempt?)
+    (boolean (:first-attempt? data))
+    (let [model (or (get-in data [:beliefs :action-model])
+                    (get-in data [:regions :action-model])
+                    (:action-model data))
+          registry (or (get-in data [:grounding :registry])
+                       (:grounding data))
+          state-id (or (:prev-state-id data) (:next-state-id data))
+          state (when registry (grounding/state-index registry state-id))
+          action (:action data)]
+      (when (and model (some? state) (integer? action))
+        (let [S (long (:states model))
+              base (* (+ (* (long action) S) (long state)) S)]
+          (zero? (reduce + 0.0
+                         (for [next-state (range S)]
+                           (double (get (:transition-counts model)
+                                        (+ base next-state) 0.0))))))))))
+
+(defn- record-level0-event [coord data]
+  (when-let [episodic-store (:episodic-store data)]
+    (let [tick (long (:tick data))
+          shock-tick (get-in coord [:shock :last-shock-tick])]
+      (episodic/append-event!
+       episodic-store
+       (merge (select-keys data [:first-attempt? :excess-free-energy :novelty
+                                 :novelty-mass :burst-rate :reward :damage
+                                 :active-columns :emission-bits :interoceptive-bits
+                                 :surprise :salience :landmark?])
+              {:level 0 :tick tick :start-tick tick
+               :state-id (fresh-state-id data) :action (:action data)
+               :action-or-option (:action data)
+               :outcome (:outcome data) :need-deltas (:need-deltas data {})
+               :episode-number (:episode-number data 0)
+               :frame (or (:spacetime-frame data) (:frame data))
+               :regime-epoch (get-in coord [:shock :shock-count] 0)
+               :shock? (or (:shock? data) (= tick shock-tick))
+               :first-attempt? (first-attempt? data)})))))
+
 (defn step
   "Advance coordinator one primitive runtime tick from step-data. Higher
   levels are touched only when a lower boundary crossing bubbles upward, an
@@ -558,4 +599,5 @@
                  (start-fresh-episode coord data)
                  :else (step-pipeline coord data))]
     (hv/validate-header result)
+    (record-level0-event result data)
     result))

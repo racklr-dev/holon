@@ -1,7 +1,8 @@
 (ns holon.agent.hierarchy-levels
   "Uniform DecisionLevel construction from shared grounding schema/registry
   and metastable partitions, plus level state helpers."
-  (:require [holon.agent.grounding :as grounding]
+  (:require [holon.agent.episodic :as episodic]
+            [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-validation :as hv]
             [holon.agent.metastable :as metastable]
@@ -204,15 +205,24 @@
                 :min-edge-count :structure-penalty :consolidation-interval
                 :min-evidence-observations :partition-hysteresis]))
 
-(defn record-event [coord event]
-  (let [max-e (long (get-in coord [:config :max-events] 128))
-        events (vec (take-last max-e (conj (:events coord) event)))]
-    (-> coord
-        (assoc :events events)
-        (assoc-in [:clock :event-clock]
-                  (inc (long (get-in coord [:clock :event-clock] 0))))
-        (assoc-in [:clock :last-event-tick] (long (:tick event)))
-        (update-in [:stats :events-processed] (fnil inc 0)))))
+(defn record-event
+  ([coord event] (record-event coord event nil))
+  ([coord event ctx]
+   (when-let [episodic-store (:episodic-store ctx)]
+     (let [frame (or (:spacetime-frame ctx) (:frame ctx))
+           event (cond-> event
+                   frame (assoc :frame frame)
+                   (not (or frame (:regime-epoch event)))
+                   (assoc :regime-epoch (get-in coord [:shock :shock-count] 0)))]
+       (episodic/append-event! episodic-store event)))
+   (let [max-e (long (get-in coord [:config :max-events] 128))
+         events (vec (take-last max-e (conj (:events coord) event)))]
+     (-> coord
+         (assoc :events events)
+         (assoc-in [:clock :event-clock]
+                   (inc (long (get-in coord [:clock :event-clock] 0))))
+         (assoc-in [:clock :last-event-tick] (long (:tick event)))
+         (update-in [:stats :events-processed] (fnil inc 0))))))
 
 (defn bump-stat [coord k n]
   (update-in coord [:stats k] (fnil + 0) (long n)))

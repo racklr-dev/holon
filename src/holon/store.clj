@@ -35,6 +35,16 @@
     "In one transaction: replaces each part in the map `parts`, inserts or
     replaces `rows` by id, and deletes the rows with ids in `deleted`."))
 
+(defprotocol EpisodicStore
+  (append-episodes! [store episodes]
+    "Fold and append canonical episode rows in one atomic operation.")
+  (query-episodes [store query]
+    "Return a deterministic bounded sequence of episodes matching `query`.")
+  (update-episode-stats! [store updates]
+    "Atomically update repeat, recall, recency, and salience statistics.")
+  (prune-episodes! [store opts]
+    "Prune bounded per-cell histories and roll fine evidence upward."))
+
 (defn ->text "A part as text, for a host to store." [v] (pr-str v))
 (defn <-text "A part from its text." [s] (when s (edn/read-string s)))
 

@@ -241,7 +241,8 @@
         (assoc-in [:levels level-index] level1)
         (levels/bump-stat :interrupts 1)
         (levels/record-event
-         (interrupt-event cur (interrupt-spec msg cur facts) (:cause msg)))
+         (interrupt-event cur (interrupt-spec msg cur facts) (:cause msg))
+         (:ctx msg))
         (levels/set-current-basin {:level-index level-index
                                    :basin (:basin facts)
                                    :micro (:micro cur) :tick tick}))))
