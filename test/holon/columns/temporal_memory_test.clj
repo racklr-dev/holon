@@ -1242,6 +1242,60 @@
                   m {:active-columns Y0 :basal-input ctx
                      :action-sdr [5] :learn? false})))))
 
+(deftest compute-pair-action-forwards-growth-overrides-independently
+  (let [params {:column-count 4 :cells-per-column 2 :basal-input-size 6
+                :apical-input-size 4 :min-threshold 2 :activation-threshold 2
+                :reduced-basal-threshold 2 :sample-size 4 :seed 7
+                :action-input-size 2}
+        m (tm/pair-memory params)
+        capture (fn [overrides]
+                  (let [calls (atom [])]
+                    (with-redefs [tm/compute-pair
+                                  (fn [& args]
+                                    (swap! calls conj (vec args))
+                                    m)]
+                      (tm/compute-pair-action
+                       m
+                       (merge {:active-columns [0 1] :basal-input [0 1]
+                               :apical-input [2 3] :action-sdr [0 1]
+                               :learn? true}
+                              overrides)))
+                    (first @calls)))
+        entry (fn [overrides]
+                (let [[_ active basal apical bg ag learn] (capture overrides)]
+                  {:active (vec active)
+                   :basal (vec basal)
+                   :apical (vec apical)
+                   :basal-growth (when bg (vec bg))
+                   :apical-growth (when ag (vec ag))
+                   :learn? learn}))]
+    (testing "apical-growth without :basal-growth is forwarded"
+      (let [r (entry {:apical-growth [9 10 11 12]})]
+        (is (= [9 10 11 12] (:apical-growth r)))
+        (is (nil? (:basal-growth r)))
+        (is (= [2 3] (:apical r)))
+        (is (= [0 1 6 7] (:basal r))
+            "action bits append at the sensory-basal offset")))
+    (testing "both growth overrides forward independently"
+      (let [r (entry {:basal-growth [4 5]
+                      :apical-growth [13 14 15 16]})]
+        (is (= [4 5 6 7] (:basal-growth r))
+            "basal growth keeps action bits appended at the sensory offset")
+        (is (= [13 14 15 16] (:apical-growth r)))
+        (is (= [0 1 6 7] (:basal r)))
+        (is (= [2 3] (:apical r)))))
+    (testing "basal-growth only forwards nil apical growth for compute-pair default"
+      (let [r (entry {:basal-growth [4 5]})]
+        (is (= [4 5 6 7] (:basal-growth r)))
+        (is (nil? (:apical-growth r)))))
+    (testing "neither or explicit nil overrides stay nil"
+      (is (nil? (:basal-growth (entry {}))))
+      (is (nil? (:apical-growth (entry {}))))
+      (is (nil? (:basal-growth (entry {:basal-growth nil}))))
+      (is (nil? (:apical-growth (entry {:basal-growth nil}))))
+      (is (nil? (:basal-growth (entry {:apical-growth nil}))))
+      (is (nil? (:apical-growth (entry {:apical-growth nil})))))))
+
 (deftest bwo-max-segments-per-cell-bounds-growth
   (let [params {:column-count 8 :cells-per-column 2 :min-threshold 2
                 :activation-threshold 2 :reduced-basal-threshold 2
