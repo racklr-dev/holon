@@ -25,6 +25,46 @@ SHA-256 is
   the `holon-csr.8` bead evidence. Older baseline details below are retained
   for history.
 
+## Clean-archive verification: architecture seam fixes `holon-eow.1`–`.8` (2026-12-21)
+
+Verified from a clean `git archive 5eac1a1` extraction outside the working
+tree (no dirty or uncommitted files involved). Baseline unchanged at
+`ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`: no
+baseline refresh was needed or requested; any refresh remains subject to user
+review.
+
+- Engine: **915 tests / 204,893 assertions**, zero failures/errors, including
+  layout and domain-neutral guard tests (`holon.layout-test`,
+  `holon.source-hygiene-test`).
+- Bench: **42 tests / 2,832 assertions**, zero failures.
+- Doom unit: **109 tests / 3,971 assertions**, zero failures; sidecar
+  integration tests were skipped because `DOOM_PYTHON`/ViZDoom is not
+  configured in this environment (no sidecar pass claimed).
+- Quality selftest: **15 tests / 76 assertions** green.
+- Quality gate: **PASS** against the unchanged schema-2 baseline
+  (`jolt-metrics` v0.9.0, config SHA-256 unchanged): files=362,
+  unreadable=0, functions=6132, loc=121998, queue=939, lints=91,
+  duplicates=128, duplicate-top-level-defs=0; queue delta fixed=0,
+  improved=5, worse=0, new=0; lint new-or-worse=0; duplicate-family new=0,
+  fixed=0.
+- C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+  `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+  `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+  only timing fields vary.
+- Accepted artifacts and parked S1b-2 paths unchanged from `e0ed382`: zero
+  diff under `demos/doom/results/`, `bench/results/`, `demos/doom/fixtures/`,
+  `src/holon/spatial/online.clj`, `bench*spatial_e6.clj`,
+  `demos/doom/src/doom/spatial_e6.clj`, `test/holon/spatial_online_test.clj`,
+  and `demos/doom/results/spatial-s1b2/`. The parked
+  `spatial.online/rebuild-skip-masks` `dotimes` bug is documented in
+  `docs/SENSORIMOTOR-ARCHITECTURE.md` and left untouched pending user
+  authorization.
+- Fixes/default changes are summarized in `README.md`,
+  `docs/SENSORIMOTOR-ARCHITECTURE.md` (`holon-eow.1`–`.8`),
+  `docs/HIERARCHICAL-PLANNING.md`, `docs/SENSORY.md`,
+  `docs/SHORT-TERM-SKILLS.md`, and `docs/AGENT-RESULTS.md`.
+
 ## Previous baseline: refreshed from clean commit `baaf575` (2026-12-20)
 
 Refreshed from a clean archive of commit `baaf575` (post-review-6 Doom
