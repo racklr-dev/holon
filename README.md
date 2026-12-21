@@ -64,6 +64,12 @@ The spatial-pooler tests adapt comportex's distributed-activation, duty-cycle/bo
   conjugate likelihood tables, additive precision-weighted EFE terms and
   dynamic per-depth preference providers, with the legacy flat schema still
   the default.
+- `holon.agent.inference`, `holon.agent.emission` and
+  `holon.agent.inference-perception`: opt-in exact tree-BP active-inference
+  kernel, sparse factorized Bernoulli emissions, Level-0 action-model
+  transition priors, Gamma-Poisson semi-Markov hazard/sojourn Level1+ priors,
+  metastable coupling-count seeding and the synthetic perception benchmark
+  ([docs/PERCEPTION-BENCHMARK.md](docs/PERCEPTION-BENCHMARK.md)).
 
 The `holon-eow` architecture-seam batch (`eow.1`–`.17`) fixes scope/grounding
 and HTM wiring, grounded action-model normalization/active-state indices and
