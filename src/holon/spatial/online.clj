@@ -1463,11 +1463,11 @@
                   :rel-partners (:rel-partners derived)
                   :id-groups (:id-groups derived)
                   :id-roots (:id-roots derived)
-                  :coord-anchors (:coord-anchors derived))
-        s0 (if (:skip-masks s0) (rebuild-skip-masks s0) s0)]
+                  :coord-anchors (:coord-anchors derived))]
     (if (:frozen? s0)
       s0
       (let [work (clone-state s0)
+            work (if (:skip-masks work) (rebuild-skip-masks work) work)
             [s1 dirty0 force] (tracked-anchor-changes! work)
             [s2 dirty1] (apply-hint-events-work! s1)
             dirty (into dirty0 dirty1)]
