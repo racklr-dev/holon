@@ -1,7 +1,10 @@
 (ns holon.agent.working-context
   "Pure bounded EDN working context rebuilt from retrieved episodes. Overlay
   tables contain episode evidence only; live models are updated separately."
-  (:require [holon.canonical :as canon]))
+  (:require [holon.canonical :as canon]
+            [holon.experts.blend :as blend]
+            [holon.region.belief :as belief]
+            [holon.store :as store]))
 
 (set! *unchecked-math* true)
 
@@ -89,9 +92,187 @@
                         tables)]
      {:entries entries
       :overlays overlays
+      :recall-bits (vec (take 64 (sort (distinct (mapcat :cue-sdr entries)))))
       :blend-log-weights [0.0 0.0]
       :counters {:capacity capacity :entries (count entries)
                  :loaded (count entries)}})))
 
 (defn canonical-context [context]
   (canon/canonical-edn context))
+
+
+(defn context-eligible? [context request]
+  (boolean
+   (or (nil? (:regime-epoch request))
+       (= (:regime-epoch context) (:regime-epoch request)))))
+
+(defn context-weight
+  "Bounded episodic shrinkage weight kappa/(kappa+n-hot), kappa in [1,2]."
+  [n-hot kappa]
+  (let [n (max 0.0 (double n-hot))
+        k (min 2.0 (max 1.0 (double kappa)))]
+    (/ k (+ k n))))
+
+(defn- normalized [probs]
+  (let [entries (sort-by (comp canon/canonical-key first)
+                         (keep (fn [[k v]]
+                                 (when (pos? (double v)) [k (double v)]))
+                               probs))
+        total (reduce + 0.0 (map second entries))]
+    (if (pos? total)
+      (into {} (for [[k v] entries] [k (/ v total)]))
+      {})))
+
+(defn hydrate-distribution
+  "Pool normalized parametric and episodic distributions without adding counts."
+  [{:keys [param-probs ep-probs n-hot]}]
+  (let [param (normalized param-probs)
+        episodic (normalized ep-probs)]
+    (if (empty? episodic)
+      param
+      (let [w (context-weight n-hot 1.0)
+            keys' (distinct (concat (keys param) (keys episodic)))]
+        (normalized
+         (into {}
+               (for [k keys']
+                 [k (+ (* (- 1.0 w) (double (get param k 0.0)))
+                       (* w (double (get episodic k 0.0))))])))))))
+
+(defn make-prequential-pool [log-weights]
+  {:log-weights (vec log-weights)})
+
+(defn score-prequential
+  "Score parametric and parametric+context experts using their pre-outcome
+  probabilities. All persistent values are pure EDN; blend arrays are local."
+  [{:keys [log-weights]} expert-probs outcome]
+  (let [pool (blend/make-pool
+              (count log-weights)
+              {:initial-log-weights (double-array log-weights)})
+        experts (mapv #(double-array %) expert-probs)
+        mixture (blend/observe! pool experts (long outcome))
+        scores (mapv #(blend/log-score % (long outcome)) experts)]
+    {:mixture (vec mixture)
+     :log-weights (vec (:log-weights pool))
+     :expert-log-scores scores}))
+
+(defn context-gain [{:keys [expert-log-scores]}]
+  (- (double (second expert-log-scores)) (double (first expert-log-scores))))
+
+(defn update-recall-stats!
+  "Increment recall/salience only when context improves pre-update log score."
+  [episodic-store entries scored tick]
+  (let [gain (context-gain scored)]
+    (when (and episodic-store (pos? gain))
+      (store/update-episode-stats!
+       episodic-store
+       (vec (for [entry entries]
+              {:ep-id (:ep-id entry) :recall-delta 1
+               :salience (+ (double (:salience entry 0.0)) gain)
+               :last-recalled-tick (long tick)}))))
+    gain))
+
+
+(defn- transition-view-row [model state-ids state action context]
+  (let [S (long (:states model))
+        sidx (get (zipmap state-ids (range)) state)
+        base (when sidx (* (+ (* (long action) S) (long sidx)) S))
+        param (when base
+                (into {} (for [j (range S)]
+                           [(nth state-ids j)
+                            (double (get (:transition-counts model) (+ base j) 0.0))])))
+        ep (get-in context [:overlays :transitions [state action]])]
+    (when param
+      (let [n-hot (reduce + 0.0 (vals param))
+            pooled (hydrate-distribution
+                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+        (when (seq pooled)
+          (mapv #(double (get pooled % 0.0)) state-ids))))))
+
+(defn- outcome-view-row [model state-ids state action context]
+  (let [S (long (:states model))
+        O (long (:outcomes model))
+        sidx (get (zipmap state-ids (range)) state)
+        base (when sidx (* (+ (* (long action) S) (long sidx)) O))
+        param (when base
+                (into {} (for [o (range O)]
+                           [o (double (get (:outcome-counts model) (+ base o) 0.0))])))
+        ep (get-in context [:overlays :outcomes [state action]])]
+    (when param
+      (let [n-hot (reduce + 0.0 (vals param))
+            pooled (hydrate-distribution
+                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+        (when (seq pooled)
+          (mapv #(double (get pooled % 0.0)) (range O)))))))
+
+(defn- modality-ep-probs [ep modality]
+  (reduce-kv (fn [m outcome count]
+               (if (map? outcome)
+                 (if-let [o (get outcome modality)]
+                   (update m o #(+ (double count) (double (or % 0.0))))
+                   m)
+                 m))
+             {} ep))
+
+(defn- modality-view-row [model state-ids state action modality context]
+  (let [S (long (:states model))
+        m (first (filter #(= modality (:id %)) (:modalities model)))
+        K (long (:K m))
+        sidx (get (zipmap state-ids (range)) state)
+        base (when sidx (* (+ (* (long action) S) (long sidx)) K))
+        counts (get-in model [:modality-counts modality])
+        param (when base
+                (into {} (for [o (range K)]
+                           [o (double (get counts (+ base o) 0.0))])))
+        ep (modality-ep-probs
+            (get-in context [:overlays :outcomes [state action]] {}) modality)]
+    (when param
+      (let [n-hot (reduce + 0.0 (vals param))
+            pooled (hydrate-distribution
+                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+        (when (seq pooled)
+          (mapv #(double (get pooled % 0.0)) (range K)))))))
+
+(defn- context-view-rows [model state-ids context]
+  (let [factored? (belief/factored-action-model? model)
+        actions (long (:actions model))]
+    (reduce
+     (fn [view [state action]]
+       (let [transition (transition-view-row model state-ids state action context)]
+         (cond-> view
+           transition (assoc-in [:context-transition-probs [action
+                                                             (long (get (zipmap state-ids (range)) state))]]
+                                transition)
+           (and (not factored?)
+                (outcome-view-row model state-ids state action context))
+           (assoc-in [:context-outcome-probs [action
+                                              (long (get (zipmap state-ids (range)) state))]]
+                     (outcome-view-row model state-ids state action context))
+           factored?
+           (as-> view
+               (reduce (fn [v modality]
+                         (if-let [row (modality-view-row
+                                       model state-ids state action modality context)]
+                           (assoc-in v [:context-modality-outcome-probs
+                                        modality
+                                        [action (long (get (zipmap state-ids (range)) state))]] row)
+                           v))
+                       view (map :id (:modalities model)))))))
+     {} (for [state state-ids action (range actions)] [state action]))))
+
+(defn contextual-action-model
+  "Build a transient action-model view whose transition/outcome probabilities
+  are normalized parametric+context pools. Prepared matrices are invalidated."
+  [model state-ids context]
+  (if-not (and model (seq (:overlays context)))
+    model
+    (belief/reset-prepared-cache
+     (merge model (context-view-rows model state-ids context)))))
+
+(def context-view-keys
+  [:context-transition-probs :context-outcome-probs
+   :context-modality-outcome-probs])
+
+(defn strip-context-view [model]
+  (if (and model (some #(contains? model %) context-view-keys))
+    (belief/reset-prepared-cache (apply dissoc model context-view-keys))
+    model))

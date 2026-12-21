@@ -487,13 +487,17 @@
 (defn transition-probs [model action state]
   (let [[a s] (check-action-state model action state)
         S (long (:states model))]
-    (transition-row-probs model (* (+ (* a S) s) S))))
+    (if-let [override (get-in model [:context-transition-probs [a s]])]
+      (vec override)
+      (transition-row-probs model (* (+ (* a S) s) S)))))
 
 (defn- legacy-outcome-probs [model action state]
   (let [[a s] (check-outcome-index model action state 0)
         S (long (:states model)) O (long (:outcomes model))]
-    (dirichlet-probs (:outcome-counts model) (:prior model)
-                     (* (+ (* a S) s) O) O)))
+    (if-let [override (get-in model [:context-outcome-probs [a s]])]
+      (vec override)
+      (dirichlet-probs (:outcome-counts model) (:prior model)
+                       (* (+ (* a S) s) O) O))))
 
 (defn- modality-row-context [model modality action state]
   (when-not (factored-action-model? model)
@@ -511,7 +515,9 @@
 (defn modality-outcome-probs [model modality action state]
   (let [{:keys [K base counts]}
         (modality-row-context model modality action state)]
-    (dirichlet-probs counts (:prior model) base K)))
+    (if-let [override (get-in model [:context-modality-outcome-probs modality [action state]])]
+      (vec override)
+      (dirichlet-probs counts (:prior model) base K))))
 
 (defn- factored-outcome-probs [model action state]
   (check-action-model model)

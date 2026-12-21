@@ -1,6 +1,7 @@
 (ns holon.agent.working-context-test
   (:require [clojure.test :refer [deftest is]]
-            [holon.agent.working-context :as wc]))
+            [holon.agent.working-context :as wc]
+            [holon.region.belief :as belief]))
 
 (defn- entry [id state outcome cues]
   {:ep-id id :level 1 :state-id state :action-or-option :act
@@ -43,3 +44,67 @@
     (is (= 0 (get-in empty-context [:counters :entries])))
     (is (= {} (:overlays empty-context)))
     (is (= [] (:entries empty-context)))))
+
+
+(deftest hydration-pools-normalized-distributions-without-double-counting
+  (let [hot {:param-probs {:a 0.5 :b 0.5}
+             :ep-probs {:a 0.5 :b 0.5} :n-hot 100.0}
+        same (wc/hydrate-distribution hot)
+        different (wc/hydrate-distribution
+                   (assoc hot :ep-probs {:a 0.9 :b 0.1}))
+        cold (wc/hydrate-distribution
+              {:param-probs {:a 1.0} :ep-probs {:a 0.25 :b 0.75}
+               :n-hot 0.0})]
+    (is (= {:a 0.5 :b 0.5} same)
+        "recalling the same hot event does not sharpen or duplicate evidence")
+    (is (< 0.5 (:a different) 0.9))
+    (is (= 1.0 (+ (:a different) (:b different))))
+    (is (= 1.0 (+ (:a cold 0.0) (:b cold 0.0))))
+    (is (= 0.25 (:a cold)))
+    (is (= 0.75 (:b cold)))
+    (is (= 1.0 (wc/context-weight 0.0 1.0)))))
+
+(deftest prequential-pooling-uses-pre-update-scores-and-edn-weights
+  (let [pool (wc/make-prequential-pool [0.0 0.0])
+        experts [(double-array [0.5 0.5]) (double-array [0.9 0.1])]
+        scored (wc/score-prequential pool experts 0)
+        worse (wc/score-prequential scored experts 1)]
+    (is (vector? (:mixture scored)))
+    (is (vector? (:log-weights scored)))
+    (is (> (second (:log-weights scored)) (first (:log-weights scored))))
+    (is (< (second (:log-weights worse)) (second (:log-weights scored))))
+    (is (= 0.0 (wc/context-gain (assoc-in scored [:expert-log-scores 1]
+                                         (get-in scored [:expert-log-scores 0])))))
+    (is (pos? (wc/context-gain scored)))))
+
+(deftest stale-regime-context-is-rejected-before-hydration
+  (is (false? (wc/context-eligible? {:regime-epoch 2} {:regime-epoch 1})))
+  (is (true? (wc/context-eligible? {:regime-epoch 1} {:regime-epoch 1}))))
+
+
+(deftest contextual-action-model-is-a-transient-pooled-view
+  (let [base (belief/make-action-model
+              {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        base (assoc base
+                    :transition-counts [5.0 5.0 0.0 0.0]
+                    :outcome-counts [5.0 5.0 0.0 0.0])
+        base (belief/with-prepared-cache base {:stale true})
+        context {:overlays
+                 {:transitions {[:s0 0] {:s1 10.0}
+                                [:s1 0] {:s0 10.0}}
+                  :outcomes {[:s0 0] {1 10.0}}}}
+        view (wc/contextual-action-model base [:s0 :s1] context)
+        transition (vec (belief/transition-probs view 0 0))
+        outcome (vec (belief/outcome-probs view 0 0))]
+    (is (< 0.0 (first transition) 0.5))
+    (is (> (second transition) 0.5))
+    (is (= 1.0 (+ (first transition) (second transition))))
+    (is (< 0.0 (first outcome) 0.5))
+    (is (> (second outcome) 0.5))
+    (is (= [1.0 0.0] (vec (belief/transition-probs view 0 1))))
+    (is (nil? @(belief/prepared-cache-holder view)))
+    (let [stripped (wc/strip-context-view view)]
+      (is (= (vec (belief/transition-probs base 0 0))
+             (vec (belief/transition-probs stripped 0 0))))
+      (is (not (contains? stripped :context-transition-probs)))
+      (is (not (contains? stripped :context-outcome-probs))))))

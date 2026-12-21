@@ -7,7 +7,9 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchical-inference :as hinf]
             [holon.agent.hierarchical-inference-model :as hmodel]
+            [holon.agent.hierarchical-inference-control :as hcontrol]
             [holon.agent.hierarchical-inference-observation :as hobs]
+            [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.inference :as inf]
             [holon.agent.inference-perception :as ip]
             [holon.region.belief :as belief]
@@ -758,3 +760,64 @@
         "only realized observation bits update emission evidence")
     (is (not-any? #{2 3} (keys (get-in st [:emission :states 0 :counts])))
         "predicted cells stay out of the learned emission model")))
+
+
+(deftest context-likelihood-hydrates-cold-rows-without-changing-hot-counts
+  (let [ctx0 (two-state-context)
+        cfg (hinf/normalize-config {})
+        em0 (em/make-model
+             {:width 12 :states {0 {:n 100.0 :counts {0 100.0}}}})
+        inf (assoc (hinf/make-state
+                    {:runtime-config cfg :action-model (:action-model ctx0)
+                     :width 12 :registry (:registry ctx0)
+                     :hierarchy (:hierarchy ctx0)})
+                   :emission em0)
+        context {:overlays
+                 {:emissions {:s0 {:cue-counts {0 101.0} :observations 110.0}
+                              :s1 {:cue-counts {0 100.0}}}
+                  :transitions {[:s0 1] {:s1 100.0}
+                                [:s1 1] {:s0 100.0}}
+                  :durations {[:s0 0] {:mean 4.0}}
+                  :risks {[:s0 0] {:observations 2.0 :failures 1.0 :damage 1.0}}}}
+        ctx (assoc ctx0 :working-context context)
+        base (hmodel/build-log-psi inf cfg ctx0 [0])
+        contextual (hmodel/build-log-psi inf cfg ctx [0])]
+    (is (= (first (nth base 0)) (first (nth contextual 0)))
+        "matching hot emission evidence adds no extra likelihood")
+    (is (> (second (nth contextual 0)) (second (nth base 0)))
+        "a cold row hydrates from recalled normalized evidence")
+    (is (= em0 (:emission inf)))
+    (let [am (update (:action-model ctx0) :transition-counts
+                     #(assoc % 0 0.0 1 0.0 2 0.0 3 0.0 4 0.0 6 0.0 7 0.0))
+          rows (hcontrol/transition-rows-with-context am [:s0 :s1] ctx)]
+      (is (= {1 1.0} (get rows 0))
+          "matching hot transitions remain unchanged")
+      (is (= {0 1.0} (get rows 1))
+          "cold transition rows hydrate from context"))
+    (let [opts (hcontrol/context-efe-options ctx :s0 0)]
+      (is (= 4.0 (get-in opts [:action-durations 0 :mean])))
+      (is (= -1.0 (get-in opts [:intrinsic-bonus 0]))))))
+
+(deftest attach-inference-permits-at-most-one-context-rerun
+  (let [ctx0 (two-state-context)
+        cfg {:hierarchical-inference {:learner {:precision-sweeps 0 :max-sweeps 1}}}
+        inf (hinf/make-state {:runtime-config cfg :action-model (:action-model ctx0)
+                              :width 12 :registry (:registry ctx0)
+                              :hierarchy (:hierarchy ctx0)})
+        runtime (assoc (:runtime ctx0) :inference inf)
+        ctx (merge ctx0
+                   {:step 0 :config cfg :env-observation {:state-id :s0 :channels {}}
+                    :observation {:sensory {:block-order [:a]}} :features [0 1]
+                    :beliefs {:action-model (:action-model ctx0)}
+                    :drive-features {:needs {} :total-drive 0.0}
+                    :working-context {:rerun? true :overlays {}}})
+        calls (atom 0)
+        original inf/tree-bp]
+    (with-redefs [inf/tree-bp (fn [model psi]
+                                (swap! calls inc)
+                                (original model psi))]
+      (let [res (hr/attach-inference ctx runtime)]
+        (is (<= @calls 4)
+            "Pass 1/2 plus one context rerun never grows into repeated replay")
+        (is (= 2 (get-in res [:working-context :passes])))
+        (is (some? (:inference res)))))))

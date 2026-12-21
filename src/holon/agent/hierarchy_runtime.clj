@@ -364,13 +364,17 @@
             layout (or (:spatial-layout ctx)
                        (get-in ctx [:runtime :spatial-layout]))
             state-id (hmodel/observation-state-id ctx)
+            level (get-in hierarchy [:active :top-level] 0)
+            max-levels (get-in hierarchy [:config :max-levels] 0)
             where-bits (when (and layout state-id)
                          (spacetime/where-apical-bits
-                          {:level (get-in hierarchy [:active :top-level] 0)
-                           :layout layout :state-id state-id :registry reg
-                           :max-levels (get-in hierarchy [:config :max-levels] 0)
-                           :apical-size w}))]
-        (vec (sort (distinct (concat goal-bits where-bits)))))
+                          {:level level :layout layout :state-id state-id
+                           :registry reg :max-levels max-levels :apical-size w}))
+            recall-bits (get-in ctx [:working-context :recall-bits])
+            recall-bits (when (seq recall-bits)
+                          (goals/where-apical-bits reg level max-levels
+                                                   recall-bits w))]
+        (vec (sort (distinct (concat goal-bits where-bits recall-bits)))))
       [])))
 
 (defn efference-apical-input [tm-state ctx]
@@ -423,12 +427,20 @@
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
-  attach the updated state/decision overrides to ctx."
+  attach the updated state/decision overrides to ctx. An eligible context rerun
+  is capped at one and skips permanent learning."
   [ctx runtime]
   (let [inf (:inference runtime)
-        res (when inf (hinf/step inf ctx))]
+        res (when inf (hinf/step inf ctx))
+        rerun? (and res (get-in ctx [:working-context :rerun?]))
+        res (if rerun?
+              (hinf/step (:state res) (assoc ctx :skip-learning? true))
+              res)
+        passes (if res (if rerun? 2 1) 0)]
     (cond-> (assoc ctx :inference (or (:state res) inf))
-      res (assoc :inference-decision (:decision res)))))
+      res (assoc :inference-decision (:decision res))
+      (get-in ctx [:working-context :rerun?])
+      (assoc-in [:working-context :passes] passes))))
 
 (defn finalize-inference [inf env-result terminal?]
   (when inf
@@ -455,7 +467,11 @@
       (seq sp)
       (assoc :state-prior sp
              :state-prior-precision
-             (double (or (:state-prior-precision d) 0.0))))))
+             (double (or (:state-prior-precision d) 0.0)))
+      (seq (:action-durations d))
+      (assoc :action-durations (:action-durations d))
+      (seq (:intrinsic-bonus d))
+      (assoc :intrinsic-bonus (:intrinsic-bonus d)))))
 
 (defn- refined-policy [action-space config ctx res]
   (let [combine0 (decision-combine-config config ctx)

@@ -90,12 +90,14 @@
     (check-option-basin! kind G from target)
     {:from from :kind kind :target target
      :target-weight (nonneg-or :target-weight (:target-weight opts) 1.0)
-     :portal-weight (nonneg-or :portal-weight (:portal-weight opts) 0.5)}))
+     :portal-weight (nonneg-or :portal-weight (:portal-weight opts) 0.5)
+     :portal-probs (:portal-probs opts)}))
 
 (defn- reach-subgoal [parent-level G {:keys [from target target-weight
-                                             portal-weight]}]
+                                             portal-weight portal-probs]}]
   (let [g-target (get G target)
-        portal (sm/portal-probs (:semimarkov parent-level) from target)
+        portal (or portal-probs
+                   (sm/portal-probs (:semimarkov parent-level) from target))
         children (canon/sort-canonical (concat (keys g-target) (keys portal)))]
     (into {}
           (keep (fn [c]

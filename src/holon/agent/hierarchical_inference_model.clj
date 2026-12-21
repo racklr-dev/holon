@@ -8,6 +8,7 @@
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
+            [holon.agent.working-context :as wc]
             [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
@@ -424,6 +425,48 @@
             (if (contains? active i) (double v) Double/NEGATIVE_INFINITY))
           psi))))
 
+(defn- episodic-bit-rate [ep j]
+  (let [counts (:cue-counts ep {})
+        observations (max 1.0 (double (:observations ep 0.0))
+                            (reduce max 0.0 (map double (vals counts))))]
+    (/ (double (get counts j 0.0)) observations)))
+
+(defn- context-bit-delta [emission node ep n-hot j observed?]
+  (let [param (if node (em/bit-rate emission node j)
+                  (/ (double (:alpha0 emission))
+                     (+ (double (:alpha0 emission)) (double (:beta0 emission)))))
+        episodic (episodic-bit-rate ep j)
+        pooled (wc/hydrate-distribution
+                {:param-probs {true param false (- 1.0 param)}
+                 :ep-probs {true episodic false (- 1.0 episodic)}
+                 :n-hot n-hot})
+        p (get pooled observed?)
+        p0 (if observed? param (- 1.0 param))]
+    (- (Math/log (max 1.0e-12 (double p)))
+       (Math/log (max 1.0e-12 (double p0))))))
+
+(defn- state-context-delta [inf ctx state-ids i state-id bits]
+  (let [emission (:emission inf)
+        node (get-in emission [:states i])
+        ep (get-in ctx [:working-context :overlays :emissions state-id])
+        observed (set bits)]
+    (if-not ep
+      0.0
+      (let [n-hot (double (:n node 0.0))
+            candidates (distinct (concat (keys (:counts node))
+                                         (keys (:cue-counts ep)) observed))]
+        (reduce + 0.0
+                (map #(context-bit-delta emission node ep n-hot %
+                                         (contains? observed %))
+                     candidates))))))
+
+(defn- context-log-psi [inf ctx bits]
+  (let [state-ids (:state-ids inf)]
+    (vec (map-indexed
+          (fn [i state-id]
+            (state-context-delta inf ctx state-ids i state-id bits))
+          state-ids))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
@@ -437,11 +480,13 @@
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)
-        psi (if (and am action)
-              (ip/level0-log-psi
-               (assoc base :action-model am :action action
-                      :prev-q (prev-q-map inf 0)))
-              (ip/level0-log-psi base))]
+        psi0 (if (and am action)
+               (ip/level0-log-psi
+                (assoc base :action-model am :action action
+                       :prev-q (prev-q-map inf 0)))
+               (ip/level0-log-psi base))
+        psi (mapv #(+ (double %1) (double %2)) psi0
+                  (context-log-psi inf ctx bits))]
     (mask-inactive-psi inf psi)))
 
 (defn- higher-psi [inf cfg ctx]

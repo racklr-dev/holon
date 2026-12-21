@@ -4,6 +4,7 @@
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
             [holon.agent.decision :as decision]
+            [holon.agent.episodic :as episodic]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.region.belief :as belief]
@@ -23,7 +24,8 @@
             [holon.sensorimotor.runtime :as rt]
             [holon.sensory :as sensory]
             [holon.sensory.visual :as visual]
-            [holon.spatial.online :as online]))
+            [holon.spatial.online :as online]
+            [holon.store :as store]))
 
 (defn- slice-frame [kind]
   (vec (for [y (range 4) x (range 4)]
@@ -1674,3 +1676,39 @@
            (online/feature-state @seen :a)))
     (is (= (online/feature-state layout :a)
            (online/feature-state (:spatial-layout restored) :a)))))
+
+
+(deftest episodic-context-runs-after-scope-and-scores-before-learning
+  (let [episodic-store (episodic/memory-episodic-store)
+        episode {:ep-id "runtime-context" :level 1
+                 :layout-epoch 0 :regime-epoch 0 :episode-number 0
+                 :start-tick 0 :end-tick 0 :time-bucket 0
+                 :state-id 0 :action-or-option 0 :outcome 1
+                 :need-deltas {} :duration 1.0 :reward 1.0 :damage 0.0
+                 :salience 2.0 :cue-sdr [] :payload {:to-micro 1}}
+        _ (store/append-episodes! episodic-store [episode])
+        opts ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        runtime (rt/make-runtime
+                 (assoc-in opts [:config :episodic-store] episodic-store))
+        seen (atom nil)
+        original hierarchy-runtime/attach-inference
+        stepped (with-redefs [hierarchy-runtime/attach-inference
+                              (fn [ctx rt]
+                                (reset! seen ctx)
+                                (original ctx rt))]
+                  (rt/step runtime))
+        context @seen
+        recalled (first (store/query-episodes
+                         episodic-store {:ep-id "runtime-context"}))]
+    (is (some? (:scope context)))
+    (is (seq (get-in context [:working-context :entries])))
+    (is (= 1.0 (get-in context [:working-context :overlays
+                                :transitions [0 0] 1])))
+    (is (vector? (get-in context [:working-context :blend-log-weights])))
+    (is (pos? (double (get-in stepped [:retrieval :blend-weight]))))
+    (is (number? (get-in stepped [:retrieval :latency-p99-ms])))
+    (is (pos? (double (get-in stepped [:retrieval :context-gain]))))
+    (is (= 1 (:recall-count recalled)))
+    (is (> (:salience recalled) 2.0))
+    (is (not (contains? (rt/snapshot stepped) :episodic-store)))
+    (is (not (contains? (:working-context (rt/snapshot stepped)) :store)))))
