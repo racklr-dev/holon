@@ -473,36 +473,6 @@
       (seq (:intrinsic-bonus d))
       (assoc :intrinsic-bonus (:intrinsic-bonus d)))))
 
-(defn- refined-policy [action-space config ctx res]
-  (let [combine0 (decision-combine-config config ctx)
-        tm? (get-in res [:extra-proposals :tm-motor])
-        combine (cond-> combine0
-                  tm? (assoc-in [:log-extra-weights :tm-motor]
-                                (double (or (:tm-motor-weight config) 0.1))))
-        props {:efe (:efe res) :habitual-proposal (:habitual res)
-               :arbiter (:arbiter-proposal res)
-               :skill (:skill-proposal res)
-               :extra-proposals (:extra-proposals res)
-               :combine combine :action-space action-space
-               :prior-var (double (or (get-in ctx [:arbiter :prior-var])
-                                      (get-in config [:arbiter :prior-var])
-                                      0.01))
-               :habitual-step (long (or (get-in res [:habitual-state :step])
-                                        (get-in ctx [:habitual :step]) 0))
-               :planning-uncertainty
-               (double (or (:uncertainty (:efe res)) 0.0))}]
-    (inference-policy/policy-posterior props)))
-
-(defn refine-decision [action-space config ctx res]
-  (let [sel (refined-policy action-space config ctx res)
-        action (:action sel)
-        same-action? (= action (:action res))]
-    (assoc res :selection sel :action action
-           :action-vector (or (:action-vector sel)
-                              (when same-action? (:action-vector res)))
-           :action-sdr (or (:action-sdr sel)
-                           (when same-action? (:action-sdr res))))))
-
 (defn learning-gain [config ctx]
   (let [enabled? (if (contains? config :inference-gain?)
                    (boolean (:inference-gain? config))

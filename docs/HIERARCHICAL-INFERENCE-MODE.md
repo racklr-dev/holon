@@ -118,7 +118,13 @@ model and a single precision-weighted policy posterior:
   center-precision-weighted arbiter scores, spread-scaled skill, counterfactual
   TM and generic extra proposals: logits are summed centered log terms, one
   softmax gives action probabilities, and `KL(combined||habitual)` is
-  `:policy-complexity`. Optional sampling uses persistent `:rng-state`.
+  `:policy-complexity`. Canonical sampling uses persistent `:action-rng-state`;
+  explicit `:selection-mode :argmax` remains an evaluation option.
+- **Episodic working context.** Optional retrieval runs after scope and before
+  hierarchical inference. Host-owned stores never enter snapshots. Bounded
+  pure-EDN working entries hydrate normalized predictive overlays, which are
+  weighted by pre-update expert log score and evicted on TTL/regime changes
+  without leaving stale overlay state.
 - **Preserved control/safety/approximation modules** are separated from the
   removed ad hoc seams by `docs/CUTOVER-CLEANUP-MAP.md`: canonical safety gate,
   Bellman portal/control diffusion, anti-dwell/settle/sojourn shaping, risk

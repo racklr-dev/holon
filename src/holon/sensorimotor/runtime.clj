@@ -4,7 +4,8 @@
   Orchestrates one explicit stage order and one owner per state transition:
   perceive/fuse (sensory pipeline + versioned observation) -> spatial pooler ->
   action-conditioned temporal memory with efference copy -> scope/lattice ->
-  region/codespace and action-conditioned belief update -> EFE/habitual/arbiter
+  optional bounded episodic retrieval and hierarchical inference -> region/
+  codespace and action-conditioned belief update -> EFE/habitual/arbiter
   decision -> one shared action-space action -> env step -> normalized learn/
   credit/attention -> efference copy + derived telemetry. Stage mechanics live
   in reusable collaborators; domain adapters only supply sensory mapping,

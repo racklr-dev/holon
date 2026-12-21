@@ -2,7 +2,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.decision :as decision]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchy-runtime]
             [holon.agent.inference-policy :as policy]
             [holon.columns.temporal-memory :as tm]
             [holon.sensorimotor :as sm]))
@@ -380,3 +382,42 @@
     (is (= (:rng-state p1) (:rng-state p2))
         "the final policy posterior, not habitual epsilon, owns exploration RNG")
     (is (not (contains? h :epsilon)))))
+
+
+(deftest runtime-has-one-policy-entry-and-no-refinement-wrapper
+  (let [calls (atom 0)
+        original decision/combine-proposals]
+    (with-redefs [decision/combine-proposals
+                  (fn [selection props]
+                    (swap! calls inc)
+                    (original selection props))]
+      (policy/policy-step
+       {:efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+        :combine {:selection-mode :argmax}}))
+    (is (= 1 @calls))
+    (is (nil? (resolve 'holon.agent.hierarchy-runtime/refine-decision)))))
+
+(deftest predictive-row-contract-shares-flat-factored-and-depth-preferences
+  (let [base {:states 1 :state-index 0 :next-state-belief [1.0]
+              :outcome-probs [0.2 0.3 0.5] :parameter-novelty 0.1
+              :observations 10}
+        preferences [-1.0 0.0 1.0]
+        opts {:preferences preferences :gamma 0.9 :selection-mode :argmax}
+        flat (efe-math/step-efe-predictive base preferences opts)
+        factored-base (assoc base
+                             :modalities [{:id :reward/external :K 3 :precision 1.0}]
+                             :modality-outcome-probs {:reward/external [0.2 0.3 0.5]}
+                             :modality-parameter-novelty {:reward/external 0.1})
+        factored (efe-math/step-efe-factored-predictive
+                  factored-base {:reward/external preferences} opts)
+        dynamic (efe-math/step-efe-predictive
+                 base nil
+                 (assoc opts :depth 2
+                        :preferences-fn
+                        (fn [ctx]
+                          (is (= 2 (:depth ctx)))
+                          preferences)))]
+    (doseq [k [:expected-utility :pragmatic-cost :info-gain :total-efe]]
+      (is (approx? (double (get-in flat [:terms k]))
+                   (double (get-in factored [:terms k])) 1.0e-9)))
+    (is (= (:terms flat) (:terms dynamic)))))
