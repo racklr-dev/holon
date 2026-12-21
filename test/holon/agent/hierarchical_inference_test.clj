@@ -7,6 +7,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchical-inference :as hinf]
             [holon.agent.hierarchical-inference-model :as hmodel]
+            [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.inference :as inf]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
@@ -691,3 +692,25 @@
                 (get-in off [:hierarchy :spawn :evidence-window])))
     (is (nil? (get-in off [:hierarchy :spawn :fe-baseline]))
         "free-energy growth ablation omits the baseline route")))
+
+
+(deftest observation-packet-separates-sp-evidence-from-tm-context
+  (let [inf {:width 16 :config {:max-observe-bits 64}}
+        ctx {:features [0 1]
+             :spatial-columns [4 5]
+             :htm {:params {:cells-per-column 2}
+                   :active-cells [0 1]
+                   :prev-predicted-cells [2 3]
+                   :predicted-cells [2 3]
+                   :winner-cells [4 5]}}
+        packet (hobs/observation-packet inf ctx)]
+    (is (= [4 5] (:emission-bits packet))
+        "SP columns are the observation likelihood bits")
+    (is (= [1] (:predicted-columns packet))
+        "TM predictions remain separate prior/error signals")
+    (is (= [4 5] (:context-bits packet))
+        "winner-cell trajectory context is not observation evidence")
+    (is (= 1.0 (double (:burst-rate packet))))
+    (is (not-any? #{2 3 4 5} (:predicted-columns packet)))
+    (is (not-any? #{0 1} (:context-bits packet)))
+    (is (every? #{4 5} (:emission-bits packet)))))

@@ -16,6 +16,7 @@
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.habitual :as habitual]
+            [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.arrays :as arrays]
             [holon.columns.spatial-pooler :as sp]
@@ -1124,7 +1125,10 @@
         ctx4 (cond-> ctx4-pre
                rt-hierarchy (assoc :hierarchy
                                    (or prepared-hierarchy rt-hierarchy)))
-        ctx4-inf (hierarchy-runtime/attach-inference ctx4 runtime)
+        ctx4-inf (hierarchy-runtime/attach-inference
+                  (assoc ctx4 :observation-packet
+                         (hobs/observation-packet (:inference runtime) ctx4))
+                  runtime)
         dec-fn (require-collab collab :decision)
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)

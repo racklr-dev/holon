@@ -122,6 +122,13 @@
                                      :floor floor})]
     (mapv + base prior)))
 
+(defn temporal-prediction-context
+  "Return TM prior/prediction-error inputs separately from observation evidence.
+  Predicted columns and burst rate must not be added to emission bit sets."
+  [{:keys [predicted-columns burst-rate]}]
+  {:predicted-columns (vec (or predicted-columns []))
+   :burst-rate (double (or burst-rate 0.0))})
+
 (defn sojourn-hazard
   "Gamma-Poisson sojourn exit hazard h = rate/(shape+rate), the plug-in
   geometric hazard matching predictive duration mean 1 + shape/rate = 1/h."

@@ -1,8 +1,7 @@
 (ns holon.agent.hierarchical-inference-observation
   "Observation projection, state-channel potentials and per-block attention
   maps for hierarchical active inference."
-  (:require [holon.canonical :as canon]
-            [holon.sensorimotor :as sm]))
+  (:require [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
 
@@ -42,7 +41,7 @@
             scaled (mapv #(* extra (/ (double %) (double total))) sizes)
             floors (mapv #(long (Math/floor (double %))) scaled)
             used (reduce + floors)
-            order (vec (sort-by (fn [[i s f]] [(- (double s) (double (nth floors i)))
+            order (vec (sort-by (fn [[i s _]] [(- (double s) (double (nth floors i)))
                                                (long i)])
                                 (map-indexed (fn [i f] [i f (nth sizes i)])
                                              scaled)))
@@ -61,13 +60,40 @@
 (defn observe-bits [inf ctx]
   (let [bits (vec (sort (distinct (filter #(and (integer? %)
                                                   (<= 0 (long %) (dec (long (:width inf)))))
-                                              (or (:features ctx) (:spatial-columns ctx) [])))))
+                                              (or (:spatial-columns ctx) (:features ctx) [])))))
         cap (long (get-in (:config inf) [:max-observe-bits]))
         groups (block-groups bits (observe-blocks inf ctx))
         quotas (allocate-quotas (mapv count groups) cap)]
     (if (<= (count bits) cap)
       bits
       (vec (sort (distinct (mapcat sample-block-bits groups quotas)))))))
+
+(defn- columns-for-cells [cells-per-column cells]
+  (let [cpc (max 1 (long (or cells-per-column 1)))]
+    (vec (sort (distinct (map #(quot (long %) cpc) cells))))))
+
+(defn- burst-rate-for [htm]
+  (let [cpc (get-in htm [:params :cells-per-column] 1)
+        active (get htm :active-cells)
+        previous (get htm :prev-predicted-cells)]
+    (if (and active previous (pos? (count active)))
+      (let [active-cols (columns-for-cells cpc active)
+            previous-cols (set (columns-for-cells cpc previous))
+            bursts (count (remove previous-cols active-cols))]
+        (/ (double bursts) (double (count active-cols))))
+      0.0)))
+
+(defn observation-packet
+  "Separate SP observation evidence from TM prior predictions and winner-cell
+  trajectory context. Only :emission-bits may enter P(observation|state)."
+  [inf ctx]
+  (let [htm (:htm ctx)
+        cpc (get-in htm [:params :cells-per-column] 1)]
+    {:emission-bits (observe-bits inf ctx)
+     :predicted-columns (when (:predicted-cells htm)
+                          (columns-for-cells cpc (:predicted-cells htm)))
+     :context-bits (vec (sort (distinct (map long (:winner-cells htm)))))
+     :burst-rate (burst-rate-for htm)}))
 
 (defn- current-regions [ctx]
   (or (get-in ctx [:regions :regions])

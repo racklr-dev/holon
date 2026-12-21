@@ -132,10 +132,11 @@
   [inf ctx]
   (let [synced (hmodel/sync-state inf ctx)
         cfg (:config synced)
-        bits (hmodel/observe-bits synced ctx)
+        bits (or (get-in ctx [:observation-packet :emission-bits])
+                 (hmodel/observe-bits synced ctx))
         log-psi (hmodel/build-log-psi synced cfg ctx bits)
         active (hcontrol/active-option (:hierarchy ctx))
-        {:keys [result0 capped]} (run-learner synced ctx log-psi active)
+        {:keys [capped]} (run-learner synced ctx log-psi active)
         [learner1a result1 metrics0] capped
         [learner1 result] (apply-bp-ablation learner1a result1 log-psi cfg)]
     (complete-step {:synced synced :cfg cfg :bits bits :active active
