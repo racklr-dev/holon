@@ -702,34 +702,39 @@
                [a (arbiter-features-for config ctx phi a)]))
     {}))
 
-(defn- arbiter-observe [arb action features target]
-  (arbiter/observe arb action features target))
+(defn- arbiter-observe
+  ([arb action features target]
+   (arbiter/observe arb action features target))
+  ([arb action features target eta-scale]
+   (if (and eta-scale (not (== 1.0 (double eta-scale))))
+     (arbiter/observe arb action features target {:eta-scale eta-scale})
+     (arbiter/observe arb action features target))))
 
 (defn- arbiter-update-pending
-  [{:keys [arb config ctx phi pending]}]
+  [{:keys [arb config ctx phi pending eta-scale]}]
   (if (and arb (arbiter-bootstrap? config) (:arbiter-features pending))
     (let [next-fm (arbiter-feature-map config ctx arb phi)
           target (arbiter/td-target arb (:reward pending)
                                     (arbiter-gamma config)
                                     {:next-features-by-id next-fm})]
       (arbiter-observe arb (:action pending)
-                       (:arbiter-features pending) target))
+                       (:arbiter-features pending) target eta-scale))
     arb))
 
 (defn- arbiter-update-current
-  [{:keys [arb config ctx phi action credited done? supplied? next-phi]}]
+  [{:keys [arb config ctx phi action credited done? supplied? next-phi eta-scale]}]
   (if-not arb
     nil
     (let [fs (arbiter-features-for config ctx phi action)]
       (cond
-        done? (arbiter-observe arb action fs credited)
+        done? (arbiter-observe arb action fs credited eta-scale)
         supplied?
         (let [next-fm (arbiter-feature-map config ctx arb next-phi)
               target (arbiter/td-target arb credited (arbiter-gamma config)
                                         {:next-features-by-id next-fm})]
-          (arbiter-observe arb action fs target))
+          (arbiter-observe arb action fs target eta-scale))
         (arbiter-bootstrap? config) arb
-        :else (arbiter-observe arb action fs credited)))))
+        :else (arbiter-observe arb action fs credited eta-scale)))))
 
 (defn- sample-combine-mode? [combine-cfg]
   (or (= :sample (:selection-mode combine-cfg))
@@ -843,6 +848,8 @@
           (requiring-resolve
            'holon.sensorimotor.precision-attention/attention-opts)
           :scale (requiring-resolve 'holon.sensorimotor.precision-attention/scale)
+          :gain-factor
+          (requiring-resolve 'holon.sensorimotor.precision-attention/gain-factor)
           :efe-opts
           (requiring-resolve 'holon.sensorimotor.precision-attention/efe-opts)}))
 
@@ -1043,28 +1050,34 @@
       :max-delta (or (:habitual-distill-max-delta config) 0.1)})))
 
 (defn- learn-arbiters
-  [{:keys [config ctx phi action credited done? custom pending arb-features]}]
+  [{:keys [config ctx phi action credited done? custom pending arb-features eta-scale]}]
   (let [af (or arb-features
                (when (and (:arbiter ctx) (arbiter-bootstrap? config))
                  (arbiter-features-for config ctx phi action)))
         arb0 (arbiter-update-pending
               {:arb (:arbiter ctx) :config config :ctx ctx :phi phi
-               :pending pending})
+               :pending pending :eta-scale eta-scale})
         arb' (arbiter-update-current
               {:arb arb0 :config config :ctx ctx :phi phi :action action
                :credited credited :done? done?
-               :supplied? (:supplied? custom) :next-phi (:value custom)})]
+               :supplied? (:supplied? custom) :next-phi (:value custom)
+               :eta-scale eta-scale})]
     {:arbiter arb' :arbiter-features af}))
 
 (defn- standard-learn [config ctx]
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
         done? (boolean (:terminal? env-result))
-        [credit' credited0] (credit/compose (:credit ctx)
-                                             (learn-signals config ctx env-result reward))
-        credited (if (:precision-gain? config)
-            ((:scale @precision-fns) config ctx credited0)
-            credited0)
+        precision? (boolean (:precision-gain? config))
+        gain (if precision?
+               (double ((:gain-factor @precision-fns) config ctx))
+               1.0)
+        signals (learn-signals config ctx env-result reward)
+        [credit' credited0] (if precision?
+                              (credit/compose (:credit ctx) signals
+                                              {:eta-scale gain})
+                              (credit/compose (:credit ctx) signals))
+        credited credited0
         outcome-goals (outcome-goals-for config ctx env-result)
         pending (:habitual-pending ctx)
         action (long action)
@@ -1072,16 +1085,19 @@
         {arb' :arbiter arb-features :arbiter-features}
         (learn-arbiters {:config config :ctx ctx :phi phi :action action
                          :credited credited :done? done? :custom custom
-                         :pending pending})
+                         :pending pending :eta-scale gain})
         habitual0 (:habitual ctx)
         trace-opts (trace-cut-opts config)
+        eta-opts (if precision? {:eta-scale gain} {})
         habitual1 (if pending
                     (habitual/learn habitual0 (:phi pending) (:action pending)
                                     (:reward pending) phi false
-                                    (pending-learn-opts pending trace-opts))
+                                    (merge (pending-learn-opts pending trace-opts)
+                                           eta-opts))
                     habitual0)
-        opts (assoc (learn-update-opts config ctx action)
-                    :arbiter-features arb-features)
+        opts (cond-> (assoc (learn-update-opts config ctx action)
+                            :arbiter-features arb-features)
+               precision? (assoc :eta-scale gain))
         [hab' pending']
         (cond
           done?

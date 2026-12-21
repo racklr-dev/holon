@@ -67,9 +67,8 @@
         scale (max (double floor) ema)]
     [ema (if (pos? scale) (/ (double x) scale) 0.0)]))
 
-(defn- compose-channel-normalized [credit signals cn]
-  (let [rate (double (:scale-rate credit))
-        floor (double (:scale-floor credit))
+(defn- compose-channel-normalized [credit signals cn rate]
+  (let [floor (double (:scale-floor credit))
         channels [[:drive :drive-reduction :w-drive]
                   [:env :env-reward :w-env]
                   [:feedback :feedback :w-feedback]
@@ -116,14 +115,20 @@
   preserved and no centering: n_c = s_c / max(floor, ema_c'). The weighted
   normalized sum raw_norm = sum_c w_c*n_c then goes through the existing
   outer abs-EMA scaling and is recorded as :last-raw; channel EMAs are kept
-  under :channel-ema."
-  [credit signals]
-  (let [rate (double (:scale-rate credit))
-        floor (double (:scale-floor credit))
-        cn (:channel-ema credit)
-        rc (:reward-centering credit)]
+  under :channel-ema.
+
+  Optional `opts` {:eta-scale s} temporarily scales the adaptive EMA learning
+  rate :scale-rate by s for this compose call (stored :scale-rate is
+  unchanged); default 1.0 preserves bit-identical behavior."
+  ([credit signals] (compose credit signals nil))
+  ([credit signals opts]
+   (let [eta-scale (double (or (:eta-scale opts) 1.0))
+         rate (* (double (:scale-rate credit)) eta-scale)
+         floor (double (:scale-floor credit))
+         cn (:channel-ema credit)
+         rc (:reward-centering credit)]
     (if cn
-      (compose-channel-normalized credit signals cn)
+      (compose-channel-normalized credit signals cn rate)
       (let [raw (raw-reward credit signals)]
         (if-not rc
           (let [ema (+ (* (- 1.0 rate) (double (:ema credit)))
@@ -157,4 +162,4 @@
                            :last-scaled scaled)]
             [(assoc credit :ema ema :scale scale :last-raw raw
                     :reward-centering rc')
-             scaled]))))))
+             scaled])))))))

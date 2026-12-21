@@ -458,17 +458,27 @@
   retain their stored variance+timestamp and are evaluated lazily at
   select/candidate-state (no W-length allocation/scan per observe). Then exact
   diagonal Gaussian linear update on the observed candidate's active
-  features. Returns a new arbiter; does not mutate input arrays or maps."
-  [arb id features y]
-  (when-not (contains? (:active arb) id)
-    (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
-  (let [w (long (:feature-width arb))
-        fs (sparse-features features w)
-        forget (double (:forget arb))
-        prior (double (:prior-var arb))
-        s2 (double (:sigma2 arb))
-        yy (double y)
-        new-clock (inc (long (:clock arb)))
+  features. Optional opts {:eta-scale s} scales the posterior-mean update
+  gain (default 1.0 bit-identical; variance posterior update is unchanged).
+  Returns a new arbiter; does not mutate input arrays or maps."
+  ([arb id features y] (observe arb id features y nil))
+  ([arb id features y opts]
+   (when-not (contains? (:active arb) id)
+     (throw (ex-info "cannot observe inactive arbiter candidate" {:id id})))
+   (let [w (long (:feature-width arb))
+         fs (sparse-features features w)
+         forget (double (:forget arb))
+         prior (double (:prior-var arb))
+         s2 (double (:sigma2 arb))
+         yy (double y)
+         eta-scale (double (or (:eta-scale opts) 1.0))
+         _ (when-not (and (number? eta-scale)
+                          (== eta-scale eta-scale)
+                          (pos? eta-scale)
+                          (< (Math/abs eta-scale) Double/POSITIVE_INFINITY))
+             (throw (ex-info "arbiter :eta-scale must be positive finite"
+                             {:eta-scale eta-scale})))
+         new-clock (inc (long (:clock arb)))
         st (get-in arb [:active id])
         local (- new-clock (long (:offset st)))
         feat (:feat st)
@@ -493,11 +503,15 @@
                 (if (< i k)
                   (let [f (long (nth fs i))
                         v (aget vbuf i)
-                        new-mu (+ (aget mbuf i) (* (/ v denom) err))
+                        mu-step (* (/ v denom) err)
+                        new-mu (+ (aget mbuf i)
+                                  (if (== eta-scale 1.0)
+                                    mu-step
+                                    (* eta-scale mu-step)))
                         new-v (max 0.0 (* v (/ (+ s2 (- sum-v v)) denom)))]
                     (recur (inc i) (assoc fm f [new-mu new-v local])))
                   fm))
         st' (assoc st :feat feat')]
     (-> arb
         (assoc :clock new-clock)
-        (assoc-in [:active id] st'))))
+        (assoc-in [:active id] st')))))
