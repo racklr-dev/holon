@@ -396,9 +396,16 @@
                    :habitual-distill-max-uncertainty 1.0
                    :habitual-distill-max-delta 0.05})]
       (is (pos? (long (or (:distill-step (:habitual on)) 0)))
-          "confident EFE posterior distills into habitual weights")
+          "confident policy posterior distills into habitual weights")
       (is (not= (:weights (:habitual off))
-                (:weights (:habitual on))))))
+                (:weights (:habitual on))))
+      (let [sel (get-in on [:decision :selection])
+            last-distill (:last-distill (:habitual on))]
+        (is (= (apply max (vals (:scores sel)))
+               (double (:confidence last-distill)))
+            "runtime distillation targets the unified policy posterior")
+        (is (= (:planning-uncertainty sel)
+               (double (:uncertainty last-distill)))))))
   (testing "log-linear selection reports policy complexity in telemetry"
     (let [base (synthetic-opts)
           opts (assoc-in base [:config :combine]

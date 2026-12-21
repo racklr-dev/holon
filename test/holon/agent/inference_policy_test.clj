@@ -94,6 +94,23 @@
     (is (= (:action sel) (:action res)))
     (is (= (:scores sel) (:policy-posterior res)))))
 
+(deftest distill-target-derives-posterior-probs-margin-and-uncertainty
+  (let [sel {:scores {0 0.7 1 0.3} :uncertainty 0.4}
+        target (policy/distill-target sel {:efe {:uncertainty 0.9}})
+        no-unc (policy/distill-target
+                {:scores {0 0.8 1 0.2} :planning-uncertainty 0.25}
+                {:efe {:uncertainty 0.9}})]
+    (is (= {0 0.7 1 0.3} (:action-probs target)))
+    (is (= {0 0.7 1 0.3} (:probs target)))
+    (is (approx? 0.4 (:margin target) 1e-12))
+    (is (approx? 0.4 (:uncertainty target) 1e-12))
+    (is (approx? 0.6 (:margin no-unc) 1e-12))
+    (is (approx? 0.25 (:uncertainty no-unc) 1e-12))
+    (is (approx? 0.9 (:uncertainty
+                      (policy/distill-target {:scores {0 0.5 1 0.5}}
+                                             {:efe {:uncertainty 0.9}}))
+                 1e-12))))
+
 (deftest arbiter-raw-precision-relative-to-prior-var-and-thompson
   (let [props {:scores {0 0.0 1 1.0}
                :means {0 2.0 1 0.0}

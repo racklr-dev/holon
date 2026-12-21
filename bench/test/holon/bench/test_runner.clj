@@ -8,6 +8,7 @@
             [holon.bench.inference-learning-test]
             [holon.bench.hierarchical-inference-test]
             [holon.bench.inference-promotion-test]
+            [holon.bench.retirement-ablation-test]
             [holon.bench.perception-test]
             [holon.bench.s1c-c0-test]
             [holon.bench.size-sweep-test]
@@ -22,6 +23,7 @@
     holon.bench.inference-learning-test
     holon.bench.hierarchical-inference-test
     holon.bench.inference-promotion-test
+    holon.bench.retirement-ablation-test
     holon.bench.perception-test
     holon.bench.s1c-c0-test
     holon.bench.size-sweep-test
