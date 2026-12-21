@@ -168,15 +168,59 @@
          m)))
    model row))
 
+(defn- spawn-option-target [model candidate u v]
+  (let [m2b (:micro->basin candidate)
+        su (get m2b u)
+        tv (get m2b v)
+        sp-oid (cond
+                 (or (nil? su) (nil? tv)) nil
+                 (= su tv) (sm/stay-option-id su)
+                 :else (sm/reach-option-id su tv))]
+    (when (and sp-oid (contains? (:options model) sp-oid))
+      [su sp-oid])))
+
+(defn- scale-outcome-row [row w]
+  (into {} (for [[o c] row] [(long o) (* (double w) (double c))])))
+
+(defn- add-outcome-share [model k orow w]
+  (update-in model [:outcome-counts k]
+             (fn [old]
+               (merge-with + (or old {}) (scale-outcome-row orow w)))))
+
+(defn- add-spawn-target-outcomes [model {:keys [candidate u orow row ttotal]}]
+  (reduce-kv
+   (fn [m2 v c]
+     (if-let [[su sp-oid] (spawn-option-target m2 candidate u v)]
+       (add-outcome-share m2 [su sp-oid] orow (/ (double c) ttotal))
+       m2))
+   model row))
+
+(defn- add-spawn-row-outcomes
+  [model {:keys [candidate top-model u oid row]}]
+  (let [orow (seq (get-in top-model [:outcome-counts [u oid]]))
+        ttotal (reduce + 0.0 (vals row))]
+    (if (and orow (pos? ttotal))
+      (add-spawn-target-outcomes
+       model {:candidate candidate :u u :orow orow :row row :ttotal ttotal})
+      model)))
+
+(defn- add-spawn-outcomes [model candidate top-model]
+  (reduce-kv
+   (fn [m [u oid] row]
+     (add-spawn-row-outcomes
+      m {:candidate candidate :top-model top-model :u u :oid oid :row row}))
+   model (:transition-counts top-model)))
+
 (defn- seed-spawned-evidence [model]
   (let [total (reduce + 0.0
                       (mapcat vals (vals (:transition-counts model))))]
     (assoc model :observations (long (Math/round total)))))
 
-(defn- seed-spawned-model [model candidate counts]
+(defn- seed-spawned-model [model candidate counts top-model]
   (let [m2b (:micro->basin candidate)
         seeded (reduce-kv (fn [m u row] (add-spawn-row m m2b u row))
-                          model counts)]
+                          model counts)
+        seeded (add-spawn-outcomes seeded candidate top-model)]
     (seed-spawned-evidence seeded)))
 
 (defn- spawned-level [coord candidate counts]
@@ -186,7 +230,8 @@
              idx candidate
              {:config (:config coord) :outcome-schema (:outcome-schema top)
               :current-micro (get-in top [:current :basin])})
-        model (seed-spawned-model (:semimarkov lvl) candidate counts)]
+        model (seed-spawned-model (:semimarkov lvl) candidate counts
+                                  (:semimarkov top))]
     (assoc lvl :semimarkov model
                :options (planner/option-records model))))
 
