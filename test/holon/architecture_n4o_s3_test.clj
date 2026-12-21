@@ -62,6 +62,26 @@
         (is (apply < (drop 2 vals))
             "potential decreases monotonically with distance from the goal")))))
 
+(deftest diffuse-potential-bellman-max-bounded-and-target-dominant
+  (testing "self-looping portal cannot grow above target potential"
+    (let [rows {:portal {:portal 1.0} :target {}}
+          v0 {:portal 0.9 :target 1.0}
+          v (graph/diffuse-potential rows v0 {:steps 25 :decay 0.85})]
+      (is (<= (apply max (vals v)) 1.0)
+          (str "bellman max backup keeps potential bounded by max V0: " v))
+      (is (approx= 0.9 (double (get v :portal)))
+          "self-loop 0.85*0.9 < base 0.9 preserves portal level")
+      (is (approx= 1.0 (double (get v :target))))
+      (is (> (double (get v :target)) (double (get v :portal))))))
+  (testing "high-dwell target self-loop stays bounded at V0"
+    (let [rows {:start {:target 1.0} :target {:target 1.0}}
+          v0 {:target 1.0}
+          v (graph/diffuse-potential rows v0 {:steps 25 :decay 0.85})]
+      (is (approx= 1.0 (double (get v :target)))
+          "target self-loop does not inflate toward V0/(1-decay)")
+      (is (approx= 0.85 (double (get v :start))))
+      (is (<= (apply max (vals v)) 1.0)))))
+
 (defn- h-schema []
   (grounding/make-outcome-schema
    [{:id :health :setpoint 1.0 :range [0.5 1.0] :weight 1.0
@@ -115,6 +135,8 @@
                         {:needs {} :total-drive 0.0} 0.0))]
     (is (= {:m4 1.0} v0)
         "default steps=0 preserves the flat target potential")
+    (is (<= (apply max (vals v)) (+ 1.0 1.0e-9))
+        "projected target self-loop potential stays bounded by max V0")
     (is (> (double (get v :m4)) (double (get v :m3))))
     (is (> (double (get v :m3)) (double (get v :m2))))
     (is (> (double (get v :m2)) (double (get v :m1))))
