@@ -86,9 +86,9 @@
                                       :decision-state (long (:state e 0))))
                     :step (fn [e a]
                             (let [r (orig-step e a)
-                                  s (long (get-in r [:env :state] 0))]
+                                  n (- 1 (long (:state e 0)))]
                               (assoc r :env
-                                     (assoc (:env r) :state (- 1 s))))))
+                                     (assoc (:env r) :state n)))))
         cfg (assoc (:config base)
                    :grounding {:max-active 4 :threshold 0.05
                                :state-fn (fn [ctx]

@@ -129,6 +129,33 @@
          :transition-counts (merge-state-count-vector model si ri true)
          :outcome-counts (merge-state-count-vector model si ri false)))
 
+(defn sync-action-model-indices
+  "Sync action-model :active-state-indices with active registry state indices.
+  Sets the key when the model tracks it or the registry has active states;
+  preserves cached prepared matrices when the set is unchanged."
+  [model registry]
+  (if (and model registry)
+    (let [idxs (registry-state-indices registry)]
+      (if (or (contains? model :active-state-indices) (seq idxs))
+        (belief/set-active-state-indices model idxs)
+        model))
+    model))
+
+(defn reattach-action-model-caches
+  "Reattach prepared-cache metadata to action models in cloned runtime state
+  maps after arrays/clone-value strips metadata."
+  [source target]
+  (reduce (fn [t path]
+            (let [s (get-in source path)
+                  tm (get-in target path)]
+              (if (and (map? s) (map? tm) (= :action-model (:type s)))
+                (let [holder (belief/prepared-cache-holder s)]
+                  (assoc-in t path
+                            (belief/with-prepared-cache
+                              tm (when holder @holder))))
+                t)))
+          target [[:regions :action-model] [:beliefs :action-model]]))
+
 (defn merge-states
   "Merge retired state into survivor: collapse outgoing rows and incoming
   columns of the retired latent state into the survivor for both transition

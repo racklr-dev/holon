@@ -260,7 +260,7 @@
     (validate-action-model-extras! {:states (:states model)
                                     :active-state-indices idxs})
     (if (= idxs (:active-state-indices model))
-      (reset-prepared-cache model)
+      model
       (reset-prepared-cache (assoc model :active-state-indices idxs)))))
 
 (defn- action-model-int [label x]
@@ -346,15 +346,20 @@
         (reset-prepared-cache model))
       (with-prepared-cache model nil))))
 
+(defn- union-active-indices [model s s']
+  (when (contains? model :active-state-indices)
+    (vec (sort (distinct (conj (vec (:active-state-indices model)) s s'))))))
+
 (defn action-model-update
   "Observe one action-conditioned transition and outcome:
   (s, a) -> (s', o). Existing counts decay by :forget before the new counts
-  are incremented. Returns updated model."
+  are incremented. When :active-state-indices is tracked, union state and
+  next-state into the active set and reset the prepared cache on change;
+  otherwise refresh the cached row incrementally."
   [model action state next-state outcome]
   (let [[a s o] (check-action-model-indices model action state outcome)
         S (long (:states model))
         O (long (:outcomes model))
-        A (long (:actions model))
         s' (long next-state)]
     (when-not (and (>= s' 0) (< s' S))
       (throw (ex-info "action model next-state out of range"
@@ -377,13 +382,15 @@
                 (reduce (fn [v k]
                           (let [idx (+ o-base (long k))]
                             (assoc v idx (* r (double (nth v idx))))))
-                        oc (range O)))]
-      (refresh-updated-cache
-       (assoc model
-              :transition-counts (assoc tc' tidx (inc (double (nth tc' tidx))))
-              :outcome-counts (assoc oc' oidx (inc (double (nth oc' oidx))))
-              :observations (inc (long (:observations model 0))))
-       model a s))))
+                        oc (range O)))
+          updated (assoc model
+                         :transition-counts (assoc tc' tidx (inc (double (nth tc' tidx))))
+                         :outcome-counts (assoc oc' oidx (inc (double (nth oc' oidx))))
+                         :observations (inc (long (:observations model 0))))
+          active' (union-active-indices model s s')]
+      (if (and active' (not= active' (:active-state-indices model)))
+        (reset-prepared-cache (assoc updated :active-state-indices active'))
+        (refresh-updated-cache updated model a s)))))
 
 (defn forget-action-model
   "Discount all action-model counts by factor in [0,1]."
@@ -460,17 +467,18 @@
 (defn- dirichlet-probs [counts prior offset n]
   (canon/dirichlet-vector counts (double prior) (long offset) (long n)))
 
-(defn- transition-row-sum [counts ^long offset ^long S]
-  (reduce + 0.0
-          (for [i (range S)] (double (nth counts (+ offset i))))))
-
 (defn- active-transition-probs [model ^long offset]
   (let [S (long (:states model)) prior (double (:prior model))
         counts (:transition-counts model) active (:active-state-indices model)
-        active-set (set active) na (count active) unseen (- S na)
+        counted (for [i (range S) :when (not (zero? (double (nth counts (+ offset i)))))]
+                  i)
+        active-set (into (set active) counted) na (count active-set)
+        unseen (- S na)
+        active-sum (reduce + 0.0
+                           (for [i active-set]
+                             (double (nth counts (+ offset i)))))
         novelty (double (or (:novelty-prior model) prior))
-        denom (+ (* na prior) (if (pos? unseen) novelty 0.0)
-                 (transition-row-sum counts offset S))
+        denom (+ (* na prior) (if (pos? unseen) novelty 0.0) active-sum)
         unseen-each (if (pos? unseen)
                       (/ (/ novelty (double unseen)) denom) 0.0)]
     (vec (for [i (range S)]

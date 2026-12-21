@@ -648,7 +648,7 @@
     (contains? config :habitual-explore?)
     (assoc :habitual-explore? (boolean (:habitual-explore? config)))))
 
-(defn- decision-result [{:keys [res phi ground-res]}]
+(defn- decision-result [{:keys [res phi ground-res model]}]
   (cond-> {:head (:head res)
            :selection (:selection res)
            :efe (:efe res)
@@ -660,16 +660,29 @@
            :arbiter-proposal (:arbiter-proposal res)
            :phi phi
            :arbiter (:arbiter res)}
+    (some? model)
+    (assoc :action-model model)
     (some? (:habitual-state res))
     (assoc :habitual-state (:habitual-state res))
     (some? (get-in res [:selection :rng-state]))
     (assoc :action-rng-state (long (get-in res [:selection :rng-state])))
     (:grounding ground-res) (assoc :grounding (:grounding ground-res))))
 
+(defn- sync-grounding-models [regions beliefs grounding]
+  (let [model (or (:action-model regions) (:action-model beliefs))]
+    (if (and model grounding)
+      (let [synced (grounding/sync-action-model-indices
+                    model (:registry grounding))]
+        (if (identical? synced model)
+          [regions beliefs]
+          [(assoc regions :action-model synced)
+           (assoc beliefs :action-model synced)]))
+      [regions beliefs])))
+
 (defn- standard-decision [action-space descriptor config ctx]
-  (let [model (or (:action-model (:regions ctx))
-                  (get-in ctx [:beliefs :action-model]))]
-    (when-not model
+  (let [model0 (or (:action-model (:regions ctx))
+                   (get-in ctx [:beliefs :action-model]))]
+    (when-not model0
       (fail! "standard decision needs a regions action-model" {}))
     (let [phi ((or (:joint-features config)
                    (fn [ctx] (standard-joint-sdr descriptor config ctx)))
@@ -680,6 +693,9 @@
                   grounded-prefs grounded-prefs
                   :else (:preferences config))
           ground-res (resolve-current-ground-state config ctx)
+          model (if-let [registry (get-in ground-res [:grounding :registry])]
+                  (grounding/sync-action-model-indices model0 registry)
+                  model0)
           ground-state (:state-index ground-res)
           state (cond
                   (:decision-state-fn config) ((:decision-state-fn config) ctx)
@@ -710,7 +726,8 @@
                (decision-call-opts {:ctx ctx :config config :model model
                                     :opts opts :phi phi
                                     :arb-features arb-features}))]
-      (decision-result {:res res :phi phi :ground-res ground-res}))))
+      (decision-result {:res res :phi phi :ground-res ground-res
+                        :model model}))))
 
 (defn- base-credit-signals [env-result reward]
   (or (:signals env-result)
@@ -1077,12 +1094,20 @@
                   :config cfg :include? (:include-collaborators opts)})
         collab (merge (hierarchy-runtime/collab collab0 opts cfg)
                       (or (:collaborators opts) {}))
-        regions0 (clone-state (or (:regions initial)
-                                  (fail! "runtime :initial needs :regions" {})))
-        beliefs0 (clone-state (or (:beliefs initial)
-                                  (if-let [am (:action-model regions0)]
-                                    {:action-model am}
-                                    {})))
+        regions-src (or (:regions initial)
+                        (fail! "runtime :initial needs :regions" {}))
+        regions0 (-> (grounding/reattach-action-model-caches
+                      {:regions regions-src}
+                      {:regions (clone-state regions-src)})
+                     :regions)
+        beliefs-src (or (:beliefs initial)
+                        (if-let [am (:action-model regions-src)]
+                          {:action-model am}
+                          {}))
+        beliefs0 (-> (grounding/reattach-action-model-caches
+                      {:beliefs beliefs-src}
+                      {:beliefs (clone-state beliefs-src)})
+                     :beliefs)
         decision0 (clone-state (or (:decision initial)
                                    {:head (region-decision/make-head)
                                     :selection nil :efe nil :action nil}))
@@ -1185,7 +1210,8 @@
         copied (cond
                  (not (validate-state? runtime)) (arrays/clone-value state)
                  snapshot? (sm/snapshot-state state)
-                 :else (sm/restore-state state))]
+                 :else (sm/restore-state state))
+        copied (grounding/reattach-action-model-caches state copied)]
     (assoc copied
            ::config (::config runtime)
            ::collaborators (::collaborators runtime))))
@@ -1408,6 +1434,16 @@
         _ (when-not (some? action)
             (fail! "decision collaborator did not return an :action"
                    {:result (dissoc dec-res :selection :efe :head)}))
+        dec-model (:action-model dec-res)
+        regions1 (if (some? dec-model)
+                   (assoc regions' :action-model dec-model)
+                   regions')
+        dec-beliefs (if (contains? dec-res :beliefs)
+                      (:beliefs dec-res) beliefs')
+        beliefs1 (if (some? dec-model)
+                   (assoc dec-beliefs :action-model dec-model)
+                   dec-beliefs)
+        ctx4b (assoc ctx4 :regions regions1 :beliefs beliefs1)
         raw-actions (or (:action-vector dec-res)
                         (if (map? action) action
                             (if (sequential? action) action [action])))
@@ -1452,9 +1488,12 @@
         grounding' (update-grounding {:grounding grounding0
                                       :config grounding-cfg :deltas deltas
                                       :events (:events env-result) :needs needs
-                                      :ctx ctx4 :env-result env-result
+                                      :ctx ctx4b :env-result env-result
                                       :action-id action-id :terminal? terminal?
                                       :observation sm-obs})
+        [regions2 beliefs2] (if grounding'
+                              (sync-grounding-models regions1 beliefs1 grounding')
+                              [regions1 beliefs1])
         skill' (observe-skills {:skill-tables skill-tables :skill-cfg skill-cfg
                                 :skill-cues skill-cues :action-id action-id
                                 :env-result env-result :terminal? terminal?
@@ -1478,7 +1517,9 @@
                          (or (:drive-reduction env-result)
                              (:drive-reduction (:signals env-result))
                              (drive-reduction-for need-for-drive need-values next-values)))
-        ctx5 (assoc ctx4
+        ctx5 (assoc ctx4b
+                    :regions regions2
+                    :beliefs beliefs2
                     :curiosity-reward curiosity-reward
                     :action action-id
                     :action-vector action-vector
@@ -1576,9 +1617,8 @@
                       :spatial-pooler sp'
                       :htm htm-final
                       :scope scope'
-                      :regions regions'
-                      :beliefs (if (contains? dec-res :beliefs)
-                                 (:beliefs dec-res) beliefs')
+                      :regions regions2
+                      :beliefs beliefs2
                       :decision decision'
                       :habitual habitual'
                       :habitual-pending (if terminal?
