@@ -242,6 +242,73 @@
     (is (= 1.0 (get-in inf1 [:emission :states 0 :n]))
         "emission node keyed by index survives external id binding")))
 
+(defn- basin-hierarchy [micro->basin basin->micros]
+  (let [basins (vec (keys basin->micros))]
+    {:levels [{} {:basin-map {:micro->basin micro->basin
+                              :basin->micros basin->micros}}
+               {:basin-map
+                {:micro->basin (zipmap basins (repeat :root))
+                 :basin->micros {:root basins}}}]}))
+
+(defn- bound-registry []
+  (first (grounding/ensure-state
+          (first (grounding/ensure-state
+                  (grounding/make-state-registry {:max-active 4}) :s0))
+          :s1)))
+
+(defn- remap-context [old-h]
+  (let [am (belief/make-action-model
+            {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        cfg (hinf/normalize-config {})
+        reg (bound-registry)
+        inf0 (hinf/make-state {:runtime-config cfg :action-model am
+                               :width 8 :registry reg :hierarchy old-h})]
+    {:sync (fn [counts new-h]
+             (hmodel/sync-state
+              (assoc-in inf0 [:learner :model :coupling-counts 0] counts)
+              {:action-model am :hierarchy new-h
+               :grounding {:registry reg}
+               :regions {:action-model am}}))}))
+
+(deftest sync-state-remaps-parent-counts-across-split-and-merge
+  (let [old-b {:micro->basin {:s0 :b0 :s1 :b0}
+               :basin->micros {:b0 [:s0 :s1]}}
+        split-b {:micro->basin {:s0 :b0 :s1 :b1}
+                 :basin->micros {:b0 [:s0] :b1 [:s1]}}
+        old-split (basin-hierarchy (:micro->basin old-b) (:basin->micros old-b))
+        new-split (basin-hierarchy (:micro->basin split-b) (:basin->micros split-b))
+        split-ctx (remap-context old-split)
+        split ((:sync split-ctx) {[0 0] 2.0 [0 1] 6.0} new-split)
+        split-counts (get-in split [:learner :model :coupling-counts 0])
+        merge-old-b {:micro->basin {:s0 :b0 :s1 :b1}
+                     :basin->micros {:b0 [:s0] :b1 [:s1]}}
+        merge-new-b {:micro->basin {:s0 :bm :s1 :bm}
+                     :basin->micros {:bm [:s0 :s1]}}
+        merge-old (basin-hierarchy (:micro->basin merge-old-b) (:basin->micros merge-old-b))
+        merge-new (basin-hierarchy (:micro->basin merge-new-b) (:basin->micros merge-new-b))
+        merge-ctx (remap-context merge-old)
+        merged ((:sync merge-ctx) {[0 0] 2.0 [1 1] 6.0} merge-new)
+        merge-counts (get-in merged [:learner :model :coupling-counts 0])]
+    (is (= {[0 0] 1.0 [1 0] 1.0 [0 1] 3.0 [1 1] 3.0}
+           split-counts)
+        "split maps old parent counts onto every new parent basin")
+    (is (= {[0 0] 2.0 [0 1] 6.0} merge-counts)
+        "merge combines old parent rows into surviving parent index")))
+
+(deftest region-channels-use-current-tick-regions
+  (let [bnode {:channel-id :seen :type :binary :K 2
+               :prior {:alpha 1.0 :beta 1.0}
+               :support-bins [{:outcome 0} {:outcome 1}]}
+        rc (var-get (resolve 'holon.agent.hierarchical-inference-model/region-channels))
+        current {:regions {:regions {:r {:channels {:seen bnode}}}}
+                 :runtime {:regions {:regions {:r {:channels {}}}}}}
+        stale {:regions {:regions {:r {:channels {}}}}
+               :runtime {:regions {:regions {:r {:channels {:seen bnode}}}}}}]
+    (is (= {:seen bnode} (rc current))
+        "current ctx regions provide channel options")
+    (is (= {} (rc stale))
+        "previous runtime regions are not read as current channels")))
+
 (deftest runtime-default-is-single-inference-path
   (let [opts (hierarchy-opts)
         r0 (rt/make-runtime opts)
