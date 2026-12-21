@@ -489,12 +489,11 @@
                  schema (vec needs) need-values opts)]
           (mapv #(Math/log (max 1.0e-12 (double %))) p))))))
 
-(defn- grounded-curiosity-id [config runtime env-obs]
+(defn- grounded-curiosity-id [config ctx]
   (when-let [f (get-in config [:grounding :state-fn])]
-    (f {:env-observation env-obs
-        :runtime runtime
-        :config config
-        :grounding (:grounding runtime)})))
+    (f (cond-> ctx
+         (nil? (:grounding ctx))
+         (assoc :grounding (:grounding (:runtime ctx)))))))
 
 (defn- explicit-curiosity-key [config env-obs]
   (or (:curiosity-key env-obs)
@@ -516,7 +515,7 @@
         curiosity? (some? (:curiosity runtime))
         obs-key (when curiosity? (curiosity/observation-key raw))
         scope-id (:scope-fine-id ctx)]
-    (or (when curiosity? (grounded-curiosity-id config runtime env-obs))
+    (or (when curiosity? (grounded-curiosity-id config ctx))
         (:state-id env-obs)
         (:decision-state env-obs)
         (when (some? scope-id)
