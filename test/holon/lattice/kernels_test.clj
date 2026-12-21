@@ -100,6 +100,7 @@
         srcoff (long-array (for [ii (range nn)] (* ii k)))
         srccnt (long-array (repeat nn k))
         chflat (long-array [1 2 3 0 0])
+        chwflat (double-array [0.5 0.75 1.0 0.25 0.5])
         chcnt (long-array [2 1 0 1 0])
         choff (long-array [0 2 3 3 4])
         simhf (rand-arr g (* nn sc) 3.0)
@@ -140,13 +141,21 @@
       (is (= (bits w1) (bits w2)) "widx")
       (is (= (bits om1) (bits om2)) "omw")
       (is (= (bits ea1) (bits ea2)) "effalpha")
-      (let [rates3 (copy rates2)]
+      (let [chwones (double-array [1.0 1.0 1.0 1.0 1.0])
+            rates3 (copy rates2)]
         (k/rate-step-pre-pure! rates2 simhf me1 gc1 kp w1 om1 ea1 alphaoff
-                               srcflat srcoff srccnt chflat choff chcnt order ip2)
-        (is (= (bits rates1) (bits rates2)) "rate-step-pre")
+                               srcflat srcoff srccnt chflat chwones choff chcnt order ip2)
+        (is (= (bits rates1) (bits rates2)) "rate-step-pre unweighted matches batch")
         (k/rate-step-pre! rates3 simhf me2 gc2 kp w2 om2 ea2 alphaoff
-                          srcflat srcoff srccnt chflat choff chcnt order ip2)
-        (is (= (bits rates2) (bits rates3)) "rate-step-pre native")))))
+                          srcflat srcoff srccnt chflat chwones choff chcnt order ip2)
+        (is (= (bits rates2) (bits rates3)) "rate-step-pre native unweighted"))
+      (let [wp (copy rates2) wn (copy rates2)]
+        (k/rate-step-pre-pure! wp simhf me1 gc1 kp w1 om1 ea1 alphaoff
+                               srcflat srcoff srccnt chflat chwflat choff chcnt order ip2)
+        (k/rate-step-pre! wn simhf me2 gc2 kp w2 om2 ea2 alphaoff
+                          srcflat srcoff srccnt chflat chwflat choff chcnt order ip2)
+        (is (= (bits wp) (bits wn)) "rate-step-pre weighted native matches pure")
+        (is (not= (bits wp) (bits rates2)) "weights change projected child sums")))))
 
 (deftest hist-bounds-match-pure-bit-exact
   (let [g (m/rng 77)
@@ -178,7 +187,8 @@
   (let [g (m/rng 91)
         C 3 sc 6 k 3 nn 4
         ch (long-array [1 2])
-        src (long-array [0 1 3])]
+        src (long-array [0 1 3])
+        chw (double-array [0.5 0.75])]
     (doseq [nch [0 2] idx [1 3]]
       (let [base {:lamown (rand-arr g C 2.0) :lam (rand-arr g C 2.0)
                   :lamch (rand-arr g C 2.0) :chsum (rand-arr g C 2.0)
@@ -201,14 +211,14 @@
             dp (double-array [20.0 0.95])]
         (k/own-rate-pure! (:lamown a) (:mu a) (:alpha a) hflat src k C sc)
         (k/blend-pure! (:lam a) (:lamch a) (:chsum a) (:lamown a) (:kappa a)
-                       (:lo a) (:lc a) (:ybar a) lamflat1 ch nch idx C 20.0)
+                       (:lo a) (:lc a) (:ybar a) lamflat1 ch chw nch idx C 20.0)
         (k/fill-issued-pure! (:calibpred a) (:mu a) (:alpha a) (:ybar a)
                              (:kappa a) (:lo a) (:lc a) hflat ybarflat calibflat1
-                             src ch nch idx k C sc 20.0 0.95)
+                             src ch chw nch idx k C sc (double-array [20.0 0.95]))
         (k/predict-issued-node-pure!
          (:lamown b) (:lam b) (:lamch b) (:chsum b) (:calibpred b)
          (:mu b) (:alpha b) (:ybar b) (:kappa b) (:lo b) (:lc b)
-         hflat ybarflat lamflat2 calibflat2 src ch ip dp)
+         hflat ybarflat lamflat2 calibflat2 src ch chw ip dp)
         (doseq [k2 [:lamown :lam :lamch :chsum :calibpred]]
           (is (= (bits (get a k2)) (bits (get b k2))) (str "pure " k2)))
         (is (= (bits lamflat1) (bits lamflat2)))
@@ -220,7 +230,7 @@
           (k/predict-issued-node!
            (:lamown c) (:lam c) (:lamch c) (:chsum c) (:calibpred c)
            (:mu c) (:alpha c) (:ybar c) (:kappa c) (:lo c) (:lc c)
-           hflat ybarflat lamflat3 calibflat3 src ch ip dp)
+           hflat ybarflat lamflat3 calibflat3 src ch chw ip dp)
           (doseq [k2 [:lamown :lam :lamch :chsum :calibpred]]
             (is (= (bits (get b k2)) (bits (get c k2))) (str "native " k2)))
           (is (= (bits lamflat2) (bits lamflat3)))
@@ -414,7 +424,8 @@
         (is (= (bits a) (bits b)) "own-rate"))
       ;; blend leaf and parent
       (doseq [[nch ch] [[0 (long-array 0)] [2 (long-array [0 1])]]]
-        (let [[lam1 lam2] (pair-arrays [(rand-arr g C 0.0)])
+        (let [chw (if (pos? nch) (double-array [0.5 0.75]) (double-array 0))
+              [lam1 lam2] (pair-arrays [(rand-arr g C 0.0)])
               [lamch1 lamch2] (pair-arrays [(rand-arr g C 2.0)])
               [chs1 chs2] (pair-arrays [(rand-arr g C 1.0)])
               [own1 own2] (pair-arrays [(rand-arr g C 2.0)])
@@ -425,17 +436,18 @@
               [lf1 lf2] (pair-arrays [(rand-arr g (* 4 C) 3.0)])]
           (k/blend-pure! (first lam1) (first lamch1) (first chs1) (first own1)
                          (first kp1) (first lo1) (first lc1) (first yb1) (first lf1)
-                         ch nch 2 C 20.0)
+                         ch chw nch 2 C 20.0)
           (k/blend! (first lam2) (first lamch2) (first chs2) (first own2)
                     (first kp2) (first lo2) (first lc2) (first yb2) (first lf2)
-                    ch nch 2 C 20.0)
+                    ch chw nch 2 C 20.0)
           (is (= (bits (first lam1)) (bits (first lam2))) (str "blend lam nch " nch))
           (is (= (bits (first lamch1)) (bits (first lamch2))))
           (is (= (bits (first chs1)) (bits (first chs2))))
           (is (= (bits (first lf1)) (bits (first lf2))))))
       ;; fill-issued
       (doseq [[nch ch] [[0 (long-array 0)] [2 (long-array [0 1])]]]
-        (let [[o1 o2] (pair-arrays [(double-array C)])
+        (let [chw (if (pos? nch) (double-array [0.5 0.75]) (double-array 0))
+              [o1 o2] (pair-arrays [(double-array C)])
               mu (rand-arr g C 3.0)
               alpha (rand-arr g (* C k sc) 2.0)
               ybar (rand-arr g C 3.0)
@@ -446,10 +458,11 @@
               ybarflat (rand-arr g (* 6 C) 3.0)
               [cf1 cf2] (pair-arrays [(rand-arr g (* 4 C) 2.0)])
               src (long-array [0 1 2 3 4 0])]
-          (k/fill-issued-pure! (first o1) mu alpha ybar kappa lo lc hflat ybarflat
-                               (first cf1) src ch nch 2 k C sc 20.0 0.95)
-          (k/fill-issued! (first o2) mu alpha ybar kappa lo lc hflat ybarflat
-                          (first cf2) src ch nch 2 k C sc 20.0 0.95)
+          (let [dpar (double-array [20.0 0.95])]
+            (k/fill-issued-pure! (first o1) mu alpha ybar kappa lo lc hflat ybarflat
+                                 (first cf1) src ch chw nch 2 k C sc dpar)
+            (k/fill-issued! (first o2) mu alpha ybar kappa lo lc hflat ybarflat
+                            (first cf2) src ch chw nch 2 k C sc dpar))
           (is (= (bits (first o1)) (bits (first o2))) (str "fill-issued out nch " nch))
           (is (= (bits (first cf1)) (bits (first cf2))))))
       ;; refresh
@@ -493,11 +506,12 @@
             lo (rand-arr g C 1.0)
             lc (rand-arr g C 1.0)
             src (long-array [0 1 2 3 4 0])
-            ch (long-array [0 1])]
+            ch (long-array [0 1])
+            chw (double-array [0.5 0.75])]
         (k/rate-node-pure! (first rf1) hflat ybarflat alpha mu ybar kappa lo lc
-                           src ch 2 2 k C sc 20.0 0.95)
+                           src ch chw 2 2 k C sc (double-array [20.0 0.95]))
         (k/rate-node! (first rf2) hflat ybarflat alpha mu ybar kappa lo lc
-                      src ch 2 2 k C sc 20.0 0.95)
+                      src ch chw 2 2 k C sc (double-array [20.0 0.95]))
         (is (= (bits (first rf1)) (bits (first rf2))) "rate-node"))
       ;; batched projected rates pure vs native
       (let [nn 4 C 2 sc 4 k 3
@@ -634,7 +648,10 @@
       (aset lflat (+ 21 j) (long (nth [0 1 1 2 1] j))))
     (dotimes [j total-ch]
       (aset lflat (+ 26 j) (long (nth [0 1] j))))
-    (let [pflat (double-array (* 8 nslots))
+    (let [wflat (double-array total-ch)
+          _ (aset wflat 0 0.5)
+          _ (aset wflat 1 0.75)
+          pflat (double-array (* 8 nslots))
           alphaflat (double-array 40)
           calnflat (double-array (* nslots K))
           calposflat (double-array (* nslots K))
@@ -684,10 +701,10 @@
                     (if native?
                       (k/pnb-run-chunk! g gs base-hf sim-hf stateflat pflat alphaflat
                                         calnflat calposflat calscale auxflat factors
-                                        lflat decays edges totalsflat pathsflat ip dpar)
+                                        lflat wflat decays edges totalsflat pathsflat ip dpar)
                       (k/pnb-run-chunk-pure! g gs base-hf sim-hf stateflat pflat alphaflat
                                              calnflat calposflat calscale auxflat factors
-                                             lflat decays edges totalsflat pathsflat ip dpar))
+                                             lflat wflat decays edges totalsflat pathsflat ip dpar))
                     {:g (vec g) :gs (vec gs)
                      :simhf (bits sim-hf) :state (bits stateflat)
                      :factors (bits factors) :totals (bits totalsflat)

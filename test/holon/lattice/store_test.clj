@@ -254,6 +254,29 @@
             "stored sources match regenerated sources on reload")))))
 
 
+(deftest store-round-trip-preserves-perceptual-child-coobservations
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}]}
+        m (reduce (fn [model t]
+                    (let [ch (if (even? (long t)) "c1" "c2")]
+                      (lat/observe! model t
+                                    {"p" (double-array [2.0])
+                                     ch (double-array [2.0])}
+                                    {:active ["p" ch]
+                                     :observation-mode :perceptual})))
+                  (lat/create struct {:channels 1 :forecast-mode :posterior-nb})
+                  (range 20))
+        s (store/memory-store)
+        _ (lst/save-model! s m)
+        back (lst/load-model s)]
+    (is (= [10.0 10.0] (vec (:child-coobs (lat/node m "p")))))
+    (is (= (vec (:child-coobs (lat/node m "p")))
+           (vec (:child-coobs (lat/node back "p")))))
+    (is (models-bit-equal? m back))
+    (is (forecast-bit-equal? (lat/forecast m {:sims 64 :seed 5 :horizon 2})
+                             (lat/forecast back {:sims 64 :seed 5 :horizon 2})))))
+
 (deftest store-round-trip-preserves-action-conditioned-effects
   (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}
                        {:channels 1 :action-count 2 :action-prior-weight 2.0

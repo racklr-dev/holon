@@ -2365,6 +2365,7 @@
                 :srcoff (long-array n)
                 :srccnt (long-array n)
                 :chflat (long-array total-ch)
+                :wflat (double-array total-ch)
                 :choff (long-array n)
                 :chcnt (long-array n)}]
       (#'lat/forecast-pack-params! pctx)
@@ -2394,7 +2395,11 @@
           (is (= (vec (for [q (range nch)]
                         (aget ^longs (:child-idx node) q)))
                  (vec (for [q (range nch)]
-                        (aget ^longs (:chflat pctx) (+ coff q)))))))))))
+                        (aget ^longs (:chflat pctx) (+ coff q))))))
+          (let [[_ weights] (#'lat/child-activity-weights node)]
+            (is (= (vec (for [q (range nch)] (aget ^doubles weights q)))
+                   (vec (for [q (range nch)]
+                          (aget ^doubles (:wflat pctx) (+ coff q))))))))))))
 
 (deftest forecast-phase-shock-level-and-history-steps
   (let [m (lat/create {:nodes [{:id "a" :level 0}]}
@@ -2737,6 +2742,184 @@
           (str "parent dispersion " parent-disp " should not be inflated by sibling sum"))
       (is (= -1 (lat/regime-flag m "p" 0)))
       (is (zero? (double (lat/regime-strength m "p" 0)))))))
+
+(deftest perceptual-coarse-forecasts-reconcile-across-samplers
+  (let [children ["c1" "c2" "c3"]
+        struct {:nodes [{:id "p" :level 1 :children children}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}
+                        {:id "c3" :level 0}]}
+        config (cfg {:channels 1
+                     :decays [0.5 0.93]
+                     :prior-weight 1.0
+                     :alpha-l1 0.0
+                     :prior-normalize :total
+                     :cusum-enabled false
+                     :forecast-mode :posterior-nb})
+        m (reduce (fn [model t]
+                    (let [ch (nth children (mod (long t) 3))]
+                      (lat/observe! model t
+                                    {ch (double-array [2.0])
+                                     "p" (double-array [2.0])}
+                                    {:active [ch "p"]
+                                     :observation-mode :perceptual})))
+                  (lat/create struct config)
+                  (range 120))
+        rates (lat/predict-rates m)
+        parent-pred (aget ^doubles (get rates "p") 0)
+        pnb1 (aget ^doubles (:mean (get (lat/forecast
+                                         m {:sims 2000 :seed 1}) "p")) 0)
+        pnb4-map (lat/forecast m {:sims 2000 :seed 1 :horizon 4})
+        pnb4 (aget ^doubles (:mean (get pnb4-map "p")) 0)
+        child4 (mapv #(aget ^doubles (:mean (get pnb4-map %)) 0) children)
+        child4-mean (/ (reduce + 0.0 child4) (double (count children)))
+        slow4 (aget ^doubles
+                    (:mean (get (lat/forecast
+                                 (assoc-in m [:config :forecast-mode] :per-channel)
+                                 {:sims 2000 :seed 1 :horizon 4})
+                                "p")) 0)
+        pnode (lat/node m "p")]
+    (is (= [40.0 40.0 40.0] (vec (:child-coobs pnode)))
+        "per-edge co-observations split parent exposure across fine children")
+    (is (< (Math/abs (- 2.0 (double parent-pred))) 0.5))
+    (is (< (Math/abs (- (double parent-pred) (double pnb1))) 0.35)
+        (str "posterior-nb horizon-1 parent " pnb1
+             " must reconcile to predict-rates " parent-pred))
+    (is (< (Math/abs (- (double pnb4) (double child4-mean))) 1.2)
+        (str "posterior-nb multistep parent " pnb4
+             " should track weighted child average " child4-mean))
+    (is (< (Math/abs (- (double slow4) (double child4-mean))) 1.2)
+        (str "multistep parent " slow4
+             " should match posterior-nb weighted aggregation"))))
+
+(deftest perceptual-shared-children-use-per-parent-coobservations
+  (let [config (cfg {:channels 1
+                     :decays [0.5 0.93]
+                     :prior-weight 1.0
+                     :alpha-l1 0.0
+                     :prior-normalize :total
+                     :cusum-enabled false
+                     :forecast-mode :posterior-nb})
+        mk (fn []
+             (let [m0 (lat/create
+                       {:nodes [{:id "p1" :level 1}
+                                {:id "p2" :level 1}
+                                {:id "c1" :level 0}
+                                {:id "c2" :level 0}]}
+                       config)]
+               (-> m0
+                   (lat/link-child! "p1" "c1")
+                   (lat/link-child! "p2" "c1")
+                   (lat/link-child! "p1" "c2")
+                   (lat/link-child! "p2" "c2"))))
+        m (reduce (fn [model t]
+                    (let [k (mod (long t) 4)
+                          pid (if (contains? #{0 2} k) "p1" "p2")
+                          cid (if (contains? #{0 1} k) "c1" "c2")
+                          v (if (= cid "c1") 2.0 6.0)]
+                      (lat/observe! model t
+                                    {pid (double-array [v])
+                                     cid (double-array [v])}
+                                    {:observation-mode :perceptual})))
+                  (mk) (range 40))
+        rates (lat/predict-rates m)
+        f1 (lat/forecast m {:sims 1000 :seed 1})
+        f4 (lat/forecast m {:sims 1000 :seed 1 :horizon 4})
+        slow4 (lat/forecast
+               (assoc-in m [:config :forecast-mode] :per-channel)
+               {:sims 1000 :seed 1 :horizon 4})
+        mean1 (fn [fc id] (aget ^doubles (:mean (get fc id)) 0))
+        child-pnb1 (/ (+ (mean1 f1 "c1") (mean1 f1 "c2")) 2.0)
+        child-pnb4 (/ (+ (mean1 f4 "c1") (mean1 f4 "c2")) 2.0)
+        child-slow4 (/ (+ (mean1 slow4 "c1") (mean1 slow4 "c2")) 2.0)]
+    (is (= [10.0 10.0] (vec (:child-coobs (lat/node m "p1")))))
+    (is (= [10.0 10.0] (vec (:child-coobs (lat/node m "p2")))))
+    (is (= [20.0] (vec (:obs (lat/node m "c1"))))
+        "shared child keeps its total observation count without per-edge overcount")
+    (doseq [pid ["p1" "p2"]]
+      (is (< (Math/abs (- (aget ^doubles (get rates pid) 0)
+                          (double child-pnb1)))
+             0.8)
+          (str pid " predict-rates should use per-edge weights"))
+      (is (< (Math/abs (- (mean1 f1 pid) (double child-pnb1))) 0.8)
+          (str pid " posterior-nb horizon-1 should use per-edge weights"))
+      (is (< (Math/abs (- (mean1 f4 pid) (double child-pnb4))) 1.5)
+          (str pid " posterior-nb multistep should use per-edge weights"))
+      (is (< (Math/abs (- (mean1 slow4 pid) (double child-slow4))) 1.5)
+          (str pid " multistep should use per-edge weights"))))
+  (testing "link-child! extends per-edge counts preserving existing edges"
+    (let [m0 (lat/create {:nodes [{:id "p" :level 1 :children ["c1"]}
+                                  {:id "c1" :level 0}
+                                  {:id "c2" :level 0}]}
+                         (cfg {:channels 1 :cusum-enabled false}))
+          m1 (reduce (fn [model t]
+                       (lat/observe! model t
+                                     {"p" (double-array [2.0])
+                                      "c1" (double-array [2.0])}
+                                     {:active ["p" "c1"]
+                                      :observation-mode :perceptual}))
+                     m0 (range 5))
+          m2 (lat/link-child! m1 "p" "c2")
+          m2-coobs (vec (:child-coobs (lat/node m2 "p")))
+          m3 (reduce (fn [model t]
+                       (lat/observe! model t
+                                     {"p" (double-array [4.0])
+                                      "c2" (double-array [4.0])}
+                                     {:active ["p" "c2"]
+                                      :observation-mode :perceptual}))
+                     m2 (range 5 10))]
+      (is (= [5.0] (vec (:child-coobs (lat/node m1 "p")))))
+      (is (= [5.0 0.0] m2-coobs))
+      (is (= [5.0 5.0] (vec (:child-coobs (lat/node m3 "p"))))))))
+
+(deftest perceptual-all-same-child-activity-keeps-all-weights
+  (let [children ["c1" "c2"]
+        struct {:nodes [{:id "p" :level 1 :children children}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}]}
+        config (cfg {:channels 1
+                     :decays [0.5 0.93]
+                     :prior-weight 1.0
+                     :alpha-l1 0.0
+                     :prior-normalize :total
+                     :cusum-enabled false
+                     :forecast-mode :posterior-nb})
+        m (reduce (fn [model t]
+                    (lat/observe! model t
+                                  {"p" (double-array [5.0])
+                                   "c1" (double-array [2.0])
+                                   "c2" (double-array [3.0])}
+                                  {:active ["p" "c1" "c2"]
+                                   :observation-mode :perceptual}))
+                  (lat/create struct config) (range 80))
+        pnode (lat/node m "p")
+        rates (lat/predict-rates m)
+        f1 (lat/forecast m {:sims 2000 :seed 1})
+        f4 (lat/forecast m {:sims 2000 :seed 1 :horizon 4})
+        mean4 (fn [fc id] (aget ^doubles (:mean (get fc id)) 0))
+        sum4 (+ (mean4 f4 "c1") (mean4 f4 "c2"))]
+    (is (= [80.0 80.0] (vec (:child-coobs pnode))))
+    (is (< (Math/abs (- 5.0 (aget ^doubles (get rates "p") 0))) 0.6))
+    (is (< (Math/abs (- 5.0 (mean4 f1 "p"))) 0.6))
+    (is (> (double (mean4 f4 "p")) 19.0)
+        "all-observed children keep weight 1 each and sum bottom-up")
+    (is (< (Math/abs (- (mean4 f4 "p") (double sum4))) 1.0)))
+  (testing "equal partial shares are retained rather than bypassed"
+    (let [struct {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                          {:id "c1" :level 0}
+                          {:id "c2" :level 0}]}
+          config (cfg {:channels 1 :cusum-enabled false})
+          m (reduce (fn [model t]
+                      (let [ch (if (even? (long t)) "c1" "c2")]
+                        (lat/observe! model t
+                                      {"p" (double-array [2.0])
+                                       ch (double-array [2.0])}
+                                      {:active ["p" ch]
+                                       :observation-mode :perceptual})))
+                    (lat/create struct config) (range 20))]
+      (is (= [10.0 10.0] (vec (:child-coobs (lat/node m "p")))))
+      (is (< (Math/abs (- 2.0 (aget ^doubles (get (lat/predict-rates m) "p") 0)))
+             0.6)))))
 
 (deftest action-conditioned-transition-learns-and-forecasts
   (let [m0 (lat/create {:nodes [{:id "dst" :level 0}]}

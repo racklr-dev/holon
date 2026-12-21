@@ -150,6 +150,48 @@
     (is (zero? (long (get-in ib [:forecast-check :total]))))))
 
 
+(deftest unified-multi-child-coarse-forecast-stays-stable
+  (let [tokens [0 1 2 3 4 5 0 1 2 3 4 5 0 1 2 3 4 5 0 1 2 3 4 5]
+        u0 (unified/make-unified
+            {:hybrid-opts {:vocab 6 :seed 61
+                           :controller (ctl/make-controller
+                                        {:growth-streak 3 :growth-budget 10
+                                         :surprise-threshold 0.99})}
+             :scope-opts {:n 128 :fine-threshold 0.7
+                          :coarse-threshold 0.0 :alpha 0.1}
+             :lattice-cfg {:channels 1 :forget 0.995 :prior-weight 6.0
+                           :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+                                   :parent-same 0.05 :parent-cross 0.002
+                                   :neighbor-same 0.08 :neighbor-cross 0.001}}})
+        {:keys [unified]} (unified/run u0 [tokens] 2)
+        model (get-in unified [:runtime :model])
+        multi (filterv #(and (= 1 (:level %))
+                             (> (count (:children %)) 1))
+                       (:nodes model))
+        growths (long (:growths (:controller unified)))
+        nodes0 (count (:nodes model))
+        run-pass (fn [u]
+                   (loop [i 0 u u infos []]
+                     (if (< i (count tokens))
+                       (let [[u' info] (unified/step! u (nth tokens i) true)]
+                         (recur (inc i) u' (conj infos info)))
+                       [u infos])))
+        [u1 infos1] (run-pass (unified/reset-sequence unified))
+        [u2 infos2] (run-pass (unified/reset-sequence u1))]
+    (is (seq multi)
+        "coarse-threshold 0.0 groups multiple fine scopes under one parent")
+    (is (every? #(seq (:child-coobs %)) multi))
+    (is (not-any? :growth? infos1)
+        "repeated sequence after warmup does not force-grow on valid forecasts")
+    (is (not-any? :growth? infos2))
+    (is (= growths (long (:growths (:controller u2))))
+        "no new controller growth budget is spent after warmup")
+    (is (= nodes0 (count (:nodes (get-in u1 [:runtime :model])))
+            (count (:nodes (get-in u2 [:runtime :model]))))
+        "stable multi-child coarse forecasts keep node count fixed")
+    (is (<= (count (filter :forecast-miss? (concat infos1 infos2))) 4)
+        "multi-child coarse parents do not cause systematic false misses")))
+
 (deftest unified-apical-sdr-resets-and-uses-previous-state
   (let [spec {:hybrid-opts {:vocab 6 :seed 61} :apical-input-size 16
               :scope-opts {:n 32 :fine-threshold 0.7 :coarse-threshold 0.25 :alpha 0.1}}
