@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [holon.agent.emission :as em]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchical-inference :as hinf]
@@ -130,7 +131,7 @@
         (is (every? #(<= (count (:counts %)) 3) (vals (:states em))))
         (is (<= (reduce + 0 (map count counts)) 2))
         (is (hinf/validate-state st8))
-        (is (= 3 (count (get-in st8 [:emission :states :s0 :counts] {}))))))
+        (is (= 3 (count (get-in st8 [:emission :states 0 :counts] {}))))))
     (testing "telemetry derives F_t/Pi_l/novelty/sweeps/convergence/policy"
       (let [tel (hinf/telemetry-summary st 0.25)]
         (is (approx? (:tree-free-energy m) (:free-energy tel) 1e-12))
@@ -139,6 +140,107 @@
         (is (= (long (:outer-sweeps m)) (long (:outer-sweeps tel))))
         (is (= (boolean (:converged? m)) (:converged? tel)))
         (is (approx? 0.25 (:policy-complexity tel) 1e-12))))))
+
+(defn- inference-ctx
+  ([am cfg] (inference-ctx am cfg nil))
+  ([am cfg registry]
+   {:step 0 :config cfg
+    :grounding (when registry {:registry registry})
+   :env-observation {:state-id :a :channels {}}
+   :observation {:sensory {:block-order [:a]}}
+   :features [0 1]
+   :beliefs {:action-model am}
+   :regions {:action-model am :regions {:r {:channels {}}}}
+   :drive-features {:needs {} :total-drive 0.0}
+   :uncertainty 0.0
+   :runtime {:regions {:regions {:r {:channels {}}}}}}))
+
+(deftest level0-masks-unallocated-slots-and-keys-emissions-by-index
+  (let [am (belief/make-action-model
+            {:actions 2 :states 4 :outcomes 2 :prior 1.0 :forget 1.0})
+        one (first (grounding/ensure-state
+                    (grounding/make-state-registry {:max-active 4}) :a))
+        two (first (grounding/ensure-state
+                    (first (grounding/ensure-state
+                            (grounding/make-state-registry {:max-active 4}) :a))
+                    :b))
+        cfg (hinf/normalize-config
+             {:hierarchical-inference {:emission {:max-bits-per-state 8}}})
+        inf1 (hinf/make-state {:runtime-config cfg :action-model am
+                               :width 8 :registry one})
+        s1 (hinf/step inf1 (inference-ctx am cfg one))
+        q1 (get-in s1 [:decision :state-belief])
+        inf2 (hinf/make-state {:runtime-config cfg :action-model am
+                               :width 8 :registry two})
+        s2 (hinf/step inf2 (inference-ctx am cfg two))
+        q2 (get-in s2 [:decision :state-belief])
+        em1 (get-in s1 [:state :emission])]
+    (is (= [0] (:active-state-indices inf1)))
+    (is (= [0 1] (:active-state-indices inf2)))
+    (is (approx? 1.0 (double (nth q1 0)) 1e-9))
+    (is (every? #(< (double %) 1e-12) (subvec (vec q1) 1))
+        "unallocated slots are masked from level0 psi")
+    (is (approx? 0.5 (double (nth q2 0)) 1e-9))
+    (is (approx? 0.5 (double (nth q2 1)) 1e-9))
+    (is (every? #(< (double %) 1e-12) (subvec (vec q2) 2))
+        "step0 uniform over allocated states only")
+    (is (= [0] (vec (keys (:states em1))))
+        "emission updates write only allocated slot index 0")
+    (is (pos? (double (:n (get-in em1 [:states 0])))))
+    (is (not (contains? (:states em1) :a))
+        "emission nodes stay keyed by allocated index, not external id")))
+
+(deftest novelty-mass-uses-active-slots-and-sdr-precision
+  (let [cfg (hinf/normalize-config {})
+        em0 (em/make-model
+             {:width 8 :alpha0 1.0 :beta0 9.0 :pi-emit 1.5 :kbar 2.0
+              :states {0 {:n 20.0 :counts {0 18.0 1 18.0}}}})
+        inf {:config cfg :width 8 :state-ids [:a 1 2 3]
+             :active-state-indices [0] :emission em0}
+        bits [2 3]
+        pi (em/sdr-precision em0 bits)
+        ll-known (get (em/log-likelihoods em0 [0] bits) 0 0.0)
+        lp-known (Math/log 0.95)
+        l-nov (+ (* pi (em/novelty-log-likelihood em0 bits))
+                 (Math/log 0.05))
+        l-known (+ (* pi ll-known) lp-known)
+        expected (/ (Math/exp l-nov) (+ (Math/exp l-known)
+                                        (Math/exp l-nov)))
+        nov (hmodel/novelty-mass inf cfg bits)
+        zero-em (em/make-model {:width 8 :alpha0 1.0 :beta0 9.0
+                                :pi-emit 1.5 :kbar 2.0})
+        inf-zero {:config cfg :width 8 :state-ids [:a 1 2 3]
+                  :active-state-indices [0] :emission zero-em}]
+    (is (approx? expected (double nov) 1e-9)
+        "novelty mass applies sdr-precision and excludes unallocated slots")
+    (is (approx? 0.05 (double (hmodel/novelty-mass inf-zero cfg [0 1])) 1e-9)
+        "untrained virtual novelty stays at the 5% prior floor")))
+
+(deftest sync-state-preserves-external-id-remap-counts-and-emission-key
+  (let [am (belief/make-action-model
+            {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        hmap {:levels [{} {:basin-map
+                           {:micro->basin {:a :b0 :b :b0}
+                            :basin->micros {:b0 [:a :b]}}}]}
+        cfg (hinf/normalize-config {})
+        em0 (em/make-model {:width 8 :states {0 {:n 1.0 :counts {0 1.0}}}})
+        inf0 (-> (hinf/make-state {:runtime-config cfg :action-model am
+                                   :width 8 :hierarchy hmap})
+                 (assoc :emission em0)
+                 (assoc-in [:learner :model :coupling-counts 0] {[0 0] 4.0}))
+        reg (first (grounding/ensure-state
+                    (first (grounding/ensure-state
+                            (grounding/make-state-registry {:max-active 4}) :a))
+                    :b))
+        ctx (-> (inference-ctx am cfg reg)
+                (assoc :hierarchy hmap))
+        inf1 (hmodel/sync-state inf0 ctx)]
+    (is (= [:a :b] (:state-ids inf1)))
+    (is (= {[0 0] 4.0}
+           (get-in inf1 [:learner :model :coupling-counts 0]))
+        "external id binding preserves slot coupling counts")
+    (is (= 1.0 (get-in inf1 [:emission :states 0 :n]))
+        "emission node keyed by index survives external id binding")))
 
 (deftest runtime-default-is-single-inference-path
   (let [opts (hierarchy-opts)
