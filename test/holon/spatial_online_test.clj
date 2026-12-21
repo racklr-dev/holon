@@ -964,6 +964,27 @@
   (mapv (fn [row] (reduce + 0.0 (map #(* (double %1) (double %2)) row v)))
         m))
 
+(defn- mat3-transpose [m]
+  (mapv (fn [i] (mapv #(get-in m [% i]) (range 3))) (range 3)))
+
+(defn- mat3-mul [a b]
+  (let [bt (mat3-transpose b)]
+    (mapv (fn [ra] (mapv #(reduce + 0.0 (map (fn [x y] (* (double x) (double y))) ra %)) bt))
+          a)))
+
+(defn- mat3-orth-error [m]
+  (let [p (mat3-mul m (mat3-transpose m))]
+    (reduce max 0.0
+            (for [i (range 3) j (range 3)]
+              (Math/abs (- (get-in p [i j]) (if (= i j) 1.0 0.0)))))))
+
+(defn- vec-distance [a b]
+  (Math/sqrt (reduce + 0.0
+                     (map (fn [x y]
+                            (let [d (- (double x) (double y))]
+                              (* d d)))
+                          a b))))
+
 (deftest rebuild-skip-masks-loops-all-non-self-pairs
   (let [feats {:a {:u [1.0 0.0 0.0]}
                :b {:u [0.0 1.0 0.0]}
@@ -1098,3 +1119,42 @@
         (is (every? true? (map #(approx? %1 %2 1e-7)
                                (get-in sb [:features id :u])
                                (get-in sa [:features id :u]))))))))
+
+(deftest polar-frame-orthonormal-on-rank-deficient-planar-frames
+  (let [rot-y (fn [a]
+                (let [c (Math/cos a) s (Math/sin a)]
+                  [[c 0.0 s] [0.0 1.0 0.0] [(- s) 0.0 c]]))
+        rot-z (fn [a]
+                (let [c (Math/cos a) s (Math/sin a)]
+                  [[c (- s) 0.0] [s c 0.0] [0.0 0.0 1.0]]))
+        rot (mat3-mul (rot-y 1.1) (rot-z 0.63))
+        sign [[-1.0 0.0 0.0]
+              [0.0 1.0 0.0]
+              [0.0 0.0 1.0]]
+        targets (vec (for [i (range 8)]
+                       (let [a (* 2.0 Math/PI (/ (double i) 8.0))]
+                         [(Math/cos a) (Math/sin a) 0.0])))
+        polar-for (fn [frame]
+                    (let [c (reduce
+                             (fn [acc t]
+                               (let [scaled (mapv #(* 0.9 (double %)) t)
+                                     p (mat3-apply frame scaled)
+                                     [tx ty tz] t
+                                     [px py pz] p]
+                                 (mapv (fn [ra rb] (mapv + ra rb)) acc
+                                       [[(* tx px) (* tx py) (* tx pz)]
+                                        [(* ty px) (* ty py) (* ty pz)]
+                                        [(* tz px) (* tz py) (* tz pz)]])))
+                             [[0.0 0.0 0.0] [0.0 0.0 0.0] [0.0 0.0 0.0]]
+                             targets)]
+                      (#'online/polar-frame c)))]
+    (doseq [[label frame] [["rotation" rot]
+                           ["rotation-sign" (mat3-mul rot sign)]
+                           ["sign-rotation" (mat3-mul sign rot)]
+                           ["rotation-twice" (mat3-mul rot rot)]]]
+      (let [f (polar-for frame)]
+        (is (< (mat3-orth-error f) 1.0e-9)
+            (str label " polar frame orthonormal error " (mat3-orth-error f)))
+        (doseq [t targets]
+          (is (< (vec-distance (mat3-apply frame t) (mat3-apply f t)) 1.0e-9)
+              (str label " planar target mapping drift")))))))
