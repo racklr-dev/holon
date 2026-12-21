@@ -1,6 +1,42 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `93fdca5` (2026-12-20)
+## Current baseline: refreshed from clean commit `2733f46` (2026-12-21)
+
+Refreshed from a clean archive of commit `2733f46` (Stage 5b hierarchical
+active-inference single-path cutover) using
+`jolt -M:quality baseline` with pinned jolt-metrics v0.9.0 and the
+deterministic static profile (`:git false :abstractions false`). The baseline
+was generated outside the working tree and copied back unchanged; no source
+code was changed for the refresh. The refreshed `quality/metrics-baseline.edn`
+SHA-256 is
+`68c3a80e77f6868c7022597f3614434d431f35c097c4e64f71cc1e78253aac64`.
+
+- Clean analysis at `2733f46`: files=407, unreadable=0, functions=7117,
+  loc=135092, maintainability-avg=56.493, queue=926 (331 critical /
+  595 warning), lints=91 (new-or-worse warning/error=0, new-info=0),
+  duplicate families=128, duplicate-top-level-defs=0.
+- Relative to previous baseline `ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`:
+  queue delta fixed=13, improved=11, worse=0, new=0, unchanged=915; lint
+  delta new-or-worse warning/error=0, new-info=0, fixed=0; duplicate-family
+  delta new=0, fixed=0, unchanged=128. The two removed source files are
+  `src/holon/sensorimotor/precision_attention.clj` and the retired Stage 5a
+  `bench/src/holon/bench/inference_promotion.clj`; no duplicate families or
+  warning/error lints were introduced.
+- Clean-archive verification at `2733f46`:
+  - Engine: **1029 tests / 206,283 assertions**, zero failures/errors,
+    including layout and source-hygiene guards.
+  - Bench: **55 tests / 3,702 assertions**, zero failures/errors.
+  - Quality gate: **PASS** against the refreshed baseline (zero queue/lint/
+    duplicate/top-level-def deltas); quality selftest **15 / 76** green.
+  - C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+    byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+    `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+    `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+    only timing fields vary. Accepted pre-cutover Stage 4/5a artifacts and
+    parked paths remain unchanged; `holon-qdz.7` is recorded in the bead
+    evidence.
+
+## Prior baseline: refreshed from clean commit `93fdca5` (2026-12-20)
 
 Refreshed from a clean archive of commit `93fdca5` (after the SpikingBrain
 epic csr.1-csr.7 implementation, tests and docs) using
