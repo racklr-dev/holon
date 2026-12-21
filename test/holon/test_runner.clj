@@ -86,6 +86,7 @@
             [holon.agent.factored-modalities-test]
             [holon.agent.emission-test]
             [holon.agent.inference-test]
+            [holon.agent.inference-perception-test]
             [holon.agent.graph-test]
             [holon.agent.metastable-test]
             [holon.agent.hierarchy-test]
@@ -199,6 +200,7 @@
     holon.agent.factored-modalities-test
     holon.agent.emission-test
     holon.agent.inference-test
+    holon.agent.inference-perception-test
     holon.agent.graph-test
     holon.agent.metastable-test
     holon.agent.hierarchy-test
