@@ -56,13 +56,14 @@
 
 (defn encode-slot-bits
   "Deterministic sparse active-bit vector inside the goal block width for a
-  slot: `:goal-active-bits` contiguous bits starting at the slot modulo
-  width."
+  slot: `:goal-active-bits` contiguous bits strided by the active-bit width so
+  adjacent slots use disjoint codes while they fit in the block width."
   [reg slot]
   (let [w (max 1 (long (:width reg 64)))
-        k (min (long (:active-bits reg 4)) w)]
+        k (min (long (:active-bits reg 4)) w)
+        start (* (long slot) k)]
     (vec (sort (distinct
-                (mapv #(mod (+ (long slot) (long %)) w) (range k)))))))
+                (mapv #(mod (+ start (long %)) w) (range k)))))))
 
 (defn ensure-goal-sdr
   "Ensure stable slot for `id` and return [registry' active-bit-vector]."
@@ -72,12 +73,12 @@
 
 (defn level-apical-bits
   "Map a level's goal SDR bits into the TM apical input range with a per-level
-  offset of level * active-bits modulo apical-size."
+  offset of level * full goal block width modulo apical-size."
   [registry level bits apical-size]
   (let [w (long apical-size)]
     (if (pos? w)
-      (let [ab (long (:active-bits registry 4))
-            off (* (long level) ab)]
+      (let [bw (max 1 (long (:width registry 64)))
+            off (* (long level) bw)]
         (vec (distinct (sort (map #(mod (+ off (long %)) w) bits)))))
       [])))
 
