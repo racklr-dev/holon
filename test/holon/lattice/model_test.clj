@@ -2743,6 +2743,29 @@
       (is (= -1 (lat/regime-flag m "p" 0)))
       (is (zero? (double (lat/regime-strength m "p" 0)))))))
 
+(deftest calendar-mode-ignores-child-coobservation-weights
+  (let [struct {:nodes [{:id "p" :level 1 :children ["c1" "c2"]}
+                        {:id "c1" :level 0}
+                        {:id "c2" :level 0}]}
+        cfg (cfg {:channels 1 :cusum-enabled false})
+        m (lat/create struct cfg)
+        pnode (lat/node m "p")
+        cw (var-get (resolve 'holon.lattice.model/child-activity-weights))]
+    (aset ^doubles (:obs pnode) 0 5.0)
+    (aset ^doubles (:child-coobs pnode) 0 5.0)
+    (aset ^doubles (:child-coobs pnode) 1 0.0)
+    (is (= [1.0 1.0] (vec (second (cw pnode))))
+        "calendar parents use unweighted child aggregation")
+    (aset ^doubles (:child-coobs pnode) 0 3.0)
+    (is (= [1.0 1.0] (vec (second (cw pnode)))))
+    (let [mp (lat/create struct cfg)
+          mp (lat/observe! mp 0 {"p" (double-array [5.0]) "c1" (double-array [2.0])}
+                           {:observation-mode :perceptual})
+          pp (lat/node mp "p")]
+      (is (true? (:perceptual? pp)))
+      (is (every? #(<= 0.0 (double %) 1.0)
+                  (second (cw pp)))))))
+
 (deftest perceptual-coarse-forecasts-reconcile-across-samplers
   (let [children ["c1" "c2" "c3"]
         struct {:nodes [{:id "p" :level 1 :children children}

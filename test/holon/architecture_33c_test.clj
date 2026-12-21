@@ -118,6 +118,53 @@
         "current pass retains step t env-observation shock fields")
     (is (= 1 (long (:shock-count current))))))
 
+(deftest runtime-deferred-pending-detects-env-observation-and-region-shock
+  (let [base (synthetic-opts)
+        orig-observe (:observe (:env base))
+        orig-step (:step (:env base))
+        env {:initial (:initial (:env base))
+             :observe (fn [e]
+                        (assoc (orig-observe e)
+                               :state-id :a :decision-state :a
+                               :shock? true))
+             :step (fn [e a]
+                     (let [r (orig-step e a)]
+                       (-> r
+                           (assoc :terminal? false :shock? false)
+                           (assoc-in [:transition :next-state-id] nil))))}
+        gcfg (test-grounding-config (fn [ctx] (get-in ctx [:env-observation :state-id])))
+        opts (-> base
+                 (assoc :env env)
+                 (assoc-in [:config :grounding] gcfg)
+                 (assoc-in [:config :hierarchy] (test-hierarchy-config)))
+        r1 (rt/step (rt/make-runtime opts))]
+    (is (true? (get-in r1 [:grounding-pending :shock?]))
+        "deferred pending shock reads env-observation shock flag"))
+  (let [base (synthetic-opts)
+        orig-observe (:observe (:env base))
+        orig-step (:step (:env base))
+        env {:initial (:initial (:env base))
+             :observe (fn [e]
+                        (assoc (orig-observe e)
+                               :state-id :a :decision-state :a))
+             :step (fn [e a]
+                     (let [r (orig-step e a)]
+                       (-> r
+                           (assoc :terminal? false :shock? false)
+                           (assoc-in [:transition :next-state-id] nil))))}
+        gcfg (test-grounding-config (fn [ctx] (get-in ctx [:env-observation :state-id])))
+        opts (-> base
+                 (assoc :env env)
+                 (assoc-in [:config :grounding] gcfg)
+                 (assoc-in [:config :hierarchy] (test-hierarchy-config))
+                 (update :initial
+                         (fn [init]
+                           (assoc-in init [:regions :channel-calibration :c]
+                                     {:regime :shock}))))
+        r1 (rt/step (rt/make-runtime opts))]
+    (is (true? (get-in r1 [:grounding-pending :shock?]))
+        "deferred pending shock reads region calibration shock")))
+
 (deftest runtime-pending-hierarchy-ignores-current-step-region-shock
   (let [base (synthetic-opts)
         state-id (fn [e] (if (zero? (long (:state e 0))) :a :b))

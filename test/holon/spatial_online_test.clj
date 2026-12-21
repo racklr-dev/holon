@@ -1044,14 +1044,35 @@
             fmasks1 (:skip-masks f1)]
         (is (= fbefore (vec fmasks0))
             "frozen caller state's skip-masks array is not mutated")
-        (is (= fbefore (vec fmasks1))
-            "frozen change-hints preserves previous repulsion mask")
-        (is (= [4 0 1 0] (vec fmasks1)))
+        (is (= [2 1 0 0] (vec fmasks1))
+            "frozen change-hints rebuilds masks on a copy")
+        (is (not (identical? fmasks0 fmasks1)))
+        (is (= [4 0 1 0] (vec fmasks0)))
         (is (= (:rel-partners (:hints f1)) (:rel-partners new-hints))
             "frozen state still updates hints")
         (is (= (online/snapshot f0)
                (online/snapshot (online/change-hints f0 old-hints)))
             "frozen input snapshot remains unchanged")))))
+
+(deftest frozen-apply-repulsion-rebuilds-skip-masks
+  (let [feats {:a {:u [1.0 0.0 0.0]}
+               :b {:u [1.0 0.1 0.0]}}
+        f0 (online/make-map
+            {:n-max 4 :eta-rep 0.5 :seed 11 :frozen? true
+             :initial-features feats})
+        f1 (online/change-hints
+            f0 {:relations [{:a :a :b :b :weight 1.0 :kind :x}]})
+        before (vec (:skip-masks f1))
+        rep (online/apply-repulsion f1)]
+    (is (= before (vec (:skip-masks f1)))
+        "frozen input skip masks are not mutated")
+    (is (= (get-in (online/snapshot f1) [:features :a :u])
+           (get-in (online/snapshot rep) [:features :a :u]))
+        "repulsion on a frozen map honors current skip masks")
+    (is (= (get-in (online/snapshot f1) [:features :b :u])
+           (get-in (online/snapshot rep) [:features :b :u])))
+    (is (= [2 1 0 0] (vec (:skip-masks rep)))
+        "repulsion clone rebuilds masks from current hints")))
 
 (defn- ring-hints [n]
   (let [ids (mapv #(keyword (str "f" %)) (range n))]

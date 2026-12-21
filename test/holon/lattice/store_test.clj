@@ -202,7 +202,7 @@
 
 (deftest store-format-version-rejects-legacy-and-new-roundtrips
   (let [m (observe-train (lat/create (test-structure) {:channels 6}) 4 0)]
-    (is (= 2 lst/format-version))
+    (is (= 3 lst/format-version))
     (is (= lst/format-version (:format (lst/header m))))
     (let [s (store/memory-store)]
       (lst/save-model! s m)
@@ -233,6 +233,24 @@
             (is (some? e))
             (is (= "p" (:id (ex-data e))))
             (is (= :ta (:key (ex-data e))))))))))
+
+(deftest store-loads-legacy-format-2-without-child-coobs
+  (let [m (observe-train (lat/create (test-structure) {:channels 6}) 4 0)
+        s (store/memory-store)
+        node-arrays (var-get (resolve 'holon.lattice.store/node-arrays))
+        rows (mapv (fn [row]
+                     (let [node (lat/node m (:id row))
+                           data (store/encode-arrays-mixed
+                                 (dissoc (node-arrays node) :child-coobs))]
+                       (assoc row :data data)))
+                   (lst/rows m))]
+    (store/write! s {:header (assoc (lst/header m) :format 2)} rows [])
+    (let [back (lst/load-model s)]
+      (is (some? back))
+      (is (every? #(every? zero? (vec (:child-coobs %)))
+                  (:nodes back)))
+      (is (= (:config m) (:config back)))
+      (is (= (count (:nodes m)) (count (:nodes back)))))))
 
 (deftest link-child-parent-order-survives-store-reload
   (let [m0 (lat/create {:nodes [{:id "f" :level 0}
