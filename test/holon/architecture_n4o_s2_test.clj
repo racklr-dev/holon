@@ -327,6 +327,41 @@
     (is (thrown? Exception
                  (habitual/distill h0 phi high (assoc opts :max-delta 0.0))))))
 
+(deftest habitual-distill-normalizes-per-active-feature
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 64 :tau 1.0})
+        selection (distill-selection 0.05 0.95 2.0 0.1)
+        opts {:rate 0.5 :min-confidence 0.75 :min-margin 0.1
+              :max-uncertainty 0.25 :max-delta 0.1}
+        single-phi [0]
+        wide-phi (vec (range 50))
+        single (habitual/distill h0 single-phi selection opts)
+        wide (habitual/distill h0 wide-phi selection opts)
+        q0 (habitual/action-values h0 wide-phi)
+        q-single (habitual/action-values single single-phi)
+        q-wide (habitual/action-values wide wide-phi)]
+    (is (approx= 0.1 (- (nth q-wide 1) (nth q0 1)))
+        "clipped distill delta is a total Q movement, not per-bit amplification")
+    (is (approx= -0.1 (- (nth q-wide 0) (nth q0 0))))
+    (is (<= (reduce max 0.0
+                    (map #(Math/abs (double %))
+                         (vals (get-in wide [:weights 1] {}))))
+            (+ (/ 0.1 50.0) 1.0e-12))
+        "per-feature weight delta is divided by 50 active features")
+    (let [probs-single (:probs (habitual/propose single single-phi))
+          probs-wide (:probs (habitual/propose wide wide-phi))]
+      (is (approx= (get probs-single 0) (get probs-wide 0)))
+      (is (approx= (get probs-single 1) (get probs-wide 1))
+          "policy movement is invariant to active SDR width given total delta")
+      (is (< (get probs-wide 1) 0.9)
+          "50-bit SDR distillation does not saturate softmax"))
+    (doseq [a (range 2)]
+      (is (approx= (nth q-single a) (nth q-wide a))))
+    (let [clipped (habitual/distill h0 wide-phi selection
+                                    (assoc opts :max-delta 0.03))
+          q-clipped (habitual/action-values clipped wide-phi)]
+      (is (approx= 0.03 (- (nth q-clipped 1) (nth q0 1)))
+          "max-delta clips total row update while preserving per-feature scaling"))))
+
 (deftest runtime-threads-selection-efe-and-optional-distill
   (let [base (synthetic-opts)
         std (rt/standard-collaborators
