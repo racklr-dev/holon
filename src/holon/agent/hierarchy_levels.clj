@@ -53,10 +53,8 @@
 
 (defn level0 [opts cfg]
   (let [schema (:outcome-schema opts)
-        _ (grounding/validate-flat-outcome-schema! schema :hierarchy)
-        O (max 1 (long (or (:size schema) 1)))
         model (sm/make-model
-               {:outcomes O :states [] :prior (:prior cfg 1.0)
+               {:outcome-schema schema :states [] :prior (:prior cfg 1.0)
                 :forget (:forget cfg 0.99)
                 :duration-prior (:duration-prior cfg)
                 :max-degree (:max-degree cfg 8)})]
@@ -75,12 +73,10 @@
           [k (into {} (for [[exit c] row] [exit (double c)]))])))
 
 (defn- partition-model [partition cfg schema]
-  (let [_ (grounding/validate-flat-outcome-schema! schema :hierarchy)
-        O (max 1 (long (or (:size schema) 1)))
-        basins (canon/sort-canonical (keys (:basin->micros partition)))
+  (let [basins (canon/sort-canonical (keys (:basin->micros partition)))
         adj (:adjacency partition)
         model0 (sm/make-model
-                {:outcomes O :states basins
+                {:outcome-schema schema :states basins
                  :max-degree (:max-degree cfg 8)
                  :prior (:prior cfg 1.0) :forget (:forget cfg 0.99)
                  :duration-prior (:duration-prior cfg)})
@@ -128,9 +124,9 @@
      :stats (empty-level-stats) :cache {:efe nil}}))
 
 (defn encode-outcome [level accum]
-  (let [schema (:outcome-schema level)
-        _ (grounding/validate-flat-outcome-schema! schema :hierarchy)]
-    (if (and schema (seq (:entries schema)))
+  (let [schema (:outcome-schema level)]
+    (if (and schema (or (grounding/factored-schema? schema)
+                        (seq (:entries schema))))
       (grounding/encode-outcome schema (:need-deltas accum {})
                                 (set (:events accum [])))
       0)))

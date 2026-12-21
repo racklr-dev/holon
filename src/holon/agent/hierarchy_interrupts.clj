@@ -135,9 +135,7 @@
         (assoc-in [:transition-counts k next-state]
                   (+ (double (get-in m0 [:transition-counts k next-state] 0.0))
                      (double weight)))
-        (assoc-in [:outcome-counts k outcome]
-                  (+ (double (get-in m0 [:outcome-counts k outcome] 0.0))
-                     (double weight)))
+        (sm/add-outcome-weight k outcome (double weight))
         (assoc-in [:durations k] (weighted-duration node tau weight))
         (update :observations #(inc (long (or % 0)))))))
 

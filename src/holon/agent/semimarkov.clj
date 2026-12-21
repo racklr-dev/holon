@@ -22,6 +22,7 @@
    :duration-prior {:shape 1.0 :rate 1.0}})
 
 (def validate-model val/validate-model)
+(def factored? val/factored?)
 (def check-factor val/check-factor)
 (def option-id val/option-id)
 (def stay-option-id val/stay-option-id)
@@ -50,17 +51,19 @@
   (default 0.99), :duration-prior {:shape :rate} (default 1/1)."
   ([] (make-model {}))
   ([opts]
-   (assoc (val/validate-construction opts)
-          :type :semi-markov-model
-          :options {}
-          :state-options {}
-          :transition-counts {}
-          :outcome-counts {}
-          :failure-counts {}
-          :damage-totals {}
-          :portals {}
-          :durations {}
-          :observations 0)))
+   (let [m (assoc (val/validate-construction opts)
+                  :type :semi-markov-model
+                  :options {}
+                  :state-options {}
+                  :transition-counts {}
+                  :outcome-counts {}
+                  :failure-counts {}
+                  :damage-totals {}
+                  :portals {}
+                  :durations {}
+                  :observations 0)]
+     (cond-> m
+       (val/factored? m) (assoc :modality-outcome-counts {})))))
 
 (defn available-options
   "Ordered local option ids available in `state` (stay first then reach by
@@ -109,12 +112,13 @@
 
 (defn- drop-rows-where [model dropped-key?]
   (let [clean (fn [m] (into {} (remove dropped-key?) m))]
-    (-> model
-        (update :transition-counts clean)
-        (update :outcome-counts clean)
-        (update :failure-counts clean)
-        (update :damage-totals clean)
-        (update :durations clean))))
+    (cond-> (-> model
+                (update :transition-counts clean)
+                (update :outcome-counts clean)
+                (update :failure-counts clean)
+                (update :damage-totals clean)
+                (update :durations clean))
+      (val/factored? model) (update :modality-outcome-counts clean))))
 
 (defn- drop-local-rows [model state removed-ids]
   (drop-rows-where model
@@ -177,14 +181,29 @@
 (defn- decay-duration-if-present [model state oid ^double factor]
   (update model :durations decay-duration-entry [state oid] factor))
 
+(defn- decay-modality-row [row ^double factor]
+  (into {}
+        (keep (fn [[mid counts]]
+                (let [cs (canon/decay-map counts factor)]
+                  (when (seq cs) [mid cs]))))
+        row))
+
+(defn- decay-modality-entry [m k ^double factor]
+  (if-let [row (get m k)]
+    (let [row' (decay-modality-row row factor)]
+      (if (seq row') (assoc m k row') (dissoc m k)))
+    m))
+
 (defn- row-forget-apply [model state oid ^double factor]
   (let [k [state oid]]
-    (-> model
-        (decay-counts-if-present :transition-counts k factor)
-        (decay-counts-if-present :outcome-counts k factor)
-        (update :failure-counts scale-entry k factor pos?)
-        (update :damage-totals scale-entry k factor nonzero-number?)
-        (update :durations decay-duration-entry k factor))))
+    (cond-> (-> model
+                (decay-counts-if-present :transition-counts k factor)
+                (decay-counts-if-present :outcome-counts k factor)
+                (update :failure-counts scale-entry k factor pos?)
+                (update :damage-totals scale-entry k factor nonzero-number?)
+                (update :durations decay-duration-entry k factor))
+      (val/factored? model)
+      (update :modality-outcome-counts decay-modality-entry k factor))))
 
 (defn forget-row
   "Decay one (state, option) row (transition/outcome/failure/damage and
@@ -253,15 +272,37 @@
          counts (get-in model [:transition-counts [state oid]] {})]
      (canon/dirichlet-map counts (double (:prior model)) us))))
 
+(defn- modality-row-counts [model k mid]
+  (get-in model [:modality-outcome-counts k mid] {}))
+
+(defn modality-outcome-probs
+  "Posterior predictive P(outcome|state, option) vector for one modality."
+  [model state oid mid]
+  (val/validate-model model)
+  (val/check-option! model state oid)
+  (let [m (get (val/modality-by-id (:modalities model)) mid)]
+    (when-not m
+      (val/bad! "unknown semimarkov modality" {:modality mid}))
+    (let [K (long (:K m))
+          counts (modality-row-counts model [state oid] mid)
+          dense (vec (for [o (range K)] (double (get counts o 0.0))))]
+      (canon/dirichlet-vector dense (double (:prior model)) 0 K))))
+
 (defn outcome-probs
-  "Posterior predictive P(outcome|state, option) vector over model outcomes."
+  "Posterior predictive P(outcome|state, option) vector over flat outcomes, or
+  {modality-id vector} for factored models."
   [model state oid]
   (val/validate-model model)
   (val/check-option! model state oid)
-  (let [O (long (:outcomes model))
-        counts (get-in model [:outcome-counts [state oid]] {})
-        dense (vec (for [o (range O)] (double (get counts o 0.0))))]
-    (canon/dirichlet-vector dense (double (:prior model)) 0 O)))
+  (if (val/factored? model)
+    (into {}
+          (for [m (:modalities model)
+                :let [mid (:id m)]]
+            [mid (modality-outcome-probs model state oid mid)]))
+    (let [O (long (:outcomes model))
+          counts (get-in model [:outcome-counts [state oid]] {})
+          dense (vec (for [o (range O)] (double (get counts o 0.0))))]
+      (canon/dirichlet-vector dense (double (:prior model)) 0 O))))
 
 (defn update-transition
   "Row-level transition observation: decay the transition row by :forget and
@@ -279,25 +320,83 @@
     (assoc-in model0 [:transition-counts k next-state]
               (inc (double (get-in model0 [:transition-counts k next-state] 0.0))))))
 
+(defn- valid-modality-outcome? [mods outcome]
+  (and (map? outcome)
+       (= (set (map :id mods)) (set (keys outcome)))
+       (every? (fn [[mid o]]
+                 (let [m (get (val/modality-by-id mods) mid)]
+                   (and (integer? o) (<= 0 (long o) (dec (long (:K m)))))))
+               outcome)))
+
+(defn- check-outcome-value! [model outcome]
+  (if (val/factored? model)
+    (when-not (valid-modality-outcome? (:modalities model) outcome)
+      (val/bad! "factored outcome must map every modality to a valid index"
+                {:outcome outcome :modalities (:modalities model)}))
+    (when-not (and (integer? outcome)
+                   (<= 0 (long outcome) (dec (long (:outcomes model)))))
+      (val/bad! "outcome index out of range"
+                {:outcome outcome :outcomes (:outcomes model)}))))
+
+(defn- inc-count [row k weight]
+  (assoc row (long k) (+ (double (get row (long k) 0.0)) (double weight))))
+
+(defn- bump-modality-outcomes [row outcome weight]
+  (reduce-kv (fn [r mid o]
+               (update r mid #(inc-count (or % {}) o weight)))
+             row outcome))
+
+(defn add-outcome-weight
+  "Increment outcome counts for row key `k` by `weight` (flat index or
+  factored modality map). Assumes model/key/outcome already validated."
+  [model k outcome weight]
+  (let [w (double weight)]
+    (if (val/factored? model)
+      (update-in model [:modality-outcome-counts k]
+                 #(bump-modality-outcomes (or % {}) outcome w))
+      (update-in model [:outcome-counts k] #(inc-count (or % {}) outcome w)))))
+
+(defn merge-scaled-outcome-row
+  "Add a flat or factored outcome count row scaled by `weight` to model row k."
+  [model k row weight]
+  (if-not (seq row)
+    model
+    (if (val/factored? model)
+      (update-in model [:modality-outcome-counts k]
+                 (fn [old]
+                   (reduce-kv
+                    (fn [acc mid counts]
+                      (update acc mid
+                              (fn [cell]
+                                (reduce-kv (fn [c o v]
+                                             (inc-count c o (* (double weight)
+                                                               (double v))))
+                                           (or cell {}) counts))))
+                    (or old {}) row)))
+      (update-in model [:outcome-counts k]
+                 (fn [old]
+                   (reduce-kv (fn [cell o v]
+                                (inc-count cell o (* (double weight) (double v))))
+                              (or old {}) row))))))
+
+(defn- decay-outcome-k [model k r]
+  (cond-> (if (== r 1.0)
+            model
+            (decay-counts-if-present model :outcome-counts k r))
+    (val/factored? model)
+    (update :modality-outcome-counts decay-modality-entry k r)))
+
 (defn update-outcome
-  "Row-level outcome observation: decay the outcome row by :forget and
-  increment outcome index count. Leaves transition/duration rows untouched."
+  "Row-level outcome observation: decay outcome counts by :forget and increment
+  observed flat outcome index or factored modality outcome map. Leaves
+  transition/duration rows untouched."
   [model state oid outcome]
   (val/validate-model model)
   (val/check-option! model state oid)
-  (when-not (and (integer? outcome)
-                 (<= 0 (long outcome) (dec (long (:outcomes model)))))
-    (val/bad! "outcome index out of range"
-          {:outcome outcome :outcomes (:outcomes model)}))
+  (check-outcome-value! model outcome)
   (let [k [state oid]
-        r (double (:forget model))
-        model0 (if (== r 1.0)
-                 model
-                 (decay-counts-if-present model :outcome-counts k r))
-        row (get-in model0 [:outcome-counts k] {})]
-    (assoc-in model0 [:outcome-counts k]
-              (assoc row (long outcome)
-                     (inc (double (get row (long outcome) 0.0)))))))
+        r (double (:forget model))]
+    (add-outcome-weight (decay-outcome-k model k r) k outcome 1.0)))
 
 (defn- decay-row-map [m ^double factor]
   (into {}
@@ -317,6 +416,13 @@
         (for [[k node] m]
           [k (forget-duration node factor)])))
 
+(defn- decay-modality-counts [m ^double factor]
+  (into {}
+        (keep (fn [[k row]]
+                (let [row' (decay-modality-row row factor)]
+                  (when (seq row') [k row']))))
+        m))
+
 (defn forget-model
   "Decay every count/portal/failure/damage row and every duration node toward
   its prior by factor in [0,1]."
@@ -325,13 +431,15 @@
   (let [f (check-factor factor "forget")]
     (if (== f 1.0)
       model
-      (-> model
-          (update :transition-counts decay-row-map f)
-          (update :outcome-counts decay-row-map f)
-          (update :failure-counts decay-scalar-map f)
-          (update :damage-totals decay-scalar-map f)
-          (update :portals decay-row-map f)
-          (update :durations decay-duration-map f)))))
+      (cond-> (-> model
+                  (update :transition-counts decay-row-map f)
+                  (update :outcome-counts decay-row-map f)
+                  (update :failure-counts decay-scalar-map f)
+                  (update :damage-totals decay-scalar-map f)
+                  (update :portals decay-row-map f)
+                  (update :durations decay-duration-map f))
+        (val/factored? model)
+        (update :modality-outcome-counts decay-modality-counts f)))))
 
 (defn- parse-observe-args [args]
   (case (count args)
@@ -345,33 +453,25 @@
   (val/check-option! model state oid)
   (when-not (val/state-known? model next-state)
     (val/bad! "unknown next-state" {:next-state next-state}))
-  (when-not (and (integer? outcome)
-                 (<= 0 (long outcome) (dec (long (:outcomes model)))))
-    (val/bad! "outcome index out of range"
-              {:outcome outcome :outcomes (:outcomes model)}))
+  (check-outcome-value! model outcome)
   (when-not (and (canon/finite-number? tau) (>= (double tau) 1.0))
     (val/bad! "duration must be finite >= 1" {:duration tau})))
 
 (defn- decay-observe-row [model k ^double factor]
   (if (== factor 1.0)
     model
-    (-> model
-        (decay-counts-if-present :transition-counts k factor)
-        (decay-counts-if-present :outcome-counts k factor)
-        (update :failure-counts scale-entry k factor pos?)
-        (update :damage-totals scale-entry k factor nonzero-number?)
-        (decay-duration-if-present (first k) (second k) factor))))
+    (cond-> (-> model
+                (decay-counts-if-present :transition-counts k factor)
+                (decay-counts-if-present :outcome-counts k factor)
+                (update :failure-counts scale-entry k factor pos?)
+                (update :damage-totals scale-entry k factor nonzero-number?)
+                (decay-duration-if-present (first k) (second k) factor))
+      (val/factored? model)
+      (update :modality-outcome-counts decay-modality-entry k factor))))
 
 (defn- bump-transition [model k next-state]
   (assoc-in model [:transition-counts k next-state]
             (inc (double (get-in model [:transition-counts k next-state] 0.0)))))
-
-(defn- bump-outcome [model k outcome]
-  (update model :outcome-counts
-          (fn [m]
-            (let [row (get m k {})]
-              (assoc m k (assoc row (long outcome)
-                                (inc (double (get row (long outcome) 0.0)))))))))
 
 (defn- bump-duration [model k tau]
   (let [node (or (get-in model [:durations k])
@@ -392,7 +492,7 @@
       (-> model
           (decay-observe-row k r)
           (bump-transition k next-state)
-          (bump-outcome k outcome)
+          (add-outcome-weight k outcome 1.0)
           (bump-duration k tau)
           (update :observations #(inc (long (or % 0))))))))
 
@@ -477,10 +577,21 @@
   (merge-with add-values ma mb))
 
 (defn- check-merge-compatible [a b]
-  (doseq [k [:outcomes :prior :forget :max-degree :duration-prior]]
+  (when-not (= (val/factored? a) (val/factored? b))
+    (val/bad! "cannot merge flat and factored semi-markov models" {}))
+  (doseq [k (if (val/factored? a)
+              [:modalities :prior :forget :max-degree :duration-prior]
+              [:outcomes :prior :forget :max-degree :duration-prior])]
     (when-not (= (get a k) (get b k))
       (val/bad! "cannot merge incompatible semi-markov models"
                 {:field k :a (get a k) :b (get b k)}))))
+
+(defn- merge-modality-outcome-maps [ma mb]
+  (merge-with (fn [ra rb]
+                (merge-with (fn [ca cb]
+                              (merge-with add-values ca cb))
+                            ra rb))
+              (or ma {}) (or mb {})))
 
 (defn- merged-universe [a b]
   (let [ua (:state-universe a)
@@ -547,27 +658,35 @@
      :kept-oids (set (mapcat :ids (vals specs)))}))
 
 (defn- merged-header [a b tables]
-  {:schema-version schema-version
-   :type :semi-markov-model
-   :max-degree (:max-degree a)
-   :prior (:prior a)
-   :forget (:forget a)
-   :outcomes (:outcomes a)
-   :state-universe (merged-universe a b)
-   :duration-prior (:duration-prior a)
-   :options (:options tables)
-   :state-options (:state-options tables)})
+  (cond-> {:schema-version schema-version
+           :type :semi-markov-model
+           :max-degree (:max-degree a)
+           :prior (:prior a)
+           :forget (:forget a)
+           :state-universe (merged-universe a b)
+           :duration-prior (:duration-prior a)
+           :options (:options tables)
+           :state-options (:state-options tables)}
+    (val/factored? a)
+    (assoc :mode :factored :modalities (:modalities a))
+    (not (val/factored? a))
+    (assoc :outcomes (:outcomes a))))
 
 (defn- merged-count-tables [a b]
-  {:transition-counts (merge-row-maps (:transition-counts a)
-                                      (:transition-counts b))
-   :outcome-counts (merge-row-maps (:outcome-counts a)
-                                   (:outcome-counts b))
-   :failure-counts (merge-sum-map (:failure-counts a) (:failure-counts b))
-   :damage-totals (merge-sum-map (:damage-totals a) (:damage-totals b))
-   :portals (merge-row-maps (:portals a) (:portals b))
-   :durations (merge-with merge-durations (:durations a) (:durations b))
-   :observations (+ (long (:observations a 0)) (long (:observations b 0)))})
+  (cond-> {:transition-counts (merge-row-maps (:transition-counts a)
+                                             (:transition-counts b))
+           :outcome-counts (merge-row-maps (:outcome-counts a)
+                                           (:outcome-counts b))
+           :failure-counts (merge-sum-map (:failure-counts a) (:failure-counts b))
+           :damage-totals (merge-sum-map (:damage-totals a) (:damage-totals b))
+           :portals (merge-row-maps (:portals a) (:portals b))
+           :durations (merge-with merge-durations (:durations a) (:durations b))
+           :observations (+ (long (:observations a 0))
+                            (long (:observations b 0)))}
+    (val/factored? a)
+    (assoc :modality-outcome-counts
+           (merge-modality-outcome-maps (:modality-outcome-counts a)
+                                        (:modality-outcome-counts b)))))
 
 (defn- prune-merged-option-rows [model kept-oids]
   (drop-rows-where model

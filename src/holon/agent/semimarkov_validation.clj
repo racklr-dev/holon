@@ -10,6 +10,35 @@
 (defn bad! [msg data]
   (throw (ex-info msg (merge {:error :invalid-semimarkov} data))))
 
+(defn factored?
+  "True for a factored-modality semimarkov model."
+  [model]
+  (and (map? model) (= :factored (:mode model))))
+
+(defn check-modality [m]
+  (when-not (and (map? m) (keyword? (:id m))
+                 (integer? (:K m)) (pos? (long (:K m))))
+    (bad! "semimarkov modality requires keyword :id and positive integer :K"
+          {:modality m}))
+  (when (contains? m :precision)
+    (when-not (and (canon/finite-number? (:precision m))
+                   (>= (double (:precision m)) 0.0))
+      (bad! "semimarkov modality precision must be finite non-negative"
+            {:modality m})))
+  (select-keys m [:id :type :K :precision]))
+
+(defn normalize-modalities [raw]
+  (when-not (and (sequential? raw) (seq raw))
+    (bad! "factored model requires non-empty :modalities" {:modalities raw}))
+  (let [mods (mapv check-modality raw)
+        ids (mapv :id mods)]
+    (when-not (= (count ids) (count (distinct ids)))
+      (bad! "semimarkov modality ids must be distinct" {:modalities raw}))
+    mods))
+
+(defn modality-by-id [mods]
+  (into {} (map (juxt :id identity) mods)))
+
 (defn check-factor [factor label]
   (try
     (canon/check-factor factor label)
@@ -59,10 +88,20 @@
                  (= :semi-markov-model (:type model)))
     (bad! "expected semi-markov model" {:model model})))
 
+(defn- check-outcome-mode [model]
+  (if (factored? model)
+    (do
+      (when (some? (:outcomes model))
+        (bad! "factored model must not carry flat :outcomes" {:outcomes (:outcomes model)}))
+      (when-not (= (normalize-modalities (:modalities model))
+                   (vec (:modalities model)))
+        (bad! "factored model modalities malformed" {:modalities (:modalities model)})))
+    (when-not (and (integer? (:outcomes model))
+                   (pos? (long (:outcomes model))))
+      (bad! "outcomes must be positive integer" {:outcomes (:outcomes model)}))))
+
 (defn- check-scalars [model]
-  (when-not (and (integer? (:outcomes model))
-                 (pos? (long (:outcomes model))))
-    (bad! "outcomes must be positive integer" {:outcomes (:outcomes model)}))
+  (check-outcome-mode model)
   (when-not (and (integer? (:max-degree model))
                  (pos? (long (:max-degree model))))
     (bad! "max-degree must be positive integer" {:max-degree (:max-degree model)}))
@@ -153,8 +192,31 @@
               {:state state :option oid :outcome o :outcomes O})))))
 
 (defn- check-outcome-counts [model]
-  (doseq [[k row] (:outcome-counts model)]
-    (check-outcome-row model k row)))
+  (when-not (factored? model)
+    (doseq [[k row] (:outcome-counts model)]
+      (check-outcome-row model k row))))
+
+(defn- modality-row-check [model k row]
+  (let [mods (modality-by-id (:modalities model))]
+    (assert-option! model k "outcome row")
+    (when-not (map? row)
+      (bad! "modality count row must be a map" {:row k :value row}))
+    (doseq [[mid cell] row]
+      (let [m (get mods mid)]
+        (when-not m
+          (bad! "modality count row has unknown modality"
+                {:row k :modality mid}))
+        (validate-count-map cell [:modality (first k) (second k) mid])
+        (let [K (long (:K m))]
+          (doseq [o (keys cell)]
+            (when-not (and (integer? o) (<= 0 (long o) (dec K)))
+              (bad! "modality outcome index out of range"
+                    {:row k :modality mid :outcome o :K K}))))))))
+
+(defn- check-modality-counts [model]
+  (when (factored? model)
+    (doseq [[k row] (:modality-outcome-counts model)]
+      (modality-row-check model k row))))
 
 (defn- check-failures-damage [model]
   (doseq [[k v] (:failure-counts model)]
@@ -203,6 +265,7 @@
       (check-state-options model)
       (check-transition-counts model universe-set)
       (check-outcome-counts model)
+      (check-modality-counts model)
       (check-failures-damage model)
       (check-portals model)
       (check-durations model dp)
@@ -252,27 +315,53 @@
   (when-not (and (canon/finite-number? forget) (<= 0.0 (double forget) 1.0))
     (bad! "forget must be in [0,1]" {:forget forget})))
 
-(defn- construction-scalars [{:keys [outcomes outcome-schema max-degree prior forget]
+(defn- schema-factored? [outcome-schema]
+  (and (map? outcome-schema)
+       (= :factored (:mode outcome-schema))))
+
+(defn- outcome-spec [{:keys [outcomes outcome-schema modalities]}]
+  (cond
+    (or modalities (schema-factored? outcome-schema))
+    (do
+      (when (and outcome-schema outcomes)
+        (bad! "factored model cannot combine :outcomes with outcome schema"
+              {:outcomes outcomes :outcome-schema outcome-schema}))
+      (let [raw (or modalities (:modalities outcome-schema))]
+        {:mode :factored :modalities (normalize-modalities raw)}))
+    :else
+    (do
+      (when (and outcome-schema outcomes
+                 (not= (long outcomes) (long (:size outcome-schema))))
+        (bad! "outcomes disagrees with outcome-schema size"
+              {:outcomes outcomes :schema-size (:size outcome-schema)}))
+      (let [sz (some-> outcome-schema :size)]
+        {:mode :flat
+         :outcomes (long (or outcomes
+                             (when (and (integer? sz) (pos? (long sz))) sz)
+                             1))}))))
+
+(defn- construction-scalars [{:keys [max-degree prior forget] :as opts
                               :or {max-degree 8 prior 1.0 forget 0.99}}]
-  (when (and (map? outcome-schema) (= :factored (:mode outcome-schema)))
-    (bad! "factored outcome schema is not supported by semimarkov"
-          {:outcome-schema outcome-schema}))
-  (when (and outcome-schema outcomes
-             (not= (long outcomes) (long (:size outcome-schema))))
-    (bad! "outcomes disagrees with outcome-schema size"
-          {:outcomes outcomes :schema-size (:size outcome-schema)}))
-  (let [outcomes (or outcomes (some-> outcome-schema :size) 1)]
-    (check-construction-ints outcomes max-degree)
+  (let [spec (outcome-spec opts)]
+    (when (= :flat (:mode spec))
+      (check-construction-ints (:outcomes spec) max-degree))
+    (when (and (integer? max-degree) (not (pos? (long max-degree))))
+      (bad! "max-degree must be a positive integer" {:max-degree max-degree}))
     (check-construction-ranges prior forget)
-    [(long outcomes) (long max-degree) (double prior) (double forget)]))
+    (assoc spec
+           :max-degree (long max-degree)
+           :prior (double prior)
+           :forget (double forget))))
 
 (defn validate-construction [opts]
   (let [{:keys [states state-universe duration-prior]} opts
-        [O md p r] (construction-scalars opts)]
-    {:schema-version schema-version
-     :max-degree md
-     :prior p
-     :forget r
-     :outcomes O
-     :state-universe (parse-universe states state-universe)
-     :duration-prior (normalize-duration-prior duration-prior)}))
+        spec (construction-scalars opts)
+        base {:schema-version schema-version
+              :max-degree (:max-degree spec)
+              :prior (:prior spec)
+              :forget (:forget spec)
+              :state-universe (parse-universe states state-universe)
+              :duration-prior (normalize-duration-prior duration-prior)}]
+    (if (= :factored (:mode spec))
+      (assoc base :mode :factored :modalities (:modalities spec))
+      (assoc base :outcomes (:outcomes spec)))))

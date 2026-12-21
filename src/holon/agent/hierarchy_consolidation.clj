@@ -197,13 +197,8 @@
     (when (and sp-oid (contains? (:options model) sp-oid))
       [su sp-oid])))
 
-(defn- scale-outcome-row [row w]
-  (into {} (for [[o c] row] [(long o) (* (double w) (double c))])))
-
 (defn- add-outcome-share [model k orow w]
-  (update-in model [:outcome-counts k]
-             (fn [old]
-               (merge-with + (or old {}) (scale-outcome-row orow w)))))
+  (sm/merge-scaled-outcome-row model k orow w))
 
 (defn- add-spawn-target-outcomes [model {:keys [candidate u orow row ttotal]}]
   (reduce-kv
@@ -215,9 +210,12 @@
 
 (defn- add-spawn-row-outcomes
   [model {:keys [candidate top-model u oid row]}]
-  (let [orow (seq (get-in top-model [:outcome-counts [u oid]]))
+  (let [k [u oid]
+        orow (if (sm/factored? top-model)
+               (get-in top-model [:modality-outcome-counts k])
+               (get-in top-model [:outcome-counts k]))
         ttotal (reduce + 0.0 (vals row))]
-    (if (and orow (pos? ttotal))
+    (if (and (seq orow) (pos? ttotal))
       (add-spawn-target-outcomes
        model {:candidate candidate :u u :orow orow :row row :ttotal ttotal})
       model)))

@@ -49,7 +49,10 @@
   (or (get-in ctx [:grounding :outcome-schema])
       (get-in state [:levels 0 :outcome-schema])))
 
-(defn- prefs-for [state ctx]
+(defn prefs-for
+  "Resolve log-preferences for hierarchy planning from config preferences or
+  grounded needs; supports both flat vectors and factored modality maps."
+  [state ctx]
   (let [cfg (:config ctx)
         gcfg (:grounding cfg)
         schema (outcome-schema-of state ctx)
@@ -59,15 +62,13 @@
       (:preferences-fn cfg) ((:preferences-fn cfg) ctx)
       (:preferences cfg) (:preferences cfg)
       (and needs schema (seq nv))
-      (do
-        (grounding/validate-flat-outcome-schema! schema :hierarchy)
-        (let [opts (assoc (select-keys gcfg
-                                       [:event-utilities :event-preferences
-                                        :sojourn-cost-weight])
-                          :beta (double (:beta gcfg 1.0)))
-              p (grounding/preferences-from-needs
-                 schema (vec needs) nv opts)]
-          (mapv #(Math/log (max 1.0e-12 (double %))) p)))
+      (let [opts (assoc (select-keys gcfg
+                                     [:event-utilities :event-preferences
+                                      :sojourn-cost-weight])
+                        :beta (double (:beta gcfg 1.0)))
+            p (grounding/preferences-from-needs
+               schema (vec needs) nv opts)]
+        (grounding/log-preferences p))
       :else nil)))
 
 (defn- prev-external-id [ctx]
@@ -164,21 +165,34 @@
                     [l m])))
           (range 1 (count (:levels state))))))
 
+(defn- step-preference-providers [state ctx]
+  (let [cfg (:config ctx)
+        direct (:efe-preferences-fn cfg)
+        premap (:modality-preferences-fns cfg)
+        pref-fn (:preferences-fn cfg)]
+    (cond-> {}
+      (fn? direct) (assoc :preferences-fn direct)
+      (and (nil? direct) (fn? pref-fn))
+      (assoc :preferences-fn (fn [ectx] (prefs-for state (merge ctx ectx))))
+      (map? premap) (assoc :modality-preferences-fns premap))))
+
 (defn- step-base-data [state ctx]
-  {:prev-state-id (prev-external-id ctx)
-   :next-state-id (next-external-id ctx)
-   :reward (double (:reward ctx 0.0))
-   :need-deltas (step-deltas ctx)
-   :events (:events (:env-result ctx))
-   :action (:action ctx)
-   :drive-features (:drive-features ctx)
-   :uncertainty
-   (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
-   :damage (double (or (:damage (:env-result ctx)) 0.0))
-   :terminal? (boolean (:terminal? ctx))
-   :preferences (prefs-for state ctx)
-   :grounding (:grounding ctx)
-   :outcome-schema (outcome-schema-of state ctx)})
+  (merge
+   {:prev-state-id (prev-external-id ctx)
+    :next-state-id (next-external-id ctx)
+    :reward (double (:reward ctx 0.0))
+    :need-deltas (step-deltas ctx)
+    :events (:events (:env-result ctx))
+    :action (:action ctx)
+    :drive-features (:drive-features ctx)
+    :uncertainty
+    (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
+    :damage (double (or (:damage (:env-result ctx)) 0.0))
+    :terminal? (boolean (:terminal? ctx))
+    :preferences (prefs-for state ctx)
+    :grounding (:grounding ctx)
+    :outcome-schema (outcome-schema-of state ctx)}
+   (step-preference-providers state ctx)))
 
 (defn step-coordinator [state ctx]
   (let [fe (inference-free-energy ctx)

@@ -42,17 +42,40 @@
      :probs (canon/dirichlet-vector dense prior 0 (long outcomes))
      :novelty (double (efe-math/dirichlet-novelty-from-counts dense prior))}))
 
+(defn- modality-prediction [sm-model basin oid m]
+  (let [prior (double (:prior sm-model 1.0))
+        mid (:id m) K (long (:K m))
+        counts (get-in sm-model [:modality-outcome-counts [basin oid] mid] {})
+        dense (vec (for [o (range K)]
+                     (double (get counts o 0.0))))]
+    {:probs (canon/dirichlet-vector dense prior 0 K)
+     :novelty (double (efe-math/dirichlet-novelty-from-counts dense prior))}))
+
+(defn- modality-predictions [sm-model basin oid modalities]
+  (into {}
+        (for [m modalities :let [mid (:id m)]
+              :let [p (modality-prediction sm-model basin oid m)]]
+          [mid p])))
+
 (defn- make-option-row [sm-model index-map ctx]
   (let [{:keys [basin idx oid outcomes]} ctx
         opt (get-in sm-model [:options oid])
-        out (outcome-predictions sm-model basin oid outcomes)
-        rstats (risk/row-stats sm-model basin oid)]
-    {:option oid :local-index (long idx) :source basin
-     :target (:target opt) :kind (:kind opt)
-     :transition-counts (transition-counts sm-model index-map basin oid)
-     :outcome-counts (:counts out) :outcome-probs (:probs out)
-     :parameter-novelty (:novelty out) :risk-stats rstats
-     :duration (sm/duration-node sm-model basin oid)}))
+        base {:option oid :local-index (long idx) :source basin
+              :target (:target opt) :kind (:kind opt)
+              :transition-counts (transition-counts sm-model index-map basin oid)
+              :risk-stats (risk/row-stats sm-model basin oid)
+              :duration (sm/duration-node sm-model basin oid)}]
+    (if (sm/factored? sm-model)
+      (let [mods (modality-predictions sm-model basin oid (:modalities sm-model))]
+        (assoc base
+               :modality-outcome-probs
+               (into {} (for [[mid p] mods] [mid (:probs p)]))
+               :modality-parameter-novelty
+               (into {} (for [[mid p] mods] [mid (:novelty p)]))))
+      (let [out (outcome-predictions sm-model basin oid outcomes)]
+        (assoc base :outcome-counts (:counts out)
+               :outcome-probs (:probs out)
+               :parameter-novelty (:novelty out))))))
 
 (defn- basin-rows [sm-model index-map {:keys [basin outcomes]}]
   (vec (map-indexed
@@ -81,17 +104,21 @@
   [level]
   (let [sm-model (:semimarkov level)
         bids (model/basin-ids level)
-        outcomes (long (:outcomes sm-model))
+        factored? (sm/factored? sm-model)
+        outcomes (when-not factored? (long (:outcomes sm-model)))
         index-map (model/basin-index-map level)
         rows-by-state (vec (for [b bids]
                              (basin-rows sm-model index-map
-                                         {:basin b :outcomes outcomes})))]
-    (merge {:schema-version 2 :type :hierarchy-option-planning-model
-            :states (count bids) :outcomes outcomes :basins bids
-            :basin-index index-map :prior (double (:prior sm-model 1.0))
-            :forget (double (:forget sm-model 0.99))
-            :observations (long (:observations sm-model 0))
-            :rows-by-state rows-by-state}
+                                         {:basin b :outcomes outcomes})))
+        base {:schema-version 2 :type :hierarchy-option-planning-model
+              :states (count bids) :basins bids
+              :basin-index index-map :prior (double (:prior sm-model 1.0))
+              :forget (double (:forget sm-model 0.99))
+              :observations (long (:observations sm-model 0))
+              :rows-by-state rows-by-state}]
+    (merge (if factored?
+             (assoc base :mode :factored :modalities (:modalities sm-model))
+             (assoc base :outcomes outcomes))
            (index-rows bids rows-by-state))))
 
 (defn option-action-model
@@ -137,14 +164,23 @@
       :else (invalid! "hierarchy option costs must be number, map or vector"
                       {:costs costs}))))
 
+(defn- preference-providers [ctx cfg]
+  (cond-> (select-keys ctx [:preferences-fn :modality-preferences-fns])
+    (and (nil? (:preferences-fn ctx)) (fn? (:preferences-fn cfg)))
+    (assoc :preferences-fn (:preferences-fn cfg))
+    (and (nil? (:modality-preferences-fns ctx))
+         (map? (:modality-preferences-fns cfg)))
+    (assoc :modality-preferences-fns (:modality-preferences-fns cfg))))
+
 (defn- step-common-opts [pm ctx cfg]
-  (let [base {:preferences (model/preference-vector ctx (:outcomes pm))
-              :horizon (long (:level-horizon cfg 2))
-              :gamma (double (:level-gamma cfg 0.95))
-              :beam-width (long (:level-beam-width cfg 4))
-              :duration-discount-mode (:duration-discount-mode cfg)
-              :duration-cost-mode (:duration-cost-mode cfg)
-              :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)}
+  (let [base (merge {:preferences (model/planning-preferences ctx pm)
+                     :horizon (long (:level-horizon cfg 2))
+                     :gamma (double (:level-gamma cfg 0.95))
+                     :beam-width (long (:level-beam-width cfg 4))
+                     :duration-discount-mode (:duration-discount-mode cfg)
+                     :duration-cost-mode (:duration-cost-mode cfg)
+                     :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)}
+                    (preference-providers ctx cfg))
         drive (or (:anti-dwell-drive ctx)
                   (:anti-dwell-drive cfg)
                   (get-in ctx [:drive-features :total-drive])
@@ -166,22 +202,32 @@
       (and (some? (:root-bonus ctx)) (pos? (double (:root-bonus ctx))))
       (assoc :intrinsic-bonus {0 (double (:root-bonus ctx))}))))
 
-(defn- row-step [rctx {:keys [state-index row root-bonus root-index]}]
+(defn- row-step [rctx {:keys [state-index row root-bonus root-index depth]}]
   (let [pm (:pm rctx)
         step-opts (option-step-opts (:common rctx) row
                                     {:ctx (:ctx rctx)
                                      :root-bonus root-bonus
                                      :root-index root-index})
-        predictive {:states (long (:states pm))
-                    :state-index (long state-index)
-                    :outcomes (long (:outcomes pm))
-                    :outcome-probs (:outcome-probs row)
-                    :next-state-belief (transition-belief pm row)
-                    :parameter-novelty (double (:parameter-novelty row))
-                    :risk (risk/scored-risk (:risk-stats row) (:cfg rctx))
-                    :observations (long (:observations pm 0))}]
+        step-opts (assoc step-opts :depth (long (or depth 0)))
+        base {:states (long (:states pm))
+              :state-index (long state-index)
+              :next-state-belief (transition-belief pm row)
+              :risk (risk/scored-risk (:risk-stats row) (:cfg rctx))
+              :observations (long (:observations pm 0))}]
     (swap! (:eval-count rctx) inc)
-    (efe-math/step-efe-predictive predictive (:preferences step-opts) step-opts)))
+    (if (= :factored (:mode pm))
+      (efe-math/step-efe-factored-predictive
+       (assoc base
+              :modalities (:modalities pm)
+              :modality-outcome-probs (:modality-outcome-probs row)
+              :modality-parameter-novelty (:modality-parameter-novelty row))
+       (:preferences step-opts) step-opts)
+      (efe-math/step-efe-predictive
+       (assoc base
+              :outcomes (long (:outcomes pm))
+              :outcome-probs (:outcome-probs row)
+              :parameter-novelty (double (:parameter-novelty row)))
+       (:preferences step-opts) step-opts))))
 
 (defn- step-discount [step gamma duration?]
   (if duration?
@@ -194,7 +240,7 @@
                 :parameter-novelty :cost :efe :total-efe :expected-duration
                 :duration-discount :duration-cost :top-down
                 :state-prior-scalar :anti-dwell :failure-risk :expected-damage
-                :risk-penalty]))
+                :risk-penalty :modality-terms]))
 
 (defn- trace-entry [{:keys [state-index state-id row step local-index duration?]}]
   (cond-> {:action (long local-index)
@@ -230,8 +276,10 @@
 
 (defn- eval-step
   [{:keys [rctx state-index local-index row k prev-plans root-bonus root-index]}]
-  (let [step (row-step rctx {:state-index state-index :row row
-                             :root-bonus root-bonus :root-index root-index})
+  (let [depth (max 0 (- (long (:horizon rctx)) (long k)))
+        step (row-step rctx {:state-index state-index :row row
+                             :root-bonus root-bonus :root-index root-index
+                             :depth depth})
         d (step-discount step (:gamma rctx) (:duration? rctx))
         cont (continue-plan step k prev-plans)
         total (+ (double (get-in step [:terms :total-efe]))

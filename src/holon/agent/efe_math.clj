@@ -554,8 +554,29 @@
      :entropy-q ambiguity}))
 
 
+(defn- predictive-opts [predictive preferences opts]
+  (let [b (one-hot-belief (long (:states predictive))
+                          (long (:state-index predictive 0)))
+        b-next (check-vector :next-state-belief
+                             (:next-state-belief predictive)
+                             (long (:states predictive)))
+        act (long (or (:action predictive) (:action opts) 0))]
+    (assoc opts :preferences preferences :action act
+           :horizon (long (or (:horizon opts) default-horizon))
+           :gamma (double (or (:gamma opts) default-gamma))
+           :_b b :_b-next b-next)))
+
+(defn- resolve-predictive-prefs [target preferences opts]
+  (let [ctx (provider-context {:opts opts :a (long (or (:action opts) 0))
+                               :b (:_b opts) :b-next (:_b-next opts)})]
+    (resolve-preferences {:target target :prefs preferences
+                          :opts opts :ctx ctx})))
+
 (defn step-efe-predictive
-  "One-step EFE for a known (one-hot) state from an option predictive row."
+  "One-step EFE for a known (one-hot) state from an option predictive row.
+  Preferences may be static vectors or resolved through dynamic providers
+  (:preferences-fn/:modality-preferences-fns) in opts. For legacy flat rows the
+  preferences are a vector; for factored rows use `step-efe-factored-predictive`."
   [predictive preferences opts]
   (let [S (long (:states predictive))
         s (check-index! "predictive state" (:state-index predictive 0) S)
@@ -563,12 +584,61 @@
         O (long (or (:outcomes predictive) (count probs)))
         q-o (check-vector :outcome-probs probs O)
         b-next (check-vector :next-state-belief (:next-state-belief predictive) S)
-        prefs (check-vector :preferences preferences O)
-        beta (double (or (:beta opts) default-beta))
+        opts0 (predictive-opts predictive preferences (or opts {}))
+        prefs (resolve-predictive-prefs {:outcomes O} preferences opts0)
+        prefs (check-vector :preferences prefs O)
+        beta (double (or (:beta opts0) default-beta))
         pv (outcome-pv q-o prefs beta)]
-    (assemble-step {:action 0 :b (one-hot-belief S s) :b-next b-next
+    (assemble-step {:action (long (or (:action opts0) 0))
+                    :b (:_b opts0) :b-next b-next
                     :rows [q-o] :q-o q-o :pv pv :info 0.0
                     :risk (:risk predictive)
                     :pn-raw (double (:parameter-novelty predictive 0.0))
                     :observations (long (or (:observations predictive) 0))
-                    :opts opts})))
+                    :opts opts0})))
+
+(defn- factored-option-terms [{:keys [modalities probs novs b prefs opts]}]
+  (let [wmap (modality-weights {:modalities modalities} opts)
+        beta (double (or (:beta opts) default-beta))
+        S (count b)]
+    (into {}
+          (for [m modalities
+                :let [mid (:id m)
+                      row (vec (get probs mid []))
+                      nov (double (get novs mid 0.0))
+                      raw (modality-predictive
+                           {:rows (vec (repeat S row))
+                            :novs (vec (repeat S nov))
+                            :b b :pref (get prefs mid) :beta beta})]]
+            [mid (weighted-modality-term raw (get wmap mid))]))))
+
+(defn step-efe-factored-predictive
+  "One-step EFE for a known state from a factored option predictive row:
+  :modalities [{:id :K :precision}], :modality-outcome-probs {mid vector},
+  :modality-parameter-novelty {mid scalar}; preferences is a modality map or
+  resolved through dynamic providers in opts."
+  [predictive preferences opts]
+  (let [mods (:modalities predictive)
+        S (long (:states predictive))
+        s (check-index! "predictive state" (:state-index predictive 0) S)
+        probs (:modality-outcome-probs predictive)
+        novs (:modality-parameter-novelty predictive)
+        b (one-hot-belief S s)
+        b-next (check-vector :next-state-belief (:next-state-belief predictive) S)
+        opts0 (predictive-opts predictive preferences (or opts {}))
+        target {:mode :factored :modalities mods}
+        prefs (resolve-predictive-prefs target preferences opts0)
+        prefs (validate-preferences target prefs)
+        terms (factored-option-terms
+               {:modalities mods :probs probs :novs novs :b b
+                :prefs prefs :opts opts0})
+        agg (aggregate-factored-terms terms)]
+    (assemble-step {:action (long (or (:action opts0) 0))
+                    :b b :b-next b-next
+                    :rows probs
+                    :q-o (:q-o (:pv agg)) :pv (:pv agg)
+                    :info (:info agg) :pn-raw (:pn-raw agg)
+                    :modality-terms terms
+                    :risk (:risk predictive)
+                    :observations (long (or (:observations predictive) 0))
+                    :opts opts0})))

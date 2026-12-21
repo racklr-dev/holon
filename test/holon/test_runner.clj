@@ -84,6 +84,7 @@
             [holon.agent.curiosity-test]
             [holon.agent.grounding-test]
             [holon.agent.factored-modalities-test]
+            [holon.agent.unified-factored-core-test]
             [holon.agent.emission-test]
             [holon.agent.inference-test]
             [holon.agent.inference-perception-test]
@@ -202,6 +203,7 @@
     holon.agent.curiosity-test
     holon.agent.grounding-test
     holon.agent.factored-modalities-test
+    holon.agent.unified-factored-core-test
     holon.agent.emission-test
     holon.agent.inference-test
     holon.agent.inference-perception-test

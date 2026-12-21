@@ -81,7 +81,6 @@
         schema (or (:outcome-schema opts)
                    (grounding/make-outcome-schema
                     (vec (or (:needs opts) [])) []))
-        _ (grounding/validate-flat-outcome-schema! schema :hierarchy)
         registry (or (:registry opts)
                      (grounding/make-state-registry
                       {:max-active (long (:max-basins cfg 8))}))

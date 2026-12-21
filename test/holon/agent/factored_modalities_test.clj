@@ -674,34 +674,49 @@
         "runtime constructs a factored schema when requested")
     (is (= 2.5 (double (:precision hit)))
         "runtime forwards modality weights into the default schema"))
-  (testing "hierarchy rejects factored schema explicitly"
+  (testing "hierarchy accepts factored schema through the shared core"
     (let [base ((var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
           opts (-> base
                    (assoc-in [:config :grounding]
                              {:factored? true :events [:hit]})
-                   (assoc-in [:config :hierarchy] {:enabled? true}))]
-      (is (thrown-with-msg? Exception #"factored outcome schema"
-                            (rt/make-runtime opts))))))
+                   (assoc-in [:config :hierarchy] {:enabled? true}))
+          r0 (rt/make-runtime opts)]
+      (is (= :factored
+             (get-in r0 [:hierarchy :levels 0 :semimarkov :mode])))
+      (is (= (mapv :id (get-in r0 [:grounding :outcome-schema :modalities]))
+             (mapv :id (get-in r0 [:hierarchy :levels 0 :semimarkov
+                                  :modalities])))))))
 
-(deftest factored-schema-boundaries-reject-cleanly
+(deftest factored-schema-connects-hierarchy-and-semimarkov
   (let [schema (test-schema)
         pref (var-get (resolve 'holon.agent.hierarchy-runtime/prefs-for))]
-    (is (thrown-with-msg? Exception #"factored outcome schema"
-                          (hlevels/encode-outcome
-                           {:outcome-schema schema}
-                           {:need-deltas {:health 0.2} :events []})))
-    (is (thrown-with-msg? Exception #"factored outcome schema"
-                          (sm/make-model {:outcome-schema schema})))
-    (is (thrown-with-msg? Exception #"factored outcome schema"
-                          (hlevels/level0
-                           {:outcome-schema schema
-                            :registry (gr/make-state-registry {:max-active 4})
-                            :actions 2}
-                           {})))
-    (is (thrown-with-msg? Exception #"factored outcome schema"
-                          (pref nil {:config {:needs [(need :health)]}
-                                    :grounding {:outcome-schema schema}
-                                    :next-need-values {:health 0.8}})))
-    (is (thrown? Exception
-                 (hmodel/preference-vector
-                  {:preferences {:need/health [0.0 0.0 1.0]}} 3)))))
+    (is (map? (hlevels/encode-outcome
+               {:outcome-schema schema}
+               {:need-deltas {:health 0.2} :events []})))
+    (is (sm/factored? (sm/make-model {:outcome-schema schema})))
+    (is (= :factored
+           (get-in (hlevels/level0
+                    {:outcome-schema schema
+                     :registry (gr/make-state-registry {:max-active 4})
+                     :actions 2}
+                    {})
+                   [:semimarkov :mode])))
+    (let [prefs (pref nil {:config {:needs [(need :health)]}
+                           :grounding {:outcome-schema schema}
+                           :next-need-values {:health 0.8}})]
+      (is (map? prefs))
+      (is (= (set (map :id (:modalities schema))) (set (keys prefs)))))
+    (testing "factored planning preferences validate and default"
+      (let [sm-model (sm/make-model {:outcome-schema schema})
+            full {:need/health [0.0 0.0 1.0]
+                  :need/ammo [0.0 0.0 1.0]
+                  :event/hit [0.0 1.0]
+                  :event/kill [0.0 1.0]
+                  :event/damage [0.0 0.0 0.0 1.0]}]
+        (is (= (set (map :id (:modalities schema)))
+               (set (keys (hmodel/planning-preferences
+                           {:preferences full} sm-model)))))
+        (is (map? (hmodel/planning-preferences {} sm-model)))
+        (is (thrown? Exception
+                     (hmodel/factored-preferences
+                      {:need/health [0.0 0.0 1.0]} (:modalities schema))))))))

@@ -66,6 +66,10 @@
   (update-in acc [:outcome-counts pair outcome]
              (fnil + 0.0) (double value)))
 
+(defn- add-modality-outcome [acc pair mid outcome value]
+  (update-in acc [:modality-outcome-counts pair mid outcome]
+             (fnil + 0.0) (double value)))
+
 (defn- add-scalar [acc field pair value]
   (update-in acc [field pair] (fnil + 0.0) (double value)))
 
@@ -77,11 +81,22 @@
                a (next-distribution transfer old-next share c)))
      acc old-row)))
 
+(defn- transfer-modality-outcomes [acc pair old-mod share]
+  (reduce-kv
+   (fn [a mid counts]
+     (reduce-kv (fn [a2 o c]
+                  (add-modality-outcome a2 pair mid o
+                                        (* (double c) (double share))))
+                a counts))
+   acc old-mod))
+
 (defn- transfer-outcomes [acc ctx]
-  (let [{:keys [old-out pair share]} ctx]
-    (reduce (fn [a [o c]]
-              (add-outcome a pair o (* (double c) (double share))))
-            acc old-out)))
+  (let [{:keys [old-out old-mod-out pair share factored?]} ctx]
+    (if factored?
+      (transfer-modality-outcomes acc pair old-mod-out share)
+      (reduce (fn [a [o c]]
+                (add-outcome a pair o (* (double c) (double share))))
+              acc old-out))))
 
 (defn- add-duration-row [acc pair node]
   (update acc :durations
@@ -93,16 +108,19 @@
 (defn- row-payload [old-model k]
   {:old-row (get-in old-model [:transition-counts k] {})
    :old-out (get-in old-model [:outcome-counts k] {})
+   :old-mod-out (get-in old-model [:modality-outcome-counts k] {})
    :fail (double (get-in old-model [:failure-counts k] 0.0))
    :dmg (double (get-in old-model [:damage-totals k] 0.0))
    :node (get-in old-model [:durations k])})
 
 (defn- transfer-pair [acc transfer ctx]
-  (let [{:keys [payload pair share]} ctx
-        {:keys [old-row old-out fail dmg node]} payload
-        rctx {:old-row old-row :old-out old-out :pair pair :share share}
+  (let [{:keys [payload pair share factored?]} ctx
+        {:keys [old-row old-out old-mod-out fail dmg node]} payload
+        rctx {:old-row old-row :old-out old-out :old-mod-out old-mod-out
+              :pair pair :share share :factored? factored?}
+        has-out? (if factored? (seq old-mod-out) (seq old-out))
         a1 (if (seq old-row) (transfer-transitions acc transfer rctx) acc)
-        a2 (if (seq old-out) (transfer-outcomes a1 rctx) a1)
+        a2 (if has-out? (transfer-outcomes a1 rctx) a1)
         a3 (if (pos? fail)
              (add-scalar a2 :failure-counts pair (* fail share))
              a2)
@@ -113,14 +131,16 @@
 
 (defn- transfer-row-components [acc old-model transfer k]
   (let [old-opt (get-in old-model [:options (second k)])
-        pairs (option-pairs (:base-model acc) transfer old-opt)]
+        pairs (option-pairs (:base-model acc) transfer old-opt)
+        factored? (sm/factored? old-model)]
     (if (empty? pairs)
       acc
       (let [payload (row-payload old-model k)
             share (/ 1.0 (double (count pairs)))]
         (reduce (fn [a pair]
                   (transfer-pair a transfer
-                                 {:payload payload :pair pair :share share}))
+                                 {:payload payload :pair pair :share share
+                                  :factored? factored?}))
                 acc pairs)))))
 
 (defn- old-row-keys [old-model]
@@ -128,6 +148,7 @@
                 (distinct
                  (concat (keys (:transition-counts old-model))
                          (keys (:outcome-counts old-model))
+                         (keys (:modality-outcome-counts old-model))
                          (keys (:failure-counts old-model))
                          (keys (:damage-totals old-model))
                          (keys (:durations old-model)))))))
@@ -160,21 +181,25 @@
              acc (:portals old-model)))
 
 (defn- empty-transfer-acc [base-model]
-  {:base-model base-model :transition-counts {} :outcome-counts {}
+  {:base-model base-model :transition-counts {}
+   :outcome-counts {} :modality-outcome-counts {}
    :failure-counts {} :damage-totals {} :durations {} :portals {}})
 
 (defn- transferred-model [base-model acc old-model]
   (let [portals (if (seq (:portals old-model))
                   (:portals acc)
                   (:portals base-model))
-        model (-> base-model
-                  (assoc :transition-counts (:transition-counts acc)
-                         :outcome-counts (:outcome-counts acc)
-                         :failure-counts (:failure-counts acc)
-                         :damage-totals (:damage-totals acc)
-                         :portals portals
-                         :durations (:durations acc)
-                         :observations (long (:observations old-model 0))))]
+        model (cond-> (-> base-model
+                          (assoc :transition-counts (:transition-counts acc)
+                                 :outcome-counts (:outcome-counts acc)
+                                 :failure-counts (:failure-counts acc)
+                                 :damage-totals (:damage-totals acc)
+                                 :portals portals
+                                 :durations (:durations acc)
+                                 :observations (long (:observations old-model 0))))
+                (sm/factored? base-model)
+                (assoc :modality-outcome-counts
+                       (:modality-outcome-counts acc)))]
     (sm/validate-model model)))
 
 (defn transfer-model
