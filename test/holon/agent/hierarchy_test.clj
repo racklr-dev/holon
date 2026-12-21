@@ -323,9 +323,9 @@
         [r6 b6] (hg/ensure-goal-sdr r5 :goal/a)
         [r7 b7] (hg/ensure-goal-sdr r5 :goal/e)]
     (is (= [0 1] b1))
-    (is (= [1 2] b2))
-    (is (= [2 3] b3))
-    (is (= [0 3] b4))
+    (is (= [2 3] b2))
+    (is (= [0 1] b3))
+    (is (= [2 3] b4))
     (is (= 2 (count b1)))
     (is (= b1 (second (hg/ensure-goal-sdr r1 :goal/a)))
         "existing active ID keeps its stable slot/SDR")

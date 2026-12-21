@@ -196,13 +196,13 @@
                    (apical-goal-model {:apical-activation-threshold -1}))))))
 
 (deftest hierarchy-apical-input-keeps-per-level-offsets
-  (let [tm-state {:params {:apical-input-size 16}}
+  (let [tm-state {:params {:apical-input-size 256}}
         ctx {:hierarchy
              {:goal-ids {:width 64 :active-bits 4}
               :goal-sdrs {0 [0 1 2 3]
                           1 [0 1 2 3]
                           2 [0 1 2 3]}}}]
-    (is (= [0 1 2 3 4 5 6 7 8 9 10 11]
+    (is (= [0 1 2 3 64 65 66 67 128 129 130 131]
            (vec (hr/efference-apical-input tm-state ctx))))
     (is (empty? (vec (hr/efference-apical-input
                       {:params {:apical-input-size 0}} ctx))))

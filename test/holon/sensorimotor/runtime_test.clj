@@ -1767,7 +1767,7 @@
               :initial-permanence 0.5 :connected-permanence 0.6
               :permanence-increment 0.1 :permanence-decrement 0.02
               :basal-predicted-segment-decrement 0.05
-              :apical-input-size 8 :action-input-size (:n as) :seed 42})]
+              :apical-input-size 256 :action-input-size (:n as) :seed 42})]
     (assoc-in base [:initial :htm] tm0)))
 
 (deftest runtime-hierarchy-feeds-goal-sdr-into-tm-apical-input
@@ -1778,12 +1778,12 @@
         mapped (fn [sdrs]
                  (vec (sort (distinct
                              (for [[lvl bits] sdrs b bits]
-                               (mod (+ (* 4 (long lvl)) (long b)) 8))))))
+                               (mod (+ (* 64 (long lvl)) (long b)) 256))))))
         want (mapped (:goal-sdrs h5))]
     (is (seq (:goal-sdrs h5)))
     (is (seq ap))
     (is (= want ap) "active goal SDR bits mapped into TM apical range")
-    (is (every? #(and (>= (long %) 0) (< (long %) 8)) ap))
+    (is (every? #(and (>= (long %) 0) (< (long %) 256)) ap))
     (is (empty? (vec (get-in opts [:initial :htm :prev-apical-input])))
         "TM starts without apical context")
     (testing "changing active goal SDR changes the fed apical input next step"
