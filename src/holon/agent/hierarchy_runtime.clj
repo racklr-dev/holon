@@ -3,6 +3,7 @@
   creation, EFE top-down merge opts, hierarchy step-data projection and
   derived telemetry attachment."
   (:require [clojure.string :as str]
+            [holon.agent.efe-extensions :as ext]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as goals]
@@ -41,7 +42,13 @@
                                0.0))})))
 
 (defn merge-decision-opts [config ctx grounding base-opts]
-  (merge base-opts (decision-opts ctx config grounding)))
+  (let [opts (merge base-opts (decision-opts ctx config grounding))
+        drive (or (:anti-dwell-drive config)
+                  (:total-drive ctx)
+                  (get-in ctx [:drive-features :total-drive])
+                  0.0)
+        ad (ext/anti-dwell-config-opts config drive)]
+    (if ad (merge opts ad) opts)))
 
 (defn- outcome-schema-of [state ctx]
   (or (get-in ctx [:grounding :outcome-schema])
@@ -58,7 +65,8 @@
       (:preferences cfg) (:preferences cfg)
       (and needs schema (seq nv))
       (let [opts (assoc (select-keys gcfg
-                                     [:event-utilities :event-preferences])
+                                     [:event-utilities :event-preferences
+                                      :sojourn-cost-weight])
                         :beta (double (:beta gcfg 1.0)))
             p (grounding/preferences-from-needs
                schema (vec needs) nv opts)]

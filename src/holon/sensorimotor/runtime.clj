@@ -109,15 +109,21 @@
 (def ^:private region-modality (keyword "region"))
 (def ^:private region-id-key (keyword "region-id"))
 
+(defn- drive-lane-bits-for [lane width [k v]]
+  (when (or (= lane (name k))
+            (and (= lane "signed-velocity") (= k :velocity)))
+    (goals/drive-lane-bits (goals/drive-lane-value lane v) width)))
+
+(defn- drive-need-bits [nm width [id lanes]]
+  (let [prefix (str "drive-" (name id) "-")]
+    (when (and (>= (count nm) (count prefix))
+               (= prefix (subs nm 0 (count prefix))))
+      (let [lane (subs nm (count prefix))]
+        (some (partial drive-lane-bits-for lane width) lanes)))))
+
 (defn- drive-feature-block-bits [df bid width]
-  (let [nm (name bid)
-        needs (get (or df {}) :needs {})]
-    (some (fn [[id lanes]]
-            (some (fn [[lane v]]
-                    (when (= nm (str "drive-" (name id) "-" (name lane)))
-                      (goals/drive-lane-bits v width)))
-                  lanes))
-          needs)))
+  (let [nm (name bid)]
+    (some (partial drive-need-bits nm width) (get (or df {}) :needs {}))))
 
 (defn standard-joint-sdr
   "Default joint SDR over the shared descriptor blocks. Supports :htm (TM
@@ -476,7 +482,8 @@
           schema (:outcome-schema ctx)]
       (when (and needs schema (seq need-values))
         (let [opts (assoc (select-keys ground-cfg
-                                      [:event-utilities :event-preferences])
+                                      [:event-utilities :event-preferences
+                                       :sojourn-cost-weight])
                           :beta (double (or (:beta ground-cfg) 1.0)))
               p (grounding/preferences-from-needs
                  schema (vec needs) need-values opts)]

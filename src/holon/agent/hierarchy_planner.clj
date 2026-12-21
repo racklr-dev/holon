@@ -61,13 +61,17 @@
     (max 0.0 (min 1.0 (* (/ m (+ m scale))
                          (/ (double v) (double (inc v))))))))
 
-(defn attenuation [cfg drive-features uncertainty precision-raw]
+(defn attenuation
+  "Apply top-down attenuation from a context map with :drive-features,
+  :uncertainty, :precision-raw and optional :option-kind."
+  [cfg {:keys [drive-features uncertainty precision-raw option-kind]}]
   (let [td (:top-down cfg)
         df (or drive-features {:needs {} :total-drive 0.0})]
     (goals/attenuate-top-down-precision
-     (merge td {:precision-raw (double precision-raw)
-                :drive-features df
-                :surprise (double (or uncertainty 0.0))}))))
+     (cond-> (merge td {:precision-raw (double precision-raw)
+                        :drive-features df
+                        :surprise (double (or uncertainty 0.0))})
+       option-kind (assoc :option-kind option-kind)))))
 
 (defn- option-portal [model u target kind]
   (if (and (= kind :reach) (some? u) (some? target))
@@ -111,7 +115,10 @@
         td-cfg (:top-down cfg)
         conf (double (get-in level [:confidence :efe-confidence] 0.0))
         raw (* (double (:base-precision td-cfg 1.0)) conf)
-        att (attenuation cfg (:drive-features ctx) (:uncertainty ctx) raw)]
+        att (attenuation cfg {:drive-features (:drive-features ctx)
+                              :uncertainty (:uncertainty ctx)
+                              :precision-raw raw
+                              :option-kind kind})]
     {:source-level (long (:level level))
      :target-level (dec (long (:level level)))
      :option oid :target-basin target :kind kind
@@ -122,11 +129,15 @@
 
 (defn refresh-top-down
   "Refresh effective precision/attenuation from persisted raw precision and
-  local drive features/surprise."
+  local drive features/surprise, preserving the persisted option kind so
+  reach escape floors are not re-crushed."
   [top-down cfg drive-features uncertainty]
   (if (and top-down (seq (:V top-down)))
     (let [raw (double (:precision-raw top-down 0.0))
-          att (attenuation cfg drive-features uncertainty raw)]
+          att (attenuation cfg {:drive-features drive-features
+                                :uncertainty uncertainty
+                                :precision-raw raw
+                                :option-kind (:kind top-down)})]
       (assoc top-down
              :precision-effective (double (:precision att))
              :attenuation (assoc (:components att)
@@ -142,7 +153,10 @@
 
 (defn- effective-precision [top-down cfg drive-features uncertainty]
   (let [raw (double (:precision-raw top-down 0.0))
-        att (attenuation cfg drive-features uncertainty raw)]
+        att (attenuation cfg {:drive-features drive-features
+                              :uncertainty uncertainty
+                              :precision-raw raw
+                              :option-kind (:kind top-down)})]
     (double (:precision att))))
 
 (defn project-for-level

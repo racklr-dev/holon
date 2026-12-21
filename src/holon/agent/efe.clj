@@ -223,7 +223,7 @@
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
                 :parameter-novelty :cost :efe :total-efe
                 :expected-duration :duration-discount :duration-cost
-                :top-down :state-prior-scalar]))
+                :top-down :state-prior-scalar :anti-dwell]))
 
 (defn- trace-entry [st dur?]
   (cond-> {:action (:action st) :terms (:terms st)

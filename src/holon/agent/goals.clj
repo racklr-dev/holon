@@ -155,12 +155,21 @@
     (max 0.0 (+ h (* k delta)))))
 
 
+(defn- signed-velocity [id h span prev-values]
+  (if (and prev-values (contains? prev-values id))
+    (max -1.0 (min 1.0 (/ (- (double h)
+                              (double (get prev-values id h)))
+                           (double span))))
+    0.0))
+
 (defn drive-features
   "Explicit normalized homeostatic drive feature readout per need: bounded
   value fraction in range, deficit distance, drive magnitude, urgency
-  (rate-of-change magnitude from optional prev-values), and floor proximity
-  (bounded smooth, zero inside the healthy range). Also returns total drive
-  and log-preference map; one need/drive source of truth."
+  (unsigned rate-of-change magnitude from optional prev-values), signed
+  span-normalized velocity (+ when the need value is recovering, - when
+  crashing, clamped to [-1,1]) and floor proximity (bounded smooth, zero
+  inside the healthy range). Also returns total drive and log-preference map;
+  one need/drive source of truth."
   ([needs values] (drive-features needs values nil))
   ([needs values prev-values]
    (let [per-need
@@ -178,6 +187,7 @@
                            urgency (if (and prev-values (contains? prev-values id))
                                      (Math/abs (- h (double (get prev-values id h))))
                                      0.0)
+                           velocity (signed-velocity id h span prev-values)
                            floor-p (if-let [f (:floor need)]
                                      (let [f (double f)
                                            cap (double (or (:floor-penalty need) floor-penalty-cap))
@@ -190,7 +200,8 @@
                                        (* cap s))
                                      0.0)]]
                  [id {:value h :normalized norm :deficit deficit :drive d
-                      :urgency urgency :floor-proximity floor-p}]))]
+                      :urgency urgency :velocity velocity
+                      :floor-proximity floor-p}]))]
      {:needs per-need
       :drives (into {} (for [[id v] per-need] [id (:drive v)]))
       :total-drive (total-drive (into {} (for [[id v] per-need] [id (:drive v)])))
@@ -210,26 +221,40 @@
                :when (>= v thr)]
            j))))
 
+(defn drive-lane-value
+  "Encode a drive feature lane scalar for threshold-bit encoding: signed
+  velocity is centered from [-1,1] into [0,1]; other lanes pass through."
+  [lane v]
+  (if (= :signed-velocity (keyword (name lane)))
+    (* 0.5 (+ 1.0 (max -1.0 (min 1.0 (double v)))))
+    (double v)))
+
 (defn drive-block-descriptors
   "Shared graded feature-block descriptors for encoded drive features
   (normalized value/deficit/drive/urgency/floor-proximity per need). Each
   lane is a threshold-bit block of width `:width` (default 4); encode lane
-  values with `drive-lane-bits`."
+  values with `drive-lane-bits`. Opt-in :signed-velocity? true appends a
+  centered signed-velocity lane per need without moving existing blocks."
   ([needs] (drive-block-descriptors needs {}))
-  ([needs {:keys [width] :or {width drive-block-width}}]
-   (let [width (max 2 (long width))]
+  ([needs {:keys [width signed-velocity?] :or {width drive-block-width}}]
+   (let [width (max 2 (long width))
+         lanes (cond-> ["normalized" "deficit" "drive" "urgency"
+                        "floor-proximity"]
+                 signed-velocity? (conj "signed-velocity"))]
      (vec (for [need needs
                 :let [id (:id need)
                       p (str "drive-" (name id))]
-                lane ["normalized" "deficit" "drive" "urgency" "floor-proximity"]]
+                lane lanes]
             {:id (keyword (str p "-" lane))
              :kind :bits :width width :modality :drive})))))
 
 
-(defn- top-down-number [label v]
+(defn top-down-number
+  "Validate finite non-negative number `v` for `label`, returning double."
+  [label v]
   (let [x (when (number? v) (double v))]
     (when-not (and x (== x x) (< (Math/abs x) Double/POSITIVE_INFINITY) (>= x 0.0))
-      (throw (ex-info (str "top-down " label " must be finite non-negative")
+      (throw (ex-info (str label " must be finite non-negative")
                       {:error :invalid-top-down :field label :value v})))
     x))
 
@@ -253,11 +278,32 @@
 (defn- inverse-smooth-gate [x]
   (- 1.0 (smoothstep01 x)))
 
+(defn- top-down-velocity [opts df]
+  (let [raw (if (contains? opts :velocity)
+              (:velocity opts)
+              (let [vs (keep #(when (map? %) (:velocity %))
+                             (vals (get df :needs {})))]
+                (if (seq vs)
+                  (/ (reduce + 0.0 (map double vs)) (double (count vs)))
+                  0.0)))
+        x (when (number? raw) (double raw))]
+    (when-not (and x (== x x) (< (Math/abs x) Double/POSITIVE_INFINITY))
+      (throw (ex-info "top-down velocity must be finite"
+                      {:error :invalid-top-down :field :velocity :value raw})))
+    x))
+
 (defn- top-down-scales [opts]
-  {:critical (top-down-number :critical-drive (get opts :critical-drive 0.75))
-   :floor-cap (top-down-number :floor-cap (get opts :floor-cap 1.0))
-   :urgency-scale (top-down-number :urgency-scale (get opts :urgency-scale 1.0))
-   :surprise-scale (top-down-number :surprise-scale (get opts :surprise-scale 1.0))})
+  (let [escape (top-down-number :escape-drive-floor
+                                (get opts :escape-drive-floor 0.0))]
+    (when (> escape 1.0)
+      (throw (ex-info "escape-drive-floor must be in [0,1]"
+                      {:error :invalid-top-down
+                       :field :escape-drive-floor :value escape})))
+    {:critical (top-down-number :critical-drive (get opts :critical-drive 0.75))
+     :floor-cap (top-down-number :floor-cap (get opts :floor-cap 1.0))
+     :urgency-scale (top-down-number :urgency-scale (get opts :urgency-scale 1.0))
+     :surprise-scale (top-down-number :surprise-scale (get opts :surprise-scale 1.0))
+     :escape-floor escape}))
 
 (defn- top-down-inputs [opts df]
   {:raw (top-down-number :precision-raw (get opts :precision-raw 0.0))
@@ -267,6 +313,7 @@
    :floor (top-down-number :floor-proximity
                            (top-down-metric opts df :floor-proximity))
    :urgency (top-down-number :urgency (top-down-metric opts df :urgency))
+   :velocity (top-down-velocity opts df)
    :surprise (top-down-number :surprise (get opts :surprise 0.0))})
 
 (defn- top-down-gates [inputs scales]
@@ -286,16 +333,36 @@
                   :urgency-gate urgency-gate :surprise-gate surprise-gate}
      :gate (* drive-gate floor-gate urgency-gate surprise-gate)}))
 
+(defn- escape-gate [opts inputs gate scales]
+  (let [e (double (:escape-floor scales 0.0))
+        active? (and (= :reach (:option-kind opts)) (pos? e))]
+    (if active?
+      (let [recovery (smoothstep01 (max 0.0 (min 1.0
+                                           (double (:velocity inputs 0.0)))))
+            floor (* e (- 1.0 recovery))]
+        {:gate (max (double gate) floor) :floor floor
+         :velocity (:velocity inputs)})
+      {:gate gate})))
+
 (defn attenuate-top-down-precision
   "Smoothly attenuate raw top-down state-prior precision by local drive,
   floor-proximity, urgency and surprise: returns {:precision :gate :raw
   :components}. Components are in [0,1] with 1 = fully trusted and 0 =
-  threat/surprise veto; explicit inputs override drive-features values."
+  threat/surprise veto; explicit inputs override drive-features values.
+  Opt-in :option-kind :reach with :escape-drive-floor e in [0,1] keeps at
+  least floor e of trust under unresolved high drive, faded smoothly by
+  positive signed velocity (need values recovering / drive falling)."
   [opts]
   (let [opts (or opts {})
         scales (top-down-scales opts)
         inputs (top-down-inputs opts (:drive-features opts))
-        {:keys [components gate]} (top-down-gates inputs scales)]
-    {:raw (:raw inputs) :gate gate
-     :precision (* (double (:raw inputs)) (double gate))
-     :components components}))
+        {:keys [components gate]} (top-down-gates inputs scales)
+        esc (escape-gate opts inputs gate scales)
+        gate' (double (:gate esc))
+        components' (cond-> components
+                      (contains? esc :floor)
+                      (assoc :escape-floor (double (:floor esc))
+                             :velocity (double (:velocity esc))))]
+    {:raw (:raw inputs) :gate gate'
+     :precision (* (double (:raw inputs)) gate')
+     :components components'}))

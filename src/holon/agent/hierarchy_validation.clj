@@ -118,6 +118,13 @@
                (long (:goal-block-width cfg)))
            "goal-active-bits exceeds goal-block-width" {:config cfg}))
 
+(defn- check-anti-dwell [cfg]
+  (doseq [[k rule] [[:anti-dwell-weight :nonneg]
+                    [:settle-weight :nonneg]
+                    [:anti-dwell-scale :positive]]
+          :when (contains? cfg k)]
+    (check-number! k (get cfg k) rule)))
+
 (defn- check-config-ranges [cfg]
   (check-fields cfg
                 [[:min-edge-count :positive] [:likelihood-tau :positive]
@@ -134,7 +141,8 @@
            "invalid duration-discount-mode"
            {:value (:duration-discount-mode cfg)})
   (ensure! (contains? #{:mean :none} (:duration-cost-mode cfg))
-           "invalid duration-cost-mode" {:value (:duration-cost-mode cfg)}))
+           "invalid duration-cost-mode" {:value (:duration-cost-mode cfg)})
+  (check-anti-dwell cfg))
 
 (defn- check-top-down [cfg]
   (let [td (:top-down cfg)]
@@ -146,7 +154,9 @@
                    [:urgency-scale :positive] [:surprise-scale :positive]])
     (ensure! (contains? #{:margin-visits} (:confidence-mode td))
              "invalid top-down confidence-mode"
-             {:value (:confidence-mode td)})))
+             {:value (:confidence-mode td)})
+    (when (contains? td :escape-drive-floor)
+      (check-number! :escape-drive-floor (:escape-drive-floor td) :unit))))
 
 (defn- check-duration-prior [cfg]
   (let [dp (:duration-prior cfg)]

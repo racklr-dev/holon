@@ -112,6 +112,64 @@
        :duration-discount discount
        :duration-cost dc})))
 
+(def anti-dwell-config-keys
+  "Optional configuration keys forwarded into anti-dwell EFE opts."
+  [:anti-dwell-weight :anti-dwell-scale :settle-weight])
+
+(defn anti-dwell-config-opts
+  "Select anti-dwell config keys and attach explicit drive when configured.
+  Returns nil when no anti-dwell config keys are present."
+  [cfg drive]
+  (let [ad (select-keys cfg anti-dwell-config-keys)]
+    (when (seq ad)
+      (assoc ad :anti-dwell-drive (double drive)))))
+
+(defn- anti-dwell-params [opts]
+  (let [opts (or opts {})
+        w (check-nonneg :anti-dwell-weight (get opts :anti-dwell-weight 0.0))
+        sw (check-nonneg :settle-weight (get opts :settle-weight 0.0))
+        drive (check-nonneg :anti-dwell-drive (get opts :anti-dwell-drive 0.0))
+        scale (check-nonneg :anti-dwell-scale
+                            (get opts :anti-dwell-scale 1.0))]
+    (when-not (pos? scale)
+      (invalid! "EFE :anti-dwell-scale must be finite positive"
+                {:field :anti-dwell-scale :value scale}))
+    {:w w :sw sw :drive drive :scale scale}))
+
+(defn- anti-dwell-value [{:keys [w sw drive scale]} b b-next]
+  (let [bs (vec b)
+        bns (vec b-next)]
+    (when-not (= (count bs) (count bns))
+      (invalid! "anti-dwell belief vectors must have equal length"
+                {:b-length (count bs) :next-length (count bns)}))
+    (let [stay (reduce + 0.0
+                       (map (fn [x y] (* (double x) (double y)))
+                            bs bns))
+          d (/ drive (+ drive scale))
+          term (- (* w d stay) (* sw (- 1.0 d) stay))]
+      {:p-stay stay :drive-fraction d :term term
+       :anti-dwell-weight w :settle-weight sw
+       :drive drive :scale scale})))
+
+(defn anti-dwell-plan
+  "Anti-dwell / settle term for a transition belief step. Returns nil when
+  :anti-dwell-weight and :settle-weight are both zero/absent. Otherwise
+  p-stay = dot(b,b-next), d = drive/(drive+anti-dwell-scale),
+  term = anti-dwell-weight*d*p-stay - settle-weight*(1-d)*p-stay: positive
+  penalizes self-transitions under unresolved high drive (escape pressure),
+  negative rewards stable stays at low drive (settle stability)."
+  [opts b b-next]
+  (let [{:keys [w sw] :as params} (anti-dwell-params opts)]
+    (when (or (pos? w) (pos? sw))
+      (anti-dwell-value params b b-next))))
+
+(defn anti-dwell-term
+  "Terms-map fragment {:anti-dwell term} for an active anti-dwell plan, else
+  nil so default EFE terms omit the key entirely."
+  [plan]
+  (when plan
+    {:anti-dwell (double (:term plan))}))
+
 (defn- prior-seq [spec S]
   (when-not (= (long S) (count spec))
     (invalid! "EFE :state-prior vector length mismatch"

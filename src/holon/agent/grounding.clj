@@ -296,25 +296,39 @@
                 (get eus (name event))
                 0.0))))
 
+(defn- need-outcome-utility [need bin {:keys [h th w]}]
+  (let [d (* (double bin) th)
+        base (need-move-utility need h d)]
+    (if (pos? (double w))
+      (let [span (need-span need)
+            h2 (+ (double h) (* d span))]
+        (- (double base) (* (double w) (double (goals/drive need h2)))))
+      base)))
+
 (defn outcome-utilities
   "Utility per outcome entry: need outcomes score drive reduction, with
   span-normalized setpoint-shaped utility for movement inside the healthy
-  zero-drive range so health loss is negative and gain positive. Event
-  outcomes use opts :event-utilities/:event-preferences (default 0.0)."
+  zero-drive range so health loss is negative and gain positive. Opt-in
+  :sojourn-cost-weight (default 0.0) subtracts w*drive(need,h2) per need bin
+  so lingering unhealthy outcomes carry negative utility. Event outcomes use
+  opts :event-utilities/:event-preferences (default 0.0)."
   ([schema needs values] (outcome-utilities schema needs values {}))
   ([schema needs values opts]
    (let [by-id (into {} (for [n needs] [(:id n) n]))
          th (double (:threshold schema 0.05))
-         opts (or opts {})]
+         opts (or opts {})
+         sw (goals/top-down-number :sojourn-cost-weight
+                                   (get opts :sojourn-cost-weight 0.0))]
      (vec
       (for [e (:entries schema)]
         (double
          (cond
            (:event e) (event-utility opts (:event e))
            (:need e) (if-let [need (get by-id (:need e))]
-                       (need-move-utility
-                        need (double (get values (:need e) 0.0))
-                        (* (double (:bin e)) th))
+                       (need-outcome-utility
+                        need (:bin e)
+                        {:h (double (get values (:need e) 0.0))
+                         :th th :w sw})
                        0.0)
            :else 0.0)))))))
 
@@ -322,7 +336,8 @@
   "P_g(o)=softmax(beta * utility(o)) derived from goals/log-preference drive
   reduction; returns preference probability vector over outcomes. The fourth
   argument may be a beta number or an opts map including :beta and
-  outcome-utilities options such as :event-utilities."
+  outcome-utilities options such as :event-utilities or
+  :sojourn-cost-weight."
   ([schema needs values] (preferences-from-needs schema needs values 1.0))
   ([schema needs values beta-or-opts]
    (let [opts (if (map? beta-or-opts) beta-or-opts {})

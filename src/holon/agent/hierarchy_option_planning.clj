@@ -144,12 +144,18 @@
               :beam-width (long (:level-beam-width cfg 4))
               :duration-discount-mode (:duration-discount-mode cfg)
               :duration-cost-mode (:duration-cost-mode cfg)
-              :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)}]
+              :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)}
+        drive (or (:anti-dwell-drive ctx)
+                  (:anti-dwell-drive cfg)
+                  (get-in ctx [:drive-features :total-drive])
+                  (:total-drive ctx) 0.0)
+        ad (ext/anti-dwell-config-opts cfg drive)]
     (cond-> base
       (seq (:state-prior ctx))
       (assoc :state-prior (:state-prior ctx)
              :state-prior-precision
-             (double (or (:state-prior-precision ctx) 0.0))))))
+             (double (or (:state-prior-precision ctx) 0.0)))
+      (some? ad) (merge ad))))
 
 (defn- option-step-opts [common row ctx]
   (let [cost (option-cost (:ctx ctx) row (:root-index ctx))
@@ -187,7 +193,7 @@
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
                 :parameter-novelty :cost :efe :total-efe :expected-duration
                 :duration-discount :duration-cost :top-down
-                :state-prior-scalar :failure-risk :expected-damage
+                :state-prior-scalar :anti-dwell :failure-risk :expected-damage
                 :risk-penalty]))
 
 (defn- trace-entry [{:keys [state-index state-id row step local-index duration?]}]

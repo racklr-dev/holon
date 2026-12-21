@@ -241,12 +241,13 @@
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
 
-(defn- step-total [{:keys [latent w cost-term pn intrinsic td risk]}]
+(defn- step-total [{:keys [latent w cost-term pn intrinsic td risk ad]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
                 (- (* (double (:pw w)) pn))
                 (- (* (double (:intw w)) intrinsic))
-                (double (or (:risk-penalty risk) 0.0)))]
-    (if td (+ base (double (:top-down td))) base)))
+                (double (or (:risk-penalty risk) 0.0)))
+        with-td (if td (+ base (double (:top-down td))) base)]
+    (if ad (+ with-td (double (:term ad))) with-td)))
 
 (defn- base-terms
   [{:keys [pv info pn cost intrinsic latent-efe total-efe fallback? method]}]
@@ -271,13 +272,14 @@
      :expected-damage (double (:expected-damage risk 0.0))
      :risk-penalty (double (:risk-penalty risk 0.0))}))
 
-(defn- step-terms [{:keys [dp td risk] :as m}]
+(defn- step-terms [{:keys [dp td risk ad] :as m}]
   (cond-> (merge (base-terms m) (risk-terms risk))
     dp (assoc :expected-duration (:expected-duration dp)
               :duration-discount (:duration-discount dp)
               :duration-cost (:duration-cost dp))
     td (assoc :top-down (:top-down td)
-              :state-prior-scalar (:state-prior-scalar td))))
+              :state-prior-scalar (:state-prior-scalar td))
+    ad (merge (ext/anti-dwell-term ad))))
 
 (defn- step-result [{:keys [action b b-next rows q-o fb? method dp terms]}]
   (cond-> {:action action :state-belief b :outcome-dist q-o
@@ -294,23 +296,26 @@
         pn (if fb? 0.0 (double pn-raw))
         cd (step-cost-duration opts action)
         td (ext/top-down-term (ext/state-prior-plan opts (count b)) b-next)
+        ad (ext/anti-dwell-plan opts b b-next)
         intrinsic (action-intrinsic opts action)]
-    {:w w :fb? fb? :latent latent :pn pn :cd cd :td td :intrinsic intrinsic}))
+    {:w w :fb? fb? :latent latent :pn pn :cd cd :td td :ad ad
+     :intrinsic intrinsic}))
 
 (defn assemble-step
   "Assemble a step result/terms map from precomputed predictive quantities."
   [{:keys [action b b-next rows q-o pv info pn-raw observations opts]
     :as ctx}]
-  (let [{:keys [w fb? latent pn cd td intrinsic]} (step-assembly ctx)
+  (let [{:keys [w fb? latent pn cd td ad intrinsic]} (step-assembly ctx)
         risk (:risk ctx)
         total (step-total {:latent latent :w w :cost-term (:term cd)
-                           :pn pn :intrinsic intrinsic :td td :risk risk})
+                           :pn pn :intrinsic intrinsic :td td :risk risk
+                           :ad ad})
         method (if fb? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
         terms (step-terms {:pv pv :info info :pn pn :cost (:cost cd)
                            :intrinsic intrinsic :latent-efe latent
                            :total-efe total :fallback? fb? :method method
-                           :dp (:dp cd) :td td :risk risk})]
+                           :dp (:dp cd) :td td :risk risk :ad ad})]
     (step-result {:action action :b b :b-next b-next :rows rows :q-o q-o
                   :fb? fb? :method method :dp (:dp cd) :terms terms})))
 
