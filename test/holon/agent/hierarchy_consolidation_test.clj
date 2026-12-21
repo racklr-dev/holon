@@ -137,6 +137,27 @@
         c2 (with-level1-model c1 #(seed-complete-counts % states))]
     (fill-residual c2 4)))
 
+(deftest free-energy-spawn-gating-calibrates-against-baseline
+  (let [prep (fn []
+               (let [c (spawn-coord)
+                     c1 (h/attach-partition c (corridor-partition)
+                                            {:current-micro :a})]
+                 (with-level1-model c1 seed-corridor-counts)))
+        step (fn [fe]
+               (assoc (step-data :a :a 0.0 {} []) :tree-free-energy fe))]
+    (testing "constant healthy free energy does not satisfy sustained residual"
+      (let [c (reduce (fn [x _] (h/step x (step 0.8))) (prep) (range 8))
+            c1 (h/consolidate c)]
+        (is (= 2 (count (:levels c1))))
+        (is (some #{:no-sustained-residual}
+                  (get-in c1 [:spawn :last-result :reasons])))))
+    (testing "unexpected increase above free-energy baseline triggers evidence"
+      (let [c (reduce (fn [x _] (h/step x (step 0.5))) (prep) (range 4))
+            c (reduce (fn [x _] (h/step x (step 2.0))) c (range 4))
+            c1 (h/consolidate c)]
+        (is (= 3 (count (:levels c1))))
+        (is (= :spawned (get-in c1 [:spawn :last-result :status])))))))
+
 (deftest hierarchy-emergent-spawn-requires-all-criteria-and-hysteresis
   (testing "all criteria met spawns a uniform relational level with portals"
     (let [c (spawn-ready-coord)

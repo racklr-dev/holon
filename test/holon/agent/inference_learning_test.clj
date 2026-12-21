@@ -282,9 +282,16 @@
                    :tree-free-energy 0.75})
         c2 (hcons/record-residual
             c1 {:drive-features {:needs {} :total-drive 0.0}
-                :free-energy 0.25})]
-    (is (= [0.75] (get-in c1 [:spawn :evidence-window])))
-    (is (= [0.75 0.25] (get-in c2 [:spawn :evidence-window])))
+                :free-energy 0.25})
+        c3 (hcons/record-residual
+            c2 {:drive-features {:needs {} :total-drive 0.0}
+                :tree-free-energy 1.75})]
+    (is (= [0.0] (get-in c1 [:spawn :evidence-window]))
+        "initial free energy establishes the baseline without residual")
+    (is (= [0.0 0.0] (get-in c2 [:spawn :evidence-window]))
+        "reduction below baseline stays non-positive")
+    (is (> (double (peek (get-in c3 [:spawn :evidence-window]))) 0.0)
+        "unexpected increase above baseline produces residual")
     (is (= [0.0] (get-in (hcons/record-residual coord {:drive-features
                                                        {:needs {}
                                                         :total-drive 0.0}})

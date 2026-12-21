@@ -594,7 +594,12 @@
                          (hierarchical-opts
                           {:ablate {:free-energy-growth? false}})) 5)]
     (is (pos? (double (get-in on [:inference :last-metrics :tree-free-energy]))))
-    (is (some #(and (number? %) (pos? (double %)))
-              (get-in on [:hierarchy :spawn :evidence-window])))
+    (is (some? (get-in on [:hierarchy :spawn :fe-baseline]))
+        "healthy free energy is routed as a running baseline")
     (is (every? #(zero? (double %))
-                (get-in off [:hierarchy :spawn :evidence-window])))))
+                (get-in on [:hierarchy :spawn :evidence-window]))
+        "healthy free energy baseline does not create sustained residual")
+    (is (every? #(zero? (double %))
+                (get-in off [:hierarchy :spawn :evidence-window])))
+    (is (nil? (get-in off [:hierarchy :spawn :fe-baseline]))
+        "free-energy growth ablation omits the baseline route")))

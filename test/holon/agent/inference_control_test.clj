@@ -195,6 +195,34 @@
     (is (approx? (double (:precision uncertain))
                  (double (:precision explicit)) 1e-12))))
 
+(deftest empirical-transition-rows-use-observed-counts-only
+  (let [am0 (belief/make-action-model
+             {:actions 2 :states 3 :outcomes 2 :prior 1.0 :forget 1.0})
+        idx (fn [a s sp] (+ (* (+ (* (long a) 3) (long s)) 3) (long sp)))
+        counts (-> (vec (repeat 18 0.0))
+                   (assoc (idx 0 0 1) 3.0)
+                   (assoc (idx 1 0 2) 1.0))
+        am (assoc am0 :transition-counts counts)
+        rows (var-get (resolve 'holon.agent.hierarchical-inference-control/transition-rows))]
+    (is (= {1 0.75 2 0.25} (get (rows am 3) 0))
+        "observed exits aggregate empirically without prior smearing")
+    (is (= {1 1.0} (get (rows am 3) 1))
+        "unvisited state falls back to self loop, not uniform smearing")
+    (is (= {2 1.0} (get (rows am 3) 2)))))
+
+(deftest flatten-potential-weights-by-learned-coupling
+  (let [part {:micro->basin {:s0 :b0 :s1 :b0}
+              :basin->micros {:b0 [:s0 :s1]}}
+        hierarchy {:levels [{} {:basin-map part}]}
+        inf {:level-ids [[:s0 :s1] [:b0]]
+             :partitions [nil part]}
+        model {:coupling-counts [{[0 0] 3.0 [0 1] 1.0}]}
+        fp (var-get (resolve 'holon.agent.hierarchical-inference-control/flatten-potential))
+        out (fp {:inf inf :model model :hierarchy hierarchy
+                 :level-index 2 :V0 {:b0 1.0}})]
+    (is (approx? 0.75 (double (get out :s0 0.0)) 1e-12))
+    (is (approx? 0.25 (double (get out :s1 0.0)) 1e-12))))
+
 (defn- two-action-model []
   (let [m0 (belief/make-action-model
             {:actions 2 :states 2 :outcomes 2 :prior 0.1 :forget 1.0})
