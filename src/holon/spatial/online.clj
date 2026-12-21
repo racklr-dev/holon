@@ -7,6 +7,7 @@
   affinity accumulator, and anchored sleep consolidation."
   (:require [clojure.set :as set]
             [dodeca.core :as a5]
+            [holon.agent.graph :as graph]
             [dodeca.core.cell :as dcell]
             [dodeca.core.coordinate-transforms :as dct]
             [dodeca.core.serialization :as dser]
@@ -697,30 +698,30 @@
 (defn- exclude-pair-set [pairs]
   (normalize-exclude-pairs pairs))
 
+(defn- skip-pair? [{:keys [rel groups roots]} id-a id-b]
+  (or (contains? (get rel id-a #{}) id-b)
+      (let [ga (get groups id-a #{})
+            gb (get groups id-b #{})]
+        (some #(contains? gb %) ga))
+      (let [ra (get roots id-a)
+            rb (get roots id-b)]
+        (and (some? ra) (some? rb) (= ra rb)))))
+
 (defn- rebuild-skip-masks [state]
   (when-let [^longs masks (:skip-masks state)]
     (let [slots (:slot-ids state)
           n (count slots)
-          rel (:rel-partners state)
-          groups (:id-groups state)
-          roots (:id-roots state)]
+          ctx {:rel (:rel-partners state)
+               :groups (:id-groups state)
+               :roots (:id-roots state)}]
       (java.util.Arrays/fill masks 0)
       (dotimes [i n]
         (let [id-a (nth slots i)]
-          (dotimes [j (inc i) n]
-            (let [id-b (nth slots j)
-                  skip? (or
-                         (contains? (get rel id-a #{}) id-b)
-                         (let [ga (get groups id-a #{})
-                               gb (get groups id-b #{})]
-                           (some #(contains? gb %) ga))
-                         (let [ra (get roots id-a)
-                               rb (get roots id-b)]
-                           (and (some? ra) (some? rb) (= ra rb))))]
-              (when skip?
-                (aset masks i (bit-or (aget masks i) (bit-shift-left 1 j)))
-                (aset masks j (bit-or (aget masks j) (bit-shift-left 1 i)))))))))
-    state))
+          (doseq [j (range (inc i) n)]
+            (when (skip-pair? ctx id-a (nth slots j))
+              (aset masks i (bit-or (aget masks i) (bit-shift-left 1 j)))
+              (aset masks j (bit-or (aget masks j) (bit-shift-left 1 i)))))))
+      state)))
 
 (defn- derive-exclude-neighbors [pairs]
   (reduce (fn [m [a b]]
@@ -1770,6 +1771,80 @@
                  out))]
          {:ids ids :positions positions :addresses addresses :L L})))))
 
+(defn- mat3-vec [m v]
+  (let [[x y z] v]
+    [(+ (* (double (get-in m [0 0])) x)
+        (* (double (get-in m [0 1])) y)
+        (* (double (get-in m [0 2])) z))
+     (+ (* (double (get-in m [1 0])) x)
+        (* (double (get-in m [1 1])) y)
+        (* (double (get-in m [1 2])) z))
+     (+ (* (double (get-in m [2 0])) x)
+        (* (double (get-in m [2 1])) y)
+        (* (double (get-in m [2 2])) z))]))
+
+(defn- outer3 [a b]
+  (let [[ax ay az] a
+        [bx by bz] b]
+    [[(* ax bx) (* ax by) (* ax bz)]
+     [(* ay bx) (* ay by) (* ay bz)]
+     [(* az bx) (* az by) (* az bz)]]))
+
+(defn- mat3-add [a b]
+  (mapv (fn [ra rb] (mapv + ra rb)) a b))
+
+(defn- mat3-transpose [m]
+  (vec (for [i (range 3)]
+         (vec (for [j (range 3)] (get-in m [j i]))))))
+
+(defn- mat3-mul [a b]
+  (let [bt (mat3-transpose b)]
+    (mapv (fn [ra] (mapv #(dot3 ra %) bt)) a)))
+
+(defn- residual3 [v u]
+  (let [d (dot3 v u)]
+    (mapv (fn [x y] (- (double x) (* d (double y)))) v u)))
+
+(defn- orthogonal-completion [us]
+  (let [cands [[1.0 0.0 0.0] [0.0 1.0 0.0] [0.0 0.0 1.0]]
+        scored (mapv (fn [c]
+                       (let [v (reduce residual3 c us)]
+                         [(norm3 v) v]))
+                     cands)
+        best (first (sort-by (fn [[n _]] (- (double n))) scored))]
+    (normalize3 (nth best 1) [1.0 0.0 0.0])))
+
+(defn- polar-frame [c]
+  (let [{:keys [values vectors]}
+        (graph/symmetric-eigen (mat3-mul (mat3-transpose c) c))
+        sigmas (mapv #(Math/sqrt (max 0.0 (double %))) values)
+        tol (* 1.0e-9 (max 1.0 (double (or (peek sigmas) 0.0))))
+        us (reduce (fn [acc [sigma v]]
+                     (if (> (double sigma) tol)
+                       (conj acc (normalize3 (mat3-vec c v) [0.0 0.0 0.0]))
+                       (conj acc (orthogonal-completion acc))))
+                   [] (map vector sigmas vectors))
+        [u0 u1 u2] us
+        [v0 v1 v2] vectors]
+    (mat3-add (mat3-add (outer3 v0 u0) (outer3 v1 u1))
+              (outer3 v2 u2))))
+
+(defn- procrustes-frame [current targets]
+  (let [c (reduce mat3-add
+                  [[0.0 0.0 0.0] [0.0 0.0 0.0] [0.0 0.0 0.0]]
+                  (map (fn [p t] (outer3 t p)) current targets))]
+    (polar-frame c)))
+
+(defn- align-targets [state ids targets]
+  (let [current (mapv (fn [id]
+                        (get-pos state (long (get (:id->slot state) id))))
+                      ids)
+        tvecs (mapv (fn [id] (get targets id [1.0 0.0 0.0])) ids)
+        frame (procrustes-frame current tvecs)]
+    (into {}
+          (for [[id t] (map vector ids tvecs)]
+            [id (normalize3 (mat3-vec frame t) t)]))))
+
 (defn consolidate
   "Anchored sleep consolidation: compute batch spectral targets from the
   capped accumulator + hint affinities (coordinates excluded), anchor-blend
@@ -1780,8 +1855,8 @@
     state
     (let [work (clone-state state)
           batch (batch-layout work {:include-coordinates? false})
-          targets (:positions batch)
           ids (tracked-ids work)
+          targets (align-targets work ids (:positions batch))
           lam (double (:lambda-sleep work lambda-sleep))
           dirty
           (reduce
