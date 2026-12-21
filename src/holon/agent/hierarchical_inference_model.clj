@@ -12,10 +12,8 @@
 (set! *unchecked-math* true)
 
 (def schema-version config/schema-version)
-(def modes config/modes)
 (def defaults config/defaults)
 (def normalize-config config/normalize-config)
-(def inference-mode config/inference-mode)
 
 (def ^:private model-opt-keys
   [:pi0 :lambda :min-pi :max-pi :step-size :backtrack-factor
@@ -111,7 +109,7 @@
     (assoc learner :model (shuffle-coupling-model (:model learner) cfg))))
 
 (defn make-state
-  "Create the initial :inference state block for hierarchical inference mode.
+  "Create the initial :inference state block for the unified inference engine.
   Options: :runtime-config, :action-model, :width (feature-space width),
   :registry (grounding registry), :hierarchy (coordinator or nil)."
   [opts]

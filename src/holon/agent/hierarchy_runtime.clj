@@ -1,7 +1,8 @@
 (ns holon.agent.hierarchy-runtime
-  "Runtime integration helpers for the opt-in hierarchy stage: config block
-  creation, EFE top-down merge opts, hierarchy step-data projection and
-  derived telemetry attachment."
+  "Runtime integration helpers for the hierarchy stage and unified
+  hierarchical active-inference engine: config block creation, inference
+  state wiring, decision/attention/telemetry adapters and hierarchy
+  step-data projection."
   (:require [clojure.string :as str]
             [holon.agent.efe-extensions :as ext]
             [holon.agent.grounding :as grounding]
@@ -34,16 +35,6 @@
         :action-space aspace
         :needs needs}))))
 
-(defn decision-opts [ctx _config grounding]
-  (when-let [state (:hierarchy ctx)]
-    (h/top-down-efe-opts
-     state
-     {:config (:config state)
-      :grounding grounding
-      :drive-features (:drive-features ctx)
-      :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
-                               0.0))})))
-
 (defn anti-dwell-opts
   "Anti-dwell/settle options from hierarchy/router config and current drive."
   [config ctx]
@@ -52,11 +43,6 @@
                   (get-in ctx [:drive-features :total-drive])
                   0.0)]
     (ext/anti-dwell-config-opts config drive)))
-
-(defn merge-decision-opts [config ctx grounding base-opts]
-  (let [opts (merge base-opts (decision-opts ctx config grounding))
-        ad (anti-dwell-opts config ctx)]
-    (if ad (merge opts ad) opts)))
 
 (defn- outcome-schema-of [state ctx]
   (or (get-in ctx [:grounding :outcome-schema])
@@ -333,15 +319,6 @@
            (agenda-candidate-wrapper (:agenda-candidates-fn cfg)))
     cfg))
 
-(defn attention-salience [hierarchy]
-  (if-let [{:keys [level option confidence margin]}
-           (active-option-info hierarchy)]
-    (let [v (max 0.05 (+ confidence margin))]
-      {:hierarchy/goal v
-       option v
-       (goal-block-id level) v})
-    {}))
-
 (defn- apical-bits [hierarchy apical-size]
   (let [w (max 0 (long apical-size))]
     (if (pos? w)
@@ -389,38 +366,28 @@
                  :habitual-proposal (:habitual-proposal habit))))
     tel))
 
-(defn hierarchical?
-  [config]
-  (= :hierarchical (:inference-mode config)))
-
 (def observation-state-id hmodel/observation-state-id)
-
-(defn validate-inference-mode [config]
-  (hinf/inference-mode config))
 
 (defn make-inference-state
   [{:keys [config space grounding regions beliefs hierarchy]}]
-  (when (hierarchical? config)
-    (hinf/make-state
-     {:runtime-config config
-      :action-model (or (:action-model regions)
-                        (get-in beliefs [:action-model]))
-      :width (:n space) :registry (:registry grounding)
-      :hierarchy hierarchy})))
+  (hinf/make-state
+   {:runtime-config config
+    :action-model (or (:action-model regions)
+                      (get-in beliefs [:action-model]))
+    :width (:n space) :registry (:registry grounding)
+    :hierarchy hierarchy}))
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
   attach the updated state/decision overrides to ctx."
-  [ctx runtime config]
-  (if-not (hierarchical? config)
-    ctx
-    (let [res (when (:inference runtime)
-                (hinf/step (:inference runtime) ctx))]
-      (cond-> (assoc ctx :inference (or (:state res) (:inference runtime)))
-        res (assoc :inference-decision (:decision res))))))
+  [ctx runtime]
+  (let [inf (:inference runtime)
+        res (when inf (hinf/step inf ctx))]
+    (cond-> (assoc ctx :inference (or (:state res) inf))
+      res (assoc :inference-decision (:decision res)))))
 
-(defn finalize-inference [inf env-result terminal? config]
-  (when (and (hierarchical? config) inf)
+(defn finalize-inference [inf env-result terminal?]
+  (when inf
     (hinf/post-step inf env-result terminal?)))
 
 (defn- sample-combine-mode? [combine-cfg]
@@ -429,25 +396,14 @@
       (true? (:sample-action? combine-cfg))))
 
 (defn decision-combine-config [config ctx]
-  (let [combine-cfg (if (hierarchical? config)
-                      (hinf/combine-config config (:inference ctx))
-                      (:combine config))]
+  (let [combine-cfg (hinf/combine-config config (:inference ctx))]
     (if (sample-combine-mode? combine-cfg)
       (assoc combine-cfg :rng-state
              (long (or (get-in ctx [:decision :action-rng-state])
                        (:rng-state combine-cfg) (:seed combine-cfg) 42)))
       combine-cfg)))
 
-(defn- resolved [sym]
-  (requiring-resolve sym))
-
-(defn- precision-efe-opts [config ctx opts]
-  (if (:precision-gain? config)
-    ((resolved 'holon.sensorimotor.precision-attention/efe-opts)
-     config ctx opts)
-    opts))
-
-(defn- hierarchical-efe-opts [config ctx base-opts]
+(defn decision-efe-opts [config ctx base-opts]
   (let [d (:inference-decision ctx)
         sp (:state-prior d)
         ad (anti-dwell-opts config ctx)]
@@ -457,15 +413,8 @@
              :state-prior-precision
              (double (or (:state-prior-precision d) 0.0))))))
 
-(defn decision-efe-opts [config ctx grounding base-opts]
-  (if (hierarchical? config)
-    (hierarchical-efe-opts config ctx base-opts)
-    (precision-efe-opts
-     config ctx
-     (merge-decision-opts config ctx grounding base-opts))))
-
 (defn- refined-policy [action-space config ctx res]
-  (let [combine0 (hinf/combine-config config (:inference ctx))
+  (let [combine0 (decision-combine-config config ctx)
         tm? (get-in res [:extra-proposals :tm-motor])
         combine (cond-> combine0
                   tm? (assoc-in [:log-extra-weights :tm-motor]
@@ -485,61 +434,37 @@
     (inference-policy/policy-posterior props)))
 
 (defn refine-decision [action-space config ctx res]
-  (if-not (hierarchical? config)
-    res
-    (let [sel (refined-policy action-space config ctx res)]
-      (assoc res :selection sel :action (:action sel)
-             :action-vector (or (:action-vector sel) (:action-vector res))
-             :action-sdr (or (:action-sdr sel) (:action-sdr res))))))
-
-(defn- attention-inference-extra [config ctx]
-  (cond
-    (hierarchical? config)
-    (when (:inference ctx)
-      (hinf/attention-maps (:inference ctx) ctx))
-    (:precision-salience? config)
-    ((resolved 'holon.sensorimotor.precision-attention/attention-opts)
-     config ctx)))
-
-(defn- attention-base-salience
-  [{:keys [config ctx env-result reward salience]}]
-  (let [hier? (hierarchical? config)]
-    (merge salience
-           (cond-> {:reward (Math/abs reward)}
-             (number? (:prediction-error env-result))
-             (assoc :surprise
-                    (Math/abs (double (:prediction-error env-result)))))
-           (when-not hier?
-             (attention-salience (:hierarchy ctx))))))
+  (let [sel (refined-policy action-space config ctx res)]
+    (assoc res :selection sel :action (:action sel)
+           :action-vector (or (:action-vector sel) (:action-vector res))
+           :action-sdr (or (:action-sdr sel) (:action-sdr res)))))
 
 (defn attention-opts
   [{:keys [config ctx env-result reward credited curiosity? outcome-goals
            salience novelty]}]
-  (let [base {:salience (attention-base-salience
-                         {:config config :ctx ctx :env-result env-result
-                          :reward reward :salience salience})
+  (let [base {:salience
+              (merge salience
+                     (cond-> {:reward (Math/abs reward)}
+                       (number? (:prediction-error env-result))
+                       (assoc :surprise
+                              (Math/abs (double (:prediction-error env-result))))))
               :novelty (assoc novelty :action
                               (if curiosity?
                                 (double (or (:raw-novelty ctx) 0.0))
                                 1.0))
               :drives (:drives ctx {})
               :outcome-goals outcome-goals
-              :reward credited}]
-    (merge base (attention-inference-extra config ctx))))
+              :reward credited}
+        inf (:inference ctx)]
+    (merge base (when inf (hinf/attention-maps inf ctx)))))
 
 (defn learning-gain [config ctx]
-  (let [inf (:inference ctx)
-        precision? (:precision-gain? config)]
-    (if (hierarchical? config)
-      (if (and precision? inf) (hinf/gain-factor inf) 1.0)
-      (if precision?
-        ((resolved 'holon.sensorimotor.precision-attention/gain-factor)
-         config ctx)
-        1.0))))
+  (if (:inference-gain? config)
+    (hinf/gain-factor (:inference ctx))
+    1.0))
 
 (defn telemetry-extras
-  "Inference telemetry block and (in hierarchical mode) top-level policy
-  complexity merged into runtime telemetry."
+  "Inference telemetry block and top-level policy complexity."
   [state]
   (let [sel (get-in state [:decision :selection])
         inf (:inference state)

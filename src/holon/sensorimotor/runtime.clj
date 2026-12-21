@@ -570,7 +570,6 @@
               (:focus-gate-fn config)
               ((:focus-gate-fn config) {:features (vec features) :focus (vec focus)
                                         :space space :config config})
-              (:precision-gain? config) features
               (or (not (:focus-gating? config)) (empty? focus))
               features
               :else (focused-block-features space features focus))
@@ -604,66 +603,6 @@
                     (assoc g :registry reg :current-id ext-id)
                     g)
        :state-index (when (some? idx) (long idx))})))
-
-(defn- centroid-similarities [level bits]
-  (let [n (long (:n level)) cap (long (:cap level)) cnt (long (:count level))
-        ^doubles flat (:flat level)
-        bs (vec (distinct (filter #(and (integer? %)
-                                        (<= 0 (long %) (dec n)))
-                                  (vec bits))))
-        w (count bs)]
-    (if (or (zero? w) (zero? cnt))
-      []
-      (vec (for [i (range cnt)]
-             {:id i
-              :similarity (/ (reduce + 0.0
-                                     (map (fn [b] (aget flat (+ (* (long b) cap) i))) bs))
-                             (double w))})))))
-
-(defn- top-k-similarities [scope bits k]
-  (let [fine (:fine scope)
-        cs (if fine
-             (sort (fn [a b]
-                     (let [d (compare (double (:similarity b))
-                                      (double (:similarity a)))]
-                       (if (zero? d) (compare (:id a) (:id b)) d)))
-                   (centroid-similarities fine bits))
-             [])]
-    (vec (take (max 0 (long k)) cs))))
-
-(defn- candidate-state-index [cand ^long states registry]
-  (let [id (:id cand)
-        mapped (when (and registry (some? id))
-                 (grounding/state-index registry id))
-        idx (cond
-              (some? mapped) (long mapped)
-              (and (integer? id) (<= 0 (long id)) (< (long id) states)) (long id)
-              :else nil)]
-    (when (and (some? idx) (<= 0 (long idx)) (< (long idx) states))
-      (long idx))))
-
-(defn- scope-soft-belief [cands ^long states registry]
-  (if (or (<= states 1) (empty? cands))
-    nil
-    (let [S (long states)
-          sums (reduce (fn [v c]
-                         (if-let [i (candidate-state-index c S registry)]
-                           (let [w (max 0.0 (double (or (:similarity c) 0.0)))]
-                             (update v i + w))
-                           v))
-                       (vec (repeat S 0.0))
-                       (take S cands))
-          total (reduce + 0.0 sums)]
-      (when (pos? total)
-        (mapv #(/ (double %) total) sums)))))
-
-(defn- decision-state-belief [config ctx model registry]
-  (cond
-    (:state-belief-fn config) ((:state-belief-fn config) ctx)
-    (= :scope-soft (:state-belief-mode config))
-    (scope-soft-belief (:scope-candidates ctx) (long (or (:states model) 2))
-                       registry)
-    :else nil))
 
 (defn- decision-efe-opts
   [{:keys [state belief prefs action-space bonus]}]
@@ -753,16 +692,8 @@
 (defn- tm-combine-config [config combine]
   (let [w (double (or (:tm-motor-weight config) 0.1))
         combine (or combine {})]
-    (if (= :log-linear (:combination-mode combine))
-      (assoc combine :log-extra-weights
-             (assoc (or (:log-extra-weights combine) {}) :tm-motor w))
-      (let [hi (assoc (or (:weights-high combine)
-                          {:efe 0.7 :habitual 0.2 :arbiter 0.1})
-                      :tm-motor w)
-            lo (assoc (or (:weights-low combine)
-                          {:efe 0.2 :habitual 0.5 :arbiter 0.3})
-                      :tm-motor w)]
-        (assoc combine :weights-high hi :weights-low lo)))))
+    (assoc combine :log-extra-weights
+           (assoc (or (:log-extra-weights combine) {}) :tm-motor w))))
 
 (defn- decision-call-opts
   [{:keys [ctx config model opts phi arb-features extra-proposals]}]
@@ -849,13 +780,9 @@
               (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
                                       :drive total-drive :uncertainty unc
                                       :candidates candidates}))
-          belief (if (hierarchy-runtime/hierarchical? config)
-                   (get-in ctx [:inference-decision :state-belief])
-                   (decision-state-belief
-                    config ctx model
-                    (get-in ground-res [:grounding :registry])))
+          belief (get-in ctx [:inference-decision :state-belief])
           opts (hierarchy-runtime/decision-efe-opts
-                config ctx (:grounding ground-res)
+                config ctx
                 (decision-efe-opts
                  {:state state :belief belief :prefs prefs
                   :action-space action-space :bonus intrinsic-bonuses}))
@@ -1240,11 +1167,10 @@
                                        :regions-event-fn :regions-entity-fn
                                        :scope-observation-fn :joint-features :needs-config
                                        :hierarchy :validate? :validate-state?
-                                       :feature-providers :state-belief-mode
-                                       :state-belief-fn :habitual-explore?
-                                       :inference-mode :hierarchical-inference
+                                       :feature-providers :habitual-explore?
+                                       :hierarchical-inference
                                        :tm-motor-proposal? :tm-motor-weight
-                                       :precision-salience? :precision-gain?
+                                       :inference-gain?
                                        :anti-dwell-weight :anti-dwell-scale
                                        :anti-dwell-drive :settle-weight
                                        :habitual-distill-rate
@@ -1252,7 +1178,6 @@
                                        :habitual-distill-min-margin
                                        :habitual-distill-max-uncertainty
                                        :habitual-distill-max-delta])))
-        _ (hierarchy-runtime/validate-inference-mode cfg)
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1588,16 +1513,6 @@
         activation-burst (double (tm-burst-fraction tm'))
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
-        scope-candidates (when (and (not (hierarchy-runtime/hierarchical? ecfg))
-                                    (= :scope-soft (:state-belief-mode ecfg)))
-                           (let [model (or (:action-model (:regions runtime))
-                                           (get-in runtime [:beliefs :action-model]))
-                                 scope-bits (sm/sorted-sdr
-                                             (or (:spatial-columns ctx2)
-                                                 (:features ctx2)))
-                                 states (long (or (:states model) 2))]
-                             (top-k-similarities (get-in runtime [:scope :scope])
-                                                 scope-bits states)))
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
         scope-fine-id (second scope-path)
@@ -1611,7 +1526,6 @@
                     :scope-coarse-node (:coarse-node scope-info)
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
-                    :scope-candidates scope-candidates
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
         curiosity-key (stable-curiosity-key ecfg ctx3)
         curiosity-bonuses (curiosity-bonuses-for
@@ -1662,7 +1576,7 @@
         ctx4 (cond-> ctx4-pre
                rt-hierarchy (assoc :hierarchy
                                    (or prepared-hierarchy rt-hierarchy)))
-        ctx4-inf (hierarchy-runtime/attach-inference ctx4 runtime ecfg)
+        ctx4-inf (hierarchy-runtime/attach-inference ctx4 runtime)
         dec-fn (require-collab collab :decision)
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
@@ -1886,7 +1800,7 @@
         credit' (if (contains? learn-res :credit)
                   (:credit learn-res) (:credit runtime))
         inference' (hierarchy-runtime/finalize-inference
-                     (:inference ctx5) env-result terminal? ecfg)
+                     (:inference ctx5) env-result terminal?)
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))

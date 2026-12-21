@@ -1,11 +1,11 @@
 (ns holon.bench.hierarchical-inference
-  "Stage 4 held-out paired-seed evaluation of the opt-in hierarchical
-  inference-mode runtime on deterministic pure-Jolt Doom-shaped tasks
-  (:basic, :health_gathering, :defend_the_center) and synthetic wide
-  multi-room navigation. Compares the hierarchical path against legacy
-  hierarchy, legacy noskill, frozen inference and deterministic random
-  controls plus nested placebo/ablation configs via holon.sweep, recording
-  paired-seed bootstrap contrasts, latency and capacity diagnostics.
+  "Held-out paired-seed evaluation of the unified single-path hierarchical
+  active-inference runtime on deterministic pure-Jolt Doom-shaped tasks
+  (:basic, :health_gathering, :defend_the_center) and synthetic wide/sparse
+  multi-room navigation. Compares the full engine against frozen inference,
+  deterministic random controls and nested placebo/ablation configs via
+  holon.sweep, recording paired-seed bootstrap contrasts, latency and
+  capacity diagnostics.
 
   These are offline task stand-ins using the same scenario ids, needs,
   action groups and sparse-success structure as the Doom adapter; the
@@ -19,25 +19,25 @@
 
 (def seeds [11 12 13 14 15])
 (def episodes 2)
-(def default-out-dir "bench/results/hierarchical-inference")
-(def scenarios [:basic :health_gathering :defend_the_center :wide_multiroom])
+(def default-out-dir "bench/results/hierarchical-inference-single-path")
+(def scenarios [:basic :health_gathering :defend_the_center
+                :wide_multiroom :multi_room_sparse])
 
 (def arms
-  [{:arm :hierarchical :inference-mode :hierarchical}
-   {:arm :legacy-hierarchy :inference-mode :legacy}
-   {:arm :legacy-noskill :inference-mode :legacy :noskill? true}
-   {:arm :frozen-hierarchical :inference-mode :hierarchical :freeze? true}
-   {:arm :random-control :random? true}
-   {:arm :hierarchical-no-coupling :inference-mode :hierarchical
-    :ablate {:coupling? false}}
-   {:arm :hierarchical-no-emission :inference-mode :hierarchical
-    :ablate {:emission? false}}
-   {:arm :hierarchical-zero-control :inference-mode :hierarchical
-    :ablate {:control? false}}
-   {:arm :hierarchical-shuffled-goal :inference-mode :hierarchical
-    :ablate {:shuffle-goal? true}}
-   {:arm :hierarchical-no-precision :inference-mode :hierarchical
-    :ablate {:precision? false}}])
+  [{:arm :hierarchical}
+   {:arm :frozen-hierarchical :freeze? true}
+   {:arm :random-exploration :random? true}
+   {:arm :fixed-G :ablate {:learn-coupling? false}}
+   {:arm :fixed-Pi :ablate {:precision? false}}
+   {:arm :top-down-only :ablate {:tree-bp? false}}
+   {:arm :no-emission :ablate {:emission? false}}
+   {:arm :no-habit-prior
+    :hinf {:combine {:log-habitual-weight 0.0 :log-habitual-warmup 0.0}}}
+   {:arm :no-F-growth :ablate {:free-energy-growth? false}}
+   {:arm :shuffled-coupling :ablate {:shuffle-coupling? true}}
+   {:arm :zero-Pi :ablate {:control? false}}
+   {:arm :no-coupling :ablate {:coupling? false}}
+   {:arm :shuffled-goal :ablate {:shuffle-goal? true}}])
 
 (def ^:dynamic *run-opts* {})
 
@@ -229,9 +229,10 @@
 (defn- latency-check [summaries]
   (let [h (double (or (get-in summaries
                                 [:hierarchical :latency :step-ms :mean]) 0.0))
-        l (double (or (get-in summaries
-                                [:legacy-hierarchy :latency :step-ms :mean]) 0.0))]
-    {:budget-ms 25.0 :hierarchical-step-ms h :legacy-step-ms l
+        b (double (or (get-in summaries
+                                [:frozen-hierarchical :latency :step-ms :mean])
+                      0.0))]
+    {:budget-ms 25.0 :hierarchical-step-ms h :baseline-step-ms b
      :within-budget? (<= h 25.0)}))
 
 (defn- arm-summaries [arms grouped]
@@ -266,11 +267,11 @@
 
 (defn run-matrix
   "Run a sweep matrix with optional :seeds/:episodes/:arms/:scenarios
-  overrides. Defaults are the recorded Stage 4 protocol."
+  overrides. Defaults are the single-path ablation protocol."
   [opts]
   (binding [*run-opts* (or opts {})]
     {:schema-version 1
-     :benchmark :hierarchical-inference-mode
+     :benchmark :hierarchical-inference
      :seeds (run-seeds) :episodes (run-episode-count)
      :held-out-seeds true
      :note (str "Offline deterministic pure-Jolt Doom-shaped stand-ins "
@@ -283,7 +284,7 @@
 (defn run-all
   "Run the held-out sweep matrix. Optional opts may override :seeds,
   :episodes, :arms or :scenarios for bounded tests; defaults are the
-  recorded Stage 4 protocol."
+  single-path ablation protocol."
   ([] (run-all {}))
   ([opts] (run-matrix opts)))
 

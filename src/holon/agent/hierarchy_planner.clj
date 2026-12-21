@@ -3,11 +3,9 @@
   projection helpers for hierarchy DecisionLevels."
   (:require [holon.agent.goals :as goals]
             [holon.agent.graph :as graph]
-            [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy-model :as model]
             [holon.agent.hierarchy-option-planning :as option-planning]
-            [holon.agent.semimarkov :as sm]
-            [holon.canonical :as canon]))
+            [holon.agent.semimarkov :as sm]))
 
 (set! *unchecked-math* true)
 
@@ -178,21 +176,3 @@
       {:state-prior idx-V
        :state-prior-precision
        (effective-precision top-down cfg drive-features uncertainty)})))
-
-(defn- registry-index-fn [grounding]
-  (cond
-    (nil? grounding) (fn [_] nil)
-    (contains? grounding :registry)
-    (fn [micro] (grounding/state-index (:registry grounding) micro))
-    :else (fn [micro] (grounding/state-index grounding micro))))
-
-(defn top-down-efe-opts
-  "Map persisted top-down potential to lower action-model state indices and
-  effective precision for shared EFE opts."
-  [coord {:keys [config grounding drive-features uncertainty]}]
-  (let [td (:top-down coord)]
-    (when (and td (seq (:V td)))
-      (project-for-level td {:cfg config
-                             :drive-features drive-features
-                             :uncertainty uncertainty
-                             :state-index-fn (registry-index-fn grounding)}))))

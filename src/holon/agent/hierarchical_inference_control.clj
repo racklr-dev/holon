@@ -143,18 +143,25 @@
      :active-option (when active
                       (select-keys active [:level :basin :kind :target]))}))
 
+(def ^:private runtime-combine-keys
+  [:log-habitual-weight :log-habitual-warmup :log-efe-precision
+   :log-efe-temperature :log-precision-floor :log-arbiter-precision
+   :log-skill-weight :log-prob-floor :log-extra-weights
+   :proposal-temperature :selection-mode :action-selection-mode
+   :sample-action? :rng-state :seed])
+
 (defn combine-config
-  "Log-linear unified policy combine config for hierarchical inference mode:
-  inference defaults merged with an explicit log-linear runtime :combine."
+  "Log-linear unified policy combine config: inference defaults merged with
+  relevant runtime :combine overrides (including sample selection settings)."
   [runtime-cfg inf]
   (let [base (or (get-in inf [:config :combine]) (:combine hmodel/defaults))
         rc (:combine runtime-cfg)
-        over (when (= :log-linear (:combination-mode rc)) rc)]
+        over (select-keys rc runtime-combine-keys)]
     (assoc (merge base over) :combination-mode :log-linear)))
 
 (defn attention-maps
   "Per-block precision/surprise attention maps from inference control
-  precision and novelty mass (replaces scalar precision-attention)."
+  precision and novelty mass."
   [inf ctx]
   (let [m (:last-metrics inf)
         pi (double (or (:pi-control m) 1.0))

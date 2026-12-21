@@ -1,6 +1,7 @@
 (ns holon.bench.hierarchical-inference-scenarios
-  "Deterministic pure-Jolt Doom-shaped and wide multi-room task definitions
-  and runtime options for the Stage 4 hierarchical inference-mode benchmark."
+  "Scenarios (deterministic pure-Jolt offline Doom-shaped and multi-room tasks)
+  and runtime options for the unified single-path hierarchical
+  active-inference benchmark."
   (:require [holon.bench.hierarchical-inference-engine :as engine]))
 
 (set! *unchecked-math* true)
@@ -442,7 +443,6 @@
 (defn- base-config [kind needs]
   {:learn? true :needs needs :preferences [0.0 2.0]
    :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0] :beam-width 4}
-   :combine {:planning-uncertainty-threshold 0.35}
    :skill {:width 8 :actions (long (action-count kind))
            :mode :event :horizon 1 :epsilon 0.0
            :outcomes (into {} (for [n needs] [(:id n) {}]))}
@@ -453,9 +453,8 @@
    :scope-observation-fn
    (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))})
 
-(defn- hierarchical-base [config]
-  {:inference-mode :hierarchical
-   :hierarchical-inference
+(defn- inference-base [config]
+  {:hierarchical-inference
    {:emission {:max-bits-per-state 64 :forget 0.98}
     :max-observe-bits 32 :max-coupling-entries 128
     :diffusion-steps 6 :diffusion-decay 0.85
@@ -469,7 +468,7 @@
              (or a {}) b))
 
 (defn- inference-overrides [config]
-  (let [base (hierarchical-base config)
+  (let [base (inference-base config)
         h1 (if-let [extra (:hinf config)]
              (update base :hierarchical-inference deep-merge extra)
              base)]
@@ -490,29 +489,14 @@
                    :candidates (vec (range A)) :policy-complexity 0.0}
        :efe {:method :random-control :fallback? true :scores {}}})))
 
-(defn- noskill-combine []
-  {:planning-uncertainty-threshold 0.35
-   :weights-high {:efe 0.7 :habitual 0.2 :arbiter 0.1 :skill 0.0}
-   :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3 :skill 0.0}})
-
 (defn- configure-arm [opts config as seed]
-  (cond
-    (:random? config)
-    (assoc opts :inference-mode :legacy
-           :collaborators {:decision (random-decision as seed)
-                           :learn (fn [_] {:credit-reward 0.0
-                                           :habitual-pending nil})})
-    (= :hierarchical (:inference-mode config))
-    (merge opts (inference-overrides config))
-    :else
-    (let [legacy (cond-> (assoc opts :inference-mode :legacy)
-                   (:scope-soft? config)
-                   (assoc-in [:config :state-belief-mode] :scope-soft))]
-      (if (:noskill? config)
-        (-> legacy
-            (update :config dissoc :skill)
-            (assoc-in [:config :combine] (noskill-combine)))
-        legacy))))
+  (let [opts (merge opts (inference-overrides config))]
+    (if (:random? config)
+      (assoc opts
+             :collaborators {:decision (random-decision as seed)
+                             :learn (fn [_] {:credit-reward 0.0
+                                             :habitual-pending nil})})
+      opts)))
 
 (defn runtime-opts [kind config seed]
   (let [needs (scenario-needs kind)

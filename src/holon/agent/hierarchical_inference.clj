@@ -1,12 +1,11 @@
 (ns holon.agent.hierarchical-inference
-  "Runtime integration for the opt-in hierarchical active-inference engine.
+  "Runtime integration for the unified hierarchical active-inference engine.
 
   Owns the :inference runtime state block orchestration: per-step observation
   updates (a sparse emission model over the shared feature space plus tree-BP
   learning over grounded states/hierarchy basins), bounded sparse caps,
-  control-channel decision overrides and inference telemetry. Defaults are
-  untouched: runtime only constructs this state for :inference-mode
-  :hierarchical."
+  control-channel decision overrides and inference telemetry. This is the
+  single runtime inference path."
   (:require [holon.agent.hierarchical-inference-control :as hcontrol]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.inference :as inf]
@@ -16,9 +15,7 @@
 
 (def schema-version hmodel/schema-version)
 (def defaults hmodel/defaults)
-(def modes hmodel/modes)
 (def normalize-config hmodel/normalize-config)
-(def inference-mode hmodel/inference-mode)
 (def make-state hmodel/make-state)
 (def validate-state hmodel/validate-state)
 (def combine-config hcontrol/combine-config)

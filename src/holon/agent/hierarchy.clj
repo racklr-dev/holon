@@ -8,7 +8,6 @@
             [holon.agent.hierarchy-consolidation :as consolidation]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-levels :as levels]
-            [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-stage :as stage]
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
@@ -91,13 +90,6 @@
         part (metastable/make-partitioner (levels/metastable-opts cfg))]
     (validate-coordinator
      (coordinator-map cfg l0 interval part))))
-
-(defn top-down-efe-opts
-  "Map persisted top-down potential to lower action-model state indices and
-  effective precision for shared EFE opts."
-  [coord opts]
-  (when coord
-    (planner/top-down-efe-opts coord opts)))
 
 (defn- check-attach-capacity! [coord]
   (let [idx (count (:levels coord))

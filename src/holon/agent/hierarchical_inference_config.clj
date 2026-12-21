@@ -1,12 +1,10 @@
 (ns holon.agent.hierarchical-inference-config
-  "Validation and defaults for the opt-in hierarchical inference-mode config."
+  "Validation and defaults for the unified hierarchical active-inference config."
   (:require [holon.agent.inference-model :as im]))
 
 (set! *unchecked-math* true)
 
 (def schema-version 1)
-(def modes #{:legacy :hierarchical})
-
 (def defaults
   {:emission {:alpha0 1.0 :beta0 9.0 :forget 0.98 :count-prune 1.0e-12
               :support-threshold 1.0e-9 :pi-emit 1.0 :kbar nil
@@ -146,11 +144,3 @@
       (check-control m)
       (check-ablate m)
       (update m :learner #(learner-flags m %)))))
-
-(defn inference-mode [cfg]
-  (let [mode (get (or cfg {}) :inference-mode :legacy)]
-    (when-not (contains? modes mode)
-      (invalid! ":inference-mode must be :legacy or :hierarchical"
-                {:value mode}))
-    mode))
-
