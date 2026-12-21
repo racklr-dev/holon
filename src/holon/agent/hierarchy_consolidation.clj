@@ -3,6 +3,7 @@
   emergent multi-level spawning criteria, top-level repartitioning and
   partition sync with count/portal/duration/option transfer."
   (:require [holon.agent.hierarchy-goals :as goals]
+            [holon.canonical :as canon]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
             [holon.agent.hierarchy-sync :as hsync]
@@ -40,18 +41,29 @@
                    (vals (:needs df {}))))
       0.0))
 
-(defn- residual-sample [step-data]
-  (let [df (:drive-features step-data)
-        total (double (drive-total df))
+(defn- explicit-residual [step-data]
+  (let [total (double (drive-total (:drive-features step-data)))
         explicit (double (or (:drive-residual step-data)
                              (:critic-residual step-data)
                              (:td-residual step-data)
-                             (:tree-free-energy step-data)
-                             (:free-energy step-data)
-                             (:cumulative-free-energy step-data)
                              (:residual step-data)
                              0.0))]
     (max 0.0 total explicit)))
+
+(defn- free-energy-excess [coord step-data]
+  (let [raw (or (:tree-free-energy step-data) (:free-energy step-data))]
+    (when (and (number? raw) (canon/finite-number? raw))
+      (let [fe (max 0.0 (double raw))
+            base (get-in coord [:spawn :fe-baseline])
+            has-base? (and (number? base) (canon/finite-number? base))
+            excess (if has-base? (max 0.0 (- fe (double base))) 0.0)
+            base' (if has-base? (+ (* 0.98 (double base)) (* 0.02 fe)) fe)]
+        [excess base']))))
+
+(defn- residual-sample [coord step-data]
+  (let [explicit (explicit-residual step-data)
+        [excess base] (or (free-energy-excess coord step-data) [0.0 nil])]
+    [(max explicit (double excess)) base]))
 
 (defn- window-length [cfg]
   (min 256 (max (inc (long (:level-horizon cfg 2)))
@@ -59,10 +71,13 @@
 
 (defn record-residual [coord step-data]
   (let [target (window-length (:config coord))
-        sample (residual-sample step-data)
-        window (:evidence-window (:spawn coord []))]
-    (assoc-in coord [:spawn :evidence-window]
-              (vec (take-last target (conj (vec window) sample))))))
+        [sample base] (residual-sample coord step-data)
+        window (:evidence-window (:spawn coord []))
+        coord' (if (some? base)
+                 (assoc-in coord [:spawn :fe-baseline] (double base))
+                 coord)]
+    (assoc-in coord' [:spawn :evidence-window]
+              (vec (take-last target (conj (vec window) (double sample)))))))
 
 (defn- sustained-residual? [coord cfg]
   (let [target (window-length cfg)

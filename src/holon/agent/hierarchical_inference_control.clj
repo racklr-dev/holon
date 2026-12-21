@@ -67,20 +67,31 @@
                          {:kind (:kind active) :target (:target active)}
                          G opts))))
 
-(defn- distribute-basin [acc bid w b2m]
+(defn- distribute-basin [acc bid w {:keys [b2m G]}]
   (let [ms (get b2m bid [])]
     (if (empty? ms)
       acc
-      (let [share (/ (double w) (double (count ms)))]
-        (reduce (fn [a m] (update a m (fnil + 0.0) share)) acc ms)))))
+      (let [row (get G bid)]
+        (if (seq row)
+          (reduce (fn [a m]
+                    (update a m (fnil + 0.0)
+                            (* (double w) (double (get row m 0.0)))))
+                  acc ms)
+          (let [share (/ (double w) (double (count ms)))]
+            (reduce (fn [a m] (update a m (fnil + 0.0) share)) acc ms)))))))
 
-(defn- flatten-potential [hierarchy level-index V0]
+(defn- flatten-potential [{:keys [inf model hierarchy level-index V0]}]
   (loop [idx (dec (long level-index)) pot V0]
     (if (zero? idx)
       pot
-      (let [b2m (get-in hierarchy [:levels idx :basin-map :basin->micros] {})]
+      (let [part (get-in hierarchy [:levels idx :basin-map])
+            b2m (:basin->micros part {})
+            counts (perceptual-counts inf model (dec idx))
+            G (if (map? (:basin->micros part))
+                (ctrl/perceptual-prior part counts) {})]
         (recur (dec idx)
-               (reduce-kv #(distribute-basin %1 %2 %3 b2m) {} pot))))))
+               (reduce-kv #(distribute-basin %1 %2 %3 {:b2m b2m :G G})
+                          {} pot))))))
 
 (defn- potential->indices [state-ids V]
   (let [idx (hmodel/index-map state-ids)]
@@ -90,25 +101,36 @@
                    acc))
                {} V)))
 
-(defn- normalized-row [totals i]
-  (let [total (reduce + 0.0 totals)]
-    (if (pos? total)
-      (into {} (keep-indexed (fn [j v] (when (pos? (double v))
-                                         [j (/ (double v) total)]))
-                             totals))
-      {i 1.0})))
-
-(defn- row-totals [am actions i n]
-  (reduce (fn [acc a]
-            (mapv + acc (belief/transition-probs am a i)))
-          (vec (repeat n 0.0))
-          (range actions)))
+(defn- empirical-row [am ^long i ctx]
+  (let [{:keys [S A active]} ctx
+        S (long S) A (long A)
+        counts (:transition-counts am)]
+    (reduce
+     (fn [m a]
+       (let [base (* (+ (* (long a) S) i) S)]
+         (reduce (fn [m2 j]
+                   (let [v (double (get counts (+ base j) 0.0))]
+                     (if (and (pos? v)
+                              (or (nil? active) (contains? active j)))
+                       (assoc m2 j (+ (get m2 j 0.0) v))
+                       m2)))
+                 m (range S))))
+     {} (range A))))
 
 (defn- transition-rows [am states]
-  (let [n (long states)
-        actions (max 1 (long (or (:actions am) 1)))]
-    (into {} (for [i (range n)]
-               [i (normalized-row (row-totals am actions i n) i)]))))
+  (let [S (long (or (:states am) states))
+        A (long (or (:actions am) 1))
+        n (long states)
+        active (when (contains? am :active-state-indices)
+                 (set (map long (:active-state-indices am))))
+        ctx {:S S :A A :active active}]
+    (into {}
+          (for [i (range n)]
+            (let [row (empirical-row am i ctx)
+                  total (reduce + 0.0 (vals row))]
+              [i (if (pos? total)
+                   (into {} (for [[j v] row] [j (/ (double v) total)]))
+                   {i 1.0})])))))
 
 (defn- goal-state-prior [ctx inf active]
   (let [cfg (:config inf)
@@ -116,7 +138,9 @@
         am (hmodel/action-model-of ctx)
         V0 (when am (subgoal-potential inf cfg active model))]
     (when (and V0 (seq V0))
-      (let [Vmicro (flatten-potential (:hierarchy ctx) (:level active) V0)
+      (let [Vmicro (flatten-potential
+                    {:inf inf :model model :hierarchy (:hierarchy ctx)
+                     :level-index (:level active) :V0 V0})
             Vidx (potential->indices (:state-ids inf) Vmicro)
             rows (transition-rows am (count (:state-ids inf)))]
         (when (seq Vidx)
