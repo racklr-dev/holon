@@ -1247,6 +1247,35 @@ and default-off parity is unchanged.
   15 committed shards also re-ran byte-identically in the clean archive.
   Details in `docs/DOOM-RESULTS.md` and `QUALITY-BASELINE-REVIEW.md`.
 
+## 11. Active-inference hierarchy extensions (`holon-n4o`)
+
+All hierarchy extensions are opt-in/default-off and keep the flat step-0
+top-down projection, default preferences, and accepted artifacts unchanged.
+
+- **Portal/potential diffusion:** `holon.agent.graph/diffuse-potential`
+  backward-diffuses sparse potential over normalized transition `:rows`:
+  `V_{k+1}(s) = V(s) + decay * sum_t P(t|s) * V_k(t)` with deterministic
+  state ordering and validation (`:steps` non-negative integer, `:decay` in
+  [0,1]); `steps=0` returns the input potential unchanged. `:top-down
+  :portal-diffusion-steps` (default 0) and `:portal-diffusion-decay` (default
+  0.85) are validated by `hierarchy-validation`. `hierarchy-portal/graph-rows`
+  builds `graph/transition-graph` rows from primitive partitioner counts at
+  Level 1 and from child-level semi-Markov basin transition counts
+  (`hierarchy-consolidation/level-transition-counts`) for Level 2+, so
+  Level2+ diffusion has edges over its child basins. The resulting sparse `V`
+  is stored in the top-down map and `refresh-top-down`/`project-for-level`
+  only re-index/re-attenuate it (no per-tick graph traversal).
+- **Hierarchy preference/option EFE options:** grounding `:sojourn-cost-weight`
+  is threaded through `hierarchy-runtime/prefs-for`; hierarchy config
+  `:anti-dwell-weight`, `:anti-dwell-scale`, `:settle-weight` forward to option
+  planning with `:anti-dwell-drive` from total drive; `:top-down
+  :escape-drive-floor` preserves reach escape precision across refresh with
+  persisted option `:kind` while keeping floor/urgency/surprise vetoes hard.
+- **Evaluation plan:** on/off/random-exploration-placebo paired-seed sweeps
+  use `holon.sweep/run-sweep` + `summarize-sweep` (see Stage 5 test and
+  `SENSORIMOTOR-ARCHITECTURE.md`); existing accepted `hierarchy`/v5/C0
+  artifacts are not regenerated or modified.
+
 ## 10. Research references (URLs)
 
 1. Sutton, Precup, Singh (1999). *Between MDPs and semi-MDPs: A Framework for

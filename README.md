@@ -91,6 +91,78 @@ requested for `.15` and are limited to that source and test pair. Provenance
 and clean-archive results are in
 [QUALITY-BASELINE-REVIEW.md](docs/QUALITY-BASELINE-REVIEW.md).
 
+The `holon-n4o` Friston active-inference batch (Stages 1-5) adds only
+opt-in, default-off mechanisms and keeps default linear decisions, rollout
+terms, attention state, feature width and C0/v5/rfn/hierarchy artifacts
+unchanged:
+
+- **Stage 1 (anti-dwell, sojourn cost, signed recovery velocity, escape
+  floor):** opt-in `:sojourn-cost-weight` (grounding `outcome-utilities` /
+  `preferences-from-needs`, threaded from runtime and hierarchy preference
+  config) subtracts `w*drive(need,h2)` per need outcome bin so lingering
+  unhealthy stable outcomes carry negative utility. `goals/drive-features`
+  adds raw signed span-normalized `:velocity` plus drive-oriented
+  `:recovery-velocity` (`drive-block-descriptors {:signed-velocity? true}`
+  appends a centered opt-in lane). EFE `efe_extensions/anti-dwell-plan` adds
+  `term = anti-dwell-weight*d*p_stay - settle-weight*(1-d)*p_stay` with
+  `p_stay = dot(b,b_next)`, `d = drive/(drive+anti-dwell-scale)`; runtime
+  config keys `:anti-dwell-weight`, `:anti-dwell-scale`, `:settle-weight`
+  forward `:anti-dwell-drive` from total drive, and hierarchy config forwards
+  the same keys. Terms/traces omit `:anti-dwell` entirely when weights are
+  zero. `:top-down :escape-drive-floor` (0..1) only relaxes the drive gate for
+  `:reach` options via `max(drive-gate, e*(1-recovery))`; floor-proximity,
+  urgency and surprise vetoes stay hard, and option kind is persisted across
+  top-down refresh/projection.
+- **Stage 2 (precision-weighted fusion and habitual distillation):**
+  `habitual/arbiter-proposal` preserves posterior `:precisions` alongside
+  means/vars/sds. `decision/combine-proposals` defaults to `:linear`
+  (bit-identical); opt-in `:combination-mode :log-linear` combines the
+  habitual prior, EFE likelihood, precision-weighted arbiter value and
+  skill/extra spread in log space with explicit keys `:log-habitual-weight`,
+  `:log-habitual-warmup`, `:log-efe-precision`, `:log-efe-temperature`,
+  `:log-precision-floor`, `:log-arbiter-precision`, `:log-skill-weight`,
+  `:log-prob-floor`, `:log-extra-weights`, using EFE `:scores` (`-total-efe`,
+  higher better) scaled by continuous planning precision and reporting
+  `KL(combined || habitual)` as `:policy-complexity` (also in telemetry).
+  `:extra-proposals` slots pass through `decide`/combination in both modes;
+  `habitual/distill` performs a clipped sparse policy update toward confident
+  EFE posteriors gated by confidence/margin/uncertainty, enabled by
+  `:habitual-distill-rate` (default 0) with runtime `:habitual-distill-*`
+  thresholds; `ctx5` threads decision selection and EFE posterior.
+- **Stage 3 (dynamic stable value and smooth portal potential):** sojourn cost
+  above makes elevated-drive stable outcomes negative; hierarchy
+  `:top-down :portal-diffusion-steps` (default 0) and
+  `:portal-diffusion-decay` (default 0.85) backward-diffuse portal/target
+  potential over empirical transition rows `V_{k+1}(s)=V(s)+decay*sum_t P(t|s)V_k(t)`
+  (level 1 uses primitive partitioner counts; level 2+ uses child-level
+  semi-Markov basin counts). Diffused sparse `V` is cached in the top-down map;
+  refresh does no graph traversal. Steps 0 preserves the flat potential.
+- **Stage 4 (counterfactual TM motor loop):** read-only
+  `temporal-memory/score-action-sdrs` computes apical goal-depolarized cells
+  once and per-action basal predicted-cell overlap using `conn/activity` and
+  merged action context, without learning, RNG use or generation mutation.
+  Runtime `:tm-motor-proposal?` (default false) precomputes action SDRs from
+  the action space and feeds a generic `:tm-motor` proposal slot through
+  `decide`/combination in linear and log-linear modes with `:tm-motor-weight`
+  (default 0.1), exposing telemetry.
+- **Stage 5 (continuous precision-gain attention):** `attention/kl-surprise`
+  and `precision-gain` compute pure pre/post KL surprise and bounded gain
+  `(0.1+0.9p)*(1+(1-exp(-s)))`. `:precision-salience?` scales observed
+  salience from region/belief `precision-norm` and pre/post KL while keeping
+  STI conserved; `:precision-gain?` is a continuous alternative to hard
+  focus gating that retains peripheral threat features, scales EFE risk
+  weight and credit learning rate by the bounded region gain, and resolves
+  precision helpers lazily only when enabled. Defaults remain unchanged
+  (`holon.sensorimotor.precision-attention`).
+
+Evaluation plan: use paired-seed `holon.sweep/run-sweep` +
+`holon.sweep/summarize-sweep` comparisons with baseline/off, feature-on and
+random-exploration placebo configs (analogous to `holon.eval.suite/nested-placebo`
+for lattice bins) and report the primary metric with paired bootstrap CIs;
+the Stage 5 tests include a paired-seed on/off/placebo sweep summary check.
+The full clean-archive verification is recorded in
+[QUALITY-BASELINE-REVIEW.md](docs/QUALITY-BASELINE-REVIEW.md).
+
 ## Real-text LM runs
 
 The byte-level LM runner, baselines, ablation/mutation scripts and all benchmark

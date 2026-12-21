@@ -25,6 +25,38 @@ SHA-256 is
   the `holon-csr.8` bead evidence. Older baseline details below are retained
   for history.
 
+## Clean-archive verification: Friston active-inference batch `holon-n4o` Stages 1-5 (2026-12-21)
+
+Verified from a clean `git archive 42a0fc0` extraction outside the working
+tree (no dirty or uncommitted files involved). Baseline unchanged at
+`ef16553610ed21da0fdb64d2ad1eedff6a729c3f1bb2c2e08eed05afda370b36`; no
+baseline refresh was requested.
+
+- Engine: **973 tests / 205,505 assertions**, zero failures/errors,
+  including layout and source-hygiene guards.
+- Bench: **42 tests / 2,832 assertions**, zero failures.
+- Doom unit: **109 tests / 3,971 assertions**, zero failures; sidecar
+  integration tests skipped (`DOOM_PYTHON`/ViZDoom unavailable; no sidecar
+  pass claimed).
+- Quality selftest: **15 tests / 76 assertions** green.
+- Quality gate: **PASS** against unchanged schema-2 baseline: files=376,
+  unreadable=0, functions=6388, loc=126088, queue=934 (331 critical / 603
+  warning), lints=91, duplicates=128, duplicate-top-level-defs=0; queue delta
+  fixed=5, improved=9, worse=0, new=0; lint new-or-worse=0, new-info=0;
+  duplicate-family new=0, fixed=0.
+- C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+  byte-identical (`e13be9b2...`, `57600413...`, `f496e54e...`); only timing
+  fields vary. Accepted `v5`/`v5-post-remediation`/`tuning-r1`/`rfn`/
+  `hierarchy`/`spatial-s1b2` artifacts are unchanged.
+- Stage commits: Stage 1 `d5cc9a9`/`5bf19f5` plus review fix
+  `4fb49d0`/`e1c0015`; Stage 2 `794a790`/`6b89f38`; Stage 3
+  `e638f04`/`ae313d2`; Stage 4 `ea0a05a`/`b88453c`; Stage 5
+  `4571222`/`cb53ebe` plus lazy-resolution fix `081fc10`/`42a0fc0`.
+- Mechanisms, option keys, assumptions and the paired-seed on/off/placebo
+  evaluation plan are documented in `README.md`,
+  `docs/SENSORIMOTOR-ARCHITECTURE.md`, and
+  `docs/HIERARCHICAL-PLANNING.md`.
+
 ## Clean-archive verification: architecture seam fixes `holon-eow.1`–`.17` (2026-12-21)
 
 Verified from a clean `git archive 15c0585` extraction outside the working

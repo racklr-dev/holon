@@ -744,6 +744,80 @@ semi-Markov module commits landed before the review-3 sequencing gate; the
 updated review-4 gate resumes `holon-e7h` after `holon-sf8` is clean-verified.
 
 
+## Friston active-inference batch (`holon-n4o` Stages 1-5)
+
+All mechanisms are opt-in/default-off; default linear proposal fusion,
+anti-dwell-free EFE terms/traces, focus gating, attention state, feature width,
+C0 hashes and accepted artifacts remain byte-identical.
+
+- **Sojourn cost and signed recovery velocity (Stage 1/3):**
+  `grounding/outcome-utilities` with `:sojourn-cost-weight w` scores a need
+  bin at `h2 = h + bin*threshold*span` as
+  `U_move(need,h) - w*drive(need,h2)`, so a stable outcome while drive is
+  elevated has negative ongoing log-evidence; runtime `:grounding` and
+  hierarchy `:grounding` preference configs thread the option. Raw
+  `goals/drive-features :velocity = clamp((h-prev)/span,-1,1)` is paired with
+  drive-oriented `:recovery-velocity` (positive when drive falls, including
+  needs where higher values are worse); `drive-block-descriptors` appends a
+  centered `:signed-velocity` lane only with `:signed-velocity? true`.
+- **Anti-dwell / settle terms (Stage 1):**
+  `efe_extensions/anti-dwell-plan` computes `p_stay=dot(b,b_next)`,
+  `d=anti-dwell-drive/(anti-dwell-drive+anti-dwell-scale)` and
+  `term=anti-dwell-weight*d*p_stay - settle-weight*(1-d)*p_stay`; positive terms
+  penalize self-transitions under unresolved high drive and negative settle
+  terms reward stable stays at low drive. Terms are merged only when weights
+  are non-zero (`:anti-dwell` key omitted otherwise). Runtime config keys
+  `:anti-dwell-weight`, `:anti-dwell-scale`, `:settle-weight` forward
+  `:anti-dwell-drive` from `:total-drive`; hierarchy config forwards the same
+  keys into option planning.
+- **Escape drive floor (Stage 1):**
+  `:top-down :escape-drive-floor e` for `:option-kind :reach` replaces only
+  the drive gate with `max(drive-gate, e*(1-recovery))` where recovery is
+  `smoothstep(clamp(oriented velocity,0,1))`; floor-proximity, urgency and
+  surprise gates remain hard vetoes. `hierarchy-planner` persists `:kind`
+  through projection/refresh and `project-for-level` re-applies the floor
+  without re-crushing reach options.
+- **Precision-weighted habit/EFE fusion (Stage 2):**
+  `habitual/arbiter-proposal` carries posterior `:precisions`; default
+  `decision/combine-proposals` keeps the threshold-gated linear mixture
+  bit-identical. Opt-in `:combination-mode :log-linear` uses explicit keys
+  `:log-habitual-weight` (ramped by `:log-habitual-warmup` over
+  `:habitual-step`), `:log-efe-precision` times continuous planning precision
+  `floor+(1-floor)*(1-planning-uncertainty)`, `:log-efe-temperature`,
+  `:log-arbiter-precision` on relative-precision centered arbiter means,
+  `:log-skill-weight` and `:log-extra-weights` centered spreads, and
+  `:log-prob-floor`; one softmax over logits gives combined probabilities,
+  and `KL(combined||habitual)` with floor is `:policy-complexity` (linear path
+  omits it and telemetry attaches it only when present). Generic
+  `:extra-proposals` slots flow through `decide`/combination in both modes.
+  `habitual/distill` applies a pure clipped sparse update
+  `delta_a = rate*(target_a - policy_a)` on active features, gated by
+  `:min-confidence`, `:min-margin`, `:max-uncertainty` and `:max-delta`;
+  runtime `:habitual-distill-rate` defaults 0 and `ctx5` includes `:selection`
+  and `:efe` so distillation tracks high-confidence EFE posteriors.
+- **Read-only TM motor scoring (Stage 4):**
+  `temporal-memory/score-action-sdrs` computes apical goal-depolarized cells
+  once from the apical input and basal predicted cells per candidate action
+  SDR using `merge-basal-context` and `conn/activity`; score is bounded overlap
+  with apical cells. It performs no learning/RNG/generation mutation. Runtime
+  `:tm-motor-proposal?` (default false) precomputes action-space SDRs and feeds
+  `:extra-proposals {:tm-motor ...}` with `:tm-motor-weight` (default 0.1),
+  stored in decision state and telemetry only when active.
+- **Continuous precision-gain attention (Stage 5):**
+  `attention/kl-surprise` is pure normalized `KL(post||pre)` with a 1e-12
+  floor; `precision-gain = (0.1+0.9*precision)*(1+(1-exp(-surprise)))` is
+  bounded in [0.1,2]. `:precision-salience?` scales observed salience with
+  region/belief `precision-norm` plus pre/post KL surprise (STI stays conserved
+  because wages are fund-paid). `:precision-gain?` bypasses hard focus-gating
+  masks so peripheral threat features survive, scales EFE risk weight and
+  credit learning rate by the region gain, and lazily resolves the optional
+  precision helper functions only when enabled.
+- **Evaluation plan:** paired-seed comparisons use `holon.sweep/run-sweep` and
+  `summarize-sweep` with baseline/off, feature-on and random-exploration
+  placebo configs, reporting primary metric means with paired bootstrap CIs
+  (the Stage 5 suite exercises on/off/placebo sweep summaries; Doom/MDP
+  at-scale arms remain separate pre-registered evaluations).
+
 ## Hierarchy epic (`holon-e7h`): opt-in event-driven multi-timescale integration
 
 Children `e7h.2`–`e7h.8` add the generic hierarchy as an opt-in, default-off
