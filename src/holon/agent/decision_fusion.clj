@@ -142,10 +142,10 @@
 (defn log-linear-weights [settings props pu scores]
   (let [ramp (habitual-ramp (:warmup settings)
                             (or (:habitual-step props) 0))
-        base {:habitual (* (:w-hab settings) ramp)
-              :efe (efe-precision settings pu)
-              :arbiter (:pi-arb settings)
-              :skill (:w-skill settings)}
+        base (cond-> {:habitual (* (:w-hab settings) ramp)
+                      :efe (efe-precision settings pu)}
+               (contains? scores :arbiter) (assoc :arbiter (:pi-arb settings))
+               (contains? scores :skill) (assoc :skill (:w-skill settings)))
         wmap (checked-nonneg-map "log-extra-weights"
                                  (or (:log-extra-weights props) {}))]
     (merge base (select-keys wmap (extra-slot-keys scores)))))

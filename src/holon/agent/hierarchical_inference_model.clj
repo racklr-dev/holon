@@ -163,9 +163,10 @@
      :learner (make-learner model cfg)
      :state-ids (first ids) :active-state-indices active
      :level-ids ids :partitions parts
-     :observe-blocks (hobs/descriptor-blocks-edn (:descriptor opts))
+     :observe-blocks (hobs/descriptor-blocks-edn
+                      (or (:space opts) (:descriptor opts)))
      :timestep 0 :last-observed-state nil :pending-signals nil
-     :last-metrics nil :last-decision nil}))
+     :last-metrics nil :last-decision nil :last-attention nil}))
 
 (defn- valid-emission? [m]
   (and (map? m) (pos? (long (:width m 0))) (map? (:states m))))

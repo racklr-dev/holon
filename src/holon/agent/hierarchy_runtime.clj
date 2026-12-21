@@ -404,7 +404,7 @@
     :action-model (or (:action-model regions)
                       (get-in beliefs [:action-model]))
     :width (:n space) :registry (:registry grounding)
-    :hierarchy hierarchy :descriptor descriptor}))
+    :hierarchy hierarchy :descriptor descriptor :space space}))
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
@@ -472,49 +472,35 @@
            :action-sdr (or (:action-sdr sel)
                            (when same-action? (:action-sdr res))))))
 
-(defn attention-opts
-  [{:keys [config ctx env-result reward credited curiosity? outcome-goals
-           salience novelty]}]
-  (let [base {:salience
-              (merge salience
-                     (cond-> {:reward (Math/abs reward)}
-                       (number? (:prediction-error env-result))
-                       (assoc :surprise
-                              (Math/abs (double (:prediction-error env-result))))))
-              :novelty (assoc novelty :action
-                              (if curiosity?
-                                (double (or (:raw-novelty ctx) 0.0))
-                                1.0))
-              :drives (:drives ctx {})
-              :outcome-goals outcome-goals
-              :reward credited}
-        inf (:inference ctx)]
-    (merge base (when inf (hinf/attention-maps inf ctx)))))
+(defn learning-gain [config ctx]
+  (let [enabled? (if (contains? config :inference-gain?)
+                   (boolean (:inference-gain? config))
+                   true)]
+    (if enabled?
+      (hinf/gain-factor (:inference ctx))
+      1.0)))
 
 (defn distill-habitual
-  "Distill the unified policy posterior selection into habitual weights when
-  `:habitual-distill-rate` is configured; returns habitual unchanged otherwise."
+  "Distill the unified policy posterior selection into habitual prior weights
+  (posterior-distilled policy prior sharing the EFE objective). Scales the
+  configured `:habitual-distill-rate` by the inference precision/novelty gain."
   [config ctx habitual-state]
-  (if-not (contains? config :habitual-distill-rate)
-    habitual-state
-    (let [selection (:selection ctx)
-          target (when (map? selection)
-                   (inference-policy/distill-target
-                    selection {:efe (:efe ctx)}))]
-      (if target
-        (habitual/distill
-         habitual-state (:phi ctx) target
-         {:rate (:habitual-distill-rate config)
-          :min-confidence (or (:habitual-distill-min-confidence config) 0.75)
-          :min-margin (or (:habitual-distill-min-margin config) 0.1)
-          :max-uncertainty (or (:habitual-distill-max-uncertainty config) 0.25)
-          :max-delta (or (:habitual-distill-max-delta config) 0.1)})
-        habitual-state))))
-
-(defn learning-gain [config ctx]
-  (if (:inference-gain? config)
-    (hinf/gain-factor (:inference ctx))
-    1.0))
+  (let [rate (double (or (:habitual-distill-rate config) 0.0))]
+    (if-not (pos? rate)
+      habitual-state
+      (let [selection (:selection ctx)
+            target (when (map? selection)
+                     (inference-policy/distill-target
+                      selection {:efe (:efe ctx)}))]
+        (if target
+          (habitual/distill
+           habitual-state (:phi ctx) target
+           {:rate (* rate (learning-gain config ctx))
+            :min-confidence (or (:habitual-distill-min-confidence config) 0.0)
+            :min-margin (or (:habitual-distill-min-margin config) 0.0)
+            :max-uncertainty (or (:habitual-distill-max-uncertainty config) 1.0)
+            :max-delta (or (:habitual-distill-max-delta config) 0.1)})
+          habitual-state)))))
 
 (defn telemetry-extras
   "Inference telemetry block and top-level policy complexity."

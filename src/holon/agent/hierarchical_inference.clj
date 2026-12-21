@@ -118,10 +118,12 @@
         decision (hcontrol/build-decision
                   {:ctx ctx :inf synced :active active
                    :state-belief belief :metrics metrics})
-        state (assemble-state {:synced synced :learner learner1
-                               :emission emission :metrics metrics
-                               :decision decision :ctx ctx})]
-    {:state state :decision decision :metrics metrics}))
+        state0 (assemble-state {:synced synced :learner learner1
+                                :emission emission :metrics metrics
+                                :decision decision :ctx ctx})
+        attn (hcontrol/attention-maps state0 ctx)
+        state (assoc state0 :last-attention attn)]
+    {:state state :decision decision :metrics metrics :attention attn}))
 
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime
@@ -187,7 +189,10 @@
    (let [m (or (:last-metrics inf) {})
          model (get-in inf [:learner :model])
          d (:last-decision inf)
-         base (merge (telemetry-core m model) (telemetry-size inf d))]
+         att (:last-attention inf)
+         base (merge (telemetry-core m model) (telemetry-size inf d)
+                     {:attention-precision (:precision att {})
+                      :attention-surprise (:surprise att {})})]
      (cond-> base
        (some? policy-complexity)
        (assoc :policy-complexity (double policy-complexity))))))

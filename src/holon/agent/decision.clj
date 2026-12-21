@@ -143,12 +143,16 @@
             [k (proposal-score-map k proposal)]))))
 
 (defn- proposal-scores [efe-selection props]
-  (let [scores (merge {:efe (when efe-selection
-                              (proposal-score-map :efe (:scores efe-selection)))
-                       :habitual (proposal-score-map :habitual (:habitual props))
-                       :arbiter (proposal-score-map :arbiter (:arbiter props))
-                       :skill (proposal-score-map :skill (:skill props))}
-                      (extra-slot-scores props))]
+  (let [base (cond-> {}
+               efe-selection
+               (assoc :efe (proposal-score-map :efe (:scores efe-selection)))
+               (:habitual props)
+               (assoc :habitual (proposal-score-map :habitual (:habitual props)))
+               (:arbiter props)
+               (assoc :arbiter (proposal-score-map :arbiter (:arbiter props)))
+               (:skill props)
+               (assoc :skill (proposal-score-map :skill (:skill props))))
+        scores (merge base (extra-slot-scores props))]
     (when-not (some some? (vals scores))
       (throw (ex-info "combine-proposals needs at least one proposal"
                       {:error :invalid-decision-proposal})))
@@ -164,9 +168,13 @@
                  sm actions (proposal-temperature temps slot))])))
 
 (defn- project-proposal-map [m scores]
-  (let [extra (select-keys m (fusion/extra-slot-keys scores))]
-    (cond-> {:efe (:efe m) :habitual (:habitual m) :arbiter (:arbiter m)}
-      (:skill scores) (assoc :skill (:skill m))
+  (let [extra (select-keys m (fusion/extra-slot-keys scores))
+        keep (fn [k] (if (or (contains? scores k) (contains? m k))
+                       (contains? m k)
+                       false))]
+    (cond-> (into {} (for [k [:efe :habitual :arbiter :skill]
+                           :when (keep k)]
+                       [k (get m k)]))
       (seq extra) (merge extra))))
 
 (defn- selection-mode [props]

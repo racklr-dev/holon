@@ -12,16 +12,11 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
-            [holon.agent.arbiter :as arbiter]
-            [holon.agent.attention :as attention]
-            [holon.agent.credit :as credit]
-            [holon.agent.curiosity :as curiosity]
             [holon.agent.decision :as decision]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
             [holon.agent.habitual :as habitual]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
-            [holon.agent.skill :as skill]
             [holon.arrays :as arrays]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
@@ -187,17 +182,8 @@
       regions
       (rst/commit regions ev))))
 
-(defn- curiosity-bonuses-for [{:keys [curiosity-state key drive uncertainty
-                                      candidates]}]
-  (when curiosity-state
-    (into {}
-          (for [a candidates]
-            [a (curiosity/intrinsic-bonus curiosity-state [key a]
-                                          {:drive drive :uncertainty uncertainty})]))))
-
 (defn- resolved-need-concern? [active-id drive-features]
   (when (and active-id drive-features
-             (not= active-id :curiosity)
              (contains? (:needs drive-features) active-id))
     (let [m (get-in drive-features [:needs active-id])]
       (and (<= (double (:drive m 0.0)) 0.0)
@@ -215,101 +201,22 @@
                                (double (:floor-proximity m 0.0)))
                  :surprise (double (:urgency m 0.0))}]))))
 
-(defn- curiosity-stale? [agenda-state curiosity-bonus]
-  (and (not (pos? (double curiosity-bonus)))
-       (or (= :curiosity (:active agenda-state))
-           (contains? #{:pending :active}
-                      (get-in agenda-state [:entries :curiosity :status])))))
+(defn- resolve-stale-agenda [agenda-state drive-features]
+  (let [active-id (:active agenda-state)]
+    (if (resolved-need-concern? active-id drive-features)
+      (agenda/resolve-concern agenda-state active-id {:healthy true})
+      agenda-state)))
 
-(defn- resolve-stale-agenda [agenda-state drive-features curiosity-bonus]
-  (let [active-id (:active agenda-state)
-        a0 (if (resolved-need-concern? active-id drive-features)
-             (agenda/resolve-concern agenda-state active-id {:healthy true})
-             agenda-state)]
-    (if (curiosity-stale? a0 curiosity-bonus)
-      (agenda/resolve-concern a0 :curiosity {:gated true})
-      a0)))
-
-(defn- next-agenda [{:keys [agenda-state drive-features curiosity-state
-                            curiosity-bonus ecfg runtime]}]
+(defn- next-agenda [{:keys [agenda-state drive-features ecfg runtime]}]
   (when agenda-state
-    (let [a0 (resolve-stale-agenda agenda-state drive-features curiosity-bonus)
+    (let [a0 (resolve-stale-agenda agenda-state drive-features)
           concerns (need-concerns drive-features)
-          concerns (cond-> concerns
-                     (and curiosity-state (pos? (double curiosity-bonus)))
-                     (assoc :curiosity {:id :curiosity :kind :curiosity
-                                        :curiosity (double curiosity-bonus)}))
           cf (:agenda-candidates-fn ecfg)
           concerns (if cf
                      (merge concerns (cf {:drive-features drive-features
                                           :agenda a0 :runtime runtime}))
                      concerns)]
       (agenda/update-agenda a0 concerns))))
-
-(defn- skill-cues-for [{:keys [skill-cfg features env-obs runtime step-no]}]
-  (when skill-cfg
-    (if-let [f (:skill-cues-fn skill-cfg)]
-      (f {:features features :env-observation env-obs
-          :runtime runtime :step step-no})
-      (let [w (long (:width skill-cfg 8))]
-        (vec (distinct (for [b features] (mod (long b) w))))))))
-
-(defn- skill-outcome-weight [{:keys [skill-cfg drives curiosity-bonus oid]}]
-  (let [wmap (:outcome-weights skill-cfg)]
-    (cond
-      (contains? wmap oid) (double (get wmap oid 0.0))
-      (contains? drives oid) (double (get drives oid 0.0))
-      (= oid :curiosity) (double curiosity-bonus)
-      (= oid :reward) (double (or (:default-reward-weight skill-cfg) 1.0))
-      :else (double (or (:default-outcome-weight skill-cfg) 0.0)))))
-
-(defn- finite-nonneg? [x]
-  (and (number? x)
-       (let [d (double x)]
-         (and (== d d) (< (Math/abs d) Double/POSITIVE_INFINITY) (>= d 0.0)))))
-
-(defn- skill-weighted-scores [entries weights cues]
-  (let [A (long (or (:actions (second (first entries))) 2))
-        weights (mapv double weights)]
-    (when-not (and (every? #(= A (long (:actions (second %)))) entries)
-                   (every? finite-nonneg? weights))
-      (throw (ex-info "Expected compatible skills and nonnegative priorities" {})))
-    (let [wsum (reduce + 0.0 weights)]
-      (if-not (pos? wsum)
-        (vec (repeat A 0.0))
-        (reduce (fn [acc [[_ table] w]]
-                  (if-let [{:keys [scores spread]} (skill/predict table cues)]
-                    (let [k (/ (* (double w) (double (or spread 0.0))) wsum)]
-                      (mapv #(+ (double %1) (* k (double %2))) acc scores))
-                    acc))
-                (vec (repeat A 0.0))
-                (map vector entries weights))))))
-
-(defn- skill-table-weights [{:keys [skill-cfg drives agenda curiosity-bonus oids]}]
-  (let [drives (or drives {})]
-    (mapv (fn [oid]
-            (double (+ (skill-outcome-weight
-                        {:skill-cfg skill-cfg :drives drives
-                         :curiosity-bonus curiosity-bonus :oid oid})
-                       (* 0.5 (double (get-in agenda [:entries oid :score] 0.0))))))
-          oids)))
-
-(defn- skill-proposal-for [{:keys [skill-cfg skill-tables skill-cues drives
-                                   agenda curiosity-bonus]}]
-  (when (and skill-cfg (seq skill-tables))
-    (let [entries (vec skill-tables)
-          oids (mapv first entries)
-          tables (mapv second entries)
-          weights (skill-table-weights
-                   {:skill-cfg skill-cfg :drives drives :agenda agenda
-                    :curiosity-bonus curiosity-bonus :oids oids})
-          eps (skill/check-epsilon (:epsilon skill-cfg 0.0))
-          raw (skill-weighted-scores (mapv vector oids tables) weights skill-cues)
-          scores (mapv #(* (- 1.0 eps) (double %)) raw)]
-      {:scores (into {} (map-indexed (fn [a s] [a (double s)]) scores))
-       :probs (decision/score-probabilities scores)
-       :cues (vec skill-cues)
-       :weights (into {} (map vector oids weights))})))
 
 (defn- obs-state-id [ctx]
   (let [eo (:env-observation ctx)]
@@ -450,47 +357,6 @@
                :prev-state-id (:state-id pending)
                :next-state-id (:next-state-id pending)))))
 
-(defn- observe-curiosity-visit [curiosity-state key action-id]
-  (when curiosity-state
-    (curiosity/observe-count curiosity-state [key action-id])))
-
-(defn- observe-curiosity-error [curiosity-state key action-id prediction-error]
-  (if (and curiosity-state (some? key) (some? action-id)
-           (number? prediction-error))
-    (curiosity/observe-prediction-error curiosity-state [key action-id]
-                                       (double prediction-error))
-    curiosity-state))
-
-(defn- skill-signal [{:keys [skill-cfg env-result drive-features needs-spec
-                              next-values need-values oid]}]
-  (if-let [f (:skill-signal-fn skill-cfg)]
-    (double (f oid))
-    (cond
-      (contains? (:outcome-signals env-result) oid)
-      (double (get (:outcome-signals env-result) oid))
-      (and drive-features
-           (some #(= (:id %) oid) needs-spec))
-      (let [before (double (get-in drive-features [:drives oid] 0.0))
-            nv (double (get next-values oid (get need-values oid 0.0)))
-            need (some #(when (= (:id %) oid) %) needs-spec)]
-        (if need (- before (goals/drive need nv)) 0.0))
-      :else (double (or (:reward env-result) 0.0)))))
-
-(defn- observe-skills [{:keys [skill-tables skill-cfg skill-cues action-id
-                               env-result terminal? drive-features needs-spec
-                               next-values need-values]}]
-  (when (and skill-tables (seq skill-tables))
-    (into {}
-          (for [[oid table] skill-tables
-                :let [sig (skill-signal {:skill-cfg skill-cfg
-                                         :env-result env-result
-                                         :drive-features drive-features
-                                         :needs-spec needs-spec
-                                         :next-values next-values
-                                         :need-values need-values :oid oid})
-                      t1 (skill/observe! table skill-cues action-id sig)]]
-            [oid (if terminal? (skill/end-episode! t1) t1)]))))
-
 (defn- grounded-preferences [config ctx]
   (when-let [ground-cfg (:grounding config)]
     (let [needs (:needs config)
@@ -504,46 +370,6 @@
               p (grounding/preferences-from-needs
                  schema (vec needs) need-values opts)]
           (grounding/log-preferences p))))))
-
-(defn- grounded-curiosity-id [config ctx]
-  (when-let [f (get-in config [:grounding :state-fn])]
-    (f (cond-> ctx
-         (nil? (:grounding ctx))
-         (assoc :grounding (:grounding (:runtime ctx)))))))
-
-(defn- explicit-curiosity-key [config env-obs]
-  (or (:curiosity-key env-obs)
-      (when-let [f (:curiosity-key-fn config)] (f env-obs))
-      (:curiosity-key config)
-      (:default-curiosity-key config)))
-
-(defn- scoped-fallback-key [scope-id obs-key prev]
-  (cond
-    (nil? scope-id) obs-key
-    (and (map? prev) (= scope-id (:scope-id prev)))
-    (if (= obs-key (:obs-key prev)) (:key prev) obs-key)
-    :else scope-id))
-
-(defn- fallback-curiosity-key [config ctx]
-  (let [env-obs (:env-observation ctx)
-        runtime (:runtime ctx)
-        raw (:sensory-observation ctx)
-        curiosity? (some? (:curiosity runtime))
-        obs-key (when curiosity? (curiosity/observation-key raw))
-        scope-id (:scope-fine-id ctx)]
-    (or (when curiosity? (grounded-curiosity-id config ctx))
-        (:state-id env-obs)
-        (:decision-state env-obs)
-        (when (some? scope-id)
-          (scoped-fallback-key scope-id obs-key
-                               (:curiosity-context runtime)))
-        (get-in runtime [:grounding :current-id])
-        obs-key)))
-
-(defn- stable-curiosity-key [config ctx]
-  (or (explicit-curiosity-key config (:env-observation ctx))
-      (fallback-curiosity-key config ctx)
-      :default))
 
 (defn- tm-burst-fraction [htm]
   (if (and (map? htm) (some? (:active-cells htm)))
@@ -633,56 +459,25 @@
     (some? belief) (assoc :state-belief belief)
     (nil? belief) (assoc :state state)))
 
-(defn- arbiter-bootstrap? [config]
-  (if (contains? config :arbiter-bootstrap?)
-    (boolean (:arbiter-bootstrap? config))
-    (if (contains? config :arbiter-td-bootstrap?)
-      (boolean (:arbiter-td-bootstrap? config))
-      true)))
+(defn- factored-model? [model]
+  (and (map? model) (= :factored (:mode model))))
 
-(defn- arbiter-gamma [config]
-  (double (or (:arbiter-gamma config)
-              (get-in config [:arbiter :gamma])
-              0.95)))
+(defn- default-preferences-for [model]
+  (if (factored-model? model)
+    (into {}
+          (for [m (:modalities model)]
+            [(:id m) (vec (repeat (long (:K m 0)) 0.0))]))
+    (vec (repeat (long (:outcomes model 1)) 0.0))))
 
-(defn- arbiter-features-for [config ctx phi action]
-  (if-let [f (:arbiter-features-fn config)]
-    (vec (f {:ctx ctx :action (long action)
-             :phi (vec phi) :features (vec phi)}))
-    (vec phi)))
-
-(defn- arbiter-feature-map [config ctx arb phi]
-  (if (seq (:active arb))
-    (into {} (for [a (arbiter/active-candidates arb)]
-               [a (arbiter-features-for config ctx phi a)]))
-    {}))
-
-(defn- arbiter-update-pending
-  [{:keys [arb config ctx phi pending eta-scale]}]
-  (if (and arb (arbiter-bootstrap? config) (:arbiter-features pending))
-    (let [next-fm (arbiter-feature-map config ctx arb phi)
-          target (arbiter/td-target arb (:reward pending)
-                                    (arbiter-gamma config)
-                                    {:next-features-by-id next-fm})]
-      (arbiter/observe arb (:action pending) (:arbiter-features pending) target
-                       (when eta-scale {:eta-scale eta-scale})))
-    arb))
-
-(defn- arbiter-update-current
-  [{:keys [arb config ctx phi action credited done? supplied? next-phi eta-scale]}]
-  (if-not arb
-    nil
-    (let [fs (arbiter-features-for config ctx phi action)
-          opts (when eta-scale {:eta-scale eta-scale})]
-      (cond
-        done? (arbiter/observe arb action fs credited opts)
-        supplied?
-        (let [next-fm (arbiter-feature-map config ctx arb next-phi)
-              target (arbiter/td-target arb credited (arbiter-gamma config)
-                                        {:next-features-by-id next-fm})]
-          (arbiter/observe arb action fs target opts))
-        (arbiter-bootstrap? config) arb
-        :else (arbiter/observe arb action fs credited opts)))))
+(defn- preference-provider-opts [config ctx]
+  (let [direct (:efe-preferences-fn config)
+        premap (:modality-preferences-fns config)
+        pref-fn (:preferences-fn config)]
+    (cond-> {}
+      (fn? direct) (assoc :preferences-fn direct)
+      (and (nil? direct) (fn? pref-fn))
+      (assoc :preferences-fn (fn [pctx] (pref-fn (merge ctx pctx))))
+      (map? premap) (assoc :modality-preferences-fns premap))))
 
 (defn- best-motor-action [scores A]
   (reduce (fn [best a]
@@ -718,7 +513,7 @@
            (assoc (or (:log-extra-weights combine) {}) :tm-motor w))))
 
 (defn- decision-call-opts
-  [{:keys [ctx config model opts phi arb-features extra-proposals]}]
+  [{:keys [ctx config model opts phi extra-proposals]}]
   (let [combine0 (hierarchy-runtime/decision-combine-config config ctx)
         combine (if (contains? (or extra-proposals {}) :tm-motor)
                   (tm-combine-config config combine0)
@@ -729,9 +524,6 @@
              :t (:step ctx)
              :habitual (:habitual ctx)
              :phi phi
-             :arbiter (:arbiter ctx)
-             :arbiter-features arb-features
-             :skill-proposal (:skill-proposal ctx)
              :combine combine}
       (contains? config :habitual-explore?)
       (assoc :habitual-explore? (boolean (:habitual-explore? config)))
@@ -746,10 +538,7 @@
            :action-vector (:action-vector res)
            :action-sdr (:action-sdr res)
            :habitual-proposal (:habitual res)
-           :skill-proposal (:skill-proposal res)
-           :arbiter-proposal (:arbiter-proposal res)
-           :phi phi
-           :arbiter (:arbiter res)}
+           :phi phi}
     (some? model) (assoc :action-model model)
     (some? (:habitual-state res)) (assoc :habitual-state (:habitual-state res))
     (some? (get-in res [:selection :rng-state]))
@@ -779,9 +568,9 @@
                ctx)
           grounded-prefs (grounded-preferences config ctx)
           prefs (cond
-                  (:preferences-fn config) ((:preferences-fn config) ctx)
                   grounded-prefs grounded-prefs
-                  :else (:preferences config))
+                  (:preferences config) (:preferences config)
+                  :else (default-preferences-for model0))
           ground-res (resolve-current-ground-state config ctx)
           model (if-let [registry (get-in ground-res [:grounding :registry])]
                   (grounding/sync-action-model-indices model0 registry)
@@ -791,217 +580,30 @@
                   (:decision-state-fn config) ((:decision-state-fn config) ctx)
                   (some? ground-state) (long ground-state)
                   :else (or (:decision-state (:env-observation ctx)) 0))
-          curiosity-state (:curiosity ctx)
-          total-drive (double (or (:total-drive ctx) 0.0))
-          base-key (:curiosity-key ctx)
-          unc (double (or (:uncertainty (:env-observation ctx)) 0.0))
           A (long (:actions model))
-          candidates (range A)
-          intrinsic-bonuses
-          (or (:curiosity-bonuses ctx)
-              (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
-                                      :drive total-drive :uncertainty unc
-                                      :candidates candidates}))
           belief (get-in ctx [:inference-decision :state-belief])
-          opts (hierarchy-runtime/decision-efe-opts
-                config ctx
-                (decision-efe-opts
-                 {:state state :belief belief :prefs prefs
-                  :action-space action-space :bonus intrinsic-bonuses}))
-          arb-features (into {}
-                             (map (fn [a] [(long a)
-                                           (arbiter-features-for config ctx phi a)])
-                                  candidates))
+          base-opts (decision-efe-opts
+                     {:state state :belief belief :prefs prefs
+                      :action-space action-space :bonus []})
+          base-opts (merge base-opts (preference-provider-opts config ctx))
+          opts (hierarchy-runtime/decision-efe-opts config ctx base-opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
           extra-proposals (when tm-prop {:tm-motor tm-prop})
           res (decision/decide
                (decision-call-opts {:ctx ctx :config config :model model
                                     :opts opts :phi phi
-                                    :arb-features arb-features
-                                    :extra-proposals extra-proposals}))
-          res (hierarchy-runtime/refine-decision action-space config ctx res)]
+                                    :extra-proposals extra-proposals}))]
       (decision-result {:res res :phi phi :ground-res ground-res
                         :model model}))))
 
-(defn- base-credit-signals [env-result reward]
-  (or (:signals env-result)
-      {:drive-reduction (double (or (:drive-reduction env-result) 0.0))
-       :env-reward reward
-       :feedback (double (or (:feedback env-result) 0.0))}))
-
-(defn- drive-reduction-for [needs prev-values next-values]
-  (if (and (seq needs) (map? prev-values) (map? next-values)
-           (seq prev-values) (seq next-values))
-    (double (goals/goal-reward (vec needs) prev-values next-values))
-    0.0))
-
-(defn- learn-signals [config ctx env-result reward]
-  (let [curiosity-reward (double (or (:curiosity-reward ctx)
-                                     (:curiosity-reward env-result) 0.0))
-        drive-red (double (or (:drive-reduction ctx)
-                              (:drive-reduction env-result)
-                              (drive-reduction-for (:needs config)
-                                                   (:need-values ctx)
-                                                   (or (:next-need-values ctx)
-                                                       (:need-values env-result)))))]
-    (assoc (base-credit-signals env-result reward)
-           :curiosity curiosity-reward
-           :drive-reduction drive-red)))
-
-(defn- outcome-goals-for [config ctx env-result]
-  (let [needs (:needs config)
-        prev (:need-values ctx)
-        next (or (:next-need-values ctx) (:need-values env-result))]
-    (cond
-      (:outcome-goals-fn config) ((:outcome-goals-fn config) ctx)
-      (contains? env-result :outcome-goals) (:outcome-goals env-result)
-      (and (seq needs) (map? prev) (map? next)
-           (seq prev) (seq next))
-      (into {}
-            (for [need needs
-                  :let [id (:id need)]]
-              [id (- (double (goals/drive need (double (get prev id 0.0))))
-                     (double (goals/drive need (double (get next id 0.0)))))]))
-      :else nil)))
-
-(defn- block-activity [block]
-  (let [w (max 1 (long (:width block 1)))
-        n (count (:sdr block))]
-    (max 0.0 (min 1.0 (/ (double n) (double w))))))
-
-(defn- sensory-attention-maps [ctx]
-  (let [raw (:sensory-observation ctx)
-        block-ids (:block-order raw)
-        region-ids (keys (get-in ctx [:regions :regions]))]
-    {:salience (merge
-                (into {} (for [bid block-ids]
-                           [bid (block-activity (get-in raw [:blocks bid]))]))
-                (into {} (for [rid region-ids] [rid 0.5])))
-     :novelty (merge
-               (into {} (for [bid block-ids] [bid 1.0]))
-               (into {} (for [rid region-ids] [rid 1.0])))}))
-
-(defn- default-attention-opts [{:keys [config ctx env-result reward credited
-                                       curiosity? outcome-goals]}]
-  (let [{:keys [salience novelty]} (sensory-attention-maps ctx)]
-    (hierarchy-runtime/attention-opts
-     {:config config :ctx ctx :env-result env-result :reward reward
-      :credited credited :curiosity? curiosity? :outcome-goals outcome-goals
-      :salience salience :novelty novelty})))
-
-(defn- explicit-next-phi [config ctx env-result]
-  (cond
-    (:next-phi-fn config)
-    {:supplied? true :value (or ((:next-phi-fn config) ctx) [])}
-    (contains? env-result :next-phi)
-    {:supplied? true :value (or (:next-phi env-result) [])}
-    :else {:supplied? false :value nil}))
-
-(defn- strictly-suboptimal-selection? [proposal selected]
-  (let [scores (:scores proposal)]
-    (and (map? scores)
-         (contains? scores (long selected))
-         (let [chosen (double (get scores (long selected) 0.0))
-               best (reduce max (map double (vals scores)))]
-           (< chosen best)))))
-
-(defn- trace-cut-opts [config]
-  (cond-> {:trace-cut-mode (or (:habitual-trace-cut config) :soft)
-           :trace-cut-decay (double (or (:habitual-trace-cut-decay config) 0.5))}
-    (contains? config :habitual-trace-update-mode)
-    (assoc :trace-update-mode (:habitual-trace-update-mode config))
-    (contains? config :habitual-trace-max)
-    (assoc :trace-max (:habitual-trace-max config))))
-
-(defn- learn-update-opts [config ctx action]
-  (let [prop (:habitual-proposal ctx)]
-    (merge (trace-cut-opts config)
-           {:selected-action (long action)
-            :greedy-action (:greedy-action prop)
-            :cut-traces? (boolean (strictly-suboptimal-selection? prop action))})))
-
-(defn- pending-learn-opts [pending trace-opts eta-scale]
-  (merge trace-opts
-         {:selected-action (:action pending)
-          :greedy-action (:greedy-action pending)
-          :cut-traces? (boolean (:cut-traces? pending))
-          :eta-scale eta-scale}))
-
-(defn- next-habitual-pending [opts phi action reward]
-  {:phi (vec phi) :action action :reward reward
-   :greedy-action (:greedy-action opts)
-   :cut-traces? (:cut-traces? opts)
-   :trace-cut-mode (:trace-cut-mode opts)
-   :trace-cut-decay (:trace-cut-decay opts)
-   :arbiter-features (:arbiter-features opts)})
-
-
-
-(defn- learn-arbiters
-  [{:keys [config ctx phi action credited done? custom pending arb-features eta-scale]}]
-  (let [af (or arb-features
-               (when (and (:arbiter ctx) (arbiter-bootstrap? config))
-                 (arbiter-features-for config ctx phi action)))
-        arb0 (arbiter-update-pending
-              {:arb (:arbiter ctx) :config config :ctx ctx :phi phi
-               :pending pending :eta-scale eta-scale})
-        arb' (arbiter-update-current
-              {:arb arb0 :config config :ctx ctx :phi phi :action action
-               :credited credited :done? done?
-               :supplied? (:supplied? custom) :next-phi (:value custom)
-               :eta-scale eta-scale})]
-    {:arbiter arb' :arbiter-features af}))
-
 (defn- standard-learn [config ctx]
-  (let [{:keys [env-result action phi]} ctx
-        reward (double (or (:reward env-result) 0.0))
-        done? (boolean (:terminal? env-result))
-        gain (hierarchy-runtime/learning-gain config ctx)
-        [credit' credited0] (credit/compose (:credit ctx)
-                                             (learn-signals config ctx env-result reward)
-                                             {:eta-scale gain})
-        credited credited0
-        outcome-goals (outcome-goals-for config ctx env-result)
-        pending (:habitual-pending ctx)
-        action (long action)
-        custom (explicit-next-phi config ctx env-result)
-        {arb' :arbiter arb-features :arbiter-features}
-        (learn-arbiters {:config config :ctx ctx :phi phi :action action
-                         :credited credited :done? done? :custom custom
-                         :pending pending :eta-scale gain})
-        habitual0 (:habitual ctx)
-        trace-opts (trace-cut-opts config)
-        habitual1 (if pending
-                    (habitual/learn habitual0 (:phi pending) (:action pending)
-                                    (:reward pending) phi false
-                                    (pending-learn-opts pending trace-opts gain))
-                    habitual0)
-        opts (assoc (learn-update-opts config ctx action)
-                    :arbiter-features arb-features :eta-scale gain)
-        [hab' pending']
-        (cond
-          done?
-          [(habitual/learn habitual1 phi action credited [] true opts) nil]
-          (:supplied? custom)
-          [(habitual/learn habitual1 phi action credited (:value custom) false opts)
-           nil]
-          :else
-          [habitual1 (next-habitual-pending opts phi action credited)])
-        attn-opts (if-let [f (:attention-input-fn config)]
-                    (f (assoc ctx :credited-reward credited))
-                    (default-attention-opts
-                     {:config config :ctx ctx :env-result env-result :reward reward
-                      :credited credited :curiosity? (some? (:curiosity ctx))
-                      :outcome-goals outcome-goals}))
-        [attn' _] (attention/cycle (:attention ctx)
-                                   (merge {:reward-focus-mode :current}
-                                          attn-opts))]
-    {:habitual (hierarchy-runtime/distill-habitual config ctx hab')
-     :habitual-pending pending'
-     :arbiter arb'
-     :attention attn'
-     :credit credit'
-     :credit-reward credited}))
+  (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
+        hab0 (:habitual ctx)]
+    (if-not learn?
+      {:habitual hab0}
+      (let [hab1 (update hab0 :step (fnil inc 0))
+            hab2 (hierarchy-runtime/distill-habitual config ctx hab1)]
+        {:habitual hab2}))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -1057,6 +659,15 @@
 
 ;; --- telemetry --------------------------------------------------------------
 
+(defn- ranked-attention-blocks [att k]
+  (let [ps (:precision att {})
+        su (:surprise att {})
+        score (fn [b] (+ (double (get ps b 0.0))
+                         (double (get su b 0.0))))
+        blocks (sort-by (fn [b] [(- (score b)) (str b)])
+                        (set (concat (keys ps) (keys su))))]
+    (vec (take (long k) blocks))))
+
 (defn derive-telemetry
   "Telemetry derived from the current runtime state snapshot (no parallel
   counters)."
@@ -1085,18 +696,15 @@
      :scope-observations (long (get-in state [:scope :scope :observations] 0))
      :belief-observations (long (:observations model 0))
      :habitual-step (long (get-in state [:habitual :step] 0))
-     :attention-focus (vec (or (get-in state [:attention :prev-focus]) []))
-     :credit-scale (double (get-in state [:credit :scale] 1.0))
+     :habitual-distill-step (long (get-in state [:habitual :distill-step] 0))
+     :attention-focus (ranked-attention-blocks
+                       (get-in state [:inference :last-attention]) 4)
      :last-reward (double (or (:last-reward state) 0.0))
      :last-transition (when (map? tr)
                         (select-keys tr [:action :state :next-state :outcome :reward]))
      :agenda-active (get-in state [:agenda :active])
      :agenda-focus (when (:agenda state) (agenda/focus (:agenda state) 4))
-     :curiosity-bonus (double (or (:curiosity-bonus state) 0.0))
      :total-drive (double (or (get-in state [:drive-features :total-drive]) 0.0))
-     :credit-channels (:credit-channels state)
-     :credit-reward (double (or (:credit-reward state) 0.0))
-     :skill-proposal (boolean (some? (get-in state [:decision :skill-proposal])))
      :terminal? (boolean (:terminal? state))}
       (get-in state [:stage-info :feature-providers])
       (assoc :feature-providers (get-in state [:stage-info :feature-providers])
@@ -1172,11 +780,20 @@
         env-spec (:env opts)
         env0 (clone-state (env-initial env-spec))
         initial (or (:initial opts) {})
+        dist-defaults {:habitual-distill-rate 0.25
+                       :habitual-distill-min-confidence 0.0
+                       :habitual-distill-min-margin 0.0
+                       :habitual-distill-max-uncertainty 1.0
+                       :habitual-distill-max-delta 0.1}
         cfg (hierarchy-runtime/augment-config
              (merge {:validate? false}
+                    dist-defaults
                     (or (:config opts) {})
-                    (select-keys opts [:needs :grounding :agenda :curiosity :skill
-                                       :preferences :preferences-fn :efe-opts :combine
+                    (select-keys opts [:needs :grounding :agenda
+                                       :preferences :preferences-fn
+                                       :efe-preferences-fn
+                                       :modality-preferences-fns
+                                       :efe-opts :combine
                                        :regions-event-fn :regions-entity-fn
                                        :scope-observation-fn :joint-features :needs-config
                                        :hierarchy :validate? :validate-state?
@@ -1191,6 +808,10 @@
                                        :habitual-distill-min-margin
                                        :habitual-distill-max-uncertainty
                                        :habitual-distill-max-delta])))
+        cfg (cond-> cfg
+              (and (contains? cfg :learn?)
+                   (not (contains? (:hierarchical-inference cfg) :learn?)))
+              (assoc-in [:hierarchical-inference :learn?] (boolean (:learn? cfg))))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))
@@ -1238,17 +859,11 @@
         ecfg cfg
         needs-spec (or (:needs cfg) (:needs-config cfg))
         agenda-cfg (or (:agenda opts) (:agenda ecfg))
-        curiosity-cfg (or (:curiosity opts) (:curiosity ecfg))
         grounding-cfg (or (:grounding opts) (:grounding ecfg))
-        skill-cfg (or (:skill opts) (:skill ecfg))
         agenda0 (when (some? agenda-cfg)
                   (if (and (map? agenda-cfg) (:schema-version agenda-cfg))
                     (clone-state agenda-cfg)
                     (agenda/make-agenda agenda-cfg)))
-        curiosity0 (when (some? curiosity-cfg)
-                     (if (and (map? curiosity-cfg) (= 1 (:schema-version curiosity-cfg)))
-                       (clone-state curiosity-cfg)
-                       (curiosity/make-curiosity curiosity-cfg)))
         grounding0 (when (some? grounding-cfg)
                      {:registry (clone-state (or (:registry grounding-cfg)
                                                  (grounding/make-state-registry
@@ -1272,18 +887,6 @@
                     {:config cfg :space space :grounding grounding0
                      :regions regions0 :beliefs beliefs0
                      :hierarchy hierarchy0 :descriptor descriptor})
-        skill-tables0 (when (some? skill-cfg)
-                        (let [w (long (:width skill-cfg 8))
-                              a (long (:actions skill-cfg 2))
-                              outs (:outcomes skill-cfg)
-                              pairs (if (map? outs) outs
-                                        (zipmap (or outs [:reward]) (repeat {})))]
-                          (into {} (for [[oid oopts] pairs]
-                                     [oid (skill/make-skill
-                                           w a (merge (select-keys skill-cfg
-                                                                   [:mode :horizon :memory
-                                                                    :prior :minimum :delay])
-                                                      oopts))]))))
         state0 {:schema-version sm/state-schema-version
                 :step (long (or (:step initial) 0))
                 :observation obs0
@@ -1296,18 +899,12 @@
                            (clone-state (or (:habitual initial)
                                             (fail! "runtime :initial needs :habitual" {})))
                            descriptor)
-                :habitual-pending nil
-                :attention (clone-state (or (:attention initial)
-                                            (attention/make-attention [])))
-                :credit (clone-state (or (:credit initial) (credit/make-credit {})))
                 :telemetry {}
                 :pipeline pipeline
                 :spatial-pooler (clone-state (or (:spatial-pooler initial)
                                                  (fail! "runtime :initial needs :spatial-pooler" {})))
                 :scope (clone-state (or (:scope initial)
                                         (fail! "runtime :initial needs :scope" {})))
-                :arbiter (hierarchy-runtime/widen-arbiter
-                          (clone-state (:arbiter initial)) descriptor)
                 :env env0
                 :needs (or (:needs obs-spec) {})
                 :drives (or (:drives obs-spec) {})
@@ -1319,17 +916,12 @@
                 :need-values (or (:need-values obs-spec) {})
                 :prev-need-values (or (:need-values obs-spec) {})
                 :drive-features nil
-                :curiosity nil
-                :curiosity-bonus 0.0
                 :agenda nil
                 :grounding nil
-                :skill skill-tables0
-                :credit-channels nil
                 :stage-info {}}
         state0 (cond-> state0
                  needs-spec (assoc :needs-config needs-spec)
                  agenda0 (assoc :agenda agenda0)
-                 curiosity0 (assoc :curiosity curiosity0 :curiosity-context nil)
                  grounding0 (assoc :grounding grounding0)
                  hierarchy0 (assoc :hierarchy hierarchy0)
                  inference0 (assoc :inference inference0))
@@ -1389,6 +981,9 @@
     x
     [x nil]))
 
+(defn- inference-attention-focus [runtime]
+  (ranked-attention-blocks (get-in runtime [:inference :last-attention]) 4))
+
 (defn step
   "Advance the runtime by one closed-loop step, invoking every configured
   stage in contract order and returning the validated next runtime state."
@@ -1420,35 +1015,11 @@
         drives (if drive-features (:drives drive-features)
                    (or (:drives env-obs) (:drives runtime) {}))
         total-drive (double (or (:total-drive drive-features) 0.0))
-        curiosity-state (:curiosity runtime)
         agenda-state (:agenda runtime)
-        curiosity-key0 (stable-curiosity-key
-                        ecfg {:env-observation env-obs
-                              :sensory-observation raw
-                              :runtime runtime :config ecfg})
-        model (or (:action-model (:regions runtime))
-                  (get-in runtime [:beliefs :action-model]))
-        A (long (or (:actions model) (sm/joint-action-count aspace) 1))
-        candidates (range A)
-        curiosity-bonuses0 (curiosity-bonuses-for
-                            {:curiosity-state curiosity-state
-                             :key curiosity-key0 :drive total-drive
-                             :uncertainty (:uncertainty env-obs)
-                             :candidates candidates})
-        curiosity-bonus0 (double (if curiosity-bonuses0
-                                   (apply max 0.0 (vals curiosity-bonuses0))
-                                   0.0))
-        raw-novelty0 (when curiosity-state
-                       (double (apply max 0.0
-                                      (for [a candidates]
-                                        (curiosity/count-novelty
-                                         curiosity-state [curiosity-key0 a])))))
         agenda0 (next-agenda {:agenda-state agenda-state
                               :drive-features drive-features
-                              :curiosity-state curiosity-state
-                              :curiosity-bonus curiosity-bonus0
                               :ecfg ecfg :runtime runtime})
-        prev-focus (vec (or (get-in runtime [:attention :prev-focus]) []))
+        prev-focus (inference-attention-focus runtime)
         agenda-focus (when agenda0 (vec (take 8 (agenda/focus agenda0 8))))
         focus (if (seq agenda-focus)
                 (vec (distinct (concat agenda-focus prev-focus)))
@@ -1478,41 +1049,22 @@
                    ((requiring-resolve 'holon.features.providers/merge-bits)
                     features (:bits prov-res))
                    features)
-        skill-cfg (or (:skill ecfg) (:skill cfg))
-        skill-tables (:skill runtime)
-        skill-cues (when (and skill-cfg (seq skill-tables))
-                     (skill-cues-for {:skill-cfg skill-cfg :features features
-                                      :env-obs env-obs :runtime runtime
-                                      :step-no step-no}))
-        skill-proposal0 (skill-proposal-for {:skill-cfg skill-cfg
-                                             :skill-tables skill-tables
-                                             :skill-cues skill-cues
-                                             :drives drives :agenda agenda0
-                                             :curiosity-bonus curiosity-bonus0})
         ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
-              :env-observation env-obs :observation sm-obs
-              :sensory-observation (:sensory sm-obs)
-              :features features :needs needs :drives drives
-              :need-values need-values :drive-features drive-features
-              :total-drive total-drive :curiosity curiosity-state
-              :curiosity-key curiosity-key0
-              :curiosity-bonuses curiosity-bonuses0
-              :raw-novelty raw-novelty0 :agenda agenda0
-              :skill-cues skill-cues :skill-proposal skill-proposal0
-              :prev-action (:prev-action runtime)
-              :last-reward (double (or (:last-reward runtime) 0.0))
-              :last-transition (:pending-transition runtime)
-              :regions (:regions runtime)
-              :beliefs (:beliefs runtime)
-              :htm (:htm runtime)
-              :decision (:decision runtime)
-              :habitual (:habitual runtime)
-              :habitual-pending (:habitual-pending runtime)
-              :attention (:attention runtime)
-              :credit (:credit runtime)
-              :arbiter (:arbiter runtime)
-              :grounding (:grounding runtime)
-              :outcome-schema (get-in runtime [:grounding :outcome-schema])}
+                   :env-observation env-obs :observation sm-obs
+                   :sensory-observation (:sensory sm-obs)
+                   :features features :needs needs :drives drives
+                   :need-values need-values :drive-features drive-features
+                   :total-drive total-drive :agenda agenda0
+                   :prev-action (:prev-action runtime)
+                   :last-reward (double (or (:last-reward runtime) 0.0))
+                   :last-transition (:pending-transition runtime)
+                   :regions (:regions runtime)
+                   :beliefs (:beliefs runtime)
+                   :htm (:htm runtime)
+                   :decision (:decision runtime)
+                   :habitual (:habitual runtime)
+                   :grounding (:grounding runtime)
+                   :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
         ctx0 (cond-> ctx0-base
                rt-hierarchy (assoc :hierarchy rt-hierarchy))
@@ -1524,10 +1076,6 @@
                     :stage-info {:spatial-pooler sp-info})
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
-        ;; Activation-time burst for the transition into o_t: compare the
-        ;; active/winner cells with the prior prediction for o_t (stored as
-        ;; :prev-predicted-cells by activate-step). Do not use the freshly
-        ;; depolarized next-step prediction to credit past error.
         activation-burst (double (tm-burst-fraction tm'))
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
@@ -1545,35 +1093,10 @@
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
-        curiosity-key (stable-curiosity-key ecfg ctx3)
-        curiosity-bonuses (curiosity-bonuses-for
-                           {:curiosity-state curiosity-state
-                            :key curiosity-key :drive total-drive
-                            :uncertainty (:uncertainty env-obs)
-                            :candidates candidates})
-        curiosity-bonus (double (if curiosity-bonuses
-                                  (apply max 0.0 (vals curiosity-bonuses))
-                                  0.0))
-        raw-novelty (when curiosity-state
-                      (double (apply max 0.0
-                                     (for [a candidates]
-                                       (curiosity/count-novelty curiosity-state
-                                                                [curiosity-key a])))))
         agenda1 (next-agenda {:agenda-state agenda-state
                               :drive-features drive-features
-                              :curiosity-state curiosity-state
-                              :curiosity-bonus curiosity-bonus
                               :ecfg ecfg :runtime runtime})
-        skill-proposal (when skill-cfg
-                         (skill-proposal-for
-                          {:skill-cfg skill-cfg :skill-tables skill-tables
-                           :skill-cues skill-cues :drives drives
-                           :agenda agenda1 :curiosity-bonus curiosity-bonus}))
-        ctx3a (assoc ctx3
-                     :curiosity-key curiosity-key
-                     :curiosity-bonuses curiosity-bonuses
-                     :raw-novelty raw-novelty :agenda agenda1
-                     :skill-proposal skill-proposal)
+        ctx3a (assoc ctx3 :agenda agenda1)
         pending-prev (:grounding-pending runtime)
         close (when (and pending-prev (:grounding ctx3a))
                 (close-grounding-pending ctx3a pending-prev))
@@ -1628,13 +1151,10 @@
                          (if-let [d (:decision dec-res)] d {})
                          (select-keys dec-res
                                       [:head :selection :efe :habitual-proposal
-                                       :arbiter-proposal :skill-proposal :phi
-                                       :action-rng-state :tm-motor-proposal])
+                                       :phi :action-rng-state :tm-motor-proposal])
                          {:action action-id
                           :action-vector action-vector
                           :action-sdr action-sdr})
-        arbiter' (if (contains? dec-res :arbiter) (:arbiter dec-res)
-                     (:arbiter runtime))
         env-step-fn (:step env-spec)
         env-result (env-step-fn env0 {:action action-id
                                       :action-vector action-vector
@@ -1700,12 +1220,6 @@
         [regions2 beliefs2] (if grounding'
                               (sync-grounding-models regions1 beliefs1 grounding')
                               [regions1 beliefs1])
-        skill' (observe-skills {:skill-tables skill-tables :skill-cfg skill-cfg
-                                :skill-cues skill-cues :action-id action-id
-                                :env-result env-result :terminal? terminal?
-                                :drive-features drive-features
-                                :needs-spec needs-spec :next-values next-values
-                                :need-values need-values})
         pending-tr (cond
                      defer-active?
                      {:action action-id :state si-d :next-state nil
@@ -1719,28 +1233,15 @@
                              :outcome (get-in grounding' [:last-grounded :outcome])
                              :reward reward})
                      :else (:transition env-result))
-        curiosity-reward (double (or (:curiosity-reward env-result)
-                                     (if curiosity-bonuses
-                                       (get curiosity-bonuses action-id 0.0)
-                                       0.0)))
-        need-for-drive (or (:needs ecfg) (:needs cfg) needs-spec)
-        drive-reduction (double
-                         (or (:drive-reduction env-result)
-                             (:drive-reduction (:signals env-result))
-                             (drive-reduction-for need-for-drive need-values next-values)))
         ctx5 (assoc ctx4b
                     :regions regions2
                     :beliefs beliefs2
-                    :curiosity-reward curiosity-reward
                     :action action-id
                     :action-vector action-vector
                     :action-sdr action-sdr
                     :phi (:phi decision')
                     :habitual-proposal (:habitual-proposal decision')
                     :habitual habitual-pre-learn
-                    :habitual-pending (:habitual-pending runtime)
-                    :arbiter arbiter'
-                    :drive-reduction drive-reduction
                     :prev-need-values need-values
                     :next-need-values next-values
                     :env-result env-result
@@ -1774,65 +1275,22 @@
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
-        ;; Terminal soft episode boundary: clear TM activity/predictions while
-        ;; keeping learned connections, clear transient attention state while
-        ;; keeping learned associations. Full runtime/reset remains separate.
         htm-final (if terminal? (tm/reset htm'') htm'')
-        explicit-prediction-error? (number? (:prediction-error env-result))
-        resolved-prediction-error (double
-                                   (if explicit-prediction-error?
-                                     (:prediction-error env-result)
-                                     activation-burst))
-        prev-curiosity-context (:curiosity-context runtime)
-        curiosity-visited (observe-curiosity-visit curiosity-state
-                                                   curiosity-key action-id)
-        curiosity' (cond
-                     (nil? curiosity-state) nil
-                     explicit-prediction-error?
-                     (observe-curiosity-error curiosity-visited curiosity-key
-                                              action-id resolved-prediction-error)
-                     (and prev-curiosity-context
-                          (some? (:key prev-curiosity-context))
-                          (some? (:action prev-curiosity-context)))
-                     (observe-curiosity-error curiosity-visited
-                                              (:key prev-curiosity-context)
-                                              (:action prev-curiosity-context)
-                                              resolved-prediction-error)
-                     :else curiosity-visited)
-        credit-channels {:env-reward reward
-                         :feedback (double (or (:feedback env-result) 0.0))
-                         :drive-reduction drive-reduction
-                         :curiosity curiosity-reward
-                         :prediction-error resolved-prediction-error}
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)
-        attention' (if (contains? learn-res :attention)
-                     (:attention learn-res) (:attention runtime))
-        attention-final (if (and terminal? (some? attention'))
-                          (attention/reset-episode! attention')
-                          attention')
-        credit' (if (contains? learn-res :credit)
-                  (:credit learn-res) (:credit runtime))
         inference' (hierarchy-runtime/finalize-inference
                      (:inference ctx5) env-result terminal?)
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))
-        state1 (cond-> (assoc runtime
-                             :step (inc step-no)
-                             :need-values next-values
-                             :prev-need-values (if terminal? {} need-values)
-                             :drive-features drive-features'
-                             :agenda agenda1
-                             :curiosity curiosity'
-                             :curiosity-bonus (double (or (when curiosity-bonuses
-                                                            (get curiosity-bonuses action-id))
-                                                          0.0))
+        state1 (assoc runtime
+                      :step (inc step-no)
+                      :need-values next-values
+                      :prev-need-values (if terminal? {} need-values)
+                      :drive-features drive-features'
+                      :agenda agenda1
                       :grounding grounding'
-                      :skill (if (some? skill') skill' skill-tables)
-                      :credit-channels credit-channels
-                      :credit-reward (double (or (:credit-reward learn-res) 0.0))
                       :observation sm-obs
                       :pipeline pipe'
                       :spatial-pooler sp'
@@ -1842,16 +1300,6 @@
                       :beliefs beliefs2
                       :decision decision'
                       :habitual habitual'
-                      :habitual-pending (if terminal?
-                                          nil
-                                          (if (contains? learn-res :habitual-pending)
-                                            (:habitual-pending learn-res)
-                                            (:habitual-pending runtime)))
-                      :attention attention-final
-                      :credit credit'
-                      :arbiter (if (contains? learn-res :arbiter)
-                                 (:arbiter learn-res)
-                                 arbiter')
                       :env env'
                       :needs needs'
                       :drives drives'
@@ -1863,19 +1311,14 @@
                       :terminal? terminal?
                       :stage-info (cond-> (assoc (:stage-info ctx3)
                                                  :decision (select-keys dec-res [:phi])
-                                                 :learn (select-keys learn-res [:credit-reward])
+                                                 :learn {}
                                                  :efference-copy eff-info)
-                                    prov-res (assoc :feature-providers (:diagnostics prov-res)
-                                                    :feature-sources (:sources prov-res))))
-                      curiosity-state (assoc :curiosity-context
-                                             (when-not terminal?
-                                               {:key curiosity-key
-                                                :action action-id
-                                                :scope-id scope-fine-id
-                                                :obs-key (when curiosity-state
-                                                           (curiosity/observation-key raw))}))
-                      hierarchy' (assoc :hierarchy hierarchy')
-                      inference' (assoc :inference inference'))]
+                                    prov-res
+                                    (assoc :feature-providers (:diagnostics prov-res)
+                                           :feature-sources (:sources prov-res))))
+        state1 (cond-> state1
+                 hierarchy' (assoc :hierarchy hierarchy')
+                 inference' (assoc :inference inference'))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

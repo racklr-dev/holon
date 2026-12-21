@@ -305,7 +305,7 @@
 (def state-keys
   "Required top-level keys of a closed-loop sensorimotor state snapshot."
   [:schema-version :step :observation :htm :regions :beliefs :decision
-   :habitual :attention :credit :telemetry])
+   :habitual :telemetry])
 
 (def integrated-state-keys
   "Optional unified-loop state blocks owned by the agent integration:
