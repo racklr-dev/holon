@@ -167,6 +167,58 @@
       (is (= 0 (:action high-prec-lower-mean))
           "precision-weighted arbiter trusts the high-precision estimate"))))
 
+(deftest log-linear-normalizes-bare-arbiter-and-skill-proposals
+  (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+        base (ll-props {:habitual nil :log-efe-precision 0.0
+                        :log-arbiter-precision 1.0
+                        :log-skill-weight 1.0})]
+    (doseq [[label arb] [["bare map" {0 -2.0 1 2.0}]
+                         ["vector" [-2.0 2.0]]
+                         ["values" {:values {0 -2.0 1 2.0}}]
+                         ["probs" {:probs {0 0.1 1 0.9}}]]]
+      (let [res (decision/combine-proposals
+                 efe (assoc base :arbiter arb))]
+        (is (= 1 (:action res))
+            (str "log-linear arbiter " label " proposal should not zero out"))
+        (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))
+    (doseq [[label skill] [["bare map" {0 -2.0 1 2.0}]
+                           ["vector" [-2.0 2.0]]
+                           ["values" {:values {0 -2.0 1 2.0}}]
+                           ["probs" {:probs {0 0.1 1 0.9}}]]]
+      (let [res (decision/combine-proposals
+                 efe (assoc base :skill skill))]
+        (is (= 1 (:action res))
+            (str "log-linear skill " label " proposal should not zero out"))
+        (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))))
+
+(deftest log-linear-arbiter-uses-thompson-scores-and-absolute-precision
+  (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+        props (ll-props {:habitual nil :log-efe-precision 0.0
+                         :log-arbiter-precision 1.0
+                         :log-skill-weight 0.0})]
+    (testing "Thompson :scores take precedence over posterior :means"
+      (let [res (decision/combine-proposals
+                 efe (assoc props :arbiter
+                            {:means {0 2.0 1 0.0}
+                             :scores {0 0.0 1 1.0}
+                             :precisions {0 1.0 1 1.0}}))]
+        (is (= 1 (:action res)))
+        (is (> (get-in res [:scores 1]) (get-in res [:scores 0])))))
+    (testing "overall arbiter precision scale affects influence"
+      (let [gap (fn [prec]
+                  (let [res (decision/combine-proposals
+                             efe (assoc props :arbiter
+                                        {:scores {0 0.9 1 0.4}
+                                         :precisions {0 prec 1 prec}}))]
+                    (- (get-in res [:scores 0])
+                       (get-in res [:scores 1]))))
+            untrained (gap 0.01)
+            trained (gap 100.0)]
+        (is (pos? (double untrained)))
+        (is (> (double trained) (double untrained))
+            (str "trained precision gap " trained
+                 " should exceed untrained " untrained))))))
+
 (deftest generic-extra-proposal-slots-in-both-modes
   (let [efe {:scores {0 1.0 1 -1.0} :uncertainty 0.1}
         extra {:tm-motor {:scores {0 -1.0 1 3.0}}}
