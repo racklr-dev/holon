@@ -430,7 +430,10 @@
         states (:state-ids inf)
         base (merge {:emission em-used :states states :bits bits
                      :emission-keys (zipmap states (range (count states)))
-                     :floor (get-in cfg [:emission :prob-floor] 1.0e-12)}
+                     :floor (get-in cfg [:emission :prob-floor] 1.0e-12)
+                     :blocks (:observe-blocks inf)
+                     :predicted-bits (get-in ctx [:observation-packet
+                                                   :predicted-columns])}
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)

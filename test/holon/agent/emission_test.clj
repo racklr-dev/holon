@@ -160,3 +160,34 @@
     (is (thrown? Exception (em/make-model {:width 0})))
     (is (thrown? Exception (em/make-model {:width 4 :alpha0 0.0})))
     (is (thrown? Exception (em/make-model {:width 4 :forget 1.5})))))
+
+
+(deftest sparse-block-likelihood-covers-missing-and-false-bits
+  (let [model (em/make-model
+               {:width 8 :alpha0 1.0 :beta0 1.0
+                :states {:s {:n 4.0 :counts {1 3.0}}}})
+        blocks [{:id :a :offset 0 :width 4}
+                {:id :b :offset 4 :width 4}]
+        p (/ 2.0 3.0)
+        pbg (/ 1.0 6.0)
+        missing-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log (- 1.0 p)))
+        present-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log (/ p (- 1.0 p))))
+        false-ll (+ (* 3 (Math/log (- 1.0 pbg)))
+                    (Math/log (/ pbg (- 1.0 pbg)))
+                    (Math/log (- 1.0 p)))
+        missing (em/block-log-likelihoods model :s blocks [])
+        present (em/block-log-likelihoods model :s blocks [1])
+        false-bit (em/block-log-likelihoods model :s blocks [2])]
+    (is (approx? missing-ll (get missing :a) 1e-12)
+        "all expected bits absent contributes their negative log likelihood")
+    (is (approx? (* 4 (Math/log (- 1.0 pbg))) (get missing :b) 1e-12)
+        "an untouched block contributes its background likelihood")
+    (is (approx? present-ll (get present :a) 1e-12))
+    (is (approx? false-ll (get false-bit :a) 1e-12)
+        "a false activation contributes its Bernoulli likelihood")
+    (testing "block computation does not recompute full-width baselines"
+      (with-redefs [em/baseline-Z
+                    (fn [& _]
+                      (throw (ex-info "full-width baseline recomputed" {})))]
+        (is (map? (em/block-log-likelihoods model :s blocks [1]))))))
+)

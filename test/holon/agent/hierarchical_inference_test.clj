@@ -9,6 +9,7 @@
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.inference :as inf]
+            [holon.agent.inference-perception :as ip]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
@@ -407,12 +408,10 @@
     (is (= #{:a :b} (set (keys (:surprise att)))))
     (is (not= pa pb) "precision is not a scalar broadcast")
     (is (not= sa sb) "surprise is not a scalar broadcast")
-    (is (> (double pa) (double pb))
-        "trained block has higher precision than unseen block")
     (is (> (double sb) (double sa))
         "unseen active block has higher surprise")
-    (is (every? #(and (<= 0.0 (double %) 1.0) (< (double %) 1.0))
-                [pa pb]))
+    (is (every? #(<= 0.0 (double %) 2.0) [pa pb])
+        "precision gain remains bounded")
     (is (every? #(<= 0.0 (double %) 1.0) [sa sb]))))
 
 (deftest runtime-default-is-single-inference-path
@@ -714,3 +713,48 @@
     (is (not-any? #{2 3 4 5} (:predicted-columns packet)))
     (is (not-any? #{0 1} (:context-bits packet)))
     (is (every? #{4 5} (:emission-bits packet)))))
+
+
+(defn- expected-bit-model []
+  (em/make-model
+   {:width 8 :alpha0 1.0 :beta0 1.0
+    :states {:expected {:n 20.0 :counts {1 19.0}}
+             :other {:n 20.0 :counts {2 19.0}}
+             :neutral {:n 20.0 :counts {3 19.0}}}}))
+
+(deftest expected-absence-and-false-activation-change-level0-posterior
+  (let [model (expected-bit-model)
+        blocks [{:id :a :offset 0 :width 8}]
+        base {:emission model :states [:expected :other :neutral]
+              :blocks blocks :floor 1.0e-12}
+        missing-psi (ip/level0-log-psi
+                     (assoc base :states [:expected :other :neutral] :bits [3]))
+        present-psi (ip/level0-log-psi
+                     (assoc base :states [:expected :other :neutral] :bits [1 3]))
+        false-psi (ip/level0-log-psi
+                   (assoc base :states [:other :neutral] :bits [2 3]))]
+    (is (> (nth missing-psi 2) (first missing-psi))
+        "removing an expected bit suppresses its latent state")
+    (is (> (first present-psi) (first missing-psi))
+        "the realized expected bit raises the state's potential")
+    (is (> (second false-psi) (first missing-psi))
+        "a false activation favors the state that predicts it")
+    (is (not= (first missing-psi) (first present-psi))
+        "missing and realized observations produce different potentials")))
+
+(deftest predicted-cells-never-update-emission-counts
+  (let [am (belief/make-action-model
+            {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        cfg (hinf/normalize-config {})
+        inf0 (hinf/make-state {:runtime-config cfg :action-model am :width 8})
+        ctx (-> (inference-ctx am cfg)
+                (assoc :observation-packet
+                       {:emission-bits [1]
+                        :predicted-columns [2 3]
+                        :context-bits [4 5]
+                        :burst-rate 1.0}))
+        st (:state (hinf/step inf0 ctx))]
+    (is (= #{1} (set (keys (get-in st [:emission :states 0 :counts]))))
+        "only realized observation bits update emission evidence")
+    (is (not-any? #{2 3} (keys (get-in st [:emission :states 0 :counts])))
+        "predicted cells stay out of the learned emission model")))

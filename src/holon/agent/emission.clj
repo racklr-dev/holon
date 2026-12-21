@@ -140,6 +140,49 @@
     (into {} (map (fn [s] [s (node-log-likelihood model (state-node model s) bs)])
                   states))))
 
+(defn- block-candidates [block bits touched predicted]
+  (let [o (long (:offset block 0))
+        w (long (:width block 0))
+        in-block? (fn [j] (<= o (long j) (dec (+ o w))))]
+    (vec (sort (distinct
+                (filter in-block?
+                        (concat bits touched predicted)))))))
+
+(defn- block-log-likelihood [model node block candidates observed]
+  (let [observed (set observed)
+        touched (set (keys (:counts node)))
+        unseen (filter #(<= (long (:offset block 0)) (long %)
+                            (dec (+ (long (:offset block 0))
+                                    (long (:width block 0)))))
+                       touched)
+        pbg (background-rate model (:n node))
+        background (* (- (long (:width block 0)) (count unseen))
+                      (Math/log (- 1.0 pbg)))]
+    (reduce
+     (fn [ll j]
+       (let [p (bit-rate model node j)]
+         (if (contains? observed j)
+           (+ ll (Math/log (/ p (- 1.0 p))))
+           (+ ll (Math/log (- 1.0 p))))))
+     background candidates)))
+
+(defn block-log-likelihoods
+  "Exact per-block Bernoulli log likelihood over observed, sparse touched and
+  optional predicted bits. Predicted bits are read-only error context and are
+  never written to emission counts. Computation is O(active + touched)."
+  ([model state blocks bits]
+   (block-log-likelihoods model state blocks bits nil))
+  ([model state blocks bits {:keys [predicted-bits]}]
+   (let [node (state-node model state)
+         observed (set (active-bits model bits))
+         touched (set (keys (:counts node)))]
+     (into {}
+           (for [block blocks
+                 :let [candidates (block-candidates
+                                   block observed touched predicted-bits)]]
+             [(:id block)
+              (block-log-likelihood model node block candidates observed)])))))
+
 (defn novelty-log-likelihood
   "Virtual novelty-state log-likelihood at prior rate p0."
   [model bits]
@@ -151,6 +194,12 @@
   [model bits]
   (let [k (or (:kbar model) (count (active-bits model bits)))]
     (/ (double (:pi-emit model)) (double (max 1.0 (double k))))))
+
+(defn precision-gain
+  "Bounded gain for a normalized prediction-error/surprise signal."
+  [surprise]
+  (let [s (max 0.0 (min 1.0 (double surprise)))]
+    (+ 1.0 (- 1.0 (Math/exp (- s))))))
 
 (defn channel-log-prob
   "Log posterior predictive probability for a discrete belief channel node
