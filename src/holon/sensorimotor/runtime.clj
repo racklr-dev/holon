@@ -963,6 +963,31 @@
    :trace-cut-decay (:trace-cut-decay opts)
    :arbiter-features (:arbiter-features opts)})
 
+(defn- distill-habitual [config ctx habitual]
+  (if-not (contains? config :habitual-distill-rate)
+    habitual
+    (habitual/distill
+     habitual (:phi ctx) (:efe ctx)
+     {:rate (:habitual-distill-rate config)
+      :min-confidence (or (:habitual-distill-min-confidence config) 0.75)
+      :min-margin (or (:habitual-distill-min-margin config) 0.1)
+      :max-uncertainty (or (:habitual-distill-max-uncertainty config) 0.25)
+      :max-delta (or (:habitual-distill-max-delta config) 0.1)})))
+
+(defn- learn-arbiters
+  [{:keys [config ctx phi action credited done? custom pending arb-features]}]
+  (let [af (or arb-features
+               (when (and (:arbiter ctx) (arbiter-bootstrap? config))
+                 (arbiter-features-for config ctx phi action)))
+        arb0 (arbiter-update-pending
+              {:arb (:arbiter ctx) :config config :ctx ctx :phi phi
+               :pending pending})
+        arb' (arbiter-update-current
+              {:arb arb0 :config config :ctx ctx :phi phi :action action
+               :credited credited :done? done?
+               :supplied? (:supplied? custom) :next-phi (:value custom)})]
+    {:arbiter arb' :arbiter-features af}))
+
 (defn- standard-learn [config ctx]
   (let [{:keys [env-result action phi]} ctx
         reward (double (or (:reward env-result) 0.0))
@@ -973,15 +998,10 @@
         pending (:habitual-pending ctx)
         action (long action)
         custom (explicit-next-phi config ctx env-result)
-        arb-features (when (and (:arbiter ctx) (arbiter-bootstrap? config))
-                       (arbiter-features-for config ctx phi action))
-        arb0 (arbiter-update-pending
-              {:arb (:arbiter ctx) :config config :ctx ctx :phi phi
-               :pending pending})
-        arb' (arbiter-update-current
-              {:arb arb0 :config config :ctx ctx :phi phi :action action
-               :credited credited :done? done?
-               :supplied? (:supplied? custom) :next-phi (:value custom)})
+        {arb' :arbiter arb-features :arbiter-features}
+        (learn-arbiters {:config config :ctx ctx :phi phi :action action
+                         :credited credited :done? done? :custom custom
+                         :pending pending})
         habitual0 (:habitual ctx)
         trace-opts (trace-cut-opts config)
         habitual1 (if pending
@@ -1009,7 +1029,7 @@
         [attn' _] (attention/cycle (:attention ctx)
                                    (merge {:reward-focus-mode :current}
                                           attn-opts))]
-    {:habitual hab'
+    {:habitual (distill-habitual config ctx hab')
      :habitual-pending pending'
      :arbiter arb'
      :attention attn'
@@ -1114,12 +1134,20 @@
       (assoc :feature-providers (get-in state [:stage-info :feature-providers])
              :feature-sources (get-in state [:stage-info :feature-sources])))))
 
+(defn- attach-policy-complexity [tel sel]
+  (if-let [pc (:policy-complexity sel)]
+    (assoc tel :policy-complexity (double pc))
+    tel))
+
 (defn telemetry
   "Derive telemetry fresh from the current runtime state snapshot; applies an
   optional :telemetry collaborator override (fn [state base] -> map)."
   [runtime]
   (let [collab (::collaborators runtime {})
-        base (hierarchy-runtime/attach-telemetry (derive-telemetry runtime) runtime)]
+        tel (derive-telemetry runtime)
+        sel (:selection (:decision runtime))
+        base (hierarchy-runtime/attach-telemetry
+              (attach-policy-complexity tel sel) runtime)]
     (if-let [f (:telemetry collab)]
       (f runtime base)
       base)))
@@ -1739,7 +1767,8 @@
                     :terminal? terminal?
                     :next-env env' :pipeline pipe'
                     :grounding grounding' :need-deltas deltas
-                    :observation sm-obs)
+                    :observation sm-obs :selection (:selection decision')
+                    :efe (:efe decision'))
         learn-fn (require-collab collab :learn)
         learn-res (learn-fn ctx5)
         _ (when-not (map? learn-res)

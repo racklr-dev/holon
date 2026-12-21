@@ -1,0 +1,153 @@
+(ns holon.agent.decision-fusion
+  "Log-space precision-weighted proposal fusion helpers for decision.clj."
+  (:require [holon.canonical :as canon]))
+
+(set! *unchecked-math* true)
+
+(def base-slots [:efe :habitual :arbiter :skill])
+
+(defn slot-key [slot]
+  (if (keyword? slot) slot (keyword (name slot))))
+
+(defn extra-slot-keys [scores]
+  (remove (set base-slots) (keys scores)))
+
+(defn checked-nonneg-map [label m]
+  (when-not (map? m)
+    (throw (ex-info (str label " must be a map")
+                    {:error :invalid-decision-proposal :value m})))
+  (into {}
+        (for [[slot v] m]
+          (let [x (when (number? v) (double v))]
+            (when-not (and x (canon/finite-number? x) (>= x 0.0))
+              (throw (ex-info (str label " must be non-negative finite")
+                              {:error :invalid-decision-proposal
+                               :slot slot :value v})))
+            [(slot-key slot) x]))))
+
+(defn checked-number [label raw default ok?]
+  (let [v0 (or raw default)
+        x (when (number? v0) (double v0))]
+    (when-not (and x (canon/finite-number? x) (ok? x))
+      (throw (ex-info (str label " invalid")
+                      {:error :invalid-decision-proposal :value raw})))
+    x))
+
+(defn log-settings [props]
+  (let [w-hab (checked-number "log-habitual-weight" (get props :log-habitual-weight 1.0) 1.0 (partial <= 0.0))
+        warmup (checked-number "log-habitual-warmup" (get props :log-habitual-warmup 0.0) 0.0 (partial <= 0.0))
+        pi-efe (checked-number "log-efe-precision" (get props :log-efe-precision 1.0) 1.0 (partial <= 0.0))
+        temp (checked-number "log-efe-temperature" (get props :log-efe-temperature 1.0) 1.0 pos?)
+        floor (checked-number "log-precision-floor" (get props :log-precision-floor 0.0) 0.0 (partial <= 0.0))
+        pi-arb (checked-number "log-arbiter-precision" (get props :log-arbiter-precision 1.0) 1.0 (partial <= 0.0))
+        w-skill (checked-number "log-skill-weight" (get props :log-skill-weight 1.0) 1.0 (partial <= 0.0))
+        pfloor (checked-number "log-prob-floor" (get props :log-prob-floor 1.0e-12) 1.0e-12 pos?)]
+    (when (> floor 1.0)
+      (throw (ex-info "log-precision-floor must be in [0,1]"
+                      {:error :invalid-decision-proposal
+                       :log-precision-floor floor})))
+    {:w-hab w-hab :warmup warmup :pi-efe pi-efe :temp temp
+     :floor floor :pi-arb pi-arb :w-skill w-skill :pfloor pfloor}))
+
+(defn habitual-ramp [warmup step]
+  (let [s (max 0.0 (double step))]
+    (if (pos? (double warmup))
+      (/ s (+ s (double warmup)))
+      1.0)))
+
+(defn efe-precision [settings pu]
+  (let [floor (:floor settings)]
+    (* (:pi-efe settings)
+       (+ floor (* (- 1.0 floor) (- 1.0 (double pu)))))))
+
+(defn habitual-log-term [settings props actions dist-hab]
+  (let [ramp (habitual-ramp (:warmup settings)
+                            (or (:habitual-step props) 0))
+        w (* (:w-hab settings) ramp)
+        pfloor (:pfloor settings)]
+    (if dist-hab
+      (into {} (for [a actions]
+                 [a (* w (Math/log (max pfloor
+                                        (double (get dist-hab a 0.0)))))]))
+      (zipmap actions (repeat 0.0)))))
+
+(defn efe-log-term [settings pu actions scores-efe]
+  (let [coef (efe-precision settings pu)
+        temp (:temp settings)]
+    (if scores-efe
+      (into {} (for [a actions]
+                 [a (* coef (/ (double (get scores-efe a 0.0)) temp))]))
+      (zipmap actions (repeat 0.0)))))
+
+(defn- arbiter-action-precision [arbiter action]
+  (let [precs (:precisions arbiter)
+        var (get-in arbiter [:vars action])]
+    (double (cond
+              (and (map? precs) (contains? precs action)) (get precs action)
+              (number? var) (/ 1.0 (+ (double var) 1.0e-12))
+              :else 1.0))))
+
+(defn arbiter-precision-term [settings actions arbiter]
+  (if-not arbiter
+    (zipmap actions (repeat 0.0))
+    (let [means (:means arbiter)
+          means (if (map? means) means (or (:scores arbiter) {}))
+          ps (mapv #(arbiter-action-precision arbiter %) actions)
+          avg (/ (reduce + 0.0 ps) (double (max 1 (count actions))))
+          rel (mapv #(if (pos? avg) (/ (double %) avg) 1.0) ps)
+          raw (mapv (fn [a r] (* (double r) (double (get means a 0.0))))
+                    actions rel)
+          center (/ (reduce + 0.0 raw) (double (max 1 (count raw))))
+          coef (:pi-arb settings)]
+      (into {} (map (fn [a rv] [a (* coef (- (double rv) center))])
+                    actions raw)))))
+
+(defn centered-term [weight score-map actions]
+  (let [vals (mapv #(double (get score-map % 0.0)) actions)
+        center (/ (reduce + 0.0 vals) (double (max 1 (count vals))))]
+    (into {} (map (fn [a v] [a (* (double weight) (- v center))])
+                  actions vals))))
+
+(defn- extra-log-term [props actions scores]
+  (let [wmap (checked-nonneg-map "log-extra-weights"
+                                 (or (:log-extra-weights props) {}))]
+    (reduce (fn [acc slot]
+              (let [w (double (get wmap slot 0.0))]
+                (merge-with + acc
+                            (centered-term w (get scores slot) actions))))
+            (zipmap actions (repeat 0.0))
+            (extra-slot-keys scores))))
+
+(defn- sum-term-maps [terms]
+  (reduce (fn [acc m] (merge-with + acc m)) {} terms))
+
+(defn log-linear-weights [settings props pu scores]
+  (let [ramp (habitual-ramp (:warmup settings)
+                            (or (:habitual-step props) 0))
+        base {:habitual (* (:w-hab settings) ramp)
+              :efe (efe-precision settings pu)
+              :arbiter (:pi-arb settings)
+              :skill (:w-skill settings)}
+        wmap (checked-nonneg-map "log-extra-weights"
+                                 (or (:log-extra-weights props) {}))]
+    (merge base (select-keys wmap (extra-slot-keys scores)))))
+
+(defn policy-complexity [combined dist-hab pfloor]
+  (if-not dist-hab
+    0.0
+    (reduce + 0.0
+            (for [[a q0] combined
+                  :let [q (max pfloor (double q0))
+                        p (max pfloor (double (get dist-hab a 0.0)))]]
+              (* q (- (Math/log q) (Math/log p)))))))
+
+(defn log-linear-logits [{:keys [settings props actions scores dists pu]}]
+  (let [skill-scores (:scores (:skill props))
+        terms [(habitual-log-term settings props actions (:habitual dists))
+               (efe-log-term settings pu actions (:efe scores))
+               (arbiter-precision-term settings actions (:arbiter props))
+               (if skill-scores
+                 (centered-term (:w-skill settings) skill-scores actions)
+                 (zipmap actions (repeat 0.0)))
+               (extra-log-term props actions scores)]]
+    (sum-term-maps terms)))

@@ -138,6 +138,13 @@
   (mod (+ (* (long s) 6364136223846793005) 1442695040888963407)
        9223372036854775783))
 
+(defn- policy-probs [habitual vals]
+  (let [A (long (:actions habitual))
+        tau (double (:tau habitual))
+        z (double-array A)]
+    (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
+    (vec (numeric/softmax-region A z))))
+
 (defn propose
   "Fast habitual proposal for sparse features `phi`. Returns {:action
   :scores :probs :values :phi} and with opts :explore? true applies optional
@@ -149,28 +156,25 @@
          A (long (:actions habitual))
          vals (action-values habitual phi)
          greedy (long (numeric/argmax (double-array vals)))
-         tau (double (:tau habitual))
-         z (double-array A)]
-     (dotimes [a A] (aset z a (/ (double (nth vals a)) tau)))
-     (let [probs (vec (numeric/softmax-region A z))
-           eps (double (:epsilon habitual 0.0))
-           rng0 (long (:rng-state habitual 1))
-           [chosen rng1] (if (and explore? (pos? eps))
-                           (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
-                                 rng1 (next-rng rng0)]
-                             (if (< u eps)
-                               (let [u2 (mod (next-rng rng1) A)]
-                                 [(long u2) (next-rng rng1)])
-                               [greedy rng1]))
-                           [greedy rng0])]
-       {:action chosen
-        :greedy-action greedy
-        :rng-state rng1
-        :explored? (not= chosen greedy)
-        :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
-        :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
-        :values (vec (map double vals))
-        :phi (vec phi)}))))
+         probs (policy-probs habitual vals)
+         eps (double (:epsilon habitual 0.0))
+         rng0 (long (:rng-state habitual 1))
+         [chosen rng1] (if (and explore? (pos? eps))
+                         (let [u (/ (double (mod (next-rng rng0) 1000000)) 1000000.0)
+                               rng1 (next-rng rng0)]
+                           (if (< u eps)
+                             (let [u2 (mod (next-rng rng1) A)]
+                               [(long u2) (next-rng rng1)])
+                             [greedy rng1]))
+                         [greedy rng0])]
+     {:action chosen
+      :greedy-action greedy
+      :rng-state rng1
+      :explored? (not= chosen greedy)
+      :scores (into {} (map-indexed (fn [a v] [a (double v)]) vals))
+      :probs (into {} (map-indexed (fn [a p] [a (double p)]) probs))
+      :values (vec (map double vals))
+      :phi (vec phi)})))
 
 (defn- sparse-map [m kind]
   (cond
@@ -411,23 +415,113 @@
                 :last-v-delta td)
          (dissoc :critic)))))
 
+(defn- convert-action-map [m]
+  (into {}
+        (for [[k v] m]
+          (if (integer? k)
+            [(long k) (double v)]
+            (throw (ex-info "arbiter action ids must be integers"
+                            {:error :invalid-habitual :id k}))))))
+
 (defn arbiter-proposal
   "Select a proposal from an existing Bayesian arbiter over sparse features
-  `features-by-id` (action ids must be numeric action indices)."
+  `features-by-id` (action ids must be numeric action indices), preserving
+  posterior means, variances, sds and precisions."
   [arb features-by-id]
   (let [[arb' info] (arbiter/select arb features-by-id)
         chosen (:chosen info)]
-    (if-not (integer? chosen)
+    (when-not (integer? chosen)
       (throw (ex-info "arbiter action ids must be integer action indices"
-                      {:error :invalid-habitual :chosen chosen}))
-      (let [convert (fn [m] (into {} (for [[k v] m]
-                                       (if (integer? k)
-                                         [(long k) (double v)]
-                                         (throw (ex-info "arbiter action ids must be integers"
-                                                         {:error :invalid-habitual :id k}))))))]
-        [arb' {:action (long chosen)
-               :chosen (long chosen)
-               :scores (convert (:scores info))
-               :means (convert (:means info))
-               :vars (convert (:vars info))
-               :sds (convert (:sds info))}]))))
+                      {:error :invalid-habitual :chosen chosen})))
+    [arb' {:action (long chosen)
+           :chosen (long chosen)
+           :scores (convert-action-map (:scores info))
+           :means (convert-action-map (:means info))
+           :vars (convert-action-map (:vars info))
+           :sds (convert-action-map (:sds info))
+           :precisions (convert-action-map (:precisions info))}]))
+
+
+(defn- distill-options [opts]
+  (let [defaults {:rate 0.0 :min-confidence 0.75 :min-margin 0.1
+                  :max-uncertainty 0.25 :max-delta 0.1}
+        cfg (merge defaults (select-keys (or opts {}) (keys defaults)))
+        vals (into {}
+                   (for [[k v] cfg]
+                     (if (and (number? v) (finite-number? v))
+                       [k (double v)]
+                       (throw (ex-info "habitual distill options must be finite numbers"
+                                       {:error :invalid-habitual :field k :value v})))))]
+    (when-not (and (<= 0.0 (:rate vals) 1.0)
+                   (<= 0.0 (:min-confidence vals) 1.0)
+                   (<= 0.0 (:max-uncertainty vals) 1.0)
+                   (>= (:min-margin vals) 0.0)
+                   (pos? (:max-delta vals)))
+      (throw (ex-info "habitual distill options out of range"
+                      {:error :invalid-habitual :options vals})))
+    vals))
+
+(defn- normalize-target [raw A]
+  (let [vals (cond
+               (map? raw) (mapv #(double (get raw % 0.0)) (range A))
+               (sequential? raw) (mapv double raw)
+               :else nil)
+        valid? (and vals (= (long A) (count vals))
+                    (every? #(and (finite-number? %) (>= (double %) 0.0)) vals))
+        total (if valid? (reduce + 0.0 vals) 0.0)]
+    (when (and valid? (pos? total))
+      (mapv #(/ (double %) total) vals))))
+
+(defn- distill-gate [opt selection target]
+  (and target
+       (>= (apply max target) (:min-confidence opt))
+       (>= (double (or (:margin selection) 0.0)) (:min-margin opt))
+       (<= (double (or (:uncertainty selection) 0.0)) (:max-uncertainty opt))))
+
+(defn- distill-row [weights a delta {:keys [phi max-delta]}]
+  (let [clipped (max (- (double max-delta))
+                     (min (double max-delta) (double delta)))]
+    (if (< (Math/abs clipped) 1.0e-15)
+      weights
+      (apply-row-weight-delta
+       weights a (zipmap (map long (distinct phi)) (repeat 1.0)) clipped))))
+
+(defn- distill-weights [habitual {:keys [probs target phi rate max-delta]}]
+  (reduce (fn [w a]
+            (let [delta (* (double rate)
+                           (- (double (nth target a))
+                              (double (get probs a 0.0))))]
+              (distill-row w a delta {:phi phi :max-delta max-delta})))
+          (or (:weights habitual) {})
+          (range (long (:actions habitual)))))
+
+(defn- distill-update [habitual {:keys [phi selection opt target]}]
+  (let [phi (check-phi habitual phi)
+        probs (policy-probs habitual (action-values habitual phi))
+        weights (distill-weights
+                 habitual {:probs probs :target target :phi phi
+                           :rate (:rate opt) :max-delta (:max-delta opt)})]
+    (assoc habitual
+           :weights weights
+           :distill-step (inc (long (or (:distill-step habitual) 0)))
+           :last-distill {:confidence (double (apply max target))
+                          :margin (double (or (:margin selection) 0.0))
+                          :uncertainty (double (or (:uncertainty selection) 0.0))})))
+
+(defn distill
+  "Pure clipped policy distillation toward a confident EFE posterior.
+  `selection` supplies :action-probs (or :probs), :margin and :uncertainty;
+  opts: :rate (default 0.0 no-op), :min-confidence, :min-margin,
+  :max-uncertainty gates, :max-delta per-update clip. Sparse weights update
+  by rate * (target_a - policy_a) on active features of `phi` for each action
+  and untouched rows are shared; returns EDN-safe habitual state."
+  [habitual phi selection opts]
+  (let [opt (distill-options opts)
+        target (when (pos? (:rate opt))
+                 (normalize-target (or (:action-probs selection)
+                                       (:probs selection))
+                                   (long (:actions habitual))))]
+    (if (and (pos? (:rate opt)) (distill-gate opt selection target))
+      (distill-update habitual {:phi phi :selection selection
+                                :opt opt :target target})
+      habitual)))
