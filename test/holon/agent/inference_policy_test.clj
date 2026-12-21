@@ -1,0 +1,233 @@
+(ns holon.agent.inference-policy-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [holon.agent.decision :as decision]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.inference-policy :as policy]
+            [holon.columns.temporal-memory :as tm]))
+
+(defn- approx? [a b tol]
+  (< (Math/abs (- (double a) (double b))) (double tol)))
+
+(defn- motor-tm []
+  (let [params {:column-count 4 :cells-per-column 1 :min-threshold 1
+                :activation-threshold 1 :reduced-basal-threshold 1
+                :sample-size 4 :initial-permanence 0.5
+                :connected-permanence 0.4 :permanence-increment 0.1
+                :permanence-decrement 0.02 :apical-min-threshold 1
+                :apical-activation-threshold 1 :apical-input-size 8
+                :action-input-size 2 :seed 42 :use-apical-tiebreak true}
+        A [0] B [1] C [2]
+        g1 [0 1] g2 [4 5]
+        epoch (fn [m action target g]
+                (let [m (tm/reset m)
+                      m (tm/activate-step
+                         m {:active-columns A :action-sdr nil :learn? true})
+                      m (tm/depolarize-step
+                         m {:action-sdr action :apical-input g :learn? true})
+                      m (tm/activate-step
+                         m {:active-columns target :action-sdr action :learn? true})
+                      m (tm/depolarize-step
+                         m {:action-sdr action :apical-input g :learn? true})]
+                  m))
+        train (fn [m action target g]
+                (reduce (fn [m _] (epoch m action target g)) m (range 8)))
+        trained (-> (tm/sequence-memory params)
+                    (train [0] B g1)
+                    (train [1] C g2))
+        m (tm/reset trained)]
+    (tm/activate-step m {:active-columns A :action-sdr nil :learn? false})))
+
+(defn- habit []
+  (-> (habitual/make-habitual
+       {:actions 2 :n-inputs 2 :alpha 0.2 :eta 0.2 :gamma 0.9})
+      (assoc :weights {0 {0 1.5} 1 {0 -1.5}})))
+
+(deftest unified-policy-posterior-is-one-log-linear-step
+  (let [efe {:scores {0 -1.0 1 -0.5} :uncertainty 0.1 :margin 0.5
+             :efes {0 1.0 1 0.5}}
+        hab (habit)
+        phe [0]
+        arb (policy/arbiter-term-proposal
+             {:scores {0 0.1 1 0.4}
+              :means {0 0.2 1 0.2}
+              :precisions {0 30.0 1 30.0}}
+             0.04)
+        skill (policy/skill-term-proposal {:scores {0 0.0 1 1.0}
+                                           :spread 0.5})
+        tm (motor-tm)
+        action-sdrs {0 [0] 1 [1]}
+        apical [0 1]
+        base {:efe efe :habitual hab :phi phe
+              :arbiter arb :skill skill
+              :tm-state tm :tm-action-sdrs action-sdrs
+              :apical-input apical :tm-weight 0.25
+              :combine {:log-habitual-weight 0.5
+                        :log-habitual-warmup 0.0
+                        :log-efe-precision 1.0
+                        :log-efe-temperature 1.0
+                        :log-precision-floor 0.0
+                        :log-arbiter-precision 1.0
+                        :log-skill-weight 1.0
+                        :log-prob-floor 1.0e-12}}
+        tm-prop (policy/tm-term-proposal tm action-sdrs apical)
+        res (policy/policy-step base)
+        sel (:selection res)
+        direct (decision/combine-proposals
+                efe (assoc (:combine base)
+                           :combination-mode :log-linear
+                           :habitual (habitual/propose hab phe {})
+                           :habitual-step 0
+                           :planning-uncertainty 0.1
+                           :arbiter arb
+                           :skill skill
+                           :extra-proposals {:tm-motor tm-prop}
+                           :log-extra-weights {:tm-motor 0.25}))]
+    (is (= :log-linear (:combination-mode sel)))
+    (is (= :precision-weighted (:planning-mode sel)))
+    (is (= 0 (long (:action sel))))
+    (is (approx? 1.0 (reduce + 0.0 (vals (:scores sel))) 1e-9))
+    (is (= (set [:efe :habitual :arbiter :skill :tm-motor])
+           (set (keys (:proposal-scores sel)))))
+    (is (= (:scores sel) (:scores direct))
+        "policy posterior matches one log-linear decision_fusion step")
+    (is (= (:action sel) (:action direct)))
+    (is (= (:action sel) (:action res)))
+    (is (= (:scores sel) (:policy-posterior res)))))
+
+(deftest arbiter-raw-precision-relative-to-prior-var-and-thompson
+  (let [props {:scores {0 0.0 1 1.0}
+               :means {0 2.0 1 0.0}
+               :precisions {0 100.0 1 25.0}}
+        p04 (policy/arbiter-term-proposal props 0.04)
+        p01 (policy/arbiter-term-proposal props 0.01)
+        v04 (policy/arbiter-term-proposal
+             {:means {0 0.0 1 1.0} :vars {0 0.01 1 0.04}} 0.04)]
+    (is (= {0 0.0 1 1.0} (:scores p04))
+        "Thompson :scores preferred over :means")
+    (is (approx? 4.0 (get-in p04 [:precisions 0]) 1e-9))
+    (is (approx? 1.0 (get-in p04 [:precisions 1]) 1e-9))
+    (is (approx? 1.0 (get-in p01 [:precisions 0]) 1e-9))
+    (is (approx? 0.25 (get-in p01 [:precisions 1]) 1e-9))
+    (is (approx? 0.8 (get-in v04 [:precisions 0]) 1e-9))
+    (is (approx? 0.5 (get-in v04 [:precisions 1]) 1e-9))
+    (testing "arbiter uses Thompson scores in the unified posterior"
+      (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+            base {:efe efe :arbiter (policy/arbiter-term-proposal props 0.04)
+                  :combine {:log-habitual-weight 0.0
+                            :log-efe-precision 0.0
+                            :log-arbiter-precision 1.0
+                            :log-skill-weight 0.0}}]
+        (is (= 1 (long (:action (policy/policy-posterior base)))))))
+    (testing "raw precision-weighted score is not mean-normalized"
+      (let [post (fn [scale]
+                   (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0}
+                         arb (policy/arbiter-term-proposal
+                              {:scores {0 (* scale -1.0) 1 scale}
+                               :precisions {0 50.0 1 50.0}} 0.01)]
+                     (policy/policy-posterior
+                      {:efe efe :arbiter arb
+                       :combine {:log-habitual-weight 0.0
+                                 :log-efe-precision 0.0
+                                 :log-arbiter-precision 1.0
+                                 :log-skill-weight 0.0}})))]
+        (is (> (double (get-in (post 10.0) [:scores 1]))
+               (double (get-in (post 1.0) [:scores 1])))
+            "larger raw weighted scores exert stronger posterior influence")))))
+
+(deftest skill-spread-and-habitual-warmup-distillation
+  (let [efe {:scores {0 0.0 1 0.0} :uncertainty 0.0 :margin 0.0}
+        base {:efe efe
+              :combine {:log-habitual-weight 0.0
+                        :log-efe-precision 0.0
+                        :log-skill-weight 1.0}}
+        s0 (policy/policy-posterior
+            (assoc base :skill (policy/skill-term-proposal
+                                {:scores {0 0.0 1 1.0} :spread 0.0})))
+        s2 (policy/policy-posterior
+            (assoc base :skill (policy/skill-term-proposal
+                                {:scores {0 0.0 1 1.0} :spread 2.0})))
+        hab (habit)
+        warm0 (policy/policy-posterior
+               {:efe {:scores {0 0.0 1 1.0} :uncertainty 0.0}
+                :habitual hab :phi [0] :habitual-step 0
+                :combine {:log-habitual-weight 3.0
+                          :log-habitual-warmup 10.0
+                          :log-efe-precision 1.0}})
+        warm100 (policy/policy-posterior
+                 {:efe {:scores {0 0.0 1 1.0} :uncertainty 0.0}
+                  :habitual hab :phi [0] :habitual-step 100
+                  :combine {:log-habitual-weight 3.0
+                            :log-habitual-warmup 10.0
+                            :log-efe-precision 1.0}})
+        strong-efe {:scores {0 0.0 1 10.0} :uncertainty 0.0 :margin 1.0
+                    :efes {0 0.0 1 10.0}}
+        distilled (policy/policy-step
+                   {:efe strong-efe :habitual hab :phi [0]
+                    :distill {:rate 1.0 :min-confidence 0.5
+                              :min-margin 0.0 :max-uncertainty 1.0
+                              :max-delta 0.5}
+                    :combine {:log-habitual-weight 0.0
+                              :log-efe-precision 5.0}})
+        plain (policy/policy-step
+               {:efe strong-efe :habitual hab :phi [0]
+                :combine {:log-habitual-weight 0.0
+                          :log-efe-precision 5.0}})]
+    (is (= 1 (long (:action s2))))
+    (is (< (double (get-in s0 [:scores 1]))
+           (double (get-in s2 [:scores 1])))
+        "skill spread scales skill posterior influence")
+    (is (= 1 (long (:action warm0)))
+        "habit weight starts at zero during warmup")
+    (is (= 0 (long (:action warm100)))
+        "habit prior dominates after warmup")
+    (is (> (double (get-in warm100 [:scores 0]))
+           (double (get-in warm0 [:scores 0]))))
+    (is (true? (:habitual-distilled? distilled)))
+    (is (false? (:habitual-distilled? plain)))
+    (is (> (double (get-in distilled [:habitual :weights 1 0]))
+           (double (get-in plain [:habitual :weights 1 0])))
+        "confident posterior distilled toward chosen action")
+    (is (< (double (get-in distilled [:habitual :weights 0 0]))
+           (double (get-in plain [:habitual :weights 0 0]))))
+    (testing "low-confidence posterior skips distillation"
+      (let [low (policy/policy-step
+                 {:efe {:scores {0 0.0 1 0.1} :uncertainty 0.9 :margin 0.0}
+                  :habitual hab :phi [0]
+                  :distill {:rate 1.0 :min-confidence 0.9
+                            :min-margin 0.5 :max-uncertainty 0.2
+                            :max-delta 0.5}
+                  :combine {:log-habitual-weight 0.0
+                            :log-efe-precision 1.0}})]
+        (is (false? (:habitual-distilled? low)))
+        (is (= hab (:habitual low)))))))
+
+(deftest tm-counterfactual-proposal-and-motor-closure
+  (let [tm (motor-tm)
+        action-sdrs {0 [0] 1 [1]}
+        apical [0 1]
+        tm-prop (policy/tm-term-proposal tm action-sdrs apical)
+        expected (tm/score-action-sdrs tm action-sdrs {:apical-input apical})
+        res (policy/policy-step
+             {:efe {:scores {0 -1.0 1 -1.0} :uncertainty 0.0}
+              :tm-state tm :tm-action-sdrs action-sdrs :apical-input apical
+              :tm-weight 0.5
+              :tm-learn? false
+              :combine {:log-habitual-weight 0.0 :log-efe-precision 0.0
+                        :log-extra-weights {:tm-motor 0.5}}})]
+    (is (= expected (:scores tm-prop)))
+    (is (> (double (get (:scores tm-prop) 0))
+           (double (get (:scores tm-prop) 1)))
+        "TM counterfactual score prefers apical-matching action")
+    (is (contains? (:proposal-scores (:selection res)) :tm-motor))
+    (is (= (:action res) (long (:action tm-prop)))
+        "TM proposal drives the unified posterior")
+    (let [tm' (:tm-state res)]
+      (is (not (identical? tm tm')))
+      (is (= [0] (vec (:prev-action-input tm')))
+          "selected action SDR is sent back to TM")
+      (is (= apical (vec (:prev-apical-input tm')))
+          "apical goal prediction is sent to TM")))
+  (testing "invalid TM proposal inputs rejected"
+    (is (thrown? Exception (policy/skill-term-proposal
+                            {:scores {0 0.0 1 1.0} :spread -1.0})))
+    (is (thrown? Exception (policy/arbiter-term-proposal {} 0.0)))))
