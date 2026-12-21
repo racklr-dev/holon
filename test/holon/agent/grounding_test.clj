@@ -41,7 +41,8 @@
     (is (= 3 (:size schema)))
     (is (not= pref-low pref-high))
     (is (= 1 (:chosen sel-low)) "below-range need prefers drive-reducing action 1")
-    (is (= 0 (:chosen sel-high)) "healthy need flips EFE choice away from gain action")
+    (is (= 1 (:chosen sel-high))
+        "healthy need prefers gain over loss inside healthy range")
     (is (some? (:outcome-counts m2)))
     (is (= reg5 (edn/read-string (pr-str reg5))) "registry is EDN-safe/checkpointable")
     (testing "merge and unseen fallback"

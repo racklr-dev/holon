@@ -256,8 +256,8 @@
         hit-i (e7-entry-index schema #(= :hit (:event %)))
         death-i (e7-entry-index schema #(= :death (:event %)))
         prefs (grounding/preferences-from-needs
-               schema [need] {:health 0.8} 4.0
-               {:event-utilities {:hit 1.0 :death -2.0}})]
+               schema [need] {:health 0.8}
+               {:beta 4.0 :event-utilities {:hit 1.0 :death -2.0}})]
     (is (zero? (double (goals/drive need 0.8)))
         "fixture value is inside healthy zero-drive range")
     (is (zero? (double (goals/drive need 0.75)))

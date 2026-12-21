@@ -24,7 +24,10 @@
   drive inside the healthy range for normalized needs)."
   1.0)
 
-(defn- need-range [need]
+(defn need-range
+  "Normalized [lo hi] healthy range bounds for a need, defaulting to its
+  setpoint when :range is absent."
+  [need]
   (let [sp (double (:setpoint need 0.0))
         [lo hi] (or (:range need) [sp sp])]
     [(min (double lo) (double hi)) (max (double lo) (double hi))]))

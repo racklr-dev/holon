@@ -24,6 +24,7 @@
 (def validate-coordinator hv/validate-coordinator)
 (def telemetry-summary htelemetry/telemetry-summary)
 (def step stage/step)
+(def prepare-episode stage/prepare-episode)
 (def make-relational-level levels/make-relational-level)
 (def identity-basin-map levels/identity-basin-map)
 

@@ -156,18 +156,51 @@
    (fn [m v c]
      (let [su (get m2b u)
            tv (get m2b v)
-           oid (when (and su tv (not= su tv))
-                 (sm/reach-option-id su tv))]
+           stay? (= su tv)
+           oid (cond
+                 (or (nil? su) (nil? tv)) nil
+                 stay? (sm/stay-option-id su)
+                 :else (sm/reach-option-id su tv))
+           target (if stay? su tv)]
        (if (and oid (contains? (:options m) oid))
-         (update-in m [:transition-counts [su oid] tv]
+         (update-in m [:transition-counts [su oid] target]
                     (fnil + 0.0) (double c))
          m)))
    model row))
 
+(defn- seed-outcome-row [model total]
+  (let [O (max 1 (long (:outcomes model 1)))
+        share (/ (double total) (double O))]
+    (into {} (for [o (range O)] [o share]))))
+
+(defn- seed-duration-node [model total]
+  (let [{:keys [shape rate]} (or (:duration-prior model) {})
+        shape (double (or shape 1.0))
+        rate (double (or rate 1.0))]
+    {:shape shape :rate (+ rate (double total))
+     :prior-shape shape :prior-rate rate
+     :observations (long (Math/round (double total)))}))
+
+(defn- seed-row-evidence [model k row]
+  (let [total (reduce + 0.0 (vals row))]
+    (if (pos? total)
+      (-> model
+          (assoc-in [:outcome-counts k] (seed-outcome-row model total))
+          (assoc-in [:durations k]
+                    (seed-duration-node model total)))
+      model)))
+
+(defn- seed-spawned-evidence [model]
+  (let [m1 (reduce-kv seed-row-evidence model (:transition-counts model))
+        total (reduce + 0.0
+                      (mapcat vals (vals (:transition-counts m1))))]
+    (assoc m1 :observations (long (Math/round total)))))
+
 (defn- seed-spawned-model [model candidate counts]
-  (let [m2b (:micro->basin candidate)]
-    (reduce-kv (fn [m u row] (add-spawn-row m m2b u row))
-               model counts)))
+  (let [m2b (:micro->basin candidate)
+        seeded (reduce-kv (fn [m u row] (add-spawn-row m m2b u row))
+                          model counts)]
+    (seed-spawned-evidence seeded)))
 
 (defn- spawned-level [coord candidate counts]
   (let [top (peek (:levels coord))

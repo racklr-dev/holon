@@ -452,11 +452,13 @@ A5/layout spectral code; not forcing `holon.spatial` reuse) produces:
   `:min-timescale-separation` (default `1.5`) and clusters satisfy
   `:min-basin-size`/`:min-total-count`; if no gap, return `:flat`/
   `:no-partition` with metrics (flat bandit/complete/reactive graph must not
-  produce spurious basins). Embedding uses deterministic stable-order
-  spectral coordinates + deterministic k-means (`:kmeans-max-iter 50`,
-  deterministic farthest-first initialization seeded by lexicographically
-  smallest microstate; ties by canonical micro ID; optional seeded tie-break
-  only configurable, default no RNG).
+  produce spurious basins). Embedding undoes the stationary `sqrt(pi)` scaling
+  of normalized symmetric eigenvectors and row-normalizes each state point to
+  unit norm (Ng-Jordan-Weiss-style row normalization) before deterministic
+  stable-order k-means (`:kmeans-max-iter 50`, deterministic farthest-first
+  initialization seeded by lexicographically smallest microstate; ties by
+  canonical micro ID; optional seeded tie-break only configurable, default no
+  RNG), so clusters follow connectivity rather than visit frequency.
 - **Metrics:** internal dwell ratio = fraction of stationary-weighted
   transition mass staying inside basins; boundary flux = crossing mass;
   timescale separation from spectral gap/dwell vs flux; graph diameter via
@@ -854,9 +856,12 @@ When enabled, hierarchy is part of the single loop:
   Dormant ticks are counted without planning/update work. Terminal frames
   reset episode-transient level current/confidence/cache/active/top-down
   state while preserving learned semi-Markov models/options/durations/
-  portals/counters/goal IDs/config; the episode-start frame reinitializes
-  levels top-down from the fresh external state without logging a phantom
-  partitioner edge, boundary crossing or portal update, and runtime clears
+  portals/counters/goal IDs/config. Runtime prepares the fresh episode levels
+  before the first decision of the new episode so step 0 receives a top-down
+  prior, and the first pipeline step records only the fresh-state transition
+  in the partitioner (never a stale cross-episode edge, phantom boundary
+  crossing or portal update); direct stage episode-start frames likewise
+  reinitialize levels top-down without a stale edge, and runtime clears
   grounding `:current-id` on terminal soft reset. Multi-level boundaries
   and interrupts cascade top-down (update all affected levels, replan from
   the highest affected parent down with fresh top-down priors) while
@@ -867,14 +872,18 @@ When enabled, hierarchy is part of the single loop:
   spawn only on the slow consolidation cadence (sustained residual window,
   transition evidence count, graph diameter > level horizon, timescale/dwell/
   flux partition, hysteresis cadences, max-levels/spawn-max-levels caps), seeds
-  spawned levels with aggregated transition counts and portal exits, and
-  repartitions top levels; `hierarchy-transfer` routes counts, outcomes,
+  spawned levels with aggregated stay/reach transition counts, uniform
+  outcome rows, duration nodes and observations consistent with transition
+  mass (so selection leaves fallback and does not tie/stay-lock) plus portal
+  exits, and repartitions top levels; `hierarchy-transfer` routes counts, outcomes,
   failures/damage, durations, portals and options through metastable split/
   merge/birth descriptors preserving unaffected rows and stable survivor IDs.
   `hierarchy-interrupts` advances the shared two-sided CUSUM detector from
   explicit shock flags/residuals (runtime also detects new region-shock state),
   checks the Gamma-Poisson duration upper bound, records failed self-transition/
-  outcome/duration and failure/damage stats on interrupts, replans once, and
+  outcome/duration and failure/damage stats on interrupts, skips interrupt
+  checks for options selected on the current tick (elapsed sojourn 0),
+  replans once, and
   applies separate weighted hindsight relabeling to the achieved-basin option
   with intended failure stats kept distinct. Failed option/boundary updates
   decay each row once (shared `semimarkov-failure` helper), timeouts apply

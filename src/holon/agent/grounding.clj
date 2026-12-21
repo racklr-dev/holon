@@ -189,15 +189,24 @@
      {:schema-version schema-version :needs needs :events event-ids
       :threshold th :entries entries :size (count entries)})))
 
-(defn- changed-outcome-candidates [entries deltas th]
+(defn- need-span [need]
+  (let [[lo hi] (goals/need-range need)
+        span (- (double hi) (double lo))]
+    (if (> span 1.0e-12) span 1.0)))
+
+(defn- need-spans [schema]
+  (into {} (for [n (:needs schema)] [(:id n) (need-span n)])))
+
+(defn- changed-outcome-candidates [entries deltas th spans]
   (vec (for [e entries
              :when (and (:need e) (contains? deltas (:need e)))
              :let [d (double (get deltas (:need e) 0.0))
+                   span (double (get spans (:need e) 1.0))
                    b (cond (> d th) 1 (< d (- th)) -1 :else 0)]
              :when (and (= (long (:bin e)) (long b))
                         (not (zero? (long b))))]
          {:index (:index e) :need (:need e) :bin (long b)
-          :magnitude (Math/abs d)})))
+          :magnitude (/ (Math/abs d) span)})))
 
 (defn- best-changed-outcome [changed]
   (when (seq changed)
@@ -220,44 +229,82 @@
 
 (defn encode-outcome
   "Encode per-need deltas + event set to a deterministic outcome index:
-  changed need bin (largest |delta|, ties by schema order) wins, else a
-  matching event category, else the first present need's stable bin, else 0."
+  changed need bin (largest range-span-normalized |delta|, ties by schema
+  order) wins, else a matching event category, else the first present need's
+  stable bin, else 0."
   [schema deltas events]
   (let [th (double (:threshold schema 0.05))
         entries (:entries schema)
-        changed (changed-outcome-candidates entries deltas th)
+        changed (changed-outcome-candidates entries deltas th
+                                            (need-spans schema))
         best (best-changed-outcome changed)
         event-index (event-outcome-index entries (set events))
         stable-index (stable-outcome-index entries deltas)]
     (or (:index best) event-index stable-index 0)))
 
+(defn- need-inside? [need h]
+  (let [[lo hi] (goals/need-range need)]
+    (and (>= (double h) (double lo)) (<= (double h) (double hi)))))
+
+(defn- need-move-utility [need h d]
+  (let [h2 (+ (double h) (double d))
+        base (- (double (goals/drive need h))
+                (double (goals/drive need h2)))
+        sp (double (:setpoint need 0.0))
+        w (double (or (:weight need) 1.0))
+        shaped (/ (* w (- (Math/abs (- (double h) sp))
+                          (Math/abs (- h2 sp))))
+                  (need-span need))]
+    (if (and (== 0.0 (double base))
+             (need-inside? need h)
+             (need-inside? need h2))
+      shaped
+      base)))
+
+(defn- event-utility [opts event]
+  (let [eus (or (:event-utilities opts) (:event-preferences opts) {})]
+    (double (or (get eus event)
+                (get eus (keyword event))
+                (get eus (name event))
+                0.0))))
+
 (defn outcome-utilities
-  "Utility per outcome = expected drive reduction from current needs/values
-  using the outcome bin's representative threshold delta."
-  [schema needs values]
-  (let [th (double (:threshold schema 0.05))
-        base (reduce + 0.0 (map :drive (vals (into {} (for [n needs] [(:id n) {:drive 0}])))))
-        _ base
-        base-drives (into {} (for [n needs] [(:id n) (double (get values (:id n) 0.0))]))
-        drive-at (fn [id h] (let [n (some #(when (= id (:id %)) %) needs)]
-                              (if n (goals/drive n h) 0.0)))
-        utility-for (fn [e]
-                      (if-let [id (:need e)]
-                        (let [h (double (get base-drives id 0.0))
-                              d (* (double (:bin e)) th)]
-                          (- (drive-at id h) (drive-at id (+ h d))))
-                        0.0))]
-    (vec (for [e (:entries schema)] (double (utility-for e))))))
+  "Utility per outcome entry: need outcomes score drive reduction, with
+  span-normalized setpoint-shaped utility for movement inside the healthy
+  zero-drive range so health loss is negative and gain positive. Event
+  outcomes use opts :event-utilities/:event-preferences (default 0.0)."
+  ([schema needs values] (outcome-utilities schema needs values {}))
+  ([schema needs values opts]
+   (let [by-id (into {} (for [n needs] [(:id n) n]))
+         th (double (:threshold schema 0.05))
+         opts (or opts {})]
+     (vec
+      (for [e (:entries schema)]
+        (double
+         (cond
+           (:event e) (event-utility opts (:event e))
+           (:need e) (if-let [need (get by-id (:need e))]
+                       (need-move-utility
+                        need (double (get values (:need e) 0.0))
+                        (* (double (:bin e)) th))
+                       0.0)
+           :else 0.0)))))))
 
 (defn preferences-from-needs
   "P_g(o)=softmax(beta * utility(o)) derived from goals/log-preference drive
-  reduction; returns preference probability vector over outcomes."
+  reduction; returns preference probability vector over outcomes. The fourth
+  argument may be a beta number or an opts map including :beta and
+  outcome-utilities options such as :event-utilities."
   ([schema needs values] (preferences-from-needs schema needs values 1.0))
-  ([schema needs values beta]
-   (let [u (outcome-utilities schema needs values)
+  ([schema needs values beta-or-opts]
+   (let [opts (if (map? beta-or-opts) beta-or-opts {})
+         beta (if (map? beta-or-opts)
+                (double (:beta beta-or-opts 1.0))
+                (double beta-or-opts))
+         u (outcome-utilities schema needs values opts)
          n (count u)
          z (double-array n)]
-     (dotimes [i n] (aset z i (* (double beta) (double (nth u i)))))
+     (dotimes [i n] (aset z i (* beta (double (nth u i)))))
      (vec (numeric/softmax-region n z)))))
 
 (defn grounded-action-model

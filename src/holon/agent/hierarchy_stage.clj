@@ -301,10 +301,19 @@
                        :next (:next-state-id step-data)
                        :ctx step-data}))))
 
+(defn- interruptible-level? [coord idx tick]
+  (let [cur (get-in coord [:levels idx :current])
+        start (long (:sojourn-start-tick cur 0))]
+    (and (some? (:basin cur))
+         (some? (:option cur))
+         (pos? (- (long tick) start)))))
+
 (defn- check-interrupts [coord ctx]
-  (let [[coord1 affected]
+  (let [tick (long (:tick ctx))
+        [coord1 affected]
         (reduce (fn [[c acc] idx]
-                  (if-let [r (interrupts/interrupt-one c idx ctx)]
+                  (if-let [r (and (interruptible-level? c idx tick)
+                                  (interrupts/interrupt-one c idx ctx))]
                     [(:coord r) (conj acc (:level-index r))]
                     [c acc]))
                 [coord []] (range 1 (count (:levels coord))))]
@@ -344,16 +353,22 @@
         (assoc-in [:consolidation :last-result] (:last-result part))
         (assoc-in [:consolidation :registry] (:registry part)))))
 
-(defn- update-level0 [coord step-data]
-  (let [micro (:next-state-id step-data)
-        reg (when-let [g (:grounding step-data)]
+(defn- fresh-state-id [data]
+  (or (:next-state-id data) (:prev-state-id data)))
+
+(defn- set-level0-micro [coord data]
+  (let [micro (fresh-state-id data)
+        reg (when-let [g (:grounding data)]
               (or (:registry g) g))
         l0 (get-in coord [:levels 0])]
     (-> coord
         (assoc-in [:levels 0 :registry] (or reg (:registry l0)))
         (assoc-in [:levels 0 :current :micro] micro)
-        (assoc-in [:levels 0 :current :last-micro] micro)
-        (update-in [:levels 0 :stats :ticks] (fnil inc 0)))))
+        (assoc-in [:levels 0 :current :last-micro] micro))))
+
+(defn- update-level0 [coord step-data]
+  (-> (set-level0-micro coord step-data)
+      (update-in [:levels 0 :stats :ticks] (fnil inc 0))))
 
 (defn- level-active-at? [coord idx tick]
   (boolean (some (fn [ev]
@@ -411,18 +426,20 @@
             (select-for-level c {:level-index level-index :ctx ctx}))
           coord (reverse chain)))
 
+(defn- fresh-chain [coord fresh]
+  (let [l1-basin (levels/mapped-basin (get-in coord [:levels 1]) fresh)]
+    (if (some? l1-basin)
+      (levels/init-chain coord {:level-index 1 :basin l1-basin :micro fresh})
+      [])))
+
 (defn- start-fresh-episode [coord data]
   (let [tick (long (:tick data))
-        fresh (or (:next-state-id data) (:prev-state-id data))
+        fresh (fresh-state-id data)
         c0 (-> coord
                (assoc-in [:clock :tick] tick)
                (assoc-in [:episode :just-reset?] false)
                (update-level0 data))
-        l1-basin (levels/mapped-basin (get-in c0 [:levels 1]) fresh)
-        chain (if (some? l1-basin)
-                (levels/init-chain c0 {:level-index 1 :basin l1-basin
-                                       :micro fresh})
-                [])
+        chain (fresh-chain c0 fresh)
         c1 (set-fresh-current c0 chain tick)
         c2 (if (and (>= (count (:levels c1)) 2) (seq chain))
              (assoc-in c1 [:levels 1]
@@ -431,6 +448,25 @@
     (-> (select-fresh-levels c2 chain data)
         (bump-dormant-ticks tick)
         (update-topdown-refresh data))))
+
+(defn prepare-episode
+  "Initialize a freshly reset coordinator for the upcoming episode step
+  before the runtime decision so step 0 receives a top-down prior. Clock
+  advancement and transition accounting stay in the following `step`."
+  [coord data]
+  (hv/validate-header coord)
+  (if-not (get-in coord [:episode :just-reset?])
+    coord
+    (let [tick (long (or (:tick data)
+                         (inc (long (get-in coord [:clock :tick] 0)))))
+          fresh (fresh-state-id data)
+          data (assoc data :tick tick)
+          c0 (-> coord
+                 (assoc-in [:episode :just-reset?] false)
+                 (set-level0-micro data))
+          chain (fresh-chain c0 fresh)
+          c1 (set-fresh-current c0 chain tick)]
+      (hv/validate-header (select-fresh-levels c1 chain data)))))
 
 (defn- terminal-spec [{:keys [coord idx level cur data]}]
   (let [tick (long (:tick data))

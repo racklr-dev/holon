@@ -402,9 +402,11 @@
           need-values (:need-values ctx)
           schema (:outcome-schema ctx)]
       (when (and needs schema (seq need-values))
-        (let [p (grounding/preferences-from-needs
-                 schema (vec needs) need-values
-                 (double (or (:beta ground-cfg) 1.0)))]
+        (let [opts (assoc (select-keys ground-cfg
+                                      [:event-utilities :event-preferences])
+                          :beta (double (or (:beta ground-cfg) 1.0)))
+              p (grounding/preferences-from-needs
+                 schema (vec needs) need-values opts)]
           (mapv #(Math/log (max 1.0e-12 (double %))) p))))))
 
 (defn- stable-curiosity-key [config env-obs]
@@ -1306,8 +1308,13 @@
               :arbiter (:arbiter runtime)
               :grounding (:grounding runtime)
               :outcome-schema (get-in runtime [:grounding :outcome-schema])}
+        rt-hierarchy (:hierarchy runtime)
+        prepared-hierarchy (when rt-hierarchy
+                             (hierarchy-runtime/prepare-episode
+                              rt-hierarchy ctx0-base))
         ctx0 (cond-> ctx0-base
-               (:hierarchy runtime) (assoc :hierarchy (:hierarchy runtime)))
+               rt-hierarchy (assoc :hierarchy
+                                   (or prepared-hierarchy rt-hierarchy)))
         sp-fn (require-collab collab :spatial-pooler)
         [sp' sp-info] (stage-result (sp-fn (:spatial-pooler runtime) ctx0))
         spatial-cols (or (:active-columns sp-info) features)
@@ -1457,9 +1464,13 @@
             (fail! "learn collaborator must return a map" {:result learn-res}))
         drive-features' (when needs-spec
                            (goals/drive-features needs-spec next-values need-values))
-        hierarchy' (hierarchy-runtime/run-stage
-                    runtime (assoc ctx5 :drive-features
-                                   (or drive-features' drive-features)) collab)
+        hierarchy' (when rt-hierarchy
+                     (hierarchy-runtime/run-stage
+                      (assoc runtime :hierarchy
+                             (or prepared-hierarchy rt-hierarchy))
+                      (assoc ctx5 :drive-features
+                             (or drive-features' drive-features))
+                      collab))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))

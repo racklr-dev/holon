@@ -57,9 +57,11 @@
       (:preferences-fn cfg) ((:preferences-fn cfg) ctx)
       (:preferences cfg) (:preferences cfg)
       (and needs schema (seq nv))
-      (let [p (grounding/preferences-from-needs
-               schema (vec needs) nv
-               (double (:beta gcfg 1.0)))]
+      (let [opts (assoc (select-keys gcfg
+                                     [:event-utilities :event-preferences])
+                        :beta (double (:beta gcfg 1.0)))
+            p (grounding/preferences-from-needs
+               schema (vec needs) nv opts)]
         (mapv #(Math/log (max 1.0e-12 (double %))) p))
       :else nil)))
 
@@ -112,6 +114,36 @@
   (merge
    (select-keys ctx [:drive-residual :critic-residual :td-residual])
    (shock-flags ctx)))
+
+(defn- fresh-observation-id [ctx]
+  (let [eo (:env-observation ctx)
+        state-fn (get-in ctx [:config :grounding :state-fn])]
+    (or (when state-fn (state-fn ctx))
+        (:state-id eo)
+        (:decision-state eo)
+        (get-in ctx [:grounding :current-id])
+        (prev-external-id ctx))))
+
+(defn prepare-episode
+  "Prepare a freshly reset hierarchy coordinator for step 0 of a new episode
+  before the runtime decision so the first decision sees a top-down prior."
+  [state ctx]
+  (when state
+    (let [fresh (fresh-observation-id ctx)]
+      (if (and (get-in state [:episode :just-reset?]) (some? fresh))
+        (h/prepare-episode
+         state
+         {:prev-state-id fresh :next-state-id fresh
+          :tick (inc (long (get-in state [:clock :tick] 0)))
+          :drive-features (:drive-features ctx)
+          :uncertainty
+          (double (or (get-in ctx [:env-observation :uncertainty]) 0.0))
+          :preferences (prefs-for state
+                                  (assoc ctx :next-need-values
+                                         (:need-values ctx)))
+          :grounding (:grounding ctx)
+          :outcome-schema (outcome-schema-of state ctx)})
+        state))))
 
 (defn step-coordinator [state ctx]
   (let [sd (merge

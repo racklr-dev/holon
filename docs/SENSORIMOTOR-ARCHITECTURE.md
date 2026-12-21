@@ -304,6 +304,24 @@ min(2, buckets-1)); tests cover wrong-action gating/preservation, apical
 boundaries and channel/overlap decode. (TM basal defaults threshold 13/sample
 20 are unchanged and validated against multi-bit action blocks.)
 
+`holon-eow.7` fixes metastable/hierarchy/grounding seams:
+`metastable-discovery` undoes stationary `sqrt(pi)` weighting and
+row-normalizes normalized symmetric eigenvector coordinates (Ng-Jordan-Weiss)
+before k-means so room connectivity clusters survive skewed visit frequency;
+spawned levels seed stay/reach transition counts, uniform outcome rows,
+duration nodes and consistent model observations so a new level leaves
+fallback and selects meaningful reach options instead of tying at zero and
+locking onto stay; interrupt checks skip options selected on the current tick
+(elapsed sojourn 0); fresh-episode initialization runs before the first
+runtime decision so step 0 gets a top-down prior and the partitioner records
+the fresh-state transition without a stale cross-episode edge; and grounding
+outcome utilities score span-normalized setpoint shaping inside healthy
+zero-drive ranges (health loss negative, gain positive), support configurable
+`:event-utilities`/`:event-preferences` (threaded through grounding config),
+while `encode-outcome` ranks changed needs by range-span-normalized delta.
+The existing grounding test's healthy-range EFE expectation now prefers gain
+over loss, as intended by the utility fix.
+
 `holon-eow.6` adds safety fixes for sensory/SP seams: visual change blocks
 emit no bits at or below `:change-threshold` (default 0.01) so static tiles
 stay quiet instead of flooding bucket-0 bits; SP initial proximal synapses cap

@@ -156,14 +156,28 @@
         a
         (recur (update-centers points a centers k) a (inc (long iter)))))))
 
-(defn- embedding-points [vectors k n]
-  (vec (for [i (range n)]
-         (vec (for [j (range k)] (double (nth (nth vectors j) i)))))))
+(defn- unit-row [raw]
+  (let [norm (Math/sqrt (reduce + 0.0 (map #(* % %) raw)))]
+    (if (> norm 1.0e-12)
+      (mapv #(/ % norm) raw)
+      raw)))
 
-(defn- spectral-clusters [vectors comp k max-iter]
-  (let [n (count comp)
-        points (embedding-points vectors k n)
-        assign (kmeans points k max-iter)
+(defn- embedding-points
+  "Ng-Jordan-Weiss embedding: undo the stationary sqrt(pi) weighting of the
+  normalized symmetric eigenvectors, then row-normalize state points so
+  k-means clusters follow connectivity rather than visit frequency."
+  [vectors comp pi k]
+  (vec (for [i (range (count comp))
+             :let [s (nth comp i)
+                   scale (Math/sqrt (max 1.0e-12
+                                         (double (get pi s 1.0e-12))))
+                   raw (vec (for [j (range k)]
+                              (/ (double (nth (nth vectors j) i))
+                                 scale)))]]
+         (unit-row raw))))
+
+(defn- spectral-clusters [points comp k max-iter]
+  (let [assign (kmeans points k max-iter)
         groups (reduce (fn [m [i a]]
                          (update m a (fnil conj []) (nth comp i)))
                        {} (map-indexed vector assign))]
@@ -180,7 +194,8 @@
             {:keys [values vectors]} (graph/symmetric-eigen matrix)
             ks (candidate-ks values n opts)
             found (some (fn [[k ratio]]
-                          (let [cl (spectral-clusters vectors comp k max-iter)]
+                          (let [points (embedding-points vectors comp pi k)
+                                cl (spectral-clusters points comp k max-iter)]
                             (when (and (= (long k) (count cl))
                                        (every? #(>= (count %) min-size) cl))
                               {:clusters cl :gap ratio})))
