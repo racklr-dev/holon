@@ -407,10 +407,10 @@
   :epsilon optional mixed epsilon-greedy behavior sampling in act! in [0,1]
   (default off/0; with probability epsilon choose a uniform random action per
   group, else sample from softmax logits/tau; reported :probs remain the
-  softmax policy probabilities and traces accumulate the importance-weighted
-  policy-gradient increment rho_c*(e_a*-pi) with V-trace/Retrace-style
-  clipped ratio rho_c = min(1, pi(a*)/b(a*)) for mixed behavior b; the same
-  clipped ratios scale carried/inactive traces through :rho-history),
+  softmax policy probabilities; the current-step policy-gradient increment
+  uses the unclipped importance ratio rho_t = pi(a*)/b(a*) while carried
+  eligibility traces (including inactive features via lazy rho-product
+  history) use min(1, rho_t) for mixed behavior b),
   :tau-schedule optional {:start :end :decisions} linear tau annealing
   tau(n)=max(end, start-(start-end)*min(1,(n-1)/decisions)) for 1-based
   decision n (default off, fixed :tau),
