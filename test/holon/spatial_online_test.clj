@@ -1008,6 +1008,51 @@
       (is (zero? (bit-and (aget masks i) (bit-shift-left 1 i)))
           "self bit stays clear"))))
 
+(deftest change-hints-preserves-skip-mask-immutability
+  (let [feats {:a {:u [1.0 0.0 0.0]}
+               :b {:u [0.0 1.0 0.0]}
+               :c {:u [0.0 0.0 1.0]}
+               :d {:u [0.70710678 0.70710678 0.0]}}
+        old-hints {:relations [{:a :a :b :c :weight 1.0 :kind :x}]}
+        new-hints {:relations [{:a :a :b :b :weight 1.0 :kind :x}]}
+        m0 (online/change-hints
+            (online/make-map {:n-max 4 :eta-rep 0.0
+                              :initial-features feats})
+            old-hints)
+        masks0 (:skip-masks m0)
+        before0 (vec masks0)
+        snap0 (online/snapshot m0)
+        m1 (online/change-hints m0 new-hints)
+        m2 (online/change-hints m0 new-hints)]
+    (testing "non-frozen change-hints clones before rebuilding masks"
+      (is (= before0 (vec masks0))
+          "caller state's skip-masks array is not mutated")
+      (is (= snap0 (online/snapshot m0))
+          "caller state snapshot stays identical")
+      (is (= [2 1 0 0] (vec (:skip-masks m1)))
+          "new state's masks are rebuilt from new hints")
+      (is (not (identical? masks0 (:skip-masks m1))))
+      (is (= (online/snapshot m1) (online/snapshot m2))
+          "repeated change-hints from same input is pure"))
+    (testing "frozen change-hints updates hints without rebuilding masks"
+      (let [f0 (online/make-map
+                {:n-max 4 :eta-rep 0.0 :frozen? true
+                 :hints old-hints :initial-features feats})
+            fmasks0 (:skip-masks f0)
+            fbefore (vec fmasks0)
+            f1 (online/change-hints f0 new-hints)
+            fmasks1 (:skip-masks f1)]
+        (is (= fbefore (vec fmasks0))
+            "frozen caller state's skip-masks array is not mutated")
+        (is (= fbefore (vec fmasks1))
+            "frozen change-hints preserves previous repulsion mask")
+        (is (= [4 0 1 0] (vec fmasks1)))
+        (is (= (:rel-partners (:hints f1)) (:rel-partners new-hints))
+            "frozen state still updates hints")
+        (is (= (online/snapshot f0)
+               (online/snapshot (online/change-hints f0 old-hints)))
+            "frozen input snapshot remains unchanged")))))
+
 (defn- ring-hints [n]
   (let [ids (mapv #(keyword (str "f" %)) (range n))]
     {:relations (vec (for [i (range n)]
