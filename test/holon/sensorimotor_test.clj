@@ -125,7 +125,23 @@
     (is (thrown? Exception (sm/validate-state (assoc state :step -1))))
     (is (thrown? Exception (sm/validate-state (assoc state :schema-version 2))))
     (is (thrown? Exception (sm/validate-state
-                            (assoc state :observation {:schema-version 99}))))))
+                            (assoc state :observation {:schema-version 99}))))
+    (testing "grounding v1 and factored v2 outcome schemas validate"
+      (let [g1 {:registry {:schema-version 1} :outcome-schema {:schema-version 1}}
+            g2 {:registry {:schema-version 1}
+                :outcome-schema {:schema-version 2 :mode :factored
+                                 :modalities [{:id :need/x :K 3}]}}]
+        (is (= (assoc state :grounding g1)
+               (sm/validate-state (assoc state :grounding g1))))
+        (is (= (assoc state :grounding g2)
+               (sm/validate-state (assoc state :grounding g2))))
+        (is (thrown? Exception
+                     (sm/validate-state
+                      (assoc state :grounding
+                             {:registry {:schema-version 1}
+                              :outcome-schema {:schema-version 2
+                                               :mode :factored
+                                               :modalities []}}))))))))
 
 
 (defn- slice-frame [kind]

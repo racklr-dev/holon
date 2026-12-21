@@ -83,6 +83,7 @@
             [holon.agent.agenda-test]
             [holon.agent.curiosity-test]
             [holon.agent.grounding-test]
+            [holon.agent.factored-modalities-test]
             [holon.agent.emission-test]
             [holon.agent.inference-test]
             [holon.agent.graph-test]
@@ -195,6 +196,7 @@
     holon.agent.agenda-test
     holon.agent.curiosity-test
     holon.agent.grounding-test
+    holon.agent.factored-modalities-test
     holon.agent.emission-test
     holon.agent.inference-test
     holon.agent.graph-test

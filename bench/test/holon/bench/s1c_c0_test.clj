@@ -44,7 +44,7 @@
 
 (deftest token-scan-reader-tokenization
   (let [scan (runner/token-scan)]
-    (is (= 13 (:files scan)))
+    (is (= 14 (:files scan)))
     (is (:clean scan))
     (is (empty? (:token-violations scan)))
     (is (empty? (:import-violations scan))))

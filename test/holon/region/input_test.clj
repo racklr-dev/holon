@@ -137,7 +137,7 @@
 (deftest engine-token-scan-and-imports
   (let [files (region-files)
         scan (scan-files files)]
-    (is (= 13 (count files)))
+    (is (= 14 (count files)))
     (is (empty? (:token-violations scan)))
     (is (empty? (:import-violations scan)))
     (is (:clean scan))
