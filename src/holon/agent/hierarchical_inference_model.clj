@@ -257,8 +257,9 @@
 
 (defn- mapped-parents [old-pid ctx]
   (let [cs (get (:children-by-parent ctx) old-pid [])
-        pis (keep #(some-> (get (:new-parent-map ctx) %)
-                           (get (:new-parent-index ctx))) cs)
+        pis (keep #(when-let [pid (get (:new-parent-map ctx) %)]
+                     (get (:new-parent-index ctx) pid))
+                  cs)
         uniq (vec (distinct pis))]
     (if (seq uniq)
       uniq
@@ -402,7 +403,8 @@
   (em/make-model {:width width :alpha0 1.0 :beta0 1.0 :kbar 1.0}))
 
 (defn- region-channels [ctx]
-  (let [regs (get-in ctx [:runtime :regions :regions] {})
+  (let [regs (or (get-in ctx [:regions :regions])
+                 (get-in ctx [:runtime :regions :regions]) {})
         first-r (some-> (first (sort-by (comp pr-str key) regs)) second)]
     (or (:channels first-r) {})))
 
