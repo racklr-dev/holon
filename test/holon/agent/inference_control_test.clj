@@ -182,6 +182,19 @@
                  (ctrl/control-precision
                   (assoc base :recovery-velocity Double/NaN))))))
 
+(deftest uncertainty-maps-to-surprise-veto
+  (let [base {:pi 2.0 :u-plan 0.0 :drive-features {:needs {} :total-drive 0.0}
+              :uncertainty 0.0 :floor-proximity 0.0
+              :recovery-velocity 0.0}
+        normal (ctrl/control-precision base)
+        uncertain (ctrl/control-precision (assoc base :uncertainty 1.0))
+        explicit (ctrl/control-precision (assoc base :surprise 1.0))]
+    (is (approx? 2.0 (double (:precision normal)) 1e-12))
+    (is (approx? (* 2.0 (Math/exp -1.0)) (double (:precision uncertain)) 1e-9)
+        "uncertainty drives the surprise gate in control precision")
+    (is (approx? (double (:precision uncertain))
+                 (double (:precision explicit)) 1e-12))))
+
 (defn- two-action-model []
   (let [m0 (belief/make-action-model
             {:actions 2 :states 2 :outcomes 2 :prior 0.1 :forget 1.0})

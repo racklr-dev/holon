@@ -62,6 +62,36 @@
                (get-in (learn/make-learner {:model seeded}) [:model :log-G])))
         (is (thrown? Exception (learn/seed-counts m4 {:partition {:bad 1} :micros [0] :basins [0] :counts {}})))))))
 
+(deftest unvisited-parent-coupling-counts-do-not-decay
+  (let [m (inf/make-model
+           {:sizes [2 2]
+            :G [[[0.5 0.5] [0.5 0.5]]]
+            :precisions [1.0]
+            :coupling-counts [{[0 0] 2.0 [0 1] 1.0 [1 0] 3.0 [1 1] 5.0}]})
+        r {:joints [[[0.6 0.4] [0.0 0.0]]]}
+        m1 (inf/update-coupling-counts m r {:forgetting 0.9 :innovation 1.0
+                                            :prune 1e-12})
+        c (first (:coupling-counts m1))]
+    (is (approx? 2.4 (get c [0 0] 0.0) 1e-10))
+    (is (approx? 1.3 (get c [0 1] 0.0) 1e-10))
+    (is (approx? 3.0 (get c [1 0] 0.0) 1e-10)
+        "unvisited parent row is not decayed")
+    (is (approx? 5.0 (get c [1 1] 0.0) 1e-10)))
+  (testing "partial responsibility scales parent decay"
+    (let [m (inf/make-model
+             {:sizes [2 2]
+              :G [[[0.5 0.5] [0.5 0.5]]]
+              :precisions [1.0]
+              :coupling-counts [{[0 0] 4.0 [1 0] 4.0}]})
+          r {:joints [[[0.5 0.0] [0.0 0.0]]]}
+          c (first (:coupling-counts
+                    (inf/update-coupling-counts
+                     m r {:forgetting 0.9 :innovation 0.5
+                          :prune 1e-12})))]
+      (is (approx? (+ (* 0.975 4.0) (* 0.5 0.5))
+                   (get c [0 0] 0.0) 1e-10))
+      (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)))))
+
 (deftest innovation-weighted-counts-and-dwelling
   (let [psi [[0.2 -0.1] [-0.3 0.4]]
         base (learn/make-learner {:model (two-level)
@@ -87,14 +117,20 @@
                                {:log-psi psi :state-changed? false})
         r1 (inf/tree-bp (:model (:learner s1)) psi)
         c2 (first (get-in s2 [:model :coupling-counts]))
+        j1 (first (:joints r1))
+        factors (mapv (fn [row]
+                        (- 1.0 (* 0.25 (reduce + 0.0 (map double row)) 0.1)))
+                      j1)
         expected2 (reduce (fn [m [p row]]
                             (reduce (fn [m2 [c q]]
                                       (let [k [p c]]
                                         (assoc m2 k (+ (double (get m2 k 0.0))
                                                        (* 0.25 (double q))))))
                                     m (map-indexed vector row)))
-                          (into {} (for [[k v] c1] [k (* 0.9 (double v))]))
-                          (map-indexed vector (first (:joints r1))))]
+                          (into {} (for [[k v] c1]
+                                     [k (* (double (nth factors (long (first k))))
+                                           (double v))]))
+                          (map-indexed vector j1))]
     (is (= 1.0 (double (get-in s1 [:metrics :innovation]))))
     (is (= 0.25 (double (get-in s2 [:metrics :innovation]))))
     (doseq [[k v] expected1]

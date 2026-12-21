@@ -309,6 +309,29 @@
     (is (= {} (rc stale))
         "previous runtime regions are not read as current channels")))
 
+(deftest inference-step-forwards-surprise-control-veto
+  (let [ctx0 (two-state-context)
+        cfg (hinf/normalize-config {})
+        inf0 (hinf/make-state
+              {:runtime-config cfg :action-model (:action-model ctx0)
+               :width 12 :registry (:registry ctx0)
+               :hierarchy (:hierarchy ctx0)})
+        base (merge ctx0
+                    {:step 0 :config cfg
+                     :env-observation {:state-id :s0 :channels {}}
+                     :observation {:sensory {:block-order [:a]}}
+                     :features [0 1]
+                     :beliefs {:action-model (:action-model ctx0)}
+                     :drive-features {:needs {} :total-drive 0.0}
+                     :runtime {:regions {:regions {:r {:channels {}}}}}})
+        pi-at (fn [unc]
+                (double (get-in (hinf/step inf0
+                                           (assoc base :uncertainty unc))
+                                [:metrics :pi-control])))]
+    (is (approx? 1.0 (pi-at 0.0) 1e-9))
+    (is (approx? (Math/exp -1.0) (pi-at 1.0) 1e-9)
+        "uncertainty reaches learner control surprise veto")))
+
 (deftest runtime-default-is-single-inference-path
   (let [opts (hierarchy-opts)
         r0 (rt/make-runtime opts)
