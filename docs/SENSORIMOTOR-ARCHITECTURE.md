@@ -1111,4 +1111,5 @@ pre-registered Stage 5a gate passed (`:promote`; legacy comparators removed):
   updated to assert the single log-linear path and removal of legacy seams.
   C0 summary/rows/calibration hashes and accepted pre-cutover Stage 4/5a
   artifacts remain unchanged; quality baseline provenance is recorded in
-  `docs/QUALITY-BASELINE-REVIEW.md`.
+  `docs/QUALITY-BASELINE-REVIEW.md`, and the post-cutover cleanup audit map is
+  in [CUTOVER-CLEANUP-MAP.md](CUTOVER-CLEANUP-MAP.md).

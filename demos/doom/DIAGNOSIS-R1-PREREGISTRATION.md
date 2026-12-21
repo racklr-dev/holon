@@ -1,5 +1,12 @@
 # Doom diagnosis round 1 (diagnosis-r1) pre-registration
 
+> Post-cutover note: the pre-registered linear proposal-weight variants below
+> describe the historical protocol and frozen `results/diagnosis-r1/`
+> artifacts. After the Stage 5b single-path cutover the `model_sweep_common`
+> diagnosis configs were migrated to the unified log-linear `:log-*` options
+> (`:log-skill-weight`, `:log-habitual-weight`, `:log-efe-precision`,
+> `:log-arbiter-precision`); see `docs/CUTOVER-CLEANUP-MAP.md`.
+
 Registered before the controlled diagnosis-r1 screening run on 2026-12-20.
 Separate from official v5, tuning-r1, rfn, hierarchy, learning-r2 and
 model-size-sweep protocols/artifacts. It evaluates diagnosis-driven,
