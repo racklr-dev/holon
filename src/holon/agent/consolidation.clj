@@ -1,6 +1,6 @@
 (ns holon.agent.consolidation
-  "Provenance-safe realized-trajectory queue and quiet-boundary scheduler for
-  complementary-learning consolidation. Contains no replay or host handles."
+  "Provenance-safe realized-trajectory queue, quiet-boundary scheduler, and
+  deterministic HTM replay for complementary-learning consolidation."
   (:require [clojure.edn :as edn]
             [holon.columns.temporal-memory :as tm]
             [holon.rng :as rng]))
