@@ -620,31 +620,48 @@
                              (double w))})))))
 
 (defn- top-k-similarities [scope bits k]
-  (let [cs (sort (fn [a b]
-                   (let [d (compare (double (:similarity b)) (double (:similarity a)))]
-                     (if (zero? d) (compare (:id a) (:id b)) d)))
-                 (centroid-similarities (:fine scope) bits))]
+  (let [fine (:fine scope)
+        cs (if fine
+             (sort (fn [a b]
+                     (let [d (compare (double (:similarity b))
+                                      (double (:similarity a)))]
+                       (if (zero? d) (compare (:id a) (:id b)) d)))
+                   (centroid-similarities fine bits))
+             [])]
     (vec (take (max 0 (long k)) cs))))
 
-(defn- scope-soft-belief [cands ^long states]
+(defn- candidate-state-index [cand ^long states registry]
+  (let [id (:id cand)
+        mapped (when (and registry (some? id))
+                 (grounding/state-index registry id))
+        idx (cond
+              (some? mapped) (long mapped)
+              (and (integer? id) (<= 0 (long id)) (< (long id) states)) (long id)
+              :else nil)]
+    (when (and (some? idx) (<= 0 (long idx)) (< (long idx) states))
+      (long idx))))
+
+(defn- scope-soft-belief [cands ^long states registry]
   (if (or (<= states 1) (empty? cands))
     nil
     (let [S (long states)
           sums (reduce (fn [v c]
-                         (let [i (mod (long (or (:id c) 0)) S)
-                               w (max 0.0 (double (or (:similarity c) 0.0)))]
-                           (update v i + w)))
+                         (if-let [i (candidate-state-index c S registry)]
+                           (let [w (max 0.0 (double (or (:similarity c) 0.0)))]
+                             (update v i + w))
+                           v))
                        (vec (repeat S 0.0))
                        (take S cands))
           total (reduce + 0.0 sums)]
       (when (pos? total)
         (mapv #(/ (double %) total) sums)))))
 
-(defn- decision-state-belief [config ctx model]
+(defn- decision-state-belief [config ctx model registry]
   (cond
     (:state-belief-fn config) ((:state-belief-fn config) ctx)
     (= :scope-soft (:state-belief-mode config))
-    (scope-soft-belief (:scope-candidates ctx) (long (or (:states model) 2)))
+    (scope-soft-belief (:scope-candidates ctx) (long (or (:states model) 2))
+                       registry)
     :else nil))
 
 (defn- decision-efe-opts
@@ -679,8 +696,7 @@
     {}))
 
 (defn- arbiter-observe [arb action features target]
-  ((requiring-resolve 'holon.agent.arbiter/observe)
-   arb action features target))
+  (arbiter/observe arb action features target))
 
 (defn- arbiter-update-pending
   [{:keys [arb config ctx phi pending]}]
@@ -800,7 +816,9 @@
               (curiosity-bonuses-for {:curiosity-state curiosity-state :key base-key
                                       :drive total-drive :uncertainty unc
                                       :candidates candidates}))
-          belief (decision-state-belief config ctx model)
+          belief (decision-state-belief
+                  config ctx model
+                  (get-in ground-res [:grounding :registry]))
           opts (hierarchy-runtime/merge-decision-opts
                 config ctx (:grounding ground-res)
                 (decision-efe-opts
@@ -1486,10 +1504,6 @@
         activation-burst (double (tm-burst-fraction tm'))
         ctx2 (assoc ctx1 :htm tm')
         scope-fn (require-collab collab :scope)
-        [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
-        scope-path (:path scope-info)
-        scope-fine-id (second scope-path)
-        scope-coarse-id (first scope-path)
         scope-candidates (when (= :scope-soft (:state-belief-mode ecfg))
                            (let [model (or (:action-model (:regions runtime))
                                            (get-in runtime [:beliefs :action-model]))
@@ -1497,8 +1511,12 @@
                                              (or (:spatial-columns ctx2)
                                                  (:features ctx2)))
                                  states (long (or (:states model) 2))]
-                             (top-k-similarities (get-in scope' [:scope])
+                             (top-k-similarities (get-in runtime [:scope :scope])
                                                  scope-bits states)))
+        [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
+        scope-path (:path scope-info)
+        scope-fine-id (second scope-path)
+        scope-coarse-id (first scope-path)
         ctx3 (assoc ctx2 :scope scope'
                     :scope-info scope-info
                     :scope-path scope-path

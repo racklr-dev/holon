@@ -287,25 +287,26 @@
              (update :active dissoc id)
              (assoc-in [:archived id] archived-st)))))))
 
+(defn- checked-feature [j fw]
+  (when-not (and (number? j)
+                 (== (double j) (double (long j)))
+                 (>= (long j) 0)
+                 (< (long j) fw))
+    (throw (ex-info "arbiter feature index out of range"
+                    {:feature j :feature-width fw})))
+  (long j))
+
 (defn- sparse-features [features fw]
   (let [fw (long fw)
         fs (if (vector? features) features (vec features))
         n (count fs)]
-    (loop [i 0 p 0]
+    (loop [i 0 seen #{}]
       (if (< i n)
-        (let [j (nth fs i)]
-          (when-not (and (number? j)
-                         (== (double j) (double (long j)))
-                         (>= (long j) 0)
-                         (< (long j) fw))
-            (throw (ex-info "arbiter feature index out of range"
-                            {:feature j :feature-width fw})))
-          (if (< p i)
-            (if (= (long (nth fs p)) (long j))
-              (throw (ex-info "arbiter feature indices must be distinct"
-                              {:features fs}))
-              (recur i (inc p)))
-            (recur (inc i) 0)))
+        (let [j (checked-feature (nth fs i) fw)]
+          (when (contains? seen j)
+            (throw (ex-info "arbiter feature indices must be distinct"
+                            {:features fs})))
+          (recur (inc i) (conj seen j)))
         fs))))
 
 (defn- box-muller! ^double [^longs r]
@@ -313,6 +314,35 @@
         u2 (double (rng/next-double! r))
         rad (Math/sqrt (* -2.0 (Math/log (max u1 1.0e-12))))]
     (* rad (Math/cos (* 2.0 pi u2)))))
+
+(defn- feature-stat [feat f local {:keys [forget prior]}]
+  (if-let [e (get feat f)]
+    (let [dt (- local (long (nth e 2)))
+          mu0 (double (nth e 0))
+          v0 (double (nth e 1))]
+      (if (or (== forget 1.0) (<= dt 0))
+        [mu0 v0]
+        (let [gp (if (== dt 1) forget
+                     (Math/pow forget (double dt)))
+              v' (forget-v-gp v0 prior gp)]
+          [(forget-mean-gp mu0 v0 v' gp) v'])))
+    [0.0 prior]))
+
+(defn- mean-var [fs feat local forget-opts]
+  (loop [j 0 m 0.0 v 0.0]
+    (if (< j (count fs))
+      (let [[fm fv] (feature-stat feat (long (nth fs j)) local forget-opts)]
+        (recur (inc j) (+ m fm) (+ v fv)))
+      [m v])))
+
+(defn- candidate-features [ids features-by-id w]
+  (into {}
+        (for [id ids]
+          (do
+            (when-not (contains? features-by-id id)
+              (throw (ex-info "missing features for active candidate"
+                              {:id id})))
+            [id (sparse-features (get features-by-id id) w)]))))
 
 (defn select
   "Select one action/candidate over all active candidates using
@@ -335,13 +365,8 @@
           tau (double (:tau arb))
           r (long-array [(rng/state (:rng arb))])
           n (count ids)
-          fmap (into {}
-                     (for [id ids]
-                       (do
-                         (when-not (contains? features-by-id id)
-                           (throw (ex-info "missing features for active candidate"
-                                           {:id id})))
-                         [id (sparse-features (get features-by-id id) w)])))
+          forget-opts {:forget forget :prior prior}
+          fmap (candidate-features ids features-by-id w)
           means (transient {})
           vars (transient {})
           sds (transient {})
@@ -356,24 +381,7 @@
                     feat (:feat st)
                     local (- clock (long (:offset st)))
                     fs (get fmap id)
-                    k (count fs)
-                    [m pv0] (loop [j 0 macc 0.0 vacc 0.0]
-                              (if (< j k)
-                                (let [f (long (nth fs j))
-                                      e (get feat f)]
-                                  (if-not e
-                                    (recur (inc j) macc (+ vacc prior))
-                                    (let [dt (- local (long (nth e 2)))
-                                          mu0 (double (nth e 0))
-                                          v0 (double (nth e 1))]
-                                      (if (or (== forget 1.0) (<= dt 0))
-                                        (recur (inc j) (+ macc mu0) (+ vacc v0))
-                                        (let [gp (if (== dt 1) forget
-                                                     (Math/pow forget (double dt)))
-                                              v' (forget-v-gp v0 prior gp)
-                                              m' (forget-mean-gp mu0 v0 v' gp)]
-                                          (recur (inc j) (+ macc m') (+ vacc v')))))))
-                                [macc vacc]))
+                    [m pv0] (mean-var fs feat local forget-opts)
                     pv (max 0.0 pv0)
                     sd (Math/sqrt (max pv 1.0e-12))
                     sd-info (Math/sqrt (max 0.0 pv))
@@ -404,8 +412,7 @@
   "Read-only greedy posterior mean value per active candidate for sparse
   features-by-id using the same lazy forgetting as select; consumes no RNG."
   [arb features-by-id]
-  (let [select-fn (requiring-resolve 'holon.agent.arbiter/select)
-        info (second (select-fn (assoc arb :explore :greedy) features-by-id))]
+  (let [info (second (select (assoc arb :explore :greedy) features-by-id))]
     (:means info)))
 
 (defn td-target
@@ -445,26 +452,14 @@
         local (- new-clock (long (:offset st)))
         feat (:feat st)
         k (count fs)
+        forget-opts {:forget forget :prior prior}
         vbuf (double-array k)
         mbuf (double-array k)
         [m sum-v]
         (loop [i 0 macc 0.0 vacc 0.0]
           (if (< i k)
-            (let [f (long (nth fs i))
-                  e (get feat f)
-                  [mu-f v]
-                  (if-not e
-                    [0.0 prior]
-                    (let [dt (- local (long (nth e 2)))
-                          mu0 (double (nth e 0))
-                          v0 (double (nth e 1))]
-                      (if (or (== forget 1.0) (<= dt 0))
-                        [mu0 v0]
-                        (let [gp (if (== dt 1) forget
-                                     (Math/pow forget (double dt)))
-                              v' (forget-v-gp v0 prior gp)]
-                          [(forget-mean-gp mu0 v0 v' gp) v']))))
-                  ]
+            (let [[mu-f v] (feature-stat feat (long (nth fs i))
+                                         local forget-opts)]
               (aset mbuf i mu-f)
               (aset vbuf i v)
               (recur (inc i) (+ macc mu-f) (+ vacc v)))

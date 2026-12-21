@@ -274,14 +274,15 @@
     (and (>= (double h) (double lo)) (<= (double h) (double hi)))))
 
 (defn- need-move-utility [need h d]
-  (let [h2 (+ (double h) (double d))
+  (let [span (need-span need)
+        h2 (+ (double h) (* (double d) span))
         base (- (double (goals/drive need h))
                 (double (goals/drive need h2)))
         sp (double (:setpoint need 0.0))
         w (double (or (:weight need) 1.0))
         shaped (/ (* w (- (Math/abs (- (double h) sp))
                           (Math/abs (- h2 sp))))
-                  (need-span need))]
+                  span)]
     (if (and (== 0.0 (double base))
              (need-inside? need h)
              (need-inside? need h2))
