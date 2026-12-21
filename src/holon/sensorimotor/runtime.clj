@@ -1283,7 +1283,14 @@
                                        :feature-providers :state-belief-mode
                                        :state-belief-fn :habitual-explore?
                                        :tm-motor-proposal? :tm-motor-weight
-                                       :precision-salience? :precision-gain?])))
+                                       :precision-salience? :precision-gain?
+                                       :anti-dwell-weight :anti-dwell-scale
+                                       :anti-dwell-drive :settle-weight
+                                       :habitual-distill-rate
+                                       :habitual-distill-min-confidence
+                                       :habitual-distill-min-margin
+                                       :habitual-distill-max-uncertainty
+                                       :habitual-distill-max-delta])))
         fps ((requiring-resolve 'holon.features.providers/validate-providers)
              (:feature-providers cfg))
         cfg (cond-> cfg fps (assoc :feature-providers fps))

@@ -296,22 +296,26 @@
                 (get eus (name event))
                 0.0))))
 
-(defn- need-outcome-utility [need bin {:keys [h th w]}]
+(defn- need-outcome-utility [need bin {:keys [h th w needs values]}]
   (let [d (* (double bin) th)
         base (need-move-utility need h d)]
     (if (pos? (double w))
       (let [span (need-span need)
-            h2 (+ (double h) (* d span))]
-        (- (double base) (* (double w) (double (goals/drive need h2)))))
+            h2 (+ (double h) (* d span))
+            post-values (assoc (or values {}) (:id need) h2)
+            total (goals/total-drive-at (vec needs) post-values)]
+        (- (double base) (* (double w) (double total))))
       base)))
 
 (defn outcome-utilities
   "Utility per outcome entry: need outcomes score drive reduction, with
   span-normalized setpoint-shaped utility for movement inside the healthy
   zero-drive range so health loss is negative and gain positive. Opt-in
-  :sojourn-cost-weight (default 0.0) subtracts w*drive(need,h2) per need bin
-  so lingering unhealthy outcomes carry negative utility. Event outcomes use
-  opts :event-utilities/:event-preferences (default 0.0)."
+  :sojourn-cost-weight (default 0.0) subtracts w times the post-move total
+  drive across all needs (other needs held at current values, span-scaled h2)
+  from every need outcome bin so lingering unmet needs cost neutral outcomes
+  and healing outranks doing nothing. Event outcomes use opts
+  :event-utilities/:event-preferences (default 0.0)."
   ([schema needs values] (outcome-utilities schema needs values {}))
   ([schema needs values opts]
    (let [by-id (into {} (for [n needs] [(:id n) n]))
@@ -328,7 +332,7 @@
                        (need-outcome-utility
                         need (:bin e)
                         {:h (double (get values (:need e) 0.0))
-                         :th th :w sw})
+                         :th th :w sw :needs needs :values values})
                        0.0)
            :else 0.0)))))))
 
