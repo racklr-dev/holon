@@ -548,7 +548,7 @@
               :phi phi
               :arbiter (:arbiter loop)
               :arbiter-features {0 phi 1 phi}
-              :combine {:planning-uncertainty-threshold 0.35}})
+              :combine {}})
         action (long (:action res))
         [env' reward outcome] (slice-env-step env action)
         next-drive (max 0.0 (min 1.0 (+ drive0 (if (zero? action) -0.3 0.1))))
@@ -658,7 +658,9 @@
                                        {:htm [] :region [0] :drive [0]})
               :arbiter (:arbiter loop4)
               :arbiter-features {0 [] 1 []}
-              :combine {:planning-uncertainty-threshold 0.35}})
+              :combine {:log-habitual-weight 0.0
+                        :log-arbiter-precision 0.0
+                        :log-skill-weight 0.0}})
         ;; deterministic episode reset from the initial state
         reset0 (-> (slice-loop-initial)
                    (assoc :observation (:observation loop0)))

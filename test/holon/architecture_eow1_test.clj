@@ -1,12 +1,6 @@
 (ns holon.architecture-eow1-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.agent.efe :as efe]
             [holon.columns.temporal-memory :as tm]
-            [holon.memory.gla :as gla]
-            [holon.model.unified :as unified]
-            [holon.region.belief :as belief]
-            [holon.region.decision :as region-decision]
-            [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
             [holon.sensorimotor.runtime-test]))
 
@@ -16,17 +10,6 @@
 
 (defn- approx= [a b]
   (< (Math/abs (- (double a) (double b))) 1e-9))
-
-(defn- informative-model []
-  (let [tc (vec (for [a (range 2) s (range 2) s2 (range 2)]
-                  (* 1000.0 (if (= s s2) 1.0 0.0))))
-        oc (vec (for [a (range 2) s (range 2) o (range 2)]
-                  (* 1000.0 (if (= o (if (= a s) 1 0)) 1.0 0.0))))]
-    (-> (belief/make-action-model {:actions 2 :states 2 :outcomes 2
-                                   :prior 0.0001 :forget 1.0})
-        (assoc :transition-counts tc)
-        (assoc :outcome-counts oc)
-        (assoc :observations 4000))))
 
 (deftest scope-info-and-grounding-scope-fallback
   (let [base (synthetic-opts)
@@ -163,40 +146,3 @@
                   :archived-regions {1 {:archived? true}}}
             bits (vec (default-region-bits regs 4))]
         (is (= [0] bits))))))
-
-(deftest soft-scope-state-belief-nonzero-info-gain
-  (let [standard-decision (var-get (resolve 'holon.sensorimotor.runtime/standard-decision))
-        model (informative-model)
-        descriptor {:n 4 :blocks {:htm {:id :htm :width 4 :offset 0
-                                        :modality :htm}}}
-        cfg {:state-belief-mode :scope-soft
-             :preferences [0.0 0.0]
-             :efe-opts {:horizon 2 :gamma 0.95 :costs [0.0 0.0]}}
-        ctx {:step 0
-             :decision {:head (region-decision/make-head {:option-values [0.0 0.0]})}
-             :beliefs {:action-model model}
-             :regions {}
-             :htm {}
-             :drive-features {}
-             :env-observation {:decision-state 0}
-             :scope-candidates [{:id 0 :similarity 0.8}
-                                {:id 1 :similarity 0.2}]}
-        aspace (sm/action-space [{:id :act :actions 2}])
-        res (standard-decision aspace descriptor cfg ctx)
-        belief (vec (:state-belief (:efe res)))
-        root-info (get-in res [:efe :candidate-scores 0 :trace 0 :terms :info-gain])]
-    (is (= 2 (count belief)))
-    (is (approx= 1.0 (reduce + 0.0 belief)))
-    (is (pos? (double (first belief))))
-    (is (pos? (double (second belief)))
-        "top-k scope similarities produce a soft state belief")
-    (is (pos? (double root-info))
-        "soft belief yields nonzero root-step info-gain")
-    (testing "default one-hot state belief remains unchanged"
-      (let [res1 (standard-decision
-                  aspace
-                  descriptor (dissoc cfg :state-belief-mode)
-                  (dissoc ctx :scope-candidates))
-            b1 (vec (:state-belief (:efe res1)))]
-        (is (approx= 1.0 (double (first b1))))
-        (is (approx= 0.0 (double (second b1))))))))

@@ -51,18 +51,18 @@
     (is (= (:sds info) (:sds prop)))
     (is (every? #(pos? (double %)) (vals (:precisions prop))))))
 
-(deftest linear-combination-default-is-bit-identical
+(deftest log-linear-is-the-only-combination-mode
   (let [efe {:scores {0 -1.0 1 -2.0} :uncertainty 0.2}
         props {:habitual {:scores {0 0.5 1 -0.5}}
-               :arbiter {:scores {0 0.1 1 -0.1}}
-               :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
-               :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}}
-        r0 (decision/combine-proposals efe props)
-        r1 (decision/combine-proposals
-            efe (assoc props :combination-mode :linear))]
-    (is (= r0 r1))
-    (is (not (contains? r0 :policy-complexity)))
-    (is (not (contains? r0 :combination-mode)))
+               :arbiter {:scores {0 0.1 1 -0.1}}}
+        r0 (decision/combine-proposals efe props)]
+    (is (= :log-linear (:combination-mode r0)))
+    (is (= :precision-weighted (:planning-mode r0)))
+    (is (contains? r0 :policy-complexity))
+    (is (approx= 1.0 (reduce + (vals (:scores r0)))))
+    (is (thrown? Exception
+                 (decision/combine-proposals
+                  efe (assoc props :combination-mode :linear))))
     (is (thrown? Exception
                  (decision/combine-proposals
                   efe (assoc props :combination-mode :bogus))))))
@@ -98,8 +98,8 @@
           p01 (prob1 0.1 {})
           p05 (prob1 0.5 {})
           p09 (prob1 0.9 {})
-          p49 (prob1 0.49 {:planning-uncertainty-threshold 0.5})
-          p51 (prob1 0.51 {:planning-uncertainty-threshold 0.5})
+          p49 (prob1 0.49 {})
+          p51 (prob1 0.51 {})
           no-floor (prob1 1.0 {:log-precision-floor 0.0})
           with-floor (prob1 1.0 {:log-precision-floor 0.3})]
       (is (> p01 p05 p09))
@@ -219,26 +219,18 @@
             (str "trained precision gap " trained
                  " should exceed untrained " untrained))))))
 
-(deftest generic-extra-proposal-slots-in-both-modes
+(deftest generic-extra-proposal-slots-merge-through-log-linear-weights
   (let [efe {:scores {0 1.0 1 -1.0} :uncertainty 0.1}
         extra {:tm-motor {:scores {0 -1.0 1 3.0}}}
-        linear (decision/combine-proposals
-                efe {:planning-uncertainty 0.1
-                     :weights-high {:efe 0.0 :habitual 0.0 :arbiter 0.0
-                                    :skill 0.0 :tm-motor 1.0}
-                     :extra-proposals extra})
         ll (decision/combine-proposals
             {:scores {0 0.0 1 0.0} :uncertainty 0.0}
             (ll-props {:habitual nil :log-efe-precision 0.0
                        :log-skill-weight 0.0 :extra-proposals extra
                        :log-extra-weights {:tm-motor 1.0}}))]
-    (is (= 1 (:action linear)))
-    (is (= {0 -1.0 1 3.0} (get-in linear [:proposal-scores :tm-motor])))
-    (is (contains? (:proposal-distributions linear) :tm-motor))
-    (is (approx= 1.0 (get-in linear [:weights :tm-motor])))
     (is (= 1 (:action ll)))
     (is (= {0 -1.0 1 3.0} (get-in ll [:proposal-scores :tm-motor])))
     (is (contains? (:proposal-distributions ll) :tm-motor))
+    (is (approx= 1.0 (get-in ll [:weights :tm-motor])))
     (is (approx= 1.0 (reduce + (vals (:scores ll)))))))
 
 (deftest decide-forwards-habitual-step-and-extra-proposals
@@ -271,9 +263,11 @@
              {:action-model m :phi [0]
               :efe-opts {:state 0 :preferences [0.0 2.0]
                          :horizon 2 :gamma 0.9 :costs [0.0 0.0]}
-              :combine {:planning-uncertainty 0.1
-                        :weights-high {:efe 0.0 :habitual 0.0 :arbiter 0.0
-                                       :skill 0.0 :tm-motor 1.0}}
+              :combine {:log-habitual-weight 0.0
+                        :log-efe-precision 0.0
+                        :log-arbiter-precision 0.0
+                        :log-skill-weight 0.0
+                        :log-extra-weights {:tm-motor 1.0}}
               :extra-proposals {:tm-motor {:scores {0 -2.0 1 2.0}}}})]
       (is (= 1 (:action r)))
       (is (= 1 (:action (:selection r))))
@@ -379,7 +373,7 @@
     (is (some? r1))
     (is (map? (:selection @seen)))
     (is (map? (:efe @seen))))
-  (testing "default-off distill and log-linear data preserve linear output"
+  (testing "unified log-linear policy is the runtime path and distill is opt-in"
     (let [base (synthetic-opts)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
@@ -387,9 +381,9 @@
           r0 (run {})
           r0b (run {:habitual-distill-rate 0.0})]
       (is (= (:habitual r0) (:habitual r0b)))
-      (is (not (contains? (:selection (:decision r0))
-                          :policy-complexity)))
-      (is (not (contains? (:telemetry r0) :policy-complexity)))))
+      (is (= :log-linear (get-in r0 [:decision :selection :combination-mode])))
+      (is (contains? (:selection (:decision r0)) :policy-complexity))
+      (is (contains? (:telemetry r0) :policy-complexity))))
   (testing "distill active changes habitual weights and tracks step"
     (let [base (synthetic-opts)
           run (fn [cfg]

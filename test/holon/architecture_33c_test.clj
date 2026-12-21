@@ -200,9 +200,11 @@
         rt-nested (rt/make-runtime nested-opts)
         cfg-top (:config (:holon.sensorimotor.runtime/config rt-top))
         cfg-nested (:config (:holon.sensorimotor.runtime/config rt-nested))
-        merged (hr/merge-decision-opts
-                cfg-top {:total-drive 0.9 :drive-features {:total-drive 0.9}}
-                nil {:preferences [0.0 0.0] :state 0})]
+        merged (hr/decision-efe-opts
+                cfg-top {:total-drive 0.9 :drive-features {:total-drive 0.9}
+                         :inference-decision {:state-prior {}
+                                              :state-prior-precision 0.0}}
+                {:preferences [0.0 0.0] :state 0})]
     (doseq [k (keys top)]
       (is (= (get top k) (get cfg-top k))
           (str "top-level " k " forwarded into runtime config")))

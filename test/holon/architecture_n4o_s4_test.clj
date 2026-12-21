@@ -129,7 +129,7 @@
                              :log-habitual-weight 0.5
                              :log-efe-precision 1.0
                              :log-prob-floor 1.0e-12}})]
-    (testing "default-off preserves linear telemetry and proposal shape"
+    (testing "default-off preserves base telemetry and proposal shape"
       (is (not (contains? (:telemetry r-off) :tm-motor-proposal)))
       (is (not (contains? (:telemetry r-false) :tm-motor-proposal)))
       (is (not (contains? (get-in r-off [:decision :selection
@@ -156,26 +156,16 @@
         (is (> (double (get-in sel [:weights :tm-motor])) 0.0))
         (is (number? (:policy-complexity sel)))))))
 
-(deftest tm-combine-config-preserves-custom-weight-profiles
+(deftest tm-combine-config-merges-log-linear-extra-weights
   (let [tm-combine (var-get (resolve 'holon.sensorimotor.runtime/tm-combine-config))
         cfg {:tm-motor-weight 0.25}
-        high {:efe 0.6 :skill 0.4}
-        low {:efe 0.9}
-        custom (tm-combine cfg {:weights-high high :weights-low low})
         defaults (tm-combine cfg {})
-        ll-custom (tm-combine
-                   cfg {:combination-mode :log-linear
-                        :log-habitual-weight 0.5
-                        :log-extra-weights {:foo 0.3}})
-        ll-default (tm-combine cfg {:combination-mode :log-linear})]
-    (is (= {:efe 0.6 :skill 0.4 :tm-motor 0.25} (:weights-high custom)))
-    (is (= {:efe 0.9 :tm-motor 0.25} (:weights-low custom)))
-    (is (not (contains? (:weights-high custom) :habitual)))
-    (is (not (contains? (:weights-low custom) :arbiter)))
-    (is (= {:efe 0.7 :habitual 0.2 :arbiter 0.1 :tm-motor 0.25}
-           (:weights-high defaults)))
-    (is (= {:efe 0.2 :habitual 0.5 :arbiter 0.3 :tm-motor 0.25}
-           (:weights-low defaults)))
+        custom (tm-combine
+                cfg {:combination-mode :log-linear
+                     :log-habitual-weight 0.5
+                     :log-extra-weights {:foo 0.3}})]
+    (is (= {:tm-motor 0.25} (:log-extra-weights defaults)))
     (is (= {:foo 0.3 :tm-motor 0.25}
-           (get-in ll-custom [:log-extra-weights])))
-    (is (= {:tm-motor 0.25} (get-in ll-default [:log-extra-weights])))))
+           (:log-extra-weights custom)))
+    (is (= :log-linear (:combination-mode custom)))
+    (is (= 0.5 (:log-habitual-weight custom)))))

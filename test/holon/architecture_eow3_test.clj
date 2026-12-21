@@ -71,11 +71,15 @@
   (let [skill-prefers-1 (proposal-for (lags-skill [0.0 1.0]))
         efe-sel {:scores {0 0.2 1 -0.1} :uncertainty 0.1}
         low-skill-weight {:planning-uncertainty 0.1
-                          :weights-high {:efe 0.8 :habitual 0.0
-                                         :arbiter 0.0 :skill 0.2}}
+                          :log-habitual-weight 0.0
+                          :log-arbiter-precision 0.0
+                          :log-efe-precision 1.0
+                          :log-skill-weight 0.2}
         high-skill-weight {:planning-uncertainty 0.1
-                           :weights-high {:efe 0.2 :habitual 0.0
-                                          :arbiter 0.0 :skill 0.8}}
+                           :log-habitual-weight 0.0
+                           :log-arbiter-precision 0.0
+                           :log-efe-precision 1.0
+                           :log-skill-weight 0.8}
         low (decision/combine-proposals
              efe-sel (assoc low-skill-weight :skill skill-prefers-1))
         high (decision/combine-proposals
@@ -87,40 +91,44 @@
     (is (= 1 (:action high))
         "a higher configurable skill weight can still select the skill action")))
 
-(deftest combine-proposals-flips-planning-uncertainty-semantics
+(deftest combine-proposals-uses-continuous-log-linear-precision
   (let [prefs-0 {:scores {0 1.0 1 -1.0} :uncertainty 0.1}
-        cold {:scores {0 0.0 1 0.0} :uncertainty 1.0}
         hab {:scores {0 1.0 1 0.0}}
         arb {:scores {0 0.5 1 0.5}}
-        confident (decision/combine-proposals prefs-0 {:habitual hab :arbiter arb})
-        cold-start (decision/combine-proposals cold {:habitual hab :arbiter arb})
-        custom-high {:weights-high {:efe 0.9 :habitual 0.1 :arbiter 0.0}
-                     :weights-low {:efe 0.1 :habitual 0.9 :arbiter 0.0}}
-        conf-custom (decision/combine-proposals
-                     prefs-0 (assoc custom-high :habitual hab))
-        cold-custom (decision/combine-proposals
-                     cold (assoc custom-high :habitual hab))]
-    (is (= :deliberative (:planning-mode confident))
-        "low uncertainty (confident planning) is deliberative")
-    (is (= :habitual-fast (:planning-mode cold-start))
-        "maximally uncertain/cold-start planning prefers fast habitual")
-    (is (approx= 0.7 (get-in confident [:weights :efe])))
-    (is (approx= 0.2 (get-in confident [:weights :habitual])))
-    (is (approx= 0.2 (get-in cold-start [:weights :efe])))
-    (is (approx= 0.5 (get-in cold-start [:weights :habitual])))
-    (is (= 0 (:action cold-start))
-        "cold-start uniform EFE no longer dominates a confident habitual proposal")
-    (is (approx= 0.9 (get-in conf-custom [:weights :efe])))
-    (is (approx= 0.1 (get-in cold-custom [:weights :efe])))
-    (is (= 0 (:action cold-custom)))
-    (testing "threshold branch flips keep configurable weights"
-      (let [w {:weights-high {:efe 0.8 :habitual 0.2 :arbiter 0.0}
-               :weights-low {:efe 0.1 :habitual 0.9 :arbiter 0.0}}
-            lo (decision/combine-proposals prefs-0 (assoc w :habitual hab))
-            hi (decision/combine-proposals
-                (assoc prefs-0 :uncertainty 0.9) (assoc w :habitual hab))]
-        (is (= {:efe 0.8 :habitual 0.2 :arbiter 0.0} (:weights lo)))
-        (is (= {:efe 0.1 :habitual 0.9 :arbiter 0.0} (:weights hi)))))))
+        confident (decision/combine-proposals
+                   prefs-0 {:habitual hab :arbiter arb
+                            :planning-uncertainty 0.1})
+        uncertain (decision/combine-proposals
+                   prefs-0 {:habitual hab :arbiter arb
+                            :planning-uncertainty 0.9})
+        floor-0 (decision/combine-proposals
+                 {:scores {0 0.0 1 0.0} :uncertainty 1.0}
+                 {:log-precision-floor 0.0})
+        floor-2 (decision/combine-proposals
+                 {:scores {0 0.0 1 0.0} :uncertainty 1.0}
+                 {:log-precision-floor 0.2})]
+    (is (= :precision-weighted (:planning-mode confident)))
+    (is (= :precision-weighted (:planning-mode uncertain)))
+    (is (approx= 0.9 (get-in confident [:weights :efe])))
+    (is (approx= 0.1 (get-in uncertain [:weights :efe])))
+    (is (> (Math/abs (- 0.9 (get-in uncertain [:weights :efe])))
+           1.0e-3)
+        "planning uncertainty scales EFE precision continuously")
+    (is (< (get-in floor-0 [:weights :efe])
+           (get-in floor-2 [:weights :efe]))
+        "precision floor bounds EFE influence at maximal uncertainty")
+    (is (= 0 (:action confident)))
+    (is (contains? confident :policy-complexity))
+    (let [lo (decision/combine-proposals
+              prefs-0 {:habitual hab :log-habitual-weight 0.2
+                       :log-arbiter-precision 0.0
+                       :planning-uncertainty 0.1})
+          hi (decision/combine-proposals
+              prefs-0 {:habitual hab :log-habitual-weight 2.0
+                       :log-arbiter-precision 0.0
+                       :planning-uncertainty 0.1})]
+      (is (> (get-in lo [:scores 1]) (get-in hi [:scores 1]))
+          "higher habitual weight pulls probability toward habitual action 0"))))
 
 (deftest combine-proposals-sampling-is-opt-in-and-deterministic
   (let [props {:habitual {:scores {0 1.0 1 1.0}}}
@@ -167,9 +175,9 @@
                    :efe-opts {:state 0 :preferences [0.0 0.0]
                               :horizon 2 :gamma 0.9 :costs [0.0 0.0 0.0]}
                    :phi [0]
-                   :combine {:planning-uncertainty 0.1
-                             :weights-high {:efe 0.0 :habitual 1.0
-                                            :arbiter 0.0}}}
+                   :combine {:log-habitual-weight 1.0
+                             :log-efe-precision 0.0
+                             :log-arbiter-precision 0.0}}
         res1 (decision/decide (assoc base-opts :habitual h0))
         res2 (decision/decide (assoc base-opts
                                      :habitual (:habitual-state res1)))]

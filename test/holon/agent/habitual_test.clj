@@ -128,7 +128,7 @@
         acts (:action-vector sel)
         combined (decision/combine-proposals
                   sel {:planning-uncertainty 0.9
-                       :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}
+                       :log-efe-precision 10.0
                        :action-space as})]
     (is (= 6 (sm/joint-action-count as)))
     (is (= 2 (count acts)))

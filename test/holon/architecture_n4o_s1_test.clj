@@ -407,13 +407,14 @@
                   (h/merge-config {:anti-dwell-scale 0.0})))
         "non-positive anti-dwell scale rejected")))
 
-(deftest runtime-merge-decision-opts-threads-anti-dwell-drive
+(deftest runtime-decision-efe-opts-threads-anti-dwell-drive
   (let [base {:preferences [0.0 0.0] :state 0}
         ctx {:total-drive 0.9
-             :drive-features {:needs {} :total-drive 0.9}}
-        plain (hr/merge-decision-opts {} ctx nil base)
+             :drive-features {:needs {} :total-drive 0.9}
+             :inference-decision {:state-prior {} :state-prior-precision 0.0}}
+        plain (hr/decision-efe-opts {} ctx base)
         cfg {:anti-dwell-weight 0.5 :anti-dwell-scale 0.25 :settle-weight 0.25}
-        opts (hr/merge-decision-opts cfg ctx nil base)]
+        opts (hr/decision-efe-opts cfg ctx base)]
     (is (= base plain))
     (is (approx= 0.5 (double (:anti-dwell-weight opts))))
     (is (approx= 0.25 (double (:anti-dwell-scale opts))))
@@ -542,11 +543,12 @@
         c2 (h/step c1 (h-step-data :a :a df))
         raw1 (double (get-in c1 [:top-down :precision-raw]))
         raw2 (double (get-in c2 [:top-down :precision-raw]))
-        proj (h/top-down-efe-opts
-              c1 {:config (:config c1)
-                   :drive-features df
-                   :uncertainty 0.0
-                   :grounding {:registry (get-in c1 [:levels 0 :registry])}})
+        proj (planner/project-for-level
+              (:top-down c1)
+              {:cfg (:config c1) :drive-features df :uncertainty 0.0
+               :state-index-fn
+               (fn [m] (grounding/state-index
+                        (get-in c1 [:levels 0 :registry]) m))})
         healthy-c (h/step c2 (h-step-data :a :a
                                           {:total-drive 0.0 :needs {}}))]
     (is (= :reach (get-in c1 [:top-down :kind]))

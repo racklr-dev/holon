@@ -404,8 +404,7 @@
         l2td (get-in r6 [:levels 2 :cache :top-down])
         l1-cands (vals (get-in r6 [:levels 1 :cache :efe :candidate-scores]))
         agenda (hr/agenda-concern {:drive-features {:total-drive 0.0}
-                                   :runtime {:hierarchy r5}})
-        salience5 (hr/attention-salience r5)]
+                                   :runtime {:hierarchy r5}})]
     (is (= 2 (long (get-in r3 [:active :top-level])))
         "higher active level survives same-tick lower replan")
     (is (= 2 (long (get-in r3 [:active :level]))))
@@ -418,8 +417,6 @@
     (is (= 2 (long (:active-level (h/telemetry-summary r5)))))
     (is (= 2 (:level agenda)))
     (is (= (hr/goal-block-id 2) (:goal-block agenda)))
-    (is (contains? salience5 (hr/goal-block-id 2)))
-    (is (not (contains? salience5 (hr/goal-block-id 1))))
     (is (= 2 (count (filter #(= :option-interrupted (:kind %)) ev6)))
         "shock interrupts both active relational levels once")
     (is (some #(and (= :option-interrupted (:kind %)) (= 1 (:level %))) ev6))

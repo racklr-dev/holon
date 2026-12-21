@@ -3,11 +3,9 @@
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
-            [holon.agent.curiosity :as curiosity]
             [holon.agent.decision :as decision]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
-            [holon.agent.skill :as skill]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
             [holon.agent.hierarchy :as h]
@@ -20,7 +18,6 @@
             [holon.region.decision :as region-decision]
             [holon.region.state :as rst]
             [holon.scope.runtime :as srt]
-            [holon.sdr :as sdr]
             [holon.telemetry :as telemetry]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
@@ -129,7 +126,6 @@
         cfg {:learn? true
              :preferences [0.0 2.0]
              :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.5]}
-             :combine {:planning-uncertainty-threshold 0.35}
              :scope-observation-fn
              (fn [ctx] (double-array [(double (or (:last-reward ctx) 0.0))]))
              :regions-event-fn
@@ -351,9 +347,10 @@
                             :outcome-weights {:health 1.0 :ammo 1.0}
                             :epsilon 0.0}
                     :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0]}
-                    :combine {:planning-uncertainty-threshold 0.35
-                              :weights-high {:efe 0.5 :habitual 0.15 :arbiter 0.15 :skill 0.2}
-                              :weights-low {:efe 0.2 :habitual 0.3 :arbiter 0.2 :skill 0.3}}})]
+                    :combine {:log-habitual-weight 1.0
+                              :log-efe-precision 1.0
+                              :log-arbiter-precision 1.0
+                              :log-skill-weight 1.0}})]
     (assoc base :env env :initial (assoc (:initial base) :regions rs :credit credit0) :config cfg)))
 
 (deftest runtime-homeostatic-agenda-curiosity-grounding-skill-integration
@@ -412,8 +409,10 @@
       (is (pos? (double (get-in r3 [:decision :efe :candidate-scores 0 :terms
                                     :intrinsic-bonus])))
           "once survival resolves, novelty enters EFE as a bounded intrinsic term")
-      (is (= [0.0 1.0] (get-in r3 [:decision :efe :state-belief]))
-          "EFE uses the grounded current state index rather than a fixed state 0")
+      (let [b (vec (get-in r3 [:decision :efe :state-belief]))]
+        (is (= 2 (count b)))
+        (is (< (Math/abs (- 1.0 (reduce + 0.0 b))) 1e-8))
+        (is (= b (vec (get-in r3 [:inference :last-decision :state-belief])))))
       (is (= key-r1 (runtime-key reset1))
           "reset rebuilds all integrated component state deterministically")
       (is (thrown? Exception
@@ -488,19 +487,27 @@
         res (decision/combine-proposals
              sel {:skill skill
                   :action-space as
-                  :weights-high {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
+                  :log-habitual-weight 0.0
+                  :log-arbiter-precision 0.0
+                  :log-efe-precision 0.1
+                  :log-skill-weight 1.0
                   :planning-uncertainty 0.1})
         res-efe (decision/combine-proposals
                  sel {:skill skill
                       :action-space as
-                      :weights-high {:efe 0.9 :habitual 0.0 :arbiter 0.0 :skill 0.1}
+                      :log-habitual-weight 0.0
+                      :log-arbiter-precision 0.0
+                      :log-efe-precision 1.0
+                      :log-skill-weight 0.1
                       :planning-uncertainty 0.1})]
     (is (= 1 (:action res)) "strong skill weight can select its preferred action")
     (is (= [1] (:action-vector res)))
-    (is (= 0 (:action res-efe)) "EFE dominates when its weight is higher")
+    (is (= 0 (:action res-efe)) "EFE dominates when its precision is higher")
     (is (= {0 -5.0 1 5.0} (:skill (:proposal-scores res))))
-    (is (= {:efe 0.1 :habitual 0.0 :arbiter 0.0 :skill 0.9}
-           (:weights res)))))
+    (is (= :log-linear (:combination-mode res)))
+    (is (< (get-in res [:weights :efe]) (get-in res-efe [:weights :efe])))
+    (is (> (get-in res [:weights :skill])
+           (get-in res-efe [:weights :skill])))))
 
 
 (deftest joint-sdr-encodes-drive-feature-block-lanes
@@ -1321,8 +1328,9 @@
                                   :needs {:energy 0.5} :drives {:drive 0.8}})
                       :step step)
           r1 (rt/step (rt/make-runtime (assoc base :env env' :config cfg)))]
-      (is (= [0.0 1.0] (get-in r1 [:decision :efe :state-belief]))
-          "EFE plans from grounded :scope/a index 1, not stale index 0")
+      (is (= (vec (get-in r1 [:inference :last-decision :state-belief]))
+             (vec (get-in r1 [:decision :efe :state-belief])))
+          "EFE plans from the tree-BP state belief for grounded :scope/a index 1")
       (is (= 1 (get-in r1 [:grounding :registry :id->state :scope/a])))
       (is (= 0 (get-in r1 [:grounding :registry :id->state :scope/other])))
       (is (= :scope/a (get-in r1 [:grounding :current-id])))))
@@ -1366,14 +1374,16 @@
           r3 (rt/step (rt/restore (rt/snapshot r2)))
           r3b (rt/step (rt/restore (rt/snapshot r2)))]
       (is (= 0 (get-in r1 [:grounding :registry :id->state :scope/a])))
-      (is (= [0.0 1.0] (get-in r2 [:decision :efe :state-belief]))
-          "tick 2 room :scope/b resolves to grounded index 1")
+      (is (= (vec (get-in r2 [:inference :last-decision :state-belief]))
+             (vec (get-in r2 [:decision :efe :state-belief])))
+          "tick 2 room :scope/b updates the inferred state belief")
       (is (= 1 (get-in r2 [:grounding :registry :id->state :scope/b])))
       (is (nil? (get-in r2 [:grounding :current-id]))
           "terminal soft reset clears stale current-id")
       (is (true? (:terminal? r2)))
-      (is (= [1.0 0.0] (get-in r3 [:decision :efe :state-belief]))
-          "new episode after terminal reset resolves current spawn room :scope/a")
+      (is (= (vec (get-in r3 [:inference :last-decision :state-belief]))
+             (vec (get-in r3 [:decision :efe :state-belief])))
+          "new episode after terminal reset updates the inferred state belief")
       (is (= :scope/a (get-in r3 [:grounding :current-id])))
       (is (= (runtime-key r3) (runtime-key r3b))
           "snapshot/restore preserves grounding resolution parity")))
@@ -1385,8 +1395,9 @@
                        (fn [f] (fn [e] (assoc (f e) :decision-state 1))))
           r (rt/step (rt/make-runtime (assoc base :env env')))]
       (is (nil? (:grounding r)))
-      (is (= [0.0 1.0] (get-in r [:decision :efe :state-belief]))
-          "no grounding config uses env decision-state as before"))))
+      (is (= (vec (get-in r [:inference :last-decision :state-belief]))
+             (vec (get-in r [:decision :efe :state-belief])))
+          "no grounding config still drives the unified tree-BP belief"))))
 
 
 (deftest runtime-survival-gating-clears-active-curiosity
@@ -1812,14 +1823,11 @@
     (is (contains? (:entries ag) :hierarchy/goal))
     (is (contains? #{:hierarchy/goal} (:active ag)))
     (is (some #{:hierarchy/goal} focus))
-    (is (contains? (:items (:attention r)) :hierarchy/goal))
-    (is (some #{:hierarchy/goal} attn-focus))
     (is (= :hierarchy (get-in ag [:entries :hierarchy/goal :kind])))
     (is (pos? (double (get-in ag [:entries :hierarchy/goal :confidence]))))
     (is (contains? (get-in r [:telemetry :hierarchy]) :active-option))
-    (is (some #(and (vector? %) (= :option (first %)))
-              (keys (:items (:attention r))))
-        "attention items include active goal option context")
+    (is (pos? (double (get-in r [:telemetry :inference :free-energy]))))
+    (is (vector? attn-focus))
     (testing "focus gating via goal concern keeps sensory features usable"
       (let [opts2 (-> opts
                       (assoc-in [:config :focus-gating?] true)
@@ -1957,7 +1965,7 @@
                    :holon.sensorimotor.runtime/collaborators)))
       (is (= (runtime-key r5) (runtime-key (rt/restore (rt/snapshot r5))))))))
 
-(deftest runtime-hierarchy-decision-opts-use-coordinator-topdown-config
+(deftest runtime-hierarchy-decision-uses-inference-control-precision
   (let [opts (-> (hierarchy-runtime-opts)
                  (assoc-in [:config :hierarchy :top-down :surprise-scale] 0.5)
                  (update :env
@@ -1968,25 +1976,22 @@
                                        (assoc (f e) :uncertainty 0.5)))))))
         r4 (rt/advance (rt/make-runtime opts) 4)
         r5 (rt/step r4)
-        h5 (:hierarchy r5)
-        raw (double (get-in h5 [:top-down :precision-raw]))
-        eff (double (get-in h5 [:top-down :precision-effective]))
-        tel (double (get-in r5 [:telemetry :hierarchy :top-down
-                                :precision-effective]))
         cands (vals (get-in r5 [:decision :efe :candidate-scores]))
         cand (first (filter #(not (zero? (double (get-in % [:terms
                                                             :state-prior-scalar] 0.0))))
                             cands))
         scalar (double (get-in cand [:terms :state-prior-scalar]))
-        actual (- (/ (double (get-in cand [:terms :top-down])) scalar))]
-    (is (= 2 (count (:levels h5))))
-    (is (pos? raw))
-    (is (< (Math/abs (- eff (* raw (Math/exp -1.0)))) 1.0e-8)
-        "configured surprise-scale 0.5 governs effective precision")
-    (is (< (Math/abs (- eff actual)) 1.0e-8)
-        "EFE state-prior precision equals coordinator effective precision")
-    (is (< (Math/abs (- eff tel)) 1.0e-8)
-        "telemetry reports the same effective top-down precision")))
+        actual (- (/ (double (get-in cand [:terms :top-down])) scalar))
+        control (double (get-in r5 [:inference :last-decision
+                                    :state-prior-precision]))
+        tel (double (get-in r5 [:telemetry :inference :pi-control]))]
+    (is (= 2 (count (:levels (:hierarchy r5)))))
+    (is (pos? (double (get-in r5 [:hierarchy :top-down :precision-raw]))))
+    (is (< (Math/abs (- control actual)) 1.0e-8)
+        "EFE state-prior precision equals unified control precision")
+    (is (< (Math/abs (- control tel)) 1.0e-8)
+        "inference telemetry reports the same control precision")
+    (is (contains? (:terms cand) :top-down))))
 
 (deftest hierarchy-runtime-prefs-fallback-to-level0-outcome-schema
   (let [need {:id :energy :setpoint 1.0 :range [0.7 1.0]

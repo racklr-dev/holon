@@ -198,31 +198,35 @@
         low (dec/combine-proposals sel
                                  {:habitual hab :arbiter arb
                                   :planning-uncertainty 0.1
-                                  :planning-uncertainty-threshold 0.5
-                                  :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
-                                  :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}
+                                  :log-habitual-weight 1.0
+                                  :log-efe-precision 1.0
+                                  :log-arbiter-precision 1.0
                                   :action-space as})
         high (dec/combine-proposals sel
                                   {:habitual hab :arbiter arb
                                    :planning-uncertainty 0.9
-                                   :planning-uncertainty-threshold 0.5
-                                   :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
-                                   :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}
+                                   :log-habitual-weight 1.0
+                                   :log-efe-precision 1.0
+                                   :log-arbiter-precision 1.0
                                    :action-space as})
         defaults-low (dec/combine-proposals sel {:habitual hab :arbiter arb
                                                :planning-uncertainty 0.1})
         defaults-high (dec/combine-proposals sel {:habitual hab :arbiter arb
                                                 :planning-uncertainty 0.9})]
     (is (= 1 (:action low))
-        "low uncertainty/confident planning uses high EFE weight")
+        "low uncertainty gives EFE enough precision to select its action")
     (is (= 0 (:action high))
-        "high uncertainty/cold-start planning uses fast habitual weights")
-    (is (= :deliberative (:planning-mode low)))
-    (is (= :habitual-fast (:planning-mode high)))
+        "high uncertainty shifts the log-linear posterior to habitual action")
+    (is (= :precision-weighted (:planning-mode low)))
+    (is (= :precision-weighted (:planning-mode high)))
     (is (= 1 (:action defaults-low)))
     (is (= 0 (:action defaults-high)))
+    (is (= :log-linear (:combination-mode low)))
     (is (= #{0 1} (set (keys (:scores low)))))
-    (is (= {:efe 0.8 :habitual 0.1 :arbiter 0.1} (:weights low)))
+    (is (approx= 0.9 (get-in low [:weights :efe])))
+    (is (approx= 0.1 (get-in high [:weights :efe])))
+    (is (approx= 1.0 (get-in low [:weights :habitual])))
+    (is (approx= 1.0 (get-in low [:weights :arbiter])))
     (is (= [1] (:action-vector low)))
     (is (= [1] (sm/decode-action-sdr as (:action-sdr low))))
     (is (= [0] (sm/decode-action-sdr as (:action-sdr high))))
@@ -231,7 +235,10 @@
       (is (thrown? Exception (dec/combine-proposals nil {:habitual {:scores {:a 1.0}}})))
       (is (thrown? Exception (dec/combine-proposals
                               sel {:habitual hab :planning-uncertainty 0.1
-                                   :weights-high {:efe -1.0}})))
+                                   :log-efe-precision -1.0})))
+      (is (thrown? Exception (dec/combine-proposals
+                              sel {:habitual hab
+                                   :combination-mode :linear})))
       (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
                                                        :planning-uncertainty 2.0}))))
     (testing "ties choose the lowest action deterministically"
@@ -259,15 +266,16 @@
                                   :horizon 2 :action-space as}
                        :habitual hab :phi [1 3]
                        :arbiter arb1 :arbiter-features {0 [0 1] 1 [2 3]}
-                       :combine {:planning-uncertainty-threshold 0.5
-                                 :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}
-                                 :weights-high {:efe 0.8 :habitual 0.1 :arbiter 0.1}}})
+                       :combine {:log-habitual-weight 1.0
+                                 :log-efe-precision 1.0
+                                 :log-arbiter-precision 1.0}})
         res-low (dec/decide {:action-model m
                            :efe-opts {:state 0 :preferences [0.0 2.0]
                                       :horizon 2 :action-space as}
                            :habitual hab :phi [1 3]
                            :combine {:planning-uncertainty 0.9
-                                     :weights-low {:efe 0.2 :habitual 0.5 :arbiter 0.3}}})]
+                                     :log-habitual-weight 1.0
+                                     :log-efe-precision 1.0}})]
     (is (= 1 (:action res)))
     (is (= 1 (:action (:selection res))))
     (is (= 0 (:action (:habitual res))))
@@ -279,7 +287,7 @@
     (is (map? (:proposal-scores (:selection res))))
     (is (contains? (:active (:arbiter res)) 1))
     (is (= 0 (:action res-low)))
-    (is (= :habitual-fast (:planning-mode (:selection res-low))))
+    (is (= :precision-weighted (:planning-mode (:selection res-low))))
     (is (= [1] (:action-vector res)))
     (is (= [0] (:action-vector res-low)))
     (is (thrown? Exception (dec/decide {:efe-opts {}})))
@@ -294,17 +302,16 @@
              uncertain-efe
              {:habitual confident-hab
               :planning-uncertainty 0.9
-              :planning-uncertainty-threshold 0.5
-              :weights-high {:efe 0.7 :habitual 0.3 :arbiter 0.0}
-              :weights-low {:efe 0.3 :habitual 0.7 :arbiter 0.0}})
+              :log-habitual-weight 2.0
+              :log-efe-precision 1.0})
         small-noise (dec/combine-proposals
                      uncertain-efe
                      {:planning-uncertainty 0.9
-                      :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}})
+                      :log-efe-precision 1.0})
         strong-efe (dec/combine-proposals
                     {:scores {0 -10.0 1 0.0}}
                     {:planning-uncertainty 0.9
-                     :weights-high {:efe 1.0 :habitual 0.0 :arbiter 0.0}})]
+                     :log-efe-precision 1.0})]
     (is (< (Math/abs (- 0.5
                            (get-in small-noise [:proposal-distributions :efe 0])))
            0.01)
@@ -316,24 +323,20 @@
         "real score margins still produce sharp probabilities")))
 
 
-(deftest combine-proposals-zeros-absent-weights-and-sums-to-one
+(deftest combine-proposals-log-linear-scores-normalize
   (let [efe {:scores {0 -1.0 1 -2.0}}
-        only-efe (dec/combine-proposals efe {:planning-uncertainty 0.9
-                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})
+        only-efe (dec/combine-proposals efe {:planning-uncertainty 0.9})
         with-hab (dec/combine-proposals efe {:habitual {:scores {0 1.0 1 0.0}}
-                                             :planning-uncertainty 0.9
-                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})
+                                             :planning-uncertainty 0.9})
         only-hab (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 0.0}}
-                                             :planning-uncertainty 0.9
-                                             :weights-high {:efe 0.5 :habitual 0.3 :arbiter 0.2}})]
+                                             :planning-uncertainty 0.9})]
     (is (approx= 1.0 (reduce + (vals (:scores only-efe)))))
     (is (approx= 1.0 (reduce + (vals (:scores with-hab)))))
     (is (approx= 1.0 (reduce + (vals (:scores only-hab)))))
-    (is (approx= 0.0 (:habitual (:weights only-efe))))
-    (is (approx= 0.0 (:arbiter (:weights only-efe))))
-    (is (approx= 1.0 (:efe (:weights only-efe))))
-    (is (approx= 0.0 (:efe (:weights only-hab))))
-    (is (approx= 1.0 (:habitual (:weights only-hab))))))
+    (is (= 0 (:action only-hab)))
+    (is (> (get-in with-hab [:scores 0])
+           (get-in only-efe [:scores 0]))
+        "habitual proposal biases the log-linear posterior")))
 
 (deftest multi-slot-head-confidence-and-combine-heads
   (let [h-a (d/make-head {:option-values [0.0 0.0 2.0] :visits 10})
