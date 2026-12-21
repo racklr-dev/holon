@@ -140,7 +140,9 @@
                 (some? (:active-state-indices opts))
                 (assoc :active-state-indices idxs)
                 (some? (:novelty-prior opts))
-                (assoc :novelty-prior (double (:novelty-prior opts))))]
+                (assoc :novelty-prior (double (:novelty-prior opts)))
+                (some? (:prior-table opts))
+                (assoc :prior-table (:prior-table opts)))]
     (with-meta model {prepared-cache-key (volatile! nil)})))
 
 (defn- build-legacy [opts dims]
@@ -425,7 +427,7 @@
 
 (def compatible-keys
   [:schema-version :mode :actions :states :outcomes :modalities
-   :prior :forget :active-state-indices :novelty-prior])
+   :prior :forget :active-state-indices :novelty-prior :prior-table])
 
 (defn compatible? [a b]
   (let [a (check-action-model a)
@@ -458,7 +460,33 @@
 (defn- dirichlet-probs [counts prior offset n]
   (canon/dirichlet-vector counts (double prior) (long offset) (long n)))
 
-(defn- active-transition-probs [model ^long offset]
+(defn- checked-prior-vector [prior n]
+  (when (some? prior)
+    (when-not (and (sequential? prior) (= (long n) (count prior))
+                   (every? #(and (canon/finite-number? %) (pos? (double %))) prior))
+      (invalid! "structured Dirichlet prior has wrong shape or non-positive mass"
+                {:prior prior :size n}))
+    (mapv double prior)))
+
+(defn- outcome-prior-vector [model action state n]
+  (let [group (get-in model [:prior-table :group-of state])]
+    (checked-prior-vector
+     (get-in model [:prior-table :outcomes group action]) n)))
+
+(defn- modality-prior-vector [model modality action state n]
+  (let [group (get-in model [:prior-table :group-of state])]
+    (checked-prior-vector
+     (get-in model [:prior-table :modalities group modality action]) n)))
+
+(defn- dirichlet-vector-probs [counts priors offset]
+  (let [offset (long offset)
+        alphas (mapv (fn [i prior]
+                       (+ (double prior) (double (nth counts (+ offset i)))))
+                     (range (count priors)) priors)
+        total (reduce + 0.0 alphas)]
+    (mapv #(/ (double %) total) alphas)))
+
+(defn- scalar-active-transition-probs [model ^long offset]
   (let [S (long (:states model)) prior (double (:prior model))
         counts (:transition-counts model) active (:active-state-indices model)
         counted (for [i (range S)
@@ -478,6 +506,36 @@
              (/ (+ prior (double (nth counts (+ offset i)))) denom)
              unseen-each)))))
 
+(defn- active-transition-probs [model ^long offset]
+  (let [S (long (:states model))
+        action (long (quot offset (* S S)))
+        state (long (mod (quot offset S) S))
+        group (get-in model [:prior-table :group-of state])
+        bias (get-in model [:prior-table :stay-bias group action])]
+    (if-not bias
+      (scalar-active-transition-probs model offset)
+      (let [[stay-prior exit-prior] (checked-prior-vector bias 2)
+            counts (:transition-counts model)
+            counted (for [i (range S)
+                          :when (not (zero? (double (nth counts (+ offset i)))))]
+                      i)
+            active-set (into (set (:active-state-indices model)) (cons state counted))
+            active-sum (reduce + 0.0
+                               (for [i active-set]
+                                 (double (nth counts (+ offset i)))))
+            prior-sum (reduce + 0.0
+                              (for [i active-set]
+                                (if (= i state) stay-prior exit-prior)))
+            unseen (- S (count active-set))
+            novelty (double (or (:novelty-prior model) (:prior model)))
+            denom (+ prior-sum (if (pos? unseen) novelty 0.0) active-sum)
+            unseen-each (if (pos? unseen) (/ (/ novelty (double unseen)) denom) 0.0)]
+        (vec (for [i (range S)]
+               (if (contains? active-set i)
+                 (/ (+ (if (= i state) stay-prior exit-prior)
+                       (double (nth counts (+ offset i)))) denom)
+                 unseen-each)))))))
+
 (defn- transition-row-probs [model ^long offset]
   (if (some? (:active-state-indices model))
     (active-transition-probs model offset)
@@ -496,8 +554,10 @@
         S (long (:states model)) O (long (:outcomes model))]
     (if-let [override (get-in model [:context-outcome-probs [a s]])]
       (vec override)
-      (dirichlet-probs (:outcome-counts model) (:prior model)
-                       (* (+ (* a S) s) O) O))))
+      (let [base (* (+ (* a S) s) O)]
+        (if-let [priors (outcome-prior-vector model a s O)]
+          (dirichlet-vector-probs (:outcome-counts model) priors base)
+          (dirichlet-probs (:outcome-counts model) (:prior model) base O))))))
 
 (defn- modality-row-context [model modality action state]
   (when-not (factored-action-model? model)
@@ -517,7 +577,9 @@
         (modality-row-context model modality action state)]
     (if-let [override (get-in model [:context-modality-outcome-probs modality [action state]])]
       (vec override)
-      (dirichlet-probs counts (:prior model) base K))))
+      (if-let [priors (modality-prior-vector model modality action state K)]
+        (dirichlet-vector-probs counts priors base)
+        (dirichlet-probs counts (:prior model) base K)))))
 
 (defn- factored-outcome-probs [model action state]
   (check-action-model model)
@@ -565,14 +627,16 @@
   (let [[a s] (check-outcome-index model action state 0)
         S (long (:states model)) O (long (:outcomes model))
         base (* (+ (* a S) s) O)
-        prior (double (:prior model))
+        priors (or (outcome-prior-vector model a s O)
+                   (vec (repeat O (double (:prior model)))))
         counts (:outcome-counts model)]
     (vec (for [o (range O)]
-           (+ prior (double (nth counts (+ base o))))))))
+           (+ (nth priors o) (double (nth counts (+ base o))))))))
 
 (defn modality-row-alphas [model modality action state]
   (let [{:keys [K base counts]}
         (modality-row-context model modality action state)
-        prior (double (:prior model))]
+        priors (or (modality-prior-vector model modality action state K)
+                   (vec (repeat K (double (:prior model)))))]
     (vec (for [o (range K)]
-           (+ prior (double (nth counts (+ base o))))))))
+           (+ (nth priors o) (double (nth counts (+ base o))))))))

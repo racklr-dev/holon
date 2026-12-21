@@ -1,6 +1,7 @@
 (ns holon.agent.inference-learning-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.hierarchy-consolidation :as hcons]
+            [holon.agent.hierarchical-inference-model :as him]
             [holon.agent.inference :as inf]
             [holon.agent.inference-control :as ctrl]
             [holon.agent.inference-learning :as learn]
@@ -322,3 +323,27 @@
                                                        {:needs {}
                                                         :total-drive 0.0}})
                          [:spawn :evidence-window])))))
+
+
+(deftest hierarchy-rebuild-preserves-and-extends-pi0
+  (let [cfg (him/normalize-config {})
+        old-c {:cfg cfg :ids [[0] [0]] :partitions {}}
+        new-c {:cfg cfg :ids [[0 1] [0] [0]] :partitions {}}
+        learner {:model (inf/make-model
+                         {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}]
+                          :pi0 [2.5]})
+                 :metrics {}}
+        rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
+                 learner old-c new-c)]
+    (is (= [2.5 1.0] (get-in rebuilt [:model :pi0])))
+    (is (= [1.0 1.0] (get-in rebuilt [:model :precisions]))))
+  (let [cfg (him/normalize-config {})
+        old-c {:cfg cfg :ids [[0] [0]] :partitions {}}
+        new-c {:cfg cfg :ids [[0 1] [0]] :partitions {}}
+        learner {:model (inf/make-model
+                         {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}]
+                          :pi0 2.5})
+                 :metrics {}}
+        rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
+                 learner old-c new-c)]
+    (is (= 2.5 (get-in rebuilt [:model :pi0])))))

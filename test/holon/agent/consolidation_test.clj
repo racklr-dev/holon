@@ -90,3 +90,36 @@
         selected (consolidation/select-replay-trajectories state)]
     (is (= 2 (count selected)))
     (is (= 2 (count (distinct (map :trajectory-id selected)))))))
+
+
+(deftest empirical-bayes-priors-shrink-to-bounded-total-mass
+  (let [uniform (consolidation/shrunk-dirichlet-prior [0.0 0.0])
+        learned (consolidation/shrunk-dirichlet-prior [8.0 2.0])]
+    (is (= [1.0 1.0] uniform))
+    (is (< (Math/abs (- 2.0 (reduce + learned))) 1.0e-12))
+    (is (> (first learned) (second learned)))
+    (is (< 1.0 (first learned) 2.0))
+    (is (thrown? Exception (consolidation/shrunk-dirichlet-prior [])))))
+
+(deftest quiet-pi0-update-trims-and-bounds-log-ema
+  (let [samples (conj (vec (repeat 9 1.0)) 100.0)
+        updated (consolidation/update-pi0-edge 2.0 samples {})
+        clamped (consolidation/update-pi0-edge
+                 1.0 (conj (vec (repeat 9 100.0)) 1.0) {})]
+    (is (< (Math/abs (- (Math/exp (* 0.9 (Math/log 2.0))) updated)) 1.0e-12))
+    (is (= 1.25 clamped))
+    (is (= 2.0 (consolidation/update-pi0-edge 2.0 [100 100 100 100] {})))
+    (is (= 20.0 (consolidation/update-pi0-edge
+                 20.0 (repeat 10 1000.0) {:min-pi 0.05 :max-pi 20.0})))))
+
+(deftest wing-duration-statistics-update-only-the-pooled-start
+  (let [model {:duration-prior {:shape 1.0 :rate 1.0}
+               :duration-prior-cap 2.0
+               :group-duration-priors {:group-of {:a :wing}}}
+        updated (consolidation/update-wing-duration-prior
+                 model :wing :stay {:n 5 :mean 3.0 :m2 8.0})]
+    (is (= {:shape 2.0 :rate 1.0}
+           (get-in updated [:group-duration-priors :priors :wing :stay])))
+    (is (= {:shape 1.0 :rate 1.0} (:duration-prior updated)))
+    (is (= model (consolidation/update-wing-duration-prior
+                  model :wing :stay {:n 1 :mean 3.0 :m2 0.0})))))

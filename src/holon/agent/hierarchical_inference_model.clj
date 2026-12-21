@@ -110,16 +110,18 @@
     (inf/make-model (assoc model :log-G (mapv rotate-rows (:log-G model))))
     model))
 
-(defn- build-model [sizes counts precs cfg]
-  (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
-        lg (if (get-in cfg [:ablate :coupling?] true)
-             (inf/coupling-log-G {:sizes sizes} counts prior)
-             (uniform-log-G sizes))
-        m (inf/make-model
-           (merge (model-base-opts cfg)
-                  {:sizes sizes :log-G lg :coupling-counts counts
-                   :precisions (vec precs)}))]
-    (shuffle-coupling-model m cfg)))
+(defn- build-model
+  ([sizes counts precs cfg] (build-model sizes counts precs cfg 1.0))
+  ([sizes counts precs cfg pi0]
+   (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
+         lg (if (get-in cfg [:ablate :coupling?] true)
+              (inf/coupling-log-G {:sizes sizes} counts prior)
+              (uniform-log-G sizes))
+         m (inf/make-model
+            (merge (model-base-opts cfg)
+                   {:sizes sizes :log-G lg :coupling-counts counts
+                    :precisions (vec precs) :pi0 pi0}))]
+     (shuffle-coupling-model m cfg))))
 
 (defn- seed-counts [partitions ids cfg]
   (vec (for [l (range (dec (count ids)))
@@ -328,7 +330,11 @@
         sizes (mapv count (:ids new-c))
         counts (vec (for [l (range edges)] (edge-counts old-model old-c new-c l)))
         precs (vec (take edges (concat (:precisions old-model []) (repeat 1.0))))
-        m2 (cap-model (build-model sizes counts precs cfg) cfg)]
+        old-pi0 (:pi0 old-model)
+        pi0 (if (sequential? old-pi0)
+              (vec (take edges (concat old-pi0 (repeat 1.0))))
+              (or old-pi0 1.0))
+        m2 (cap-model (build-model sizes counts precs cfg pi0) cfg)]
     (-> learner
         (assoc :model m2 :last-result nil)
         (assoc-in [:metrics :precision] (:precisions m2)))))

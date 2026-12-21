@@ -2,6 +2,7 @@
   "Provenance-safe realized-trajectory queue, quiet-boundary scheduler, and
   deterministic HTM replay for complementary-learning consolidation."
   (:require [clojure.edn :as edn]
+            [holon.canonical :as canon]
             [holon.columns.temporal-memory :as tm]
             [holon.rng :as rng]))
 
@@ -10,7 +11,9 @@
 (def defaults
   {:enabled? false :queue-cap 64 :baseline-cap 16
    :max-consolidations-per-ep 3 :max-replay-steps 64
-   :pi0-sample-cap 64 :seed 20261221})
+   :prior-cap 2.0 :prior-shrink 5.0 :prior-floor 1.0e-3
+   :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
+   :duration-prior-cap 2.0 :seed 20261221})
 
 (defn make-state
   ([] (make-state {}))
@@ -84,6 +87,73 @@
   (let [cap (long (get-in state [:config :pi0-sample-cap] 64))]
     (update state :pi0-samples
             (fn [xs] (vec (take-last cap (conj (vec xs) (double value))))))))
+
+(defn shrunk-dirichlet-prior
+  ([counts] (shrunk-dirichlet-prior counts {}))
+  ([counts opts]
+   (let [cfg (merge defaults opts)
+         cs (mapv double counts)
+         k (count cs)
+         cap (double (:prior-cap cfg))
+         shrink (double (:prior-shrink cfg))
+         floor (double (:prior-floor cfg))]
+     (when (or (zero? k)
+               (not-every? #(and (canon/finite-number? %) (>= (double %) 0.0)) cs))
+       (throw (ex-info "shrunk Dirichlet prior needs finite non-negative counts"
+                       {:counts counts})))
+     (let [total (reduce + 0.0 cs)
+           w (/ total (+ total shrink))
+           ps (mapv (fn [c]
+                      (+ (/ (- 1.0 w) k)
+                         (* w (/ (+ c floor) (+ total (* k floor)))))) cs)
+           mass (reduce + 0.0 ps)]
+       (mapv #(* cap (/ (double %) mass)) ps)))))
+
+(defn- trimmed-median [xs]
+  (let [xs (vec (sort (map double xs)))
+        trim (long (Math/floor (* 0.1 (count xs))))
+        kept (subvec xs trim (- (count xs) trim))
+        n (count kept)
+        mid (quot n 2)]
+    (if (odd? n)
+      (nth kept mid)
+      (/ (+ (nth kept (dec mid)) (nth kept mid)) 2.0))))
+
+(defn update-pi0-edge
+  [pi0 samples opts]
+  (let [cfg (merge defaults opts)
+        old (double pi0)
+        lo (double (:min-pi opts 0.05))
+        hi (double (:max-pi opts 20.0))]
+    (when-not (and (canon/finite-number? old) (pos? old)
+                   (every? #(and (canon/finite-number? %) (pos? (double %))) samples))
+      (throw (ex-info "pi0 and its samples must be positive finite"
+                      {:pi0 pi0 :samples samples})))
+    (if (< (count samples) 5)
+      old
+      (let [samples (take-last (long (:pi0-sample-cap cfg)) samples)
+            med (trimmed-median samples)
+            eta (double (:pi0-eta cfg))
+            ratio (double (:pi0-ratio-clamp cfg))
+            raw (Math/exp (+ (* (- 1.0 eta) (Math/log old))
+                             (* eta (Math/log med))))
+            target (min (* ratio old) (max (/ old ratio) raw))]
+        (min hi (max lo target))))))
+
+(defn update-wing-duration-prior
+  [model wing kind {:keys [n mean m2]}]
+  (if (< (long (or n 0)) 2)
+    model
+    (let [n (long n)
+          mean (double mean)
+          m2 (double m2)
+          mu (max 1.0e-3 (- mean 1.0))
+          variance (max 1.0e-3 (/ m2 (double (dec n))))
+          cap (double (:duration-prior-cap model 2.0))
+          shape (min cap (/ (* mu mu) variance))
+          rate (min cap (/ mu variance))]
+      (assoc-in model [:group-duration-priors :priors wing kind]
+                {:shape shape :rate rate}))))
 
 (defn snapshot [state]
   (edn/read-string (pr-str state)))

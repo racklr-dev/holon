@@ -1,6 +1,7 @@
 (ns holon.region.belief-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
+            [holon.agent.efe-math :as efe]
             [holon.region.schema :as schema]
             [holon.region.state :as st]
             [holon.region.checkpoint :as cp]
@@ -400,3 +401,38 @@
     (testing "validation"
       (is (thrown? Exception (b/shock-discount-action-model-row m1 2.0 0 0)))
       (is (thrown? Exception (b/shock-discount-action-model-row m1 0.5 5 0))))))
+
+
+(deftest structured-prior-tables-drive-predictions-and-novelty
+  (let [opts {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0}
+        scalar (b/make-action-model opts)
+        table {:group-of {0 :wing}
+               :outcomes {:wing {0 [1.5 0.5]}}
+               :modalities {:wing {:signal {0 [0.5 1.5]}}}
+               :stay-bias {:wing {0 [1.5 0.5]}}}
+        model (b/make-action-model
+               (assoc opts :active-state-indices [0] :prior-table table))]
+    (is (= scalar (b/make-action-model (assoc opts :prior-table nil))))
+    (is (= [1.5 0.5] (b/outcome-row-alphas model 0 0)))
+    (is (approx= 0.75 (first (b/outcome-probs model 0 0))))
+    (is (approx= 0.6 (first (b/transition-probs model 0 0))))
+    (is (approx= 0.4 (second (b/transition-probs model 0 0)))
+        "unseen state retains its separate novelty allowance")
+    (let [with-exit (b/set-active-state-indices model [0 1])]
+      (is (approx= 0.75 (first (b/transition-probs with-exit 0 0))))
+      (is (approx= 0.25 (second (b/transition-probs with-exit 0 0)))))
+    (is (not= (efe/dirichlet-parameter-novelty scalar 0 0)
+              (efe/dirichlet-parameter-novelty model 0 0)))
+    (is (nil? @(b/prepared-cache-holder model))))
+  (let [table {:group-of {0 :wing}
+               :modalities {:wing {:signal {0 [0.5 1.5]}}}}
+        scalar (b/make-action-model
+                {:actions 1 :states 1 :prior 1.0
+                 :modalities [{:id :signal :type :categorical :K 2}]})
+        model (b/make-action-model
+               {:actions 1 :states 1 :prior 1.0 :prior-table table
+                :modalities [{:id :signal :type :categorical :K 2}]})]
+    (is (= [0.5 1.5] (b/modality-row-alphas model :signal 0 0)))
+    (is (approx= 0.25 (first (b/modality-outcome-probs model :signal 0 0))))
+    (is (not= (efe/modality-dirichlet-row-novelty scalar :signal 0 0)
+              (efe/modality-dirichlet-row-novelty model :signal 0 0)))))

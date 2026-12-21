@@ -8,19 +8,27 @@
 
 (declare forget-duration)
 
-(defn duration-node-default [model]
-  (let [{:keys [shape rate]} (:duration-prior model)]
-    {:shape (double shape) :rate (double rate)
-     :prior-shape (double shape) :prior-rate (double rate)
-     :observations 0}))
+(defn duration-node-default
+  ([model] (duration-node-default model nil nil))
+  ([model state oid]
+   (let [{:keys [shape rate]} (:duration-prior model)
+         group (get-in model [:group-duration-priors :group-of state])
+         kind (get-in model [:options oid :kind])
+         pooled (get-in model [:group-duration-priors :priors group kind])
+         cap (double (:duration-prior-cap model 2.0))]
+     {:shape (if pooled (min cap (double (:shape pooled))) (double shape))
+      :rate (if pooled (min cap (double (:rate pooled))) (double rate))
+      :prior-shape (double shape) :prior-rate (double rate)
+      :observations 0})))
 
 (defn duration-node
-  "Gamma-Poisson duration node for (state, option); prior node when unseen."
+  "Gamma-Poisson duration node for (state, option); global or wing/kind pooled
+  start when unseen, retaining the global conjugate prior metadata."
   [model state oid]
   (val/validate-model model)
   (val/check-option! model state oid)
   (or (get-in model [:durations [state oid]])
-      (duration-node-default model)))
+      (duration-node-default model state oid)))
 
 (defn rate-mean [node]
   (when-not (map? node) (val/bad! "duration node must be a map" {:node node}))
@@ -106,7 +114,7 @@
     (val/bad! "duration must be finite >= 1" {:duration tau}))
   (let [k [state oid]
         r (double (:forget model))
-        node0 (or (get-in model [:durations k]) (duration-node-default model))
+        node0 (or (get-in model [:durations k]) (duration-node-default model state oid))
         node1 (if (== r 1.0) node0 (forget-duration node0 r))
         node2 (update-duration-node node1 tau)]
     (assoc-in model [:durations k] node2)))
