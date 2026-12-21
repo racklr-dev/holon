@@ -1,6 +1,61 @@
 # Quality baseline review (schema 2)
 
-## Current baseline: refreshed from clean commit `93626e8` (2026-12-21)
+## Current baseline: refreshed from clean commit `6465e84` (2026-12-21)
+
+Refreshed from a clean archive of commit `6465e84` (post-active-inference
+cleanup `holon-k9t.1`–`.4`: perceptual child-weight forecasts, deferred-grounding
+signal forwarding/gating, spatial.online skip-mask immutability, and
+temporal_memory apical-growth forwarding) using `jolt -M:quality baseline` with
+pinned jolt-metrics v0.9.0 and the deterministic static profile (`:git false
+:abstractions false`). The baseline was generated outside the working tree and
+copied back unchanged; no source code was changed for the refresh. The
+refreshed `quality/metrics-baseline.edn` SHA-256 is
+`42b702b2ef1840139c251352ef2315caa5cf8ebd17f85e154f7b5394cb923278`.
+
+- Clean analysis at `6465e84`: files=409, unreadable=0, functions=7135,
+  loc=135798, maintainability-avg=56.517, queue=925 (331 critical /
+  594 warning), lints=91 (new-or-worse warning/error=0, new-info=0),
+  duplicate families=128, duplicate-top-level-defs=0.
+- Relative to previous baseline `f94c9f6a1e717a202801960fc2a14de3257e2f82fa3d4fa19ad58e44a3a8543b`:
+  queue delta fixed=0, improved=0, worse=0, new=0, unchanged=925; lint delta
+  new-or-worse warning/error=0, new-info=0, fixed=0; duplicate-family delta
+  new=0, fixed=0, unchanged=128. The added test coverage accounts for the
+  function/loc count increase; no queued function or lint changed.
+- Clean-archive verification at `6465e84`:
+  - Engine: **1040 tests / 206,377 assertions**, zero failures/errors,
+    including layout and source-hygiene guards.
+  - Bench: **58 tests / 3,858 assertions**, zero failures/errors.
+  - Doom unit: **109 tests / 3,971 assertions**, zero failures/errors;
+    sidecar integration tests skipped (`DOOM_PYTHON` not set; no sidecar pass
+    claimed).
+  - Quality gate: **PASS** against the refreshed baseline (zero queue/lint/
+    duplicate/top-level-def deltas); quality selftest **15 / 76** green.
+  - C0: **PASS 20/20** with `summary.edn`/`rows.edn`/`calibration.edn`
+    byte-identical (`e13be9b21e956992a4dbf23ad339a5eb6a388bd1db035ed976129a5d48f3da91`,
+    `5760041359eb85dc6bfe9a3d0026de5c0e454ee136c0f18eac1989beee23d807`,
+    `f496e54e529c95d447ca150bc9307d1fb3689e169abc868945216bf50a2a2ff7`);
+    only timing fields vary. Accepted pre-cutover Stage 4/5a artifacts and
+    parked paths remain unchanged; `holon-k9t` evidence is recorded with the
+    bead.
+
+### Post-active-inference cleanup (`holon-k9t`) changes verified
+
+- `.1`: per-parent child co-observation counts (`:child-coobs`, extended by
+  `link-child!`/`add-node` and persisted in `lattice.store`) produce per-edge
+  child activity weights used by `predict-rates`, posterior-NB/multistep
+  forecasts, and weighted rate/pnb kernels; shared children weight per edge,
+  all-same activity keeps all weights, and coarse forecasts reconcile to active
+  child shares.
+- `.2`: pending deferred-grounding env results forward saved shock and residual
+  fields, pending hierarchy contexts strip current-step shock keys and use prior
+  regions, current hierarchy execution gates on `defer-active?` so nil
+  `sid-deferred` still runs, and terminal close fires once.
+- `.3`: `spatial.online/change-hints` clones `:skip-masks` before rebuilding and
+  leaves frozen maps hint-only without mutating caller masks.
+- `.4`: `temporal_memory/compute-pair-action` forwards basal and apical growth
+  overrides independently while preserving nil defaults.
+
+## Prior baseline: refreshed from clean commit `93626e8` (2026-12-21)
 
 Refreshed from a clean archive of commit `93626e8` (Stage 6 follow-up
 `holon-qdz.10` unified posterior distillation target, retirement ablation

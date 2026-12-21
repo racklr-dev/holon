@@ -1288,8 +1288,11 @@ top-down projection, default preferences, and accepted artifacts unchanged.
   diffusion with the Bellman max backup above; `.10` uses multi-need total
   drive for sojourn preference shaping and forwards top-level runtime
   anti-dwell/distill keys; `.4` closes deferred-grounding pending and current
-  terminal hierarchy transitions in order. Defaults and accepted hierarchy/C0
-  artifacts remain unchanged.
+  terminal hierarchy transitions in order. Post-active-inference cleanup
+  `holon-k9t.2` forwards pending shock/residual fields, strips current-step
+  shock keys/uses prior regions in pending hierarchy contexts, and gates
+  current hierarchy execution on `defer-active?`. Defaults and accepted
+  hierarchy/C0 artifacts remain unchanged.
 
 ## 10. Research references (URLs)
 

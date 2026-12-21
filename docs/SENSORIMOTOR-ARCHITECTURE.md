@@ -857,7 +857,8 @@ the earlier stack:
   deferred grounding tick, and `stable-curiosity-key` passes full post-scope
   ctx to custom grounding `state-fn`;
 - perceptual lattice observed-parent blending uses only currently observed
-  children and `predict-rates` weights children by activity share; polar frame
+  children and `predict-rates` weights children by per-edge co-observation
+  share; polar frame
   scales tolerance from largest singular value and Gram-Schmidt completes
   rank-deficient frames;
 - `grounding/outcome-utilities` uses multi-need post-move total drive for
@@ -868,6 +869,22 @@ the earlier stack:
   (Thompson `:scores` preferred), habitual distill divides by active `phi`
   count, TM action scores divide by predicted cells and preserve custom combine
   weights, and `make-policy` documents the unclipped current-step rho.
+
+Post-active-inference cleanup `holon-k9t` tightens these seams:
+- `.1` adds per-edge `:child-coobs` on lattice parents (extended by
+  `link-child!`/`add-node`, persisted by `lattice.store`) and carries normalized
+  child weights through `predict-rates`, posterior-NB/multistep forecasts and
+  weighted rate/pnb kernels so shared children are weighted per edge, all-same
+  child activity sums correctly, and coarse forecasts reconcile to active child
+  shares.
+- `.2` forwards saved shock/residual fields through pending deferred-grounding
+  env results, strips current-step shock keys and uses prior regions in pending
+  hierarchy contexts, gates current hierarchy execution on `defer-active?`, and
+  keeps terminal close single-fire.
+- `.3` copies `:skip-masks` before `spatial.online/change-hints` rebuilds them
+  and leaves frozen maps hint-only without mutating caller masks.
+- `.4` forwards `:basal-growth`/`:apical-growth` independently in
+  `compute-pair-action`, preserving nil defaults.
 
 ## Hierarchy epic (`holon-e7h`): opt-in event-driven multi-timescale integration
 
