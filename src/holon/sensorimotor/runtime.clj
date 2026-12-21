@@ -865,20 +865,27 @@
                     (clone-state agenda-cfg)
                     (agenda/make-agenda agenda-cfg)))
         grounding0 (when (some? grounding-cfg)
-                     {:registry (clone-state (or (:registry grounding-cfg)
-                                                 (grounding/make-state-registry
-                                                  (select-keys grounding-cfg [:max-active]))))
-                      :outcome-schema (or (:outcome-schema grounding-cfg)
-                                          (grounding/make-outcome-schema
-                                           (vec (or needs-spec []))
-                                           (vec (or (:events grounding-cfg) []))
-                                           (cond-> {:threshold (:threshold grounding-cfg)}
-                                             (contains? grounding-cfg :factored?)
-                                             (assoc :factored? (boolean (:factored? grounding-cfg)))
-                                             (contains? grounding-cfg :modality-weights)
-                                             (assoc :modality-weights
-                                                    (:modality-weights grounding-cfg)))))
-                      :current-id nil})
+                     (let [needs-vec (vec (or needs-spec []))
+                           events-vec (vec (or (:events grounding-cfg) []))
+                           factored? (if (contains? grounding-cfg :factored?)
+                                       (boolean (:factored? grounding-cfg))
+                                       (boolean (and (nil? (:outcome-schema grounding-cfg))
+                                                     (or (seq needs-vec)
+                                                         (seq events-vec)))))]
+                       {:registry (clone-state
+                                   (or (:registry grounding-cfg)
+                                       (grounding/make-state-registry
+                                        (select-keys grounding-cfg [:max-active]))))
+                        :outcome-schema
+                        (or (:outcome-schema grounding-cfg)
+                            (grounding/make-outcome-schema
+                             needs-vec events-vec
+                             (cond-> {:threshold (:threshold grounding-cfg)
+                                      :factored? factored?}
+                               (contains? grounding-cfg :modality-weights)
+                               (assoc :modality-weights
+                                      (:modality-weights grounding-cfg)))))
+                        :current-id nil}))
         hierarchy0 (hierarchy-runtime/make-coordinator
                     {:opts opts :ecfg ecfg :grounding grounding0
                      :regions regions0 :beliefs beliefs0 :aspace aspace

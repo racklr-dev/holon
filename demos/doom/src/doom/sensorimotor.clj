@@ -9,9 +9,6 @@
   domain-free."
   (:require [doom.actions :as actions]
             [doom.env :as denv]
-            [holon.agent.arbiter :as arbiter]
-            [holon.agent.attention :as attention]
-            [holon.agent.credit :as credit]
             [holon.agent.env :as env-api]
             [holon.agent.features :as features]
             [holon.agent.goals :as goals]
@@ -19,6 +16,7 @@
             [holon.agent.habitual :as habitual]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
+            [holon.region.belief :as belief]
             [holon.region.decision :as region-decision]
             [holon.region.state :as rst]
             [holon.scope.runtime :as srt]
@@ -127,7 +125,8 @@
                    (goals/drive-block-descriptors needs)))))))
 
 (defn outcome-schema [needs]
-  (grounding/make-outcome-schema (vec needs) outcome-events {:threshold 0.05}))
+  (grounding/make-outcome-schema (vec needs) outcome-events
+                                 {:factored? true :threshold 0.05}))
 
 (defn- need-good-sign [need h]
   (let [sp (double (:setpoint need 0.0))
@@ -162,12 +161,39 @@
                        :shaping shaping :base (double base)})
     :else (double base)))
 
+(defn- factored-pref-map
+  [{:keys [schema needs values event-utilities shaping beta]}]
+  (let [by-id (into {} (map (fn [n] [(:id n) n]) needs))
+        ur (grounding/outcome-utilities schema needs values)]
+    (into {}
+          (for [m (:modalities schema)
+                :let [mid (:id m)
+                      u (get ur mid)
+                      utils (case (:source m)
+                              :need (mapv (fn [o base]
+                                           (need-bin-utility
+                                            {:need (get by-id (:need m))
+                                             :bin (double (:bin o 0))
+                                             :h (double (get values (:need m) 0.0))
+                                             :shaping shaping :base (double base)}))
+                                          (:outcomes m) u)
+                              :event (let [eu (double (get event-utilities (:event m) 0.0))]
+                                       (mapv (fn [o base]
+                                               (+ (double base)
+                                                  (if (= :count (:type m))
+                                                    (* (double (or (:count o 0))) eu)
+                                                    (if (zero? (long (or (:value o 0)))) 0.0 eu))))
+                                             (:outcomes m) u))
+                              (mapv double u))]]
+            [mid (log-softmax utils beta)]))))
+
 (defn utility-preferences-fn
   "Build an opt-in adapter preferences-fn over the grounding outcome schema.
   Base utility comes from grounding/outcome-utilities (drive reduction).
   Event entries add :event-utilities, and zero-utility in-range need bins add
   directional shaping toward the need setpoint (:need-shaping). Utilities are
-  softmaxed with :beta and returned as log-preferences."
+  softmaxed with :beta and returned as log-preferences (flat vector or factored
+  modality map)."
   [{:keys [event-utilities need-shaping beta]
     :or {event-utilities {} need-shaping 0.0 beta 1.0}}]
   (let [event-utilities (into {}
@@ -178,14 +204,18 @@
     (fn [ctx]
       (when-let [schema (:outcome-schema ctx)]
         (let [needs (vec (or (get-in ctx [:config :needs]) []))
-              by-id (into {} (map (fn [n] [(:id n) n]) needs))
-              values (or (:next-need-values ctx) (:need-values ctx) {})
-              base (grounding/outcome-utilities schema needs values)
-              uctx {:by-id by-id :values values
-                    :event-utilities event-utilities :shaping shaping}]
-          (log-softmax (mapv #(outcome-utility uctx %1 %2)
-                             (:entries schema) base)
-                       beta))))))
+              values (or (:next-need-values ctx) (:need-values ctx) {})]
+          (if (grounding/factored-schema? schema)
+            (factored-pref-map {:schema schema :needs needs :values values
+                                :event-utilities event-utilities
+                                :shaping shaping :beta beta})
+            (let [by-id (into {} (map (fn [n] [(:id n) n]) needs))
+                  base (grounding/outcome-utilities schema needs values)
+                  uctx {:by-id by-id :values values
+                        :event-utilities event-utilities :shaping shaping}]
+              (log-softmax (mapv #(outcome-utility uctx %1 %2)
+                                 (:entries schema) base)
+                           beta))))))))
 
 (defn normalized-scalars [obs]
   (let [sc (:scalars obs {})]
@@ -334,9 +364,10 @@
        :initial-regions
        [{:id :region:0 :members [:col:0 :col:1]
          :channels {:reward cnt :seen bin}}]
-       :action-model {:actions a-count :states model-states
-                      :outcomes (long (:size outcomes))
-                      :prior 1.0 :forget 0.99}})}))
+       :action-model (belief/make-action-model
+                      {:actions a-count :states model-states
+                       :outcome-schema outcomes
+                       :prior 1.0 :forget 0.99})})}))
 
 (defn- initial-htm [model as seed]
   (tm/sequence-memory
@@ -365,13 +396,6 @@
                             :needs needs :outcomes outcomes :model model})
         groups (action-groups scenario)
         a-count (long (sm/joint-action-count as))
-        attn-opts (merge {:budget 8 :fund 12.0 :sti 0.2
-                          :rent-rate 0.02 :wage-rate 0.2 :lti-floor 0.0}
-                         (:attention scenario))
-        credit-opts (merge {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
-                            :scale-rate 0.05 :scale-floor 1.0}
-                           (:credit scenario)
-                           {:w-curiosity 0.25})
         scope-opts {:n 16 :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
         lat-cfg {:channels 1 :decays [0.5 0.93] :forget 0.98
                  :level-discount 0.95 :prior-weight 1.0
@@ -393,17 +417,7 @@
       :decision {:head (region-decision/make-head
                         {:option-values (vec (repeat a-count 0.0))})
                  :selection nil :efe nil :action nil}
-      :habitual (habitual/make-habitual habitual-opts)
-      :attention (attention/make-attention
-                  [:htm :region :action :drive :reward] attn-opts)
-      :credit (credit/make-credit credit-opts)
-      :arbiter (reduce arbiter/add-candidate
-                       (arbiter/make-arbiter
-                        (merge {:feature-width (:n desc) :prior-var 0.04
-                                :sigma2 0.02 :forget 0.99 :explore :greedy
-                                :tau 1.0 :seed (+ 1000 (long seed))}
-                               (:arbiter-opts model)))
-                       (range a-count))}}))
+      :habitual (habitual/make-habitual habitual-opts)}}))
 
 (defn runtime-config [scenario as needs]
   (let [a-count (long (sm/joint-action-count as))]
@@ -416,11 +430,6 @@
      :agenda {:max-entries 16 :floor 0.01 :decay-rate 0.02
               :aging-rate 0.01 :aging-cap 2.0 :hysteresis 0.1
               :cooldown 2 :ttl 500}
-     :curiosity {:beta 0.5 :max-bonus 1.0 :decay 0.99
-                 :critical-drive 0.75 :uncertainty-weight 0.0}
-     :skill {:width 16 :actions a-count :mode :event :horizon 1
-             :epsilon 0.0
-             :outcomes (into {} (for [need needs] [(:id need) {}]))}
      :efe-opts {:horizon 2 :gamma 0.9 :costs (vec (repeat a-count 0.0))
                 :beam-width 4}
      :combine {}
