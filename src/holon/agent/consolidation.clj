@@ -2,18 +2,25 @@
   "Provenance-safe realized-trajectory queue, quiet-boundary scheduler, and
   deterministic HTM replay for complementary-learning consolidation."
   (:require [clojure.edn :as edn]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.semimarkov :as semimarkov]
             [holon.canonical :as canon]
             [holon.columns.temporal-memory :as tm]
+            [holon.region.belief-action-model :as belief]
             [holon.rng :as rng]))
 
 (set! *unchecked-math* true)
+
+(declare update-wing-statistics! eligible-trajectory?)
 
 (def defaults
   {:enabled? false :queue-cap 64 :baseline-cap 16
    :max-consolidations-per-ep 3 :max-replay-steps 64
    :prior-cap 2.0 :prior-shrink 5.0 :prior-floor 1.0e-3
    :pi0-sample-cap 64 :pi0-eta 0.1 :pi0-ratio-clamp 1.25
-   :duration-prior-cap 2.0 :seed 20261221})
+   :duration-prior-cap 2.0 :distill-rate 0.15 :distill-discount 0.9
+   :min-confidence 0.75 :min-margin 0.1 :max-uncertainty 0.25 :max-delta 0.1
+   :shock-factor 0.5 :seed 20261221})
 
 (defn make-state
   ([] (make-state {}))
@@ -39,10 +46,15 @@
                                          [:realized (long (:tick trajectory 0)) sequence])
                       :consolidated-count (get-in state [:counters :consolidations] 0)
                       :priors-consolidated? (boolean (:priors-consolidated? state)))]
-      (-> state
-          (update :pending #(vec (take-last queue-cap (conj (vec %) item))))
-          (update :baseline #(vec (take-last baseline-cap (conj (vec %) item))))
-          (update-in [:counters :realized-enqueued] (fnil inc 0))))))
+      (cond-> (-> state
+                  (update :pending #(vec (take-last queue-cap (conj (vec %) item))))
+                  (update :baseline #(vec (take-last baseline-cap (conj (vec %) item))))
+                  (update-in [:counters :realized-enqueued] (fnil inc 0)))
+        (and (:wing item) (eligible-trajectory? item)
+             (canon/finite-number? (:duration item))
+             (>= (double (:duration item)) 1.0))
+        (update-wing-statistics! [(:wing item) (:kind item :stay)]
+                                 (double (:duration item)))))))
 
 (defn quiet-boundary?
   "Return :terminal, :macro-option, :idle, or nil when no quiet consolidation
@@ -58,7 +70,7 @@
       (cond
         terminal? :terminal
         (= :option-terminated kind) :macro-option
-        (and (zero? (mod tick 500))
+        (and (pos? tick) (zero? (mod tick 500))
              (not= last-idle tick)) :idle))))
 
 (defn mark-consolidated!
@@ -87,6 +99,48 @@
   (let [cap (long (get-in state [:config :pi0-sample-cap] 64))]
     (update state :pi0-samples
             (fn [xs] (vec (take-last cap (conj (vec xs) (double value))))))))
+
+(defn- trajectory-steps [trajectory]
+  (let [steps (:steps trajectory)]
+    (if (seq steps)
+      (mapv #(merge (dissoc trajectory :steps) %) steps)
+      [trajectory])))
+
+(defn- eligible-trajectory? [trajectory]
+  (let [steps (trajectory-steps trajectory)
+        total (fn [k] (reduce + 0.0 (map #(double (get % k 0.0)) steps)))
+        clean? (every? #(and (= :realized (:provenance %))
+                             (not (:failure? %)) (not (:shock? %))
+                             (<= (double (:damage % 0.0)) 0.0)) steps)
+        positive? (or (pos? (total :drive-reduction))
+                      (pos? (total :log-score-lift))
+                      (pos? (total :reward))
+                      (pos? (total :realized-utility)))]
+    (and clean? positive?
+         (>= (total :realized-utility) (total :expected-utility)))))
+
+(defn distill-trajectory
+  [habitual-state trajectory opts]
+  (let [cfg (merge defaults opts)
+        steps (trajectory-steps trajectory)
+        n (count steps)]
+    (if-not (eligible-trajectory? trajectory)
+      habitual-state
+      (reduce (fn [h [i step]]
+                (let [rate (* (double (:distill-rate cfg))
+                              (Math/pow (double (:distill-discount cfg))
+                                        (double (- n i 1))))]
+                  (habitual/distill
+                   h (:phi step)
+                   {:action-probs (:target-probs step)
+                    :margin (:margin step 0.0)
+                    :uncertainty (:uncertainty step 0.0)}
+                   {:rate rate
+                    :min-confidence (:min-confidence cfg)
+                    :min-margin (:min-margin cfg)
+                    :max-uncertainty (:max-uncertainty cfg)
+                    :max-delta (:max-delta cfg)})))
+              habitual-state (map-indexed vector steps)))))
 
 (defn shrunk-dirichlet-prior
   ([counts] (shrunk-dirichlet-prior counts {}))
@@ -205,3 +259,201 @@
                       (mark-consolidated! tick))]
        {:tm tm' :state state'})))
 )
+
+(defn- bump-index [v i n]
+  (let [v (or v (vec (repeat n 0.0)))]
+    (update v (long i) (fnil inc 0.0))))
+
+(defn- prior-evidence-step [acc step]
+  (let [wing (:wing step)
+        action (:action step)
+        state (:state-index step)
+        next-state (:next-state-index step)
+        outcome (:outcome step)]
+    (if-not (and wing (integer? action))
+      acc
+      (let [acc (cond-> acc
+                  (some? state) (assoc-in [:group-of state] wing)
+                  (some? next-state) (assoc-in [:group-of next-state] wing)
+                  (some? (:state-id step))
+                  (assoc-in [:external-group-of (:state-id step)] wing)
+                  (some? (:next-state-id step))
+                  (assoc-in [:external-group-of (:next-state-id step)] wing))
+            acc (if (and (integer? state) (integer? next-state))
+                  (update-in acc [:stay-counts [wing action]]
+                             bump-index (if (= state next-state) 0 1) 2)
+                  acc)]
+        (cond
+          (integer? outcome)
+          (update-in acc [:outcomes wing action] bump-index outcome
+                     (long (:flat-K acc 2)))
+
+          (map? outcome)
+          (reduce (fn [a [mid o]]
+                    (if (integer? o)
+                      (update-in a [:modalities wing mid action] bump-index o
+                                 (long (get-in acc [:modality-K mid] 2)))
+                      a))
+                  acc outcome)
+          :else acc)))))
+
+(defn- evidence-prior-table [evidence]
+  (let [vectors (fn [m]
+                  (into {}
+                        (for [[wing rows] m]
+                          [wing (into {}
+                                      (for [[action counts] rows]
+                                        [action (shrunk-dirichlet-prior counts)]))])))]
+    {:group-of (:group-of evidence)
+     :outcomes (vectors (:outcomes evidence))
+     :modalities (into {}
+                       (for [[wing modalities] (:modalities evidence)]
+                         [wing (into {}
+                                     (for [[mid rows] modalities]
+                                       [mid (into {}
+                                                  (for [[action counts] rows]
+                                                    [action (shrunk-dirichlet-prior counts)]))]))]))
+     :stay-bias (reduce-kv
+                 (fn [table [wing action] counts]
+                   (assoc-in table [wing action] (shrunk-dirichlet-prior counts)))
+                 {} (:stay-counts evidence))}))
+
+(defn- consolidate-action-priors [model state]
+  (if (or (nil? model) (:priors-consolidated? state))
+    [model state]
+    (let [evidence (reduce (fn [acc trajectory]
+                             (if (eligible-trajectory? trajectory)
+                               (reduce prior-evidence-step acc (trajectory-steps trajectory))
+                               acc))
+                           {:flat-K (:outcomes model)
+                            :modality-K (into {}
+                                              (for [m (:modalities model)]
+                                                [(:id m) (:K m)]))}
+                           (:pending state))
+            evidence (dissoc evidence :flat-K :modality-K)]
+      (if (empty? evidence)
+        [model state]
+        [(belief/make-action-model
+          (assoc model :prior-table (evidence-prior-table evidence)))
+         (assoc state :priors-consolidated? true)]))))
+
+(defn- consolidate-duration-priors [model state]
+  (if (nil? model)
+    model
+    (let [external-groups (reduce (fn [groups trajectory]
+                                    (let [step (first (trajectory-steps trajectory))]
+                                      (cond-> groups
+                                        (and (:wing step) (:state-id step))
+                                        (assoc (:state-id step) (:wing step))
+                                        (and (:wing step) (:next-state-id step))
+                                        (assoc (:next-state-id step) (:wing step)))))
+                                  {} (filter eligible-trajectory? (:pending state)))
+          model (update model :group-duration-priors
+                        (fn [table]
+                          (-> (or table {})
+                              (update :group-of #(merge % external-groups))
+                              (assoc :duration-prior-cap
+                                     (:duration-prior-cap model 2.0)))))]
+      (reduce (fn [m [[wing kind] stats]]
+                (update-wing-duration-prior m wing kind stats))
+              model (:wing-statistics state)))))
+
+(defn- relax-pi0 [pi0]
+  (if (sequential? pi0)
+    (mapv #(Math/sqrt (double %)) pi0)
+    (Math/sqrt (double pi0))))
+
+(defn- update-inference-prior [model state]
+  (if (or (nil? model) (empty? (:pi0-samples state)))
+    model
+    (let [opts (merge (:config state)
+                      (select-keys model [:min-pi :max-pi]))
+          update-edge #(update-pi0-edge % (:pi0-samples state) opts)]
+      (update model :pi0
+              (fn [pi0]
+                (if (sequential? pi0)
+                  (mapv update-edge pi0)
+                  (update-edge pi0)))))))
+
+(defn- shock-affected? [shock-wings current-epoch trajectory]
+  (or (contains? shock-wings (:wing trajectory))
+      (and (nil? (:wing trajectory))
+           (< (long (:regime-epoch trajectory 0)) (long current-epoch)))))
+
+(defn- shock-sweep [components cfg]
+  (let [state (:state components)
+        current-epoch (long (:regime-epoch components 0))
+        shock-wings (into #{} (keep #(when (:shock? %) (:wing %))) (:pending state))
+        affected? #(shock-affected? shock-wings current-epoch %)
+        removed (filter affected? (concat (:pending state) (:baseline state)))
+        state' (-> state
+                   (update :pending #(vec (remove affected? %)))
+                   (update :baseline #(vec (remove affected? %)))
+                   (assoc :pi0-samples [] :quiet-reason :shock
+                          :priors-consolidated? false))
+        factor (double (:shock-factor cfg))
+        action-rows (distinct
+                     (keep (fn [trajectory]
+                             (when (and (integer? (:action trajectory))
+                                        (integer? (:state-index trajectory)))
+                               [(:action trajectory) (:state-index trajectory)]))
+                           removed))
+        semimarkov-states (distinct (keep :state-id removed))
+        action-model (reduce (fn [model [action state]]
+                               (if model
+                                 (belief/discount-model-row
+                                  model {:factor factor :action action :state state})
+                                 model))
+                             (:action-model components) action-rows)
+        semimarkov-model (reduce (fn [model state]
+                                   (if model
+                                     (semimarkov/shock-discount-state model state factor)
+                                     model))
+                                 (:semimarkov components) semimarkov-states)
+        inference-model (some-> (:inference-model components)
+                                (update :pi0 relax-pi0))]
+    (assoc components
+           :state state' :action-model action-model :semimarkov semimarkov-model
+           :inference-model inference-model)))
+
+(defn consolidate!
+  [components]
+  (let [state (:state components)
+        cfg (merge defaults (:config state) (:options components))]
+    (cond
+      (nil? state)
+      components
+
+      (:shock? components)
+      (shock-sweep components cfg)
+
+      (>= (long (get-in state [:counters :consolidations] 0)) 3)
+      components
+
+      :else
+      (let [[action-model state] (consolidate-action-priors
+                                  (:action-model components) state)
+            semimarkov-model (consolidate-duration-priors
+                              (:semimarkov components) state)
+            eligible (vec (filter eligible-trajectory? (:pending state)))
+            work (assoc state :pending eligible)
+            batch (replay-batch work)
+            selected (:trajectories batch)
+            habitual-state (when (:habitual components)
+                             (reduce (fn [h trajectory]
+                                       (distill-trajectory h trajectory cfg))
+                                     (:habitual components) selected))
+            replay-fn (or (:replay-fn components) tm/replay-trajectory)
+            replayed (if (and (seq eligible) (not= false (:replay? components)))
+                       (replay-consolidation (:tm components) work replay-fn)
+                       {:tm (:tm components)
+                        :state (-> (mark-consolidated!
+                                    work (long (or (:tick (last (:pending state))) 0)))
+                                   (assoc :rng-state (:rng-state batch)))})
+            inference-model (update-inference-prior
+                             (:inference-model components) state)]
+        (assoc components
+               :tm (:tm replayed)
+               :state (assoc (:state replayed) :pi0-samples [])
+               :action-model action-model :semimarkov semimarkov-model
+               :inference-model inference-model :habitual habitual-state)))))

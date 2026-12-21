@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.arbiter :as arb]
+            [holon.agent.consolidation :as consolidation]
             [holon.agent.habitual :as habitual]
             [holon.agent.q :as q]
             [holon.sdr :as sdr]
@@ -362,3 +363,36 @@
     (is (thrown? Exception
                  (habitual/learn seeded [0] 0 0.0 [0] false
                                  {:trace-cut-mode :soft :trace-cut-decay 0.0})))))
+
+
+(deftest ex-post-distillation-rejects-confident-damaging-choices
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 1})
+        trajectory {:provenance :realized :kind :option-terminated
+                    :phi [0] :target-probs {0 0.95 1 0.05}
+                    :margin 0.9 :uncertainty 0.0
+                    :expected-utility 0.5 :realized-utility -1.0
+                    :reward -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                    :damage 1.0 :failure? true :shock? false}
+        rejected (consolidation/distill-trajectory h0 trajectory {})
+        accepted (consolidation/distill-trajectory
+                  h0 (assoc trajectory :expected-utility -2.0 :realized-utility 1.0
+                            :reward 1.0 :damage 0.0 :failure? false)
+                  {})]
+    (is (= h0 rejected))
+    (is (= 1 (long (:distill-step accepted))))
+    (is (not= (:weights h0) (:weights accepted)))))
+
+
+(deftest positive-macro-trajectory-consolidates-realized-steps
+  (let [h0 (habitual/make-habitual {:actions 2 :n-inputs 1})
+        step (fn [reward]
+               {:phi [0] :target-probs {0 0.9 1 0.1}
+                :margin 0.8 :uncertainty 0.0
+                :expected-utility 0.0 :realized-utility reward
+                :reward reward :drive-reduction reward :log-score-lift 0.0
+                :damage 0.0 :failure? false :shock? false})
+        trajectory {:provenance :realized :kind :option-terminated
+                    :steps [(step 0.2) (step 0.1)]}
+        result (consolidation/distill-trajectory h0 trajectory {})]
+    (is (= 2 (long (:distill-step result))))
+    (is (not= (:weights h0) (:weights result)))))

@@ -9,14 +9,13 @@ no default behavior or accepted artifact changed.
 - `holon.agent.inference-policy/distill-target` is now a public shared helper
   that derives `:action-probs`/`:probs`, margin and fallback uncertainty from
   the unified policy posterior selection (not just a standalone EFE map).
-- `holon.sensorimotor.runtime` imports `holon.agent.hierarchy-runtime` and
-  `holon.agent.inference-policy`; `standard-learn`'s `distill-habitual` now
-  builds its target from `ctx :selection` (the log-linear posterior over EFE,
-  habitual, arbiter, skill and extra/TM proposals) through that helper.
-  `inference-policy/policy-step` uses the same helper, removing duplicate
-  target logic. Distillation remains gated by `:habitual-distill-rate` and
-  the `:habitual-distill-min-*` / `:habitual-distill-max-*` thresholds; no
-  default enables it.
+- Quiet consolidation builds its target from each realized `ctx :selection`
+  (the log-linear posterior over EFE, habitual, arbiter, skill and extra/TM
+  proposals). Per-tick `standard-learn` advances only the habitual step;
+  ex-post distillation uses `consolidation/distill-trajectory` after outcome
+  checks. `inference-policy/policy-step` retains the shared offline target
+  helper. Distillation remains gated by `:habitual-distill-rate` and the
+  `:habitual-distill-min-*` / `:habitual-distill-max-*` thresholds.
 
 ## Empirical retirement protocol
 

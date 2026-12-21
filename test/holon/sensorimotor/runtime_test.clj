@@ -227,8 +227,8 @@
     (is (= 1.0 (:last-reward r1)))
     (is (= 1 (long (:step (:habitual r1))))
         "habitual prior step advances each tick")
-    (is (= 1 (long (:distill-step (:habitual r1))))
-        "unified posterior distillation is the default update")
+    (is (zero? (long (or (:distill-step (:habitual r1)) 0)))
+        "per-tick learning waits for realized-outcome consolidation")
     (is (not (contains? r1 :habitual-pending))
         "no deferred TD pending state remains")
     (is (not (contains? r1 :attention)))
@@ -906,7 +906,7 @@
 
 
 (deftest runtime-terminal-soft-episode-reset
-  (let [opts (soft-reset-opts)
+  (let [opts (assoc-in (soft-reset-opts) [:config :consolidation :enabled?] true)
         r1 (rt/step (rt/make-runtime opts))
         r2 (rt/step (rt/restore (rt/snapshot r1)))
         r2-snap (rt/snapshot r2)
@@ -1312,12 +1312,15 @@
 (deftest runtime-hierarchy-goal-blocks-habitual-and-default-off-parity
   (let [base (synthetic-opts)
         env (:env (hierarchy-runtime-opts))
-        opts (assoc-in (hierarchy-runtime-opts) [:env]
-                       (assoc env :step
-                              (fn [e action-ctx]
-                                (assoc ((:step env) e action-ctx)
-                                       :reward 1.0))))
-        r10 (rt/advance (rt/make-runtime opts) 10)
+        opts (-> (hierarchy-runtime-opts)
+                 (assoc-in [:env]
+                           (assoc env :step
+                                  (fn [e action-ctx]
+                                    (let [result ((:step env) e action-ctx)]
+                                      (assoc result :reward 1.0
+                                             :terminal? (== 4 (long (:tick e 0))))))))
+                 (assoc-in [:config :consolidation :enabled?] true))
+        r10 (rt/advance (rt/make-runtime opts) 5)
         cfg (get-in r10 [:holon.sensorimotor.runtime/config])
         desc (:descriptor cfg)
         space (:feature-space cfg)
@@ -1796,3 +1799,42 @@
     (is (nil? (get-in r2 [:consolidation :quiet-reason])))
     (is (zero? (long (get-in r2 [:consolidation :counters :consolidations]))))
     (is (= 2 (count (get-in r2 [:consolidation :pending]))))))
+
+
+(deftest terminal-consolidation-does-not-distill-worse-than-expected-outcome
+  (let [opts (soft-reset-opts)
+        env (update (:env opts) :step
+                    (fn [step-fn]
+                      (fn [env action]
+                        (let [result (step-fn env action)]
+                          (if (:terminal? result)
+                            (assoc result :reward -1.0 :drive-reduction -1.0)
+                            result)))))
+        runtime (rt/make-runtime
+                 (-> opts
+                     (assoc :env env)
+                     (assoc-in [:config :consolidation :enabled?] true)))
+        terminal (rt/advance runtime 2)]
+    (is (true? (:terminal? terminal)))
+    (is (zero? (long (or (get-in terminal [:habitual :distill-step]) 0))))))
+
+
+(deftest consolidation-cap-resets-for-each-new-episode
+  (let [opts (soft-reset-opts)
+        opts (update opts :env
+                     (fn [env]
+                       (update env :step
+                               (fn [step-fn]
+                                 (fn [e action-ctx]
+                                   (let [result (step-fn e action-ctx)
+                                         terminal? (odd? (long (:step action-ctx)))]
+                                     (cond-> (assoc result :terminal? terminal?)
+                                       terminal? (assoc :env (assoc (:env result) :step 0)))))))))
+        opts (assoc-in opts [:config :consolidation :enabled?] true)
+        runtime (rt/make-runtime opts)
+        r2 (rt/advance runtime 2)
+        r3 (rt/step r2)
+        r4 (rt/step r3)]
+    (is (= 1 (get-in r2 [:consolidation :counters :consolidations])))
+    (is (zero? (long (get-in r3 [:consolidation :counters :consolidations]))))
+    (is (= 1 (get-in r4 [:consolidation :counters :consolidations])))))

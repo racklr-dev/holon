@@ -376,7 +376,13 @@
     (is (map? (:selection @seen)))
     (is (map? (:efe @seen))))
   (testing "unified log-linear policy is the runtime path and distill is default"
-    (let [base (synthetic-opts)
+    (let [base (update (synthetic-opts) :env
+                       (fn [env]
+                         (update env :step
+                                 (fn [step-fn]
+                                   (fn [e a]
+                                     (assoc (step-fn e a) :terminal? true))))))
+          base (assoc-in base [:config :consolidation :enabled?] true)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step rt/step))
@@ -391,7 +397,13 @@
           "distill can be disabled explicitly")
       (is (not= (:weights (:habitual r0)) (:weights (:habitual off))))))
   (testing "distill active changes habitual weights and tracks step"
-    (let [base (synthetic-opts)
+    (let [base (update (synthetic-opts) :env
+                       (fn [env]
+                         (update env :step
+                                 (fn [step-fn]
+                                   (fn [e a]
+                                     (assoc (step-fn e a) :terminal? true))))))
+          base (assoc-in base [:config :consolidation :enabled?] true)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step (rt/step) (rt/step)))

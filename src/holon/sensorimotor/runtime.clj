@@ -607,9 +607,7 @@
         hab0 (:habitual ctx)]
     (if-not learn?
       {:habitual hab0}
-      (let [hab1 (update hab0 :step (fnil inc 0))
-            hab2 (hierarchy-runtime/distill-habitual config ctx hab1)]
-        {:habitual hab2}))))
+      {:habitual (update hab0 :step (fnil inc 0))})))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -792,7 +790,7 @@
         env-spec (:env opts)
         env0 (clone-state (env-initial env-spec))
         initial (or (:initial opts) {})
-        dist-defaults {:habitual-distill-rate 0.25
+        dist-defaults {:habitual-distill-rate 0.15
                        :habitual-distill-min-confidence 0.0
                        :habitual-distill-min-margin 0.0
                        :habitual-distill-max-uncertainty 1.0
@@ -1012,34 +1010,59 @@
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
         selection (:selection ctx)
-        candidate (get-in selection [:candidate-scores action])]
+        candidate (get-in selection [:candidate-scores action])
+        grounded (get-in ctx [:grounding :last-grounded])
+        last-event (last (get-in ctx [:hierarchy :events]))
+        reward (double (or (:reward ctx) 0.0))]
     {:provenance :realized :tick step-no
      :active-columns (vec (or (:spatial-columns ctx) (:features ctx) []))
      :action action :action-sdr (vec (or (:action-sdr ctx) []))
      :outcome (:outcome ctx)
+     :state-index (:state grounded) :next-state-index (:next-state grounded)
+     :state-id (:state-id grounded) :next-state-id (:next-state-id grounded)
+     :wing (or (:wing ctx) (get-in ctx [:spacetime-frame :cell-p1]))
+     :regime-epoch (long (or (get-in ctx [:spacetime-frame :regime-epoch])
+                             (get-in ctx [:hierarchy :shock :shock-count]) 0))
+     :kind (or (get-in last-event [:option :kind])
+               (get-in ctx [:hierarchy :active :kind]) :stay)
+     :duration (or (:duration last-event) (get-in ctx [:env-result :duration]))
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
-     :realized-utility (double (or (:reward ctx) 0.0))
+     :realized-utility reward :reward reward
      :phi (vec (or (:phi ctx) []))
      :target-probs (or (:scores selection) {})
+     :margin (double (or (:margin selection) 0.0))
+     :uncertainty (double (or (:planning-uncertainty selection)
+                              (:uncertainty selection)
+                              (get-in ctx [:efe :uncertainty]) 0.0))
      :macro-apical-bits (or (get-in ctx [:working-context :recall-bits]) [])
      :surprise (double (or (:uncertainty ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
-     :drive-reduction (double (or (:drive-reduction (:env-result ctx))
-                                  (get-in ctx [:env-result :drive-reduction]) 0.0))
-     :failure? (boolean (or (:failure? (:env-result ctx))
-                            (get-in ctx [:env-result :failure?])))
+     :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
+     :damage (double (or (:damage (:env-result ctx)) 0.0))
+     :failure? (boolean (:failure? (:env-result ctx)))
      :shock? (boolean (or (:shock? (:env-result ctx))
                           (get-in ctx [:inference :last-metrics :shock?])))}))
 
 (defn- update-consolidation [state ctx terminal? step-no]
   (if-not state
     nil
-    (let [state (consolidation/enqueue-realized!
+    (let [state (if (and (not terminal?) (= :terminal (:quiet-reason state)))
+                  (-> state
+                      (assoc :quiet-reason nil)
+                      (assoc-in [:counters :consolidations] 0))
+                  state)
+          state (consolidation/enqueue-realized!
                  state (realized-trajectory ctx step-no))
           last-event (last (get-in ctx [:hierarchy :events]))
           kind (if terminal? :terminal (:kind last-event))
           quiet (consolidation/quiet-boundary?
-                 state {:terminal? terminal? :kind kind :tick step-no})]
+                 state {:terminal? terminal? :kind kind :tick step-no})
+          precisions (get-in ctx [:inference :learner :model :precisions])
+          state (if (and quiet (seq precisions)
+                         (get-in ctx [:inference :learner :metrics :converged?])
+                         (not (:shock? (last (:pending state)))))
+                  (reduce consolidation/record-pi0-sample! state precisions)
+                  state)]
       (assoc state :quiet-reason quiet))))
 
 (defn- retrieval-request [ctx step-no]
@@ -1439,19 +1462,52 @@
                                             ctx5' terminal? step-no)
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
-        [htm-final consolidation'']
-        (if terminal?
-          (let [{:keys [tm state]} (if (= :terminal (:quiet-reason consolidation'))
-                                     (consolidation/replay-consolidation
-                                      htm'' consolidation')
-                                     {:tm htm'' :state consolidation'})]
-            [(tm/reset tm) state])
-          [htm'' consolidation'])
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)
         inference' (hierarchy-runtime/finalize-inference
                      (:inference ctx5) env-result terminal?)
+        current-shock? (boolean (or (:shock? env-result)
+                                    (get-in ctx5 [:inference :last-metrics :shock?])))
+        quiet-consolidate?
+        (and consolidation'
+             (if (contains? ecfg :learn?) (boolean (:learn? ecfg)) true)
+             (or (:quiet-reason consolidation') current-shock?))
+        consolidated
+        (if quiet-consolidate?
+          (consolidation/consolidate!
+           {:tm htm'' :state consolidation' :habitual habitual'
+            :replay? (boolean terminal?)
+            :action-model (:action-model beliefs2)
+            :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
+            :inference-model (get-in inference' [:learner :model])
+            :shock? current-shock?
+            :regime-epoch (:regime-epoch (last (:pending consolidation')) 0)
+            :options {:distill-rate (* (double (or (:habitual-distill-rate ecfg) 0.15))
+                                       (hierarchy-runtime/learning-gain ecfg ctx5))
+                      :min-confidence (:habitual-distill-min-confidence ecfg)
+                      :min-margin (:habitual-distill-min-margin ecfg)
+                      :max-uncertainty (:habitual-distill-max-uncertainty ecfg)
+                      :max-delta (:habitual-distill-max-delta ecfg)}})
+          {:tm htm'' :state consolidation' :habitual habitual'
+           :action-model (:action-model beliefs2)
+           :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
+           :inference-model (get-in inference' [:learner :model])})
+        htm-final (if terminal? (tm/reset (:tm consolidated)) (:tm consolidated))
+        consolidation'' (:state consolidated)
+        habitual-final (:habitual consolidated)
+        beliefs-final (cond-> beliefs2
+                        (:action-model consolidated)
+                        (assoc :action-model (:action-model consolidated)))
+        regions-final (cond-> regions2
+                        (:action-model consolidated)
+                        (assoc :action-model (:action-model consolidated)))
+        inference-final (cond-> inference'
+                          (:inference-model consolidated)
+                          (assoc-in [:learner :model] (:inference-model consolidated)))
+        hierarchy-final (cond-> hierarchy'
+                          (and hierarchy' (:semimarkov consolidated))
+                          (assoc-in [:levels 1 :semimarkov] (:semimarkov consolidated)))
         needs' (if drive-features' next-values (or (:needs env-result) needs))
         drives' (if drive-features' (:drives drive-features')
                   (or (:drives env-result) drives))
@@ -1467,10 +1523,10 @@
                       :spatial-pooler sp'
                       :htm htm-final
                       :scope scope'
-                      :regions regions2
-                      :beliefs beliefs2
+                      :regions regions-final
+                      :beliefs beliefs-final
                       :decision decision'
-                      :habitual habitual'
+                      :habitual habitual-final
                       :env env'
                       :needs needs'
                       :drives drives'
@@ -1491,8 +1547,8 @@
                           (assoc retrieval-tel :context-gain
                                  (double (:context-gain working-after-outcome 0.0))))
         state1 (cond-> state1
-                 hierarchy' (assoc :hierarchy hierarchy')
-                 inference' (assoc :inference inference')
+                 hierarchy-final (assoc :hierarchy hierarchy-final)
+                 inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)
                  retrieval-final (assoc :retrieval retrieval-final)
                  consolidation'' (assoc :consolidation consolidation''))]

@@ -7,13 +7,11 @@
             [holon.agent.efe-extensions :as ext]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference :as hinf]
-            [holon.agent.habitual :as habitual]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
-            [holon.agent.inference-policy :as inference-policy]
             [holon.agent.spacetime :as spacetime]
             [holon.sensorimotor :as sm]))
 
@@ -480,28 +478,6 @@
     (if enabled?
       (hinf/gain-factor (:inference ctx))
       1.0)))
-
-(defn distill-habitual
-  "Distill the unified policy posterior selection into habitual prior weights
-  (posterior-distilled policy prior sharing the EFE objective). Scales the
-  configured `:habitual-distill-rate` by the inference precision/novelty gain."
-  [config ctx habitual-state]
-  (let [rate (double (or (:habitual-distill-rate config) 0.0))]
-    (if-not (pos? rate)
-      habitual-state
-      (let [selection (:selection ctx)
-            target (when (map? selection)
-                     (inference-policy/distill-target
-                      selection {:efe (:efe ctx)}))]
-        (if target
-          (habitual/distill
-           habitual-state (:phi ctx) target
-           {:rate (* rate (learning-gain config ctx))
-            :min-confidence (or (:habitual-distill-min-confidence config) 0.0)
-            :min-margin (or (:habitual-distill-min-margin config) 0.0)
-            :max-uncertainty (or (:habitual-distill-max-uncertainty config) 1.0)
-            :max-delta (or (:habitual-distill-max-delta config) 0.1)})
-          habitual-state)))))
 
 (defn telemetry-extras
   "Inference telemetry block and top-level policy complexity."
