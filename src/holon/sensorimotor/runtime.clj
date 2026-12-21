@@ -377,8 +377,8 @@
            :reward (:reward pending)
            :state-id (:state-id pending)
            :next-state-id (:next-state-id pending)}
-    (some? (:region-id pending))
-    (assoc :region-id (:region-id pending))))
+    (some? (region-id-key pending))
+    (assoc region-id-key (region-id-key pending))))
 
 (defn- close-grounding-pending [ctx pending]
   (let [grounding (:grounding ctx)
@@ -1669,7 +1669,7 @@
                               :need-values need-values
                               :next-need-values next-values
                               :uncertainty (double (or (:uncertainty env-obs) 0.0))
-                              :region-id (get-in env-result [:transition :region-id])
+                              region-id-key (get-in env-result [:transition region-id-key])
                               :shock? (boolean (or (true? (:shock? env-result))
                                                    (true? (:shock env-result))))
                               :shock-residual (or (:shock-residual env-result)
