@@ -3,10 +3,14 @@
             [clojure.test :refer [deftest is testing]]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.hierarchy-consolidation :as cons]
             [holon.agent.hierarchy-goals :as goals]
+            [holon.agent.hierarchy-interrupts :as interrupts]
             [holon.agent.hierarchy-levels :as levels]
+            [holon.agent.hierarchy-option-planning :as option-planning]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-sync :as hsync]
             [holon.agent.hierarchy-transfer :as transfer]
             [holon.agent.metastable :as m]
             [holon.agent.semimarkov :as sm]
@@ -875,3 +879,135 @@
         "Level2 top-down prior is applied when Level1 initializes from nil")
     (is (h/validate-coordinator c3))
     (is (= c3 (h/restore (h/snapshot c3))))))
+
+(defn- scale-model-counts [coord factor]
+  (update-in coord [:levels 1 :semimarkov :transition-counts]
+             (fn [m]
+               (into {}
+                     (for [[k row] m]
+                       [k (into {}
+                                (for [[t v] row]
+                                  [t (* (double factor) (double v))]))])))))
+
+(deftest hierarchy-spawn-leaves-duration-and-outcome-priors-uninformative
+  (let [c0 (scale-model-counts
+            (spawn-ready-coord {:duration-prior {:shape 1.0 :rate 1.0}})
+            10.0)
+        c1 (h/consolidate c0)
+        l2 (get-in c1 [:levels 2])
+        m (:semimarkov l2)
+        pm (option-planning/planning-model l2)
+        basin (get-in l2 [:current :basin])
+        oids (sm/available-options m basin)
+        opt (get-in m [:options (first oids)])
+        reach (first (filter #(= :reach (:kind (get-in m [:options %])))
+                             oids))]
+    (is (= :spawned (get-in c1 [:spawn :last-result :status])))
+    (is (some? reach) "spawned level exposes a reach option")
+    (is (empty? (:durations m))
+        "lower-level transition totals do not collapse spawned duration nodes")
+    (let [node (sm/duration-node m basin reach)
+          upper (sm/duration-upper-bound node 2.0)
+          tmp (assoc-in c1 [:levels 2 :current]
+                        (assoc (get-in l2 [:current])
+                               :basin basin :option reach
+                               :kind :reach
+                               :target (get-in m [:options reach :target])
+                               :sojourn-start-tick 0))]
+      (is (= 0 (long (:observations node))))
+      (is (= {:shape 1.0 :rate 1.0}
+             {:shape (double (:prior-shape node))
+              :rate (double (:prior-rate node))}))
+      (is (>= (long upper) 5)
+          "unseeded prior keeps the timeout upper bound realistic")
+      (is (nil? (interrupts/timeout-info tmp 2 3))
+          "spawned reach option does not timeout at elapsed tick 3"))
+    (is (empty? (:outcome-counts m))
+        "spawned evidence does not inject uniform outcome counts")
+    (let [row (some #(when (= reach (:option %)) %)
+                    (get-in pm [:rows-by-state (get (:basin-index pm) basin)]))
+          fresh-novelty (efe-math/dirichlet-novelty-from-counts
+                         [0.0 0.0 0.0] 1.0)]
+      (is (empty? (:outcome-counts row)))
+      (is (approx= fresh-novelty (double (:parameter-novelty row)))
+          "spawned option preserves prior Dirichlet outcome novelty"))))
+
+(deftest hierarchy-terminal-close-maps-level2-and-bubbles-sojourn
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        SA [:basin :sa] SB [:basin :sb]
+        l1-part (partition-from {A [:a] B [:b] C [:c]}
+                                {A #{B C} B #{A C} C #{A B}})
+        l2-part (partition-from {SA [A B] SB [C]}
+                                {SA #{SB} SB #{SA}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 l1-part {:current-micro :a})
+        c2 (h/attach-partition c1 l2-part {:current-micro A})
+        c3 (h/step c2 (step-data :a :a 0.0 {} []))
+        reach (sm/reach-option-id SA SB)
+        c4 (-> c3
+               (assoc-in [:levels 2 :current :option] reach)
+               (assoc-in [:levels 2 :current :target] SB)
+               (assoc-in [:levels 2 :current :kind] :reach)
+               (assoc-in [:levels 1 :current :accum :reward] 2.5)
+               (assoc-in [:levels 1 :current :accum :need-deltas]
+                         {:health 0.2})
+               (assoc-in [:levels 1 :current :accum :events] [:prior]))
+        c5 (h/step c4 (assoc (step-data :a :c 0.5 {:health 0.1} [:finish])
+                             :terminal? true :damage 0.0))
+        l2-model (get-in c5 [:levels 2 :semimarkov])
+        ev2 (some #(when (and (= :option-terminated (:kind %))
+                              (= 2 (long (:level %))))
+                     %)
+                   (:events c5))]
+    (is (= SB (:to-basin ev2))
+        "terminal close threads the mapped Level1 next basin into Level2")
+    (is (approx= 3.0 (double (:reward ev2)))
+        "Level2 terminal event includes bubbled Level1 sojourn reward")
+    (is (approx= 0.3 (double (get-in ev2 [:need-deltas :health])))
+        "Level2 terminal event includes bubbled Level1 need deltas")
+    (is (pos? (double (get-in l2-model [:transition-counts [SA reach] SB] 0.0)))
+        "Level2 reach records the mapped target basin transition")
+    (is (zero? (double (get-in l2-model [:failure-counts [SA reach]] 0.0)))
+        "terminal reach into the target Level2 basin is not scored as failure")
+    (is (h/validate-coordinator c5))
+    (is (= c5 (h/restore (h/snapshot c5))))))
+
+(deftest hierarchy-resync-archives-level2-goals-and-clears-stale-sdrs
+  (let [A [:basin :a] B [:basin :b] C [:basin :c]
+        AB [:basin :merged]
+        SA [:basin :sa] SB [:basin :sb] SC [:basin :sc]
+        old-l1 (partition-from {A [:a] B [:b] C [:c]}
+                               {A #{B C} B #{A C} C #{A B}})
+        new-l1 (partition-from {AB [:a :b] C [:c]}
+                               {AB #{C} C #{AB}})
+        old-l2 (partition-from {SA [A] SB [B] SC [C]}
+                               {SA #{SB SC} SB #{SA SC} SC #{SA SB}})
+        c0 (make-coord (sync-cfg) 2)
+        c1 (h/attach-partition c0 old-l1 {:current-micro :a})
+        c2 (h/attach-partition c1 old-l2 {:current-micro A})
+        old-opt (sm/reach-option-id SA SB)
+        [gids bits] (goals/ensure-goal-sdr (:goal-ids c2) old-opt)
+        c3 (-> c2
+               (assoc :goal-ids gids)
+               (assoc-in [:goal-sdrs 2] bits)
+               (assoc-in [:levels 2 :current :option] old-opt)
+               (assoc-in [:levels 2 :current :target] SB)
+               (assoc-in [:levels 2 :current :kind] :reach))
+        reg (:registry (get-in c3 [:consolidation :partitioner]))
+        c4 (cons/sync-level1-partition c3 {:partition new-l1
+                                           :evidence-count 5
+                                           :registry reg})
+        new-opt (get-in c4 [:levels 2 :current :option])
+        [_ new-bits] (goals/ensure-goal-sdr (:goal-ids c4) new-opt)
+        c5 (hsync/sync-level-goal-sdr c3 2 {:current {:option nil}})]
+    (is (some? new-opt))
+    (is (not= old-opt new-opt))
+    (is (contains? (get-in c4 [:goal-ids :archived]) old-opt)
+        "retired Level2 option goal is archived on resync")
+    (is (not (contains? (get-in c4 [:goal-ids :id->slot]) old-opt)))
+    (is (= new-bits (get-in c4 [:goal-sdrs 2]))
+        "Level2 goal SDR tracks the surviving current option")
+    (is (not (contains? (:goal-sdrs c5) 2))
+        "sync-level-goal-sdr clears stale SDR when no option is current")
+    (is (h/validate-coordinator c4))
+    (is (= c4 (h/restore (h/snapshot c4))))))
