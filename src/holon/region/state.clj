@@ -2176,6 +2176,12 @@
                (if n [(+ (double s) az) (inc (long n))]
                    [az 1])))))
 
+(defn- record-scalar-decision-evidence!
+  [evidence ctx rid z]
+  (let [active (:active-region-ids ctx #{})]
+    (when (or (empty? active) (contains? active rid))
+      (record-decision-evidence! evidence rid z))))
+
 (defn- phase-channels-slow
   "Channel-event lazy attach/update and scalar channel outcome updates.
   Accumulates per-region predictive residual evidence for decision heads."
@@ -2270,7 +2276,8 @@
                                                    node ckal (val ce) forget shock-discount)]
                                 (when (= :shock (:regime ckal'))
                                   (vswap! shock-rids conj rid))
-                                (record-decision-evidence! evidence rid (:last-z ckal'))
+                                (record-scalar-decision-evidence!
+                                 evidence ctx rid (:last-z ckal'))
                                 [(assoc cm cid node')
                                  (assoc cks ck-key ckal')
                                  true])
@@ -2305,6 +2312,8 @@
             forget (double (or (:belief-forget state) belief/default-forget))
             shock-discount (double (or (:belief-shock-discount state)
                                        belief/default-shock-discount))
+            active-regions (:active-region-ids ctx #{})
+            active-empty? (empty? active-regions)
             evidence (volatile! {})
             shock-rids (volatile! #{})
             [regs-out ckals-out]
@@ -2314,7 +2323,8 @@
                       cal-keys (::cal-keys (meta r))]
                   (if (empty? chans)
                     (recur (rest rs) regs ckals)
-                    (let [[cm cks changed? zsum zn]
+                    (let [ev? (or active-empty? (contains? active-regions rid))
+                          [cm cks changed? zsum zn]
                           (loop [es (seq chans)
                                  cm chans
                                  cks ckals
@@ -2331,8 +2341,10 @@
                                                      forget shock-discount)
                                       _ (when (= :shock (:regime ckal'))
                                           (vswap! shock-rids conj rid))
-                                      zsum (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
-                                      zn (inc zn)]
+                                      zsum (if ev?
+                                             (+ zsum (Math/abs (double (or (:last-z ckal') 0.0))))
+                                             zsum)
+                                      zn (if ev? (inc zn) zn)]
                                   (recur (rest es)
                                          (assoc cm cid node')
                                          (assoc cks ck-key ckal')
