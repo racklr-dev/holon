@@ -357,7 +357,11 @@
   :log-arbiter-precision, :log-skill-weight, :log-prob-floor and
   :log-extra-weights; EFE :scores (-total-efe, higher better) update the
   habitual prior scaled by continuous planning precision, with resulting
-  KL(combined||habit) reported as :policy-complexity. Both modes support
+  KL(combined||habit) reported as :policy-complexity. All proposals are
+  normalized first (bare maps/vectors, :scores/:means/:values/:probs);
+  log-linear arbiter and skill terms read those normalized maps, preferring
+  arbiter Thompson :scores over :means and weighting by absolute posterior
+  precision so overall precision scale is preserved. Both modes support
   :selection-mode :sample with :rng-state/:seed or :rng, and attach shared
   :action-vector/:action-sdr when :action-space matches the candidate count."
   [efe-selection props]

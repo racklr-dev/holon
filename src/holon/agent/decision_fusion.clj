@@ -80,27 +80,45 @@
       (zipmap actions (repeat 0.0)))))
 
 (defn- arbiter-action-precision [arbiter action]
-  (let [precs (:precisions arbiter)
-        var (get-in arbiter [:vars action])]
+  (let [precs (when (map? arbiter) (:precisions arbiter))
+        var (when (map? arbiter) (get-in arbiter [:vars action]))]
     (double (cond
               (and (map? precs) (contains? precs action)) (get precs action)
               (number? var) (/ 1.0 (+ (double var) 1.0e-12))
               :else 1.0))))
 
-(defn arbiter-precision-term [settings actions arbiter]
-  (if-not arbiter
-    (zipmap actions (repeat 0.0))
-    (let [means (:means arbiter)
-          means (if (map? means) means (or (:scores arbiter) {}))
-          ps (mapv #(arbiter-action-precision arbiter %) actions)
-          avg (/ (reduce + 0.0 ps) (double (max 1 (count actions))))
-          rel (mapv #(if (pos? avg) (/ (double %) avg) 1.0) ps)
-          raw (mapv (fn [a r] (* (double r) (double (get means a 0.0))))
-                    actions rel)
-          center (/ (reduce + 0.0 raw) (double (max 1 (count raw))))
-          coef (:pi-arb settings)]
-      (into {} (map (fn [a rv] [a (* coef (- (double rv) center))])
-                    actions raw)))))
+(defn- arbiter-score-source [arbiter]
+  (cond
+    (not (map? arbiter)) (if (sequential? arbiter)
+                           (zipmap (range (count arbiter)) arbiter)
+                           {})
+    (map? (:scores arbiter)) (:scores arbiter)
+    (map? (:means arbiter)) (:means arbiter)
+    (map? (:values arbiter)) (:values arbiter)
+    (map? (:probs arbiter)) (:probs arbiter)
+    :else arbiter))
+
+(defn arbiter-precision-term
+  "Centered raw-precision-weighted arbiter vote. Uses normalized input
+  `arbiter-scores` when supplied, else prefers Thompson `:scores` over
+  posterior `:means` (then :values/:probs/bare maps/vectors). Per-action
+  posterior precision is absolute (from :precisions, else 1/(var+eps), else
+  1.0) and is not divided by the action mean, so overall arbiter precision
+  scale remains visible; `:pi-arb` scales the centered result."
+  ([settings actions arbiter]
+   (arbiter-precision-term settings actions nil arbiter))
+  ([settings actions arbiter-scores arbiter]
+   (if-not (or arbiter arbiter-scores)
+     (zipmap actions (repeat 0.0))
+     (let [score-map (or (when (map? arbiter-scores) arbiter-scores)
+                         (arbiter-score-source arbiter))
+           ps (mapv #(arbiter-action-precision arbiter %) actions)
+           raw (mapv (fn [a p] (* (double p) (double (get score-map a 0.0))))
+                     actions ps)
+           center (/ (reduce + 0.0 raw) (double (max 1 (count raw))))
+           coef (:pi-arb settings)]
+       (into {} (map (fn [a rv] [a (* coef (- (double rv) center))])
+                     actions raw))))))
 
 (defn centered-term [weight score-map actions]
   (let [vals (mapv #(double (get score-map % 0.0)) actions)
@@ -142,10 +160,11 @@
               (* q (- (Math/log q) (Math/log p)))))))
 
 (defn log-linear-logits [{:keys [settings props actions scores dists pu]}]
-  (let [skill-scores (:scores (:skill props))
+  (let [skill-scores (:skill scores)
         terms [(habitual-log-term settings props actions (:habitual dists))
                (efe-log-term settings pu actions (:efe scores))
-               (arbiter-precision-term settings actions (:arbiter props))
+               (arbiter-precision-term settings actions
+                                       (:arbiter scores) (:arbiter props))
                (if skill-scores
                  (centered-term (:w-skill settings) skill-scores actions)
                  (zipmap actions (repeat 0.0)))
