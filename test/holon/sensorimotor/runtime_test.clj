@@ -449,6 +449,77 @@
            (get-in result [:regions :action-model])))
     (is (= :terminal (get-in result [:consolidation :quiet-reason])))))
 
+(defn- terminal-at [opts terminal-step]
+  (update-in opts [:env :step]
+             (fn [step-fn]
+               (fn [env action]
+                 (let [t (inc (long (:t env 0)))
+                       result (step-fn env action)]
+                   (-> result
+                       (assoc-in [:env :t] t)
+                       (assoc :terminal? (= t terminal-step))))))))
+
+(defn- terminal-opts [{:keys [deferred? capacity]}]
+  (let [base ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+        schema (grounding/make-outcome-schema (get-in base [:config :needs]) []
+                                              {:factored? true :threshold 0.05})
+        capacity (long (or capacity 4))
+        opts (-> base
+                 (assoc-in [:initial :regions :action-model]
+                           (belief/make-action-model
+                            {:actions 2 :states capacity :outcome-schema schema
+                             :prior 1.0 :forget 1.0}))
+                 (assoc-in [:config :grounding :max-active] capacity)
+                 (update-in [:config :grounding] dissoc :next-state-fn)
+                 (terminal-at 3))]
+    (if deferred?
+      (update opts :env update :step
+              (fn [step-fn]
+                (fn [env action]
+                  (update (step-fn env action) :transition dissoc :next-state-id))))
+      opts)))
+
+(defn- total-transitions [model]
+  (reduce + 0.0 (:transition-counts model)))
+
+(deftest deferred-terminal-commits-the-closing-and-the-terminal-transition
+  (let [r (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
+        model (get-in r [:beliefs :action-model])
+        registry (get-in r [:grounding :registry])
+        terminal (grounding/state-index registry grounding/terminal-state-id)
+        {:keys [action state next-state]} (:pending-transition r)
+        S (long (:states model))
+        at (fn [a s s'] (get-in model [:transition-counts
+                                       (+ (* (+ (* (long a) S) (long s)) S) (long s'))]))]
+    (is (:terminal? r))
+    (is (some? terminal) "episode end is its own latent state")
+    (is (= terminal next-state) "ending an episode is not staying put")
+    (is (= 1.0 (at action state terminal)))
+    (testing "the terminal state is absorbing under every action"
+      (is (= [1.0 1.0] (mapv #(at % terminal terminal) [0 1]))))
+    (is (= 5.0 (total-transitions model))
+        "three realized transitions plus one absorbing row per action")
+    (is (= model (get-in r [:regions :action-model])))))
+
+(deftest terminal-state-does-not-leak-into-the-next-episode
+  (let [r3 (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
+        snapshot (rt/snapshot r3)
+        r4 (rt/step r3)
+        terminal (grounding/state-index (get-in r4 [:grounding :registry])
+                                        grounding/terminal-state-id)
+        belief (get-in r4 [:inference :last-decision :state-belief])]
+    (is (not= grounding/terminal-state-id (get-in r4 [:grounding :current-id])))
+    (is (zero? (double (nth belief terminal)))
+        "a live observation is never evidence for the terminal state")
+    (is (= (get-in (rt/advance r4 2) [:beliefs :action-model])
+           (get-in (rt/advance (rt/restore snapshot) 3)
+                   [:beliefs :action-model])))))
+
+(deftest explicit-terminal-destination-is-respected
+  (let [r (rt/advance (rt/make-runtime (terminal-opts {})) 3)]
+    (is (nil? (grounding/state-index (get-in r [:grounding :registry])
+                                     grounding/terminal-state-id)))))
+
 (deftest runtime-step-advance-telemetry-and-domain-generic-loop
   (let [opts (synthetic-opts)
         r0 (rt/make-runtime opts)
