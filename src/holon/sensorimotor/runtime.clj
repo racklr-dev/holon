@@ -264,8 +264,10 @@
         [:context-alias parent-id (vec context-bits)]))))
 
 (defn- grounding-state-ids
-  [{:keys [env-result grounding state-fn next-fn ctx]}]
-  (let [sid (or (alias-state-id ctx)
+  [{:keys [env-result grounding state-fn next-fn ctx terminal?]}]
+  (let [model-states (or (get-in ctx [:regions :action-model :states])
+                         (get-in ctx [:beliefs :action-model :states]))
+        sid (or (alias-state-id ctx)
                 (get-in env-result [:transition :state-id])
                 (when state-fn (state-fn ctx))
                 (obs-state-id ctx)
@@ -273,6 +275,11 @@
                 (:current-id grounding))
         nsid (or (get-in env-result [:transition :next-state-id])
                  (when next-fn (next-fn ctx))
+                 (when (and terminal?
+                            (grounding/allocatable?
+                             (:registry grounding) grounding/terminal-state-id
+                             model-states))
+                   grounding/terminal-state-id)
                  sid)]
     [sid nsid]))
 
@@ -298,6 +305,7 @@
                              :needs (:needs opts))
         [sid nsid] (grounding-state-ids
                     {:env-result (:env-result opts) :grounding grounding
+                     :terminal? terminal?
                      :state-fn (:state-fn config)
                      :next-fn (:next-state-fn config)
                      :ctx ctx-for-state})
@@ -1281,6 +1289,22 @@
                :rerun? (neg? (double gain))
                :context-gain gain :prequential-scores (:expert-log-scores scored))))))
 
+(defn- commit-transition [regions transition]
+  (cond-> regions
+    (:action-model regions)
+    (update :action-model belief/update-action-model
+            (select-keys transition [:action :state :next-state :outcome]))))
+
+(defn- terminal-destination? [grounding]
+  (= grounding/terminal-state-id
+     (get-in grounding [:last-grounded :next-state-id])))
+
+(defn- absorb-terminal-transition [regions transition]
+  (cond-> regions
+    (and (:action-model regions) transition)
+    (update :action-model grounding/absorb-terminal
+            (:next-state transition) (:outcome transition))))
+
 (defn step
   "Advance the runtime by one closed-loop step, invoking every configured
   stage in contract order and returning the validated next runtime state."
@@ -1566,12 +1590,18 @@
                     :realized-transition pending-tr
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
-        commit-tr (or (:transition close)
-                      (when (and (not defer-active?)
-                                 (complete-transition? pending-tr))
-                        pending-tr))
+        current-tr (when (and (not defer-active?)
+                              (complete-transition? pending-tr))
+                     pending-tr)
+        commit-tr (or (:transition close) current-tr)
         ctx5-commit (assoc ctx5 :last-transition commit-tr)
-        regions2 (result-state (regions-fn regions2 ctx5-commit))
+        regions2 (cond-> (result-state (regions-fn regions2 ctx5-commit))
+                   ;; an ending episode closes the deferred transition and
+                   ;; realizes its own final one in the same step
+                   (and (:transition close) current-tr)
+                   (commit-transition current-tr)
+                   (terminal-destination? grounding')
+                   (absorb-terminal-transition current-tr))
         beliefs2 (if-let [am (:action-model regions2)]
                    (assoc beliefs2 :action-model am)
                    beliefs2)
