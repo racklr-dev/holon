@@ -36,12 +36,11 @@
       (and state (seq (:cue-sdr entry)))
       (update :emissions
               (fn [m]
-                (let [m (or m {})]
+                (let [m (assoc-in (or m {}) [state :observations]
+                                  (+ w (double (get-in m [state :observations] 0.0))))]
                   (reduce (fn [m bit]
                             (update-in m [state :cue-counts] #(add-count (or % {}) bit w)))
-                          (assoc-in m [state :observations]
-                                    (+ w (double (get-in m [state :observations] 0.0))))
-                          (:cue-sdr entry)))))
+                          m (:cue-sdr entry)))))
 
       (and state (some? (:action-or-option entry)))
       (update :transitions
@@ -83,7 +82,8 @@
   "Rebuild all episodic overlays from at most 32 entries. No store handle,
   arrays, atoms, functions, or host resources are retained in the result."
   ([entries] (rebuild-overlay entries {}))
-  ([entries {:keys [capacity] :or {capacity default-capacity}}]
+  ([entries {:keys [capacity blend-log-weights]
+             :or {capacity default-capacity blend-log-weights [0.0 0.0]}}]
    (let [capacity (long capacity)
          entries (mapv #(assoc % :provenance :recalled)
                        (take capacity entries))
@@ -94,7 +94,7 @@
      {:entries entries
       :overlays overlays
       :recall-bits (vec (take 64 (sort (distinct (mapcat :cue-sdr entries)))))
-      :blend-log-weights [0.0 0.0]
+      :blend-log-weights (vec blend-log-weights)
       :counters {:capacity capacity :entries (count entries)
                  :loaded (count entries)}})))
 
@@ -114,6 +114,15 @@
         k (min 2.0 (max 1.0 (double kappa)))]
     (/ k (+ k n))))
 
+(defn blend-context-scale
+  "Return context-expert mixture share scaled to [0,1] from two log weights."
+  [log-weights]
+  (let [[a b] (map double (take 2 (concat log-weights [0.0 0.0])))
+        mx (max a b)
+        z (+ (Math/exp (- a mx)) (Math/exp (- b mx)))
+        share (/ (Math/exp (- b mx)) z)]
+    (min 1.0 (max 0.0 (* 2.0 share)))))
+
 (defn- normalized [probs]
   (let [entries (sort-by (comp canon/canonical-key first)
                          (keep (fn [[k v]]
@@ -126,12 +135,12 @@
 
 (defn hydrate-distribution
   "Pool normalized parametric and episodic distributions without adding counts."
-  [{:keys [param-probs ep-probs n-hot]}]
+  [{:keys [param-probs ep-probs n-hot weight-scale] :or {weight-scale 1.0}}]
   (let [param (normalized param-probs)
         episodic (normalized ep-probs)]
     (if (empty? episodic)
       param
-      (let [w (context-weight n-hot 1.0)
+      (let [w (* (double weight-scale) (context-weight n-hot 1.0))
             keys' (distinct (concat (keys param) (keys episodic)))]
         (normalized
          (into {}
@@ -185,7 +194,7 @@
     (when param
       (let [n-hot (reduce + 0.0 (vals param))
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) state-ids))))))
 
@@ -201,7 +210,7 @@
     (when param
       (let [n-hot (reduce + 0.0 (vals param))
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range O)))))))
 
@@ -213,6 +222,11 @@
                    m)
                  m))
              {} ep))
+
+(defn episodic-modality-probs
+  "Extract one modality's categorical counts from factored episodic outcomes."
+  [ep modality]
+  (modality-ep-probs ep modality))
 
 (defn- modality-view-row [model state-ids state action modality context]
   (let [S (long (:states model))
@@ -229,7 +243,7 @@
     (when param
       (let [n-hot (reduce + 0.0 (vals param))
             pooled (hydrate-distribution
-                    {:param-probs param :ep-probs ep :n-hot n-hot})]
+                    {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)
           (mapv #(double (get pooled % 0.0)) (range K)))))))
 

@@ -151,19 +151,15 @@
 (defn- block-log-likelihood [model node block candidates observed]
   (let [observed (set observed)
         touched (set (keys (:counts node)))
-        unseen (filter #(<= (long (:offset block 0)) (long %)
-                            (dec (+ (long (:offset block 0))
-                                    (long (:width block 0)))))
-                       touched)
         pbg (background-rate model (:n node))
-        background (* (- (long (:width block 0)) (count unseen))
-                      (Math/log (- 1.0 pbg)))]
+        background (* (long (:width block 0)) (Math/log (- 1.0 pbg)))]
     (reduce
      (fn [ll j]
        (let [p (bit-rate model node j)]
-         (if (contains? observed j)
-           (+ ll (Math/log (/ p (- 1.0 p))))
-           (+ ll (Math/log (- 1.0 p))))))
+         (cond
+           (contains? observed j) (+ ll (Math/log (/ p (- 1.0 pbg))))
+           (contains? touched j) (+ ll (Math/log (/ (- 1.0 p) (- 1.0 pbg))))
+           :else ll)))
      background candidates)))
 
 (defn block-log-likelihoods

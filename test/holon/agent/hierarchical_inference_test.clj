@@ -11,6 +11,7 @@
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.inference :as inf]
+            [holon.agent.inference-model :as inf-model]
             [holon.agent.inference-perception :as ip]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
@@ -822,3 +823,48 @@
             "Pass 1/2 plus one context rerun never grows into repeated replay")
         (is (= 2 (get-in res [:working-context :passes])))
         (is (some? (:inference res)))))))
+
+
+(deftest production-sync-recycles-evidence-without-remapping-higher-levels
+  (let [reg0 (first (grounding/ensure-state
+                     (first (grounding/ensure-state
+                             (grounding/make-state-registry {:max-active 2}) :s0)) :s1))
+        action (assoc (belief/make-action-model
+                       {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+                      :transition-counts [1.0 2.0 3.0 4.0]
+                      :outcome-counts [1.0 2.0 3.0 4.0])
+        emission (em/make-model
+                  {:width 4 :states {0 {:n 2.0 :counts {0 1.0}}
+                                     1 {:n 3.0 :counts {1 2.0}}}})
+        initial (assoc (hmodel/make-state
+                        {:runtime-config (hmodel/normalize-config {})
+                         :action-model action :width 4 :registry reg0})
+                       :emission emission)
+        initial (assoc initial :learner
+                       (assoc (:learner initial)
+                              :model (inf-model/make-model
+                                      {:sizes [2 2 2] :G [[[0.5 0.5] [0.5 0.5]]
+                                                         [[0.5 0.5] [0.5 0.5]]]
+                                       :coupling-counts [{[0 0] 1.0 [1 0] 2.0}
+                                                         {[1 1] 4.0}]})))
+        hierarchy {:levels [{:level 0}
+                            {:level 1 :basin-map {:micro->basin {0 :s0 1 :s0}
+                                                  :basin->micros {:s0 [0 1]}}}]
+                   :consolidation
+                   {:partitioner
+                    {:registry-before reg0
+                     :last-transfer {:kind :merge :survivor-id :s0
+                                     :retired-ids [:s1]}}}}
+        registry (grounding/archive-state reg0 :s1)
+        result (hmodel/sync-state
+                initial {:hierarchy hierarchy :grounding {:registry registry}
+                         :regions {:action-model action}})]
+    (is (= 10.0 (reduce + 0.0 (:transition-counts (:action-model result)))))
+    (is (= 10.0 (reduce + 0.0 (:outcome-counts (:action-model result)))))
+    (is (= 5.0 (get-in result [:emission :states 0 :n])))
+    (is (not (contains? (get-in result [:emission :states]) 1)))
+    (is (= {[0 0] 3.0}
+           (get-in result [:learner :model :coupling-counts 0])))
+    (is (= {[1 1] 4.0}
+           (get-in result [:learner :model :coupling-counts 1]))))
+)

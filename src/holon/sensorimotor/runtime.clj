@@ -21,6 +21,7 @@
             [holon.agent.habitual :as habitual]
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
+            [holon.agent.spacetime :as spacetime]
             [holon.agent.working-context :as working-context]
             [holon.arrays :as arrays]
             [holon.columns.spatial-pooler :as sp]
@@ -252,8 +253,10 @@
 
 (defn- grounding-update-state [opts]
   (let [{:keys [grounding config deltas events ctx terminal?]} opts
-        outcome (grounding/encode-outcome (:outcome-schema grounding)
-                                          deltas events)
+        outcome (grounding/encode-observation-outcome
+                 (:outcome-schema grounding)
+                 {:need-deltas deltas :events events
+                  :reward (:reward (:env-result opts))})
         ctx-for-state (assoc ctx :env-result (:env-result opts)
                              :action (:action-id opts)
                              :observation (:observation opts)
@@ -894,7 +897,9 @@
                                       :factored? factored?}
                                (contains? grounding-cfg :modality-weights)
                                (assoc :modality-weights
-                                      (:modality-weights grounding-cfg)))))
+                                      (:modality-weights grounding-cfg))
+                               (contains? grounding-cfg :reward)
+                               (assoc :reward (:reward grounding-cfg)))))
                         :current-id nil}))
         hierarchy0 (hierarchy-runtime/make-coordinator
                     {:opts opts :ecfg ecfg :grounding grounding0
@@ -961,9 +966,14 @@
                  (not (validate-state? runtime)) (arrays/clone-value state)
                  snapshot? (sm/snapshot-state state)
                  :else (sm/restore-state state))
-        copied (grounding/reattach-action-model-caches state copied)]
+        copied (grounding/reattach-action-model-caches state copied)
+        config (if snapshot?
+                 (-> (::config runtime)
+                     (dissoc :episodic-store)
+                     (update :config dissoc :episodic-store))
+                 (::config runtime))]
     (assoc copied
-           ::config (::config runtime)
+           ::config config
            ::collaborators (::collaborators runtime))))
 
 (defn snapshot
@@ -979,6 +989,12 @@
   (when-not (map? snapshot)
     (fail! "restore expects a snapshot map" {:snapshot snapshot}))
   (clone-runtime-state snapshot false))
+
+(defn attach-episodic-store
+  "Attach a host-owned episodic store to a restored runtime. Snapshot config
+  intentionally excludes store handles; callers explicitly provide them here."
+  [runtime episodic-store]
+  (assoc-in runtime [::config :config :episodic-store] episodic-store))
 
 (defn reset
   "Deterministic whole-episode reset by rebuilding from the preserved initial
@@ -1013,18 +1029,25 @@
         candidate (get-in selection [:candidate-scores action])
         grounded (get-in ctx [:grounding :last-grounded])
         last-event (last (get-in ctx [:hierarchy :events]))
+        option-id (get-in ctx [:hierarchy :active :option])
+        option-level (get-in ctx [:hierarchy :active :top-level] 0)
+        option-kind (or (:option-kind last-event)
+                        (get-in ctx [:hierarchy :levels option-level :options
+                                     option-id :kind])
+                        (when (vector? option-id) (second option-id))
+                        :stay)
+        outcome (or (:outcome ctx) (:outcome grounded))
         reward (double (or (:reward ctx) 0.0))]
     {:provenance :realized :tick step-no
      :active-columns (vec (or (:spatial-columns ctx) (:features ctx) []))
      :action action :action-sdr (vec (or (:action-sdr ctx) []))
-     :outcome (:outcome ctx)
+     :outcome outcome
      :state-index (:state grounded) :next-state-index (:next-state grounded)
      :state-id (:state-id grounded) :next-state-id (:next-state-id grounded)
      :wing (or (:wing ctx) (get-in ctx [:spacetime-frame :cell-p1]))
      :regime-epoch (long (or (get-in ctx [:spacetime-frame :regime-epoch])
                              (get-in ctx [:hierarchy :shock :shock-count]) 0))
-     :kind (or (get-in last-event [:option :kind])
-               (get-in ctx [:hierarchy :active :kind]) :stay)
+     :kind option-kind
      :duration (or (:duration last-event) (get-in ctx [:env-result :duration]))
      :expected-utility (double (get-in candidate [:terms :expected-utility] 0.0))
      :realized-utility reward :reward reward
@@ -1034,7 +1057,9 @@
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
                               (get-in ctx [:efe :uncertainty]) 0.0))
-     :macro-apical-bits (or (get-in ctx [:working-context :recall-bits]) [])
+     :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
+                                  (:htm ctx) ctx)
+                                 []))
      :surprise (double (or (:uncertainty ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
@@ -1065,6 +1090,26 @@
                   state)]
       (assoc state :quiet-reason quiet))))
 
+(defn- with-spacetime-frames [ctx step-no]
+  (let [layout (:spatial-layout ctx)
+        regime (long (get-in ctx [:hierarchy :shock :shock-count] 0))
+        level (get-in ctx [:hierarchy :levels 0] {:level 0})
+        frame (spacetime/level-frame
+               {:level level :layout layout
+                :state-id (hierarchy-runtime/observation-state-id ctx)
+                :regime-epoch regime :tick step-no})
+        levels (get-in ctx [:hierarchy :levels])
+        indexed-levels (if (map? levels) levels (map-indexed vector levels))
+        goal-frames (vec
+                     (keep (fn [[idx level]]
+                             (when-let [option (get-in level [:current :option])]
+                               (spacetime/level-frame
+                                {:level (assoc level :level idx) :layout layout
+                                 :state-id (get-in level [:current :basin])
+                                 :regime-epoch regime :tick step-no})))
+                           indexed-levels))]
+    (assoc ctx :spacetime-frame frame :goal-frames goal-frames)))
+
 (defn- retrieval-request [ctx step-no]
   {:tick step-no :frame (:spacetime-frame ctx)
    :goal-frames (:goal-frames ctx [])
@@ -1089,9 +1134,14 @@
           result (episodic-retrieval/retrieve-context
                   episodic-store previous (retrieval-request ctx step-no))
           elapsed (/ (double (- (System/nanoTime) started)) 1.0e6)
-          context (working-context/rebuild-overlay (:entries result) {})
-          state (merge (:state result)
+          context (working-context/rebuild-overlay
+                   (:entries result)
+                   {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
+          state (merge (select-keys previous [:rerun? :passes])
+                       (:state result)
                        (select-keys context [:overlays :recall-bits :blend-log-weights]))
+          state (assoc state :weight-scale
+                       (working-context/blend-context-scale (:blend-log-weights state)))
           hits (long (:cache-hits previous 0))
           hits (if (zero? (long (get-in result [:counters :queries] 0)))
                  (inc hits) hits)
@@ -1113,7 +1163,8 @@
                             (range (long (:states model)))))
           view (when model
                  (working-context/contextual-action-model
-                  model state-ids {:overlays (:overlays state)}))
+                  model state-ids {:overlays (:overlays state)
+                                   :weight-scale (:weight-scale state)}))
           ctx (cond-> (assoc ctx :working-context state)
                 view (assoc-in [:beliefs :action-model] view)
                 view (assoc-in [:regions :action-model] view))]
@@ -1131,32 +1182,48 @@
 
 (defn- score-working-context [ecfg ctx env0 action-id env-result step-no]
   (let [working (:working-context ctx)
-        outcome (:outcome env-result)
+        outcome (or (:outcome env-result)
+                    (get-in ctx [:grounding :last-grounded :outcome]))
         external-state (:state env0)
         registry (get-in ctx [:grounding :registry])
         state-index (if (integer? external-state)
                       external-state
                       (when registry (grounding/state-index registry external-state)))
         model (get-in ctx [:beliefs :action-model])
+        factored? (and model (belief/factored-action-model? model))
+        modality (when factored?
+                   (let [ids (mapv :id (:modalities model))]
+                     (if (contains? (set ids) :reward/external)
+                       :reward/external (first ids))))
+        observed-outcome (if factored? (get outcome modality) outcome)
         entries (vec (filter #(and (= external-state (:state-id %))
                                    (= action-id (:action-or-option %)))
                              (:entries working)))
-        episodic (get-in working [:overlays :outcomes [external-state action-id]])]
-    (if-not (and (integer? outcome) (integer? action-id) (some? state-index)
+        raw-episodic (get-in working [:overlays :outcomes [external-state action-id]])
+        episodic (if factored?
+                   (working-context/episodic-modality-probs raw-episodic modality)
+                   raw-episodic)]
+    (if-not (and (integer? observed-outcome) (integer? action-id) (some? state-index)
                  (seq entries) (seq episodic) model)
       working
-      (let [param (vec (belief/outcome-probs model action-id state-index))
+      (let [param (if factored?
+                    (get (belief/outcome-probs model action-id state-index) modality)
+                    (vec (belief/outcome-probs model action-id state-index)))
             n-hot (transition-hot-count model state-index action-id)
             pooled-map (working-context/hydrate-distribution
                         {:param-probs (zipmap (range (count param)) param)
-                         :ep-probs episodic :n-hot n-hot})
+                         :ep-probs episodic :n-hot n-hot
+                         :weight-scale (working-context/blend-context-scale
+                                        (:blend-log-weights working [0.0 0.0]))})
             pooled (mapv #(double (get pooled-map % 0.0)) (range (count param)))
             scored (working-context/score-prequential
                     {:log-weights (:blend-log-weights working [0.0 0.0])}
-                    [(double-array param) (double-array pooled)] (long outcome))
+                    [(double-array param) (double-array pooled)] (long observed-outcome))
             gain (working-context/update-recall-stats!
                   (:episodic-store ecfg) entries scored step-no)]
         (assoc working :blend-log-weights (:log-weights scored)
+               :weight-scale (working-context/blend-context-scale (:log-weights scored))
+               :rerun? (neg? (double gain))
                :context-gain gain :prequential-scores (:expert-log-scores scored))))))
 
 (defn step
@@ -1287,7 +1354,8 @@
         beliefs' (if-let [am (:action-model regions')]
                    (assoc (:beliefs runtime) :action-model am)
                    (:beliefs runtime))
-        ctx4-pre (assoc ctx3b :regions regions' :beliefs beliefs')
+        ctx4-pre (with-spacetime-frames
+                  (assoc ctx3b :regions regions' :beliefs beliefs') step-no)
         [ctx4-work _working-state retrieval-tel]
         (attach-working-context runtime ecfg ctx4-pre step-no)
         prepared-hierarchy (when rt-hierarchy
@@ -1366,9 +1434,10 @@
                        (grounding/ensure-state (:registry grounding0) sid-deferred)
                        [nil nil])
         deferred-outcome (when defer-active?
-                           (grounding/encode-outcome
+                           (grounding/encode-observation-outcome
                             (:outcome-schema grounding0)
-                            deltas (:events env-result)))
+                            {:need-deltas deltas :events (:events env-result)
+                             :reward reward}))
         grounding' (if defer-active?
                      (assoc grounding0 :registry reg-d :current-id sid-deferred)
                      (update-grounding

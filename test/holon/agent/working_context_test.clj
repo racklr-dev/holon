@@ -108,3 +108,19 @@
              (vec (belief/transition-probs stripped 0 0))))
       (is (not (contains? stripped :context-transition-probs)))
       (is (not (contains? stripped :context-outcome-probs))))))
+
+
+(deftest blend-weights-persist-and-scale-context-influence
+  (let [entries [(entry "a" :s 1 [0])]
+        rebuilt (wc/rebuild-overlay entries {:blend-log-weights [0.2 -0.7]})
+        pooled (wc/hydrate-distribution
+                {:param-probs {0 1.0 1 0.0} :ep-probs {0 0.0 1 1.0}
+                 :n-hot 0.0 :weight-scale 0.0})]
+    (is (= [0.2 -0.7] (:blend-log-weights rebuilt)))
+    (is (= {0 1.0} pooled))
+    (is (< (wc/blend-context-scale [0.0 -4.0]) 0.2))))
+
+(deftest emission-overlay-counts-each-episode-once
+  (let [result (wc/rebuild-overlay [(assoc (entry "a" :s 1 [0 2]) :repeat-count 1)] {})]
+    (is (= 1.0 (double (get-in result [:overlays :emissions :s :observations]))))
+    (is (= 1.0 (double (get-in result [:overlays :emissions :s :cue-counts 0]))))))

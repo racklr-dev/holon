@@ -153,15 +153,20 @@
     [{:next-state ns :prob 1.0
       :events (if goal? #{:goal} #{}) :goal? goal?}]))
 
-(defn- room-move [sid action max-room]
-  (case (long action)
-    0 (max 0 (dec (long sid)))
-    1 (long sid)
-    2 (min (long max-room) (inc (long sid)))
-    (long sid)))
+(def ^:dynamic *flip-after* nil)
 
-(defn- wide-branches [sid action]
-  (let [ns (room-move sid action 5)
+(defn- room-move [sid action max-room step]
+  (let [action (if (and *flip-after* (>= (long step) (long *flip-after*)))
+                 (case (long action) 0 2 1 1 2 0 (long action))
+                 (long action))]
+    (case action
+      0 (max 0 (dec (long sid)))
+      1 (long sid)
+      2 (min (long max-room) (inc (long sid)))
+      (long sid))))
+
+(defn- wide-branches [sid action step]
+  (let [ns (room-move sid action 5 step)
         goal? (and (= 5 (long ns)) (not= 5 (long sid)))]
     [{:next-state ns :prob 1.0
       :events (if goal? #{:goal} #{}) :goal? goal?}]))
@@ -172,7 +177,7 @@
     (if sticky?
       [{:next-state 1 :prob 0.5 :events #{}}
        {:next-state 2 :prob 0.5 :events #{}}]
-      (let [ns (room-move sid action 3)
+      (let [ns (room-move sid action 3 step)
             goal? (and (= 3 (long ns)) (not= 3 (long sid)))]
         [{:next-state ns :prob 1.0
           :events (if goal? #{:goal} #{}) :goal? goal?}]))))
@@ -182,7 +187,7 @@
     :basic (basic-branches sid action)
     :defend_the_center (defend-branches sid action seed step)
     :health_gathering (health-branches sid action)
-    :wide_multiroom (wide-branches sid action)
+    :wide_multiroom (wide-branches sid action step)
     :multi_room_sparse (sparse-branches sid action seed step)))
 
 (defn- outcome-map-for [kind schema from-sid to-sid events]

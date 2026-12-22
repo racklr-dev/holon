@@ -3,7 +3,9 @@
             [holon.agent.episodic :as episodic]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchy :as h]
+            [holon.agent.hierarchy-stage :as stage]
             [holon.agent.hierarchy-test]
+            [holon.agent.working-context :as context]
             [holon.store :as store]
             [holon.store.sqlite :as sqlite]
             [holon.region.belief :as belief]))
@@ -212,3 +214,18 @@
          (store/prune-episodes! s {:caps {0 2} :now-tick 10})
          (is (= 2 (count (store/query-episodes s {:level 0}))))
          (is (= 1 (count (store/query-episodes s {:level 1})))))))))
+
+
+(deftest primitive-persistence-keys-actions-to-source-state
+  (let [store (episodic/memory-episodic-store)]
+    ((var-get #'holon.agent.hierarchy-stage/record-level0-event)
+     {:shock {}}
+     {:episodic-store store :tick 4 :prev-state-id :a :next-state-id :b
+      :action 0 :outcome 1 :need-deltas {} :salience 2.0 :first-attempt? true})
+    (let [row (first (store/query-episodes store {}))
+          overlays (context/rebuild-overlay [row])]
+      (is (= :a (:state-id row)))
+      (is (= :b (get-in row [:payload :next-state-id])))
+      (is (= 1.0 (get-in overlays [:overlays :transitions [:a 0] :b])))
+      (is (nil? (get-in overlays [:overlays :transitions [:b 0] :b])))))
+)

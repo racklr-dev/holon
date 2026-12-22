@@ -246,3 +246,48 @@
     (is (nil? (get-in result [:semimarkov :group-duration-priors
                               :priors :wing-a :stay])))
     (is (= 1.0 (double (:shape (sm/duration-node (:semimarkov result) :a stay)))))))
+
+
+(deftest prior-attachment-preserves-flat-hot-evidence
+  (let [model (belief/action-model-update
+               (belief/make-action-model
+                {:actions 1 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+               0 0 0 1)
+        before (select-keys model [:transition-counts :outcome-counts :observations])
+        state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (wing-trajectory 0))
+        result (consolidation/consolidate!
+                {:state state :action-model model :replay-fn (fn [tm _ _] tm)})]
+    (is (= before (select-keys (:action-model result)
+                               [:transition-counts :outcome-counts :observations])))))
+
+(deftest prior-attachment-preserves-factored-hot-evidence
+  (let [model (belief/action-model-update
+               (belief/make-action-model
+                {:actions 1 :states 1 :prior 1.0 :forget 1.0
+                 :modalities [{:id :signal :type :categorical :K 2}]})
+               0 0 0 {:signal 1})
+        before (select-keys model [:transition-counts :modality-counts :observations])
+        state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (wing-trajectory 0))
+        result (consolidation/consolidate!
+                {:state state :action-model model :replay-fn (fn [tm _ _] tm)})]
+    (is (= before (select-keys (:action-model result)
+                               [:transition-counts :modality-counts :observations])))))
+
+
+(deftest replay-uses-historical-baseline-buffer
+  (let [trajectory (fn [id salience]
+                     {:trajectory-id id :provenance :realized
+                      :surprise salience :log-score-lift salience
+                      :drive-reduction salience
+                      :steps [{:active-columns [0] :action-sdr [0]
+                               :macro-apical-bits [0]}]})
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(trajectory :ordinary-a 0.1) (trajectory :ordinary-b 0.2)])
+        state (consolidation/mark-consolidated! state 1)
+        state (consolidation/enqueue-realized! state (trajectory :new-salient 3.0))
+        selected (consolidation/select-replay-trajectories state)]
+    (is (= [:new-salient :ordinary-a :ordinary-b]
+           (mapv :trajectory-id selected)))))

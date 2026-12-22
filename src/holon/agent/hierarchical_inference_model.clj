@@ -376,6 +376,26 @@
              :level-ids (:ids new-c)
              :partitions (:partitions new-c)))))
 
+(defn- recycle-evidence [inf action-model hierarchy previous-inf]
+  (let [transfer (get-in hierarchy [:consolidation :partitioner :last-transfer])
+        registry-before (get-in hierarchy [:consolidation :partitioner :registry-before])]
+    (if (and (= :merge (:kind transfer))
+             (seq (:retired-ids transfer)) registry-before)
+      (let [result (grounding/merge-and-recycle
+                    {:action-model action-model :registry registry-before
+                     :emission (:emission previous-inf)
+                     :inference-model (get-in previous-inf [:learner :model])
+                     :state-discovery (:state-discovery previous-inf)
+                     :survivor-id (:survivor-id transfer)
+                     :retired-id (first (:retired-ids transfer))})]
+        [(-> inf
+             (assoc :emission (:emission result)
+                    :action-model (:action-model result))
+             (assoc-in [:learner :model] (:inference-model result))
+             (assoc :state-discovery (:state-discovery result)))
+         (:action-model result)])
+      [inf action-model])))
+
 (defn sync-state [inf ctx]
   (let [cfg (:config inf)
         hierarchy (:hierarchy ctx)
@@ -385,8 +405,9 @@
         registry (get-in ctx [:grounding :registry])
         old-c (old-chain inf)
         new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
-        active (active-state-indices states am registry)]
-    (chain-synced inf old-c new-c active)))
+        active (active-state-indices states am registry)
+        synced (chain-synced inf old-c new-c active)]
+    (first (recycle-evidence synced am hierarchy inf))))
 
 (defn marginal-vector [inf l]
   (let [ms (:marginals (:last-result (:learner inf)))

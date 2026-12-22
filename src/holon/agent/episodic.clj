@@ -171,12 +171,80 @@
   (min max-query-rows
        (integer-at-least (:limit query default-query-rows) 1 :limit)))
 
-(defn- query-rows [rows query]
-  (->> (vals rows)
-       (filter #(matches? % query))
-       (sort-by (fn [row] [(- (long (:end-tick row))) (str (:ep-id row))]))
-       (take (query-limit query))
-       vec))
+(defn- row-order-key [row]
+  [(- (long (:end-tick row))) (str (:ep-id row))])
+
+(def ^:private indexed-fields
+  [:ep-id :level :cell-id :cell-p2 :cell-p1 :layout-epoch :regime-epoch
+   :state-id :action-or-option])
+
+(defn- replace-memory-row [state row]
+  (let [ep-id (:ep-id row)
+        old (get-in state [:rows ep-id])
+        order-key (row-order-key row)
+        state (if old
+                (reduce (fn [s field]
+                          (update-in s [:indexes field (get old field)]
+                                     dissoc (row-order-key old)))
+                        (update state :order dissoc (row-order-key old))
+                        indexed-fields)
+                state)]
+    (reduce (fn [s field]
+              (update-in s [:indexes field (get row field)]
+                         (fnil assoc (sorted-map)) order-key ep-id))
+            (-> state
+                (assoc-in [:rows ep-id] row)
+                (assoc-in [:order order-key] ep-id))
+            indexed-fields)))
+
+(defn- memory-state [rows]
+  (reduce replace-memory-row
+          {:rows (sorted-map) :order (sorted-map) :indexes {}}
+          rows))
+
+(defn- scan-limit [query]
+  (when (contains? query :scan-limit)
+    (min max-query-rows
+         (integer-at-least (:scan-limit query) 1 :scan-limit))))
+
+(defn- query-index-fields [query]
+  (let [fallback? (and (:epoch-fallback? query)
+                       (or (contains? query :state-id)
+                           (contains? query :action-or-option)))]
+    (cond-> []
+      (:ep-id query) (conj :ep-id)
+      (some? (:level query)) (conj :level)
+      (contains? query :cell-id) (conj :cell-id)
+      (contains? query :cell-p2) (conj :cell-p2)
+      (contains? query :cell-p1) (conj :cell-p1)
+      (and (contains? query :layout-epoch) (not fallback?)) (conj :layout-epoch)
+      (contains? query :regime-epoch) (conj :regime-epoch)
+      (contains? query :state-id) (conj :state-id)
+      (contains? query :action-or-option) (conj :action-or-option))))
+
+(defn- query-candidates [state query]
+  (let [fields (query-index-fields query)
+        order (if (seq fields)
+                (->> fields
+                     (map #(get-in state [:indexes % (get query %)] (sorted-map)))
+                     (apply min-key count))
+                (:order state))]
+    (keep (:rows state) (vals order))))
+
+(defn- query-rows [state query]
+  (let [limit (query-limit query)
+        scan-limit (scan-limit query)
+        since (:since-tick query)]
+    (loop [candidates (seq (query-candidates state query)) rows [] scanned 0]
+      (if (or (empty? candidates)
+              (= limit (count rows))
+              (and scan-limit (= scan-limit scanned)))
+        {:rows rows :scanned scanned}
+        (let [row (first candidates)]
+          (if (and since (< (long (:end-tick row)) (long since)))
+            {:rows rows :scanned (inc scanned)}
+            (let [rows (if (matches? row query) (conj rows row) rows)]
+              (recur (next candidates) rows (inc scanned)))))))))
 
 (defn- nonneg-delta [update k]
   (integer-at-least (get update k 0) 0 k))
@@ -296,33 +364,39 @@
      :rolled-up (vals (:stored appended))}))
 
 (defn memory-episodic-store
-  "Deterministic in-memory EpisodicStore backed by a sorted map."
+  "Deterministic in-memory EpisodicStore backed by episode and recency indexes."
   []
-  (let [state (atom (sorted-map))]
+  (let [state (atom (memory-state []))]
     (reify store/EpisodicStore
       (append-episodes! [_ episodes]
         (let [result (atom nil)]
-          (swap! state (fn [rows]
-                         (let [r (append-rows (vals rows) episodes)]
-                           (reset! result (:stored r))
-                           (:rows r))))
+          (swap! state
+                 (fn [current]
+                   (let [r (append-rows (vals (:rows current)) episodes)]
+                     (reset! result (:stored r))
+                     (reduce replace-memory-row current (vals (:stored r))))))
           (vec (vals @result))))
       (query-episodes [_ query]
-        (query-rows @state (or query {})))
+        (:rows (query-rows @state (or query {}))))
       (update-episode-stats! [_ updates]
         (let [result (atom nil)]
-          (swap! state (fn [rows]
-                         (let [r (update-rows rows updates)]
-                           (reset! result (:updated r))
-                           (:rows r))))
+          (swap! state
+                 (fn [current]
+                   (let [r (update-rows (:rows current) updates)]
+                     (reset! result (:updated r))
+                     (reduce replace-memory-row current (:updated r)))))
           @result))
       (prune-episodes! [_ opts]
         (let [result (atom nil)]
-          (swap! state (fn [rows]
-                         (let [r (prune-rows (vals rows) (or opts {}))]
-                           (reset! result r)
-                           (:rows r))))
-          (select-keys @result [:deleted :rolled-up]))))))
+          (swap! state
+                 (fn [current]
+                   (let [r (prune-rows (vals (:rows current)) (or opts {}))]
+                     (reset! result r)
+                     (memory-state (vals (:rows r))))))
+          (select-keys @result [:deleted :rolled-up])))
+      store/EpisodicQueryAccounting
+      (query-episodes-accounted [_ query]
+        (query-rows @state (or query {}))))))
 
 (defn- salient-level0? [event opts]
   (let [threshold (fn [k default] (double (get opts k default)))]
@@ -472,10 +546,18 @@
 
 (defn- query-sql [conn query]
   (let [{:keys [clauses params]} (sql-filter query)
+        limit (min (query-limit query) (or (scan-limit query) max-query-rows))
         sql (str "select * from episodes"
                  (when (seq clauses) (str " where " (str/join " and " clauses)))
-                 " order by end_tick desc, ep_id asc limit " (query-limit query))]
+                 " order by end_tick desc, ep_id asc limit " limit)]
     (mapv sql-row->episode (jdbc/fetch conn (into [sql] params)))))
+
+(defn- query-sql-with-fallback [conn query]
+  (let [rows (query-sql conn query)]
+    (if (and (empty? rows) (:epoch-fallback? query)
+             (contains? query :layout-epoch))
+      (query-sql conn (dissoc query :layout-epoch))
+      rows)))
 
 (defn sqlite-episodic-store
   "EpisodicStore over an open holon.store.sqlite database map."
@@ -489,12 +571,7 @@
           stored)))
     (query-episodes [_ query]
       (locking lock
-        (let [query (or query {})
-              rows (query-sql conn query)]
-          (if (and (empty? rows) (:epoch-fallback? query)
-                   (contains? query :layout-epoch))
-            (query-sql conn (dissoc query :layout-epoch))
-            rows))))
+        (query-sql-with-fallback conn (or query {}))))
     (update-episode-stats! [_ updates]
       (locking lock
         (let [result (update-rows (into (sorted-map)
@@ -510,7 +587,12 @@
               (jdbc/execute! conn ["delete from episodic_cue_bits where ep_id = ?" ep-id])
               (jdbc/execute! conn ["delete from episodes where ep_id = ?" ep-id]))
             (write-sql-rows! conn (:rolled-up result)))
-          (select-keys result [:deleted :rolled-up]))))))
+          (select-keys result [:deleted :rolled-up]))))
+      store/EpisodicQueryAccounting
+      (query-episodes-accounted [_ query]
+        (locking lock
+          (let [rows (query-sql-with-fallback conn (or query {}))]
+            {:rows rows :scanned (count rows)})))))
 
 
 (defn append-event!

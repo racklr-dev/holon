@@ -434,9 +434,13 @@
         res (if rerun?
               (hinf/step (:state res) (assoc ctx :skip-learning? true))
               res)
-        passes (if res (if rerun? 2 1) 0)]
-    (cond-> (assoc ctx :inference (or (:state res) inf))
+        passes (if res (if rerun? 2 1) 0)
+        inf' (or (:state res) inf)
+        action-model (:action-model inf')]
+    (cond-> (assoc ctx :inference inf')
       res (assoc :inference-decision (:decision res))
+      action-model (assoc-in [:beliefs :action-model] action-model)
+      action-model (assoc-in [:regions :action-model] action-model)
       (get-in ctx [:working-context :rerun?])
       (assoc-in [:working-context :passes] passes))))
 

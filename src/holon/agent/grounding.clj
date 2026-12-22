@@ -228,7 +228,8 @@
                :registry registry'
                :emission (emission/merge-states emission si ri)
                :inference-model (inference-model/merge-state-evidence
-                                 inference-model si ri)
+                                 inference-model si ri
+                                 (:parent-map current {0 {ri si}}))
                :state-discovery (state-discovery/merge-states
                                  state-discovery survivor-id retired-id)
                :cache-invalidated true

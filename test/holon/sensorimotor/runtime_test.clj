@@ -13,6 +13,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
+            [holon.agent.working-context :as working-context]
             [holon.columns.checkpoint :as ck]
             [holon.columns.spatial-pooler :as sp]
             [holon.columns.temporal-memory :as tm]
@@ -905,8 +906,24 @@
     (assoc base :env env')))
 
 
+(defn- with-external-reward [opts]
+  (let [schema (grounding/make-outcome-schema
+                (get-in opts [:config :needs]) []
+                {:factored? true :reward {:id :external}})
+        old (get-in opts [:initial :regions :action-model])
+        model (assoc (belief/make-action-model
+                      {:actions (:actions old) :states (:states old)
+                       :outcome-schema schema :prior (:prior old) :forget (:forget old)})
+                     :transition-counts (:transition-counts old))]
+    (-> opts
+        (assoc-in [:initial :regions :action-model] model)
+        (update :config dissoc :preferences)
+        (assoc-in [:config :grounding :reward] {:id :external}))))
+
 (deftest runtime-terminal-soft-episode-reset
-  (let [opts (assoc-in (soft-reset-opts) [:config :consolidation :enabled?] true)
+  (let [opts (-> (soft-reset-opts)
+                 with-external-reward
+                 (assoc-in [:config :consolidation :enabled?] true))
         r1 (rt/step (rt/make-runtime opts))
         r2 (rt/step (rt/restore (rt/snapshot r1)))
         r2-snap (rt/snapshot r2)
@@ -918,6 +935,7 @@
         reset0 (rt/reset r2)]
     (is (false? (:terminal? r1)))
     (is (true? (:terminal? r2)))
+    (is (= 2 (get-in r2 [:grounding :last-grounded :outcome :reward/external])))
     (is (nil? (:prev-action r2))
         "terminal soft reset clears prev-action")
     (is (= {} (:prev-need-values r2))
@@ -1813,9 +1831,12 @@
         runtime (rt/make-runtime
                  (-> opts
                      (assoc :env env)
+                     with-external-reward
                      (assoc-in [:config :consolidation :enabled?] true)))
         terminal (rt/advance runtime 2)]
     (is (true? (:terminal? terminal)))
+    (is (zero? (long (get-in terminal [:grounding :last-grounded :outcome
+                                      :reward/external]))))
     (is (zero? (long (or (get-in terminal [:habitual :distill-step]) 0))))))
 
 
@@ -1838,3 +1859,97 @@
     (is (= 1 (get-in r2 [:consolidation :counters :consolidations])))
     (is (zero? (long (get-in r3 [:consolidation :counters :consolidations]))))
     (is (= 1 (get-in r4 [:consolidation :counters :consolidations])))))
+
+
+(deftest snapshot-excludes-nested-episodic-store-and-restores-by-reattachment
+  (let [store (holon.agent.episodic/memory-episodic-store)
+        opts (assoc-in (synthetic-opts) [:config :episodic-store] store)
+        runtime (rt/make-runtime opts)
+        snapshot (rt/snapshot runtime)
+        restored (rt/restore snapshot)]
+    (is (nil? (get-in snapshot [:holon.sensorimotor.runtime/config
+                                :config :episodic-store])))
+    (is (nil? (get-in restored [:holon.sensorimotor.runtime/config
+                                :config :episodic-store])))
+    (let [reattached (rt/attach-episodic-store restored store)]
+      (is (identical? store
+                      (get-in reattached [:holon.sensorimotor.runtime/config
+                                          :config :episodic-store]))
+      (is (map? (rt/step reattached))))))
+)
+
+(deftest terminal-replay-does-not-learn-recalled-apical-context
+  (let [item ((var-get #'holon.sensorimotor.runtime/realized-trajectory)
+              {:working-context {:recall-bits [3 4 5]}} 0)
+        motor (fn [] (holon.columns.temporal-memory/sequence-memory
+                     {:column-count 2 :cells-per-column 1
+                      :apical-input-size 2 :action-input-size 2}))
+        digest (fn [m] (let [encoded (ck/encode-tm m)]
+                         [(:meta encoded) (vec (:data encoded))]))
+        plain (holon.columns.temporal-memory/replay-trajectory
+               (motor) (assoc item :macro-apical-bits []))
+        recalled (holon.columns.temporal-memory/replay-trajectory (motor) item)]
+    (is (empty? (:macro-apical-bits item)))
+    (is (= (digest plain) (digest recalled)))))
+
+
+(deftest poor-prequential-score-reduces-context-influence-and-triggers-rerun
+  (let [episodic-store (episodic/memory-episodic-store)
+        episode {:ep-id "bad-runtime-context" :level 1
+                 :layout-epoch 0 :regime-epoch 0 :episode-number 0
+                 :start-tick 0 :end-tick 0 :time-bucket 0
+                 :state-id 0 :action-or-option 0 :outcome 0
+                 :need-deltas {} :duration 1.0 :reward 0.0 :damage 0.0
+                 :salience 2.0 :cue-sdr [] :payload {:to-micro 1}}
+        _ (store/append-episodes! episodic-store [episode])
+        opts (assoc-in (synthetic-opts) [:config :episodic-store] episodic-store)
+        runtime (rt/make-runtime opts)
+        first-step (rt/step runtime)
+        scale (working-context/blend-context-scale
+               (get-in first-step [:working-context :blend-log-weights]))
+        seen (atom nil)
+        original hierarchy-runtime/attach-inference
+        second-step (with-redefs [hierarchy-runtime/attach-inference
+                                  (fn [ctx rt]
+                                    (let [result (original ctx rt)]
+                                      (reset! seen result)
+                                      result))]
+                      (rt/step first-step))
+        second-context @seen]
+    (is (neg? (double (get-in first-step [:working-context :context-gain]))))
+    (is (true? (get-in first-step [:working-context :rerun?])))
+    (is (< scale 1.0))
+    (is (true? (get-in second-context [:working-context :rerun?])))
+    (is (= 2 (get-in second-context [:working-context :passes])))))
+
+
+(deftest retrieval-request-uses-current-and-active-goal-spacetime-frames
+  (let [layout (online/make-map
+                {:n-max 4 :initial-features {:a {:u [1.0 0.0 0.0]}
+                                             :b {:u [0.0 1.0 0.0]}}})
+        ctx {:spatial-layout layout :scope-fine-id :a
+             :hierarchy {:shock {:shock-count 2}
+                         :levels {0 {:level 0 :current {:basin :a}}
+                                  1 {:level 1 :current {:basin :b :option :reach-b}}}}}
+        framed ((var-get #'holon.sensorimotor.runtime/with-spacetime-frames) ctx 7)
+        request ((var-get #'holon.sensorimotor.runtime/retrieval-request) framed 7)
+        goal-frame (first (:goal-frames request))]
+    (is (some? (get-in request [:frame :cell-id])))
+    (is (= 7 (get-in request [:frame :tick])))
+    (is (= 2 (get-in request [:frame :regime-epoch])))
+    (is (some? (:cell-id goal-frame)))
+    (is (= 1 (:level goal-frame)))
+    (is (= 7 (:tick goal-frame)))))
+
+
+(deftest realized-trajectory-uses-grounded-outcome-and-option-kind
+  (let [outcome {:reward/external 2}
+        option-id [:option :reach :a :b]
+        ctx {:grounding {:last-grounded {:outcome outcome}}
+             :outcome nil
+             :hierarchy {:active {:top-level 1 :option option-id}
+                         :levels {1 {:options {option-id {:kind :reach}}}}
+             :working-context {:recall-bits [3 4 5]}}}
+        item ((var-get #'holon.sensorimotor.runtime/realized-trajectory) ctx 0)]
+    (is (= outcome (:outcome item)))
+    (is (= :reach (:kind item)))))

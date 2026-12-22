@@ -171,9 +171,9 @@
         p (/ 2.0 3.0)
         pbg (/ 1.0 6.0)
         missing-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log (- 1.0 p)))
-        present-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log (/ p (- 1.0 p))))
-        false-ll (+ (* 3 (Math/log (- 1.0 pbg)))
-                    (Math/log (/ pbg (- 1.0 pbg)))
+        present-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log p))
+        false-ll (+ (* 2 (Math/log (- 1.0 pbg)))
+                    (Math/log pbg)
                     (Math/log (- 1.0 p)))
         missing (em/block-log-likelihoods model :s blocks [])
         present (em/block-log-likelihoods model :s blocks [1])
@@ -191,3 +191,19 @@
                       (throw (ex-info "full-width baseline recomputed" {})))]
         (is (map? (em/block-log-likelihoods model :s blocks [1]))))))
 )
+
+(deftest sparse-block-likelihood-matches-dense-likelihood
+  (let [model (em/make-model
+               {:width 8 :alpha0 1.0 :beta0 1.0
+                :states {:s {:n 4.0 :counts {1 3.0}}}})
+        blocks [{:id :a :offset 0 :width 4}
+                {:id :b :offset 4 :width 4}]
+        check (fn [observed predicted]
+                (let [parts (em/block-log-likelihoods
+                             model :s blocks observed {:predicted-bits predicted})]
+                  (is (approx? (em/log-likelihood model :s observed)
+                               (reduce + 0.0 (vals parts)) 1.0e-12))))]
+    (check [] [])
+    (check [1] [])
+    (check [1 2] [7])
+    (check [] [1 7])))

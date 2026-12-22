@@ -576,7 +576,11 @@
                                  :active-columns :emission-bits :interoceptive-bits
                                  :surprise :salience :landmark?])
               {:level 0 :tick tick :start-tick tick
-               :state-id (fresh-state-id data) :action (:action data)
+               :state-id (or (:prev-state-id data) (:next-state-id data))
+               :payload (merge (:payload data {})
+                               {:next-state-id (fresh-state-id data)
+                                :to-micro (fresh-state-id data)})
+               :action (:action data)
                :action-or-option (:action data)
                :outcome (:outcome data) :need-deltas (:need-deltas data {})
                :episode-number (:episode-number data 0)

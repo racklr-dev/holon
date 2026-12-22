@@ -367,19 +367,30 @@
 
 
 (defn merge-state-evidence
-  "Fold retired parent/child coupling evidence into survivor and rebuild log-G."
-  [model survivor retired]
-  (if (= (long survivor) (long retired))
-    model
-    (let [remap (fn [x] (if (= (long x) (long retired)) (long survivor) (long x)))
-          counts (mapv (fn [level]
-                         (reduce-kv (fn [m [p c] v]
-                                      (let [p' (remap p) c' (remap c)]
-                                        (assoc m [p' c']
-                                               (+ (double (get m [p' c'] 0.0))
-                                                  (double v)))))
-                                    {} level))
-                       (:coupling-counts model))
-          model' (assoc model :coupling-counts counts)]
-      (assoc model' :log-G
-             (coupling-log-G model' (get model :coupling-prior 1.0))))))
+  "Fold retired parent/child coupling evidence into survivor and rebuild log-G.
+  Optional parent-map maps hierarchy level -> retired parent id -> survivor id."
+  ([model survivor retired] (merge-state-evidence model survivor retired nil))
+  ([model survivor retired parent-map]
+   (if (= (long survivor) (long retired))
+     model
+     (let [remap (fn [level x]
+                   (if (= (long x) (long retired))
+                     (if (nil? parent-map)
+                       (long survivor)
+                       (if (contains? parent-map level)
+                         (long (get (get parent-map level) survivor survivor))
+                         (long x)))
+                     (long x)))
+           counts (mapv (fn [level-idx level]
+                          (reduce-kv (fn [m [p c] v]
+                                       (let [p' (remap level-idx p)
+                                             c' (remap level-idx c)]
+                                         (assoc m [p' c']
+                                                (+ (double (get m [p' c'] 0.0))
+                                                   (double v)))))
+                                     {} level))
+                        (range (count (:coupling-counts model)))
+                        (:coupling-counts model))
+           model' (assoc model :coupling-counts counts)]
+       (assoc model' :log-G
+              (coupling-log-G model' (get model :coupling-prior 1.0)))))))

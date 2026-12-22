@@ -97,10 +97,37 @@
                               [[state oid] row])
                             entries (reverse entries)))))))
 
+(defn- reward-potential [level]
+  (let [preference-values [-2.0 0.0 2.0]]
+    (into {}
+          (for [state states
+                :let [utility
+                      (reduce
+                       (fn [best oid]
+                         (let [raw (sm/outcome-probs
+                                    (get-in level [:semimarkov]) state oid)
+                               probs (if (map? raw) (get raw :reward/external) raw)
+                               value (reduce + 0.0
+                                             (map #(* (double %1) (double %2))
+                                                  preference-values probs))]
+                           (max best value)))
+                       Double/NEGATIVE_INFINITY
+                       (sm/available-options (get-in level [:semimarkov]) state))]
+                :when (pos? utility)]
+          [state (/ utility 2.0)]))))
+
+(defn- neutral-transitions [level]
+  (update level :semimarkov
+          (fn [model]
+            (assoc model :modality-outcome-counts
+                   (into {}
+                         (for [[k _] (:modality-outcome-counts model)]
+                           [k #:reward{:external {1 20.0}}]))))))
+
 (defn- goal-context [level current]
   (let [rows (ctrl/empirical-rows level)
         potential (ctrl/diffuse-subgoal
-                   {goal 1.0} rows {:steps distance :decay 0.99})
+                   (reward-potential level) rows {:steps distance :decay 0.99})
         index (planner/basin-index-map level)]
     (merge {:preferences preferences
             :inferred-belief {current 1.0}}
@@ -175,22 +202,28 @@
         (not (:reached? (:frozen arms))))
    :hierarchical-beats-placebo
    (and (:reached? (:hierarchical arms))
-        (not (:reached? (:shuffled-transitions arms))))})
+        (not (:reached? (:shuffled-transitions arms))))
+   :hierarchical-beats-no-reward
+   (and (:reached? (:hierarchical arms))
+        (not (:reached? (:no-reward arms))))})
 
 (defn run-all []
   (let [learned (learn-transitions (make-level))
         frozen (make-level)
         shuffled (shuffle-transitions learned)
+        no-reward (neutral-transitions learned)
         arms {:primitive (primitive-trajectory)
               :hierarchical (option-trajectory learned)
               :frozen (option-trajectory frozen)
-              :shuffled-transitions (option-trajectory shuffled)}]
+              :shuffled-transitions (option-trajectory shuffled)
+              :no-reward (option-trajectory no-reward)}]
     {:schema-version 1 :benchmark :beyond-horizon
      :distance distance :primitive-horizon primitive-horizon
      :option-horizon option-horizon :max-steps max-steps
      :states states :preferences preferences
      :config [{:arm :primitive} {:arm :hierarchical}
-              {:arm :frozen} {:arm :shuffled-transitions}]
+              {:arm :frozen} {:arm :shuffled-transitions}
+              {:arm :no-reward}]
      :arms arms :checks (checks arms)}))
 
 (defn -main [& _]

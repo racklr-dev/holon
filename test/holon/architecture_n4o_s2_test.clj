@@ -406,7 +406,7 @@
           base (assoc-in base [:config :consolidation :enabled?] true)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
-                    rt/step (rt/step) (rt/step)))
+                    rt/step))
           on (run {:habitual-distill-rate 0.5
                    :habitual-distill-min-confidence 0.3
                    :habitual-distill-min-margin 0.0

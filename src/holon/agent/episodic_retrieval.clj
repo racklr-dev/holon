@@ -91,12 +91,15 @@
      (let [remaining (- max-scanned (long scanned))]
        (if (<= remaining 0)
          (reduced acc)
-         (let [query (assoc descriptor :limit (min remaining
-                                                   (long (:limit descriptor remaining))))
-               rows (store/query-episodes episodic-store query)
+         (let [query (assoc descriptor
+                            :limit (min remaining
+                                        (long (:limit descriptor remaining)))
+                            :scan-limit remaining)
+               result (store/query-episodes-with-stats episodic-store query)
+               rows (:rows result)
                candidates (reduce (fn [m row] (assoc m (:ep-id row) row))
                                   candidates rows)]
-           {:scanned (+ scanned (count rows))
+           {:scanned (+ scanned (long (:scanned result 0)))
             :candidates candidates :queries (inc (long queries))}))))
    initial descriptors))
 

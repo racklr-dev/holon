@@ -219,12 +219,16 @@
      (double (:drive-reduction trajectory 0.0))))
 
 (defn- replay-batch [state]
-  (let [by-id (into {} (map (fn [t] [(:trajectory-id t) t]) (:pending state)))
+  (let [pending-by-id (into {} (map (fn [t] [(:trajectory-id t) t]) (:pending state)))
+        baseline-by-id (into pending-by-id
+                             (map (fn [t] [(:trajectory-id t) t]) (:baseline state)))
         salient (vec (take 3 (sort-by (fn [[id t]]
                                         [(- (trajectory-salience t)) (str id)])
-                                      by-id)))
+                                      pending-by-id)))
         salient-ids (set (map first salient))
-        baseline-candidates (vec (remove #(contains? salient-ids (first %)) by-id))
+        baseline-candidates (vec (sort-by (comp str first)
+                                          (remove #(contains? salient-ids (first %))
+                                                  baseline-by-id)))
         rng-state (long-array [(:rng-state state)])
         order (vec (rng/permutation rng-state (count baseline-candidates)))
         baseline (vec (take 2 (map #(nth baseline-candidates %) order)))
@@ -284,7 +288,7 @@
                              bump-index (if (= state next-state) 0 1) 2)
                   acc)]
         (cond
-          (integer? outcome)
+          (and (integer? outcome) (:flat-K acc))
           (update-in acc [:outcomes wing action] bump-index outcome
                      (long (:flat-K acc 2)))
 
@@ -333,7 +337,7 @@
             evidence (dissoc evidence :flat-K :modality-K)]
       (if (empty? evidence)
         [model state]
-        [(belief/make-action-model
+        [(belief/reset-prepared-cache
           (assoc model :prior-table (evidence-prior-table evidence)))
          (assoc state :priors-consolidated? true)]))))
 

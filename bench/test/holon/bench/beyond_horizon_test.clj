@@ -9,7 +9,8 @@
         learned (:hierarchical arms)
         primitive (:primitive arms)
         frozen (:frozen arms)
-        shuffled (:shuffled-transitions arms)]
+        shuffled (:shuffled-transitions arms)
+        no-reward (:no-reward arms)]
     (is (= 12 (:distance result)))
     (is (= 3 (:primitive-horizon result)))
     (is (<= 3 (:option-horizon result)))
@@ -24,16 +25,19 @@
         "without learned transitions no goal potential reaches the root")
     (is (false? (:reached? shuffled))
         "a placebo graph cannot substitute for learned transition geometry")
+    (is (false? (:reached? no-reward))
+        "identical geometry without reward cannot create an oracle subgoal")
     (is (true? (get-in result [:checks :hierarchical-beats-primitive])))
     (is (true? (get-in result [:checks :hierarchical-beats-frozen])))
-    (is (true? (get-in result [:checks :hierarchical-beats-placebo])))))
+    (is (true? (get-in result [:checks :hierarchical-beats-placebo])))
+    (is (true? (get-in result [:checks :hierarchical-beats-no-reward])))))
 
 (deftest beyond-horizon-report-is-deterministic-and-generic
   (let [a (bench/run-all)
         b (bench/run-all)]
     (is (= a b))
     (is (= :beyond-horizon (:benchmark a)))
-    (is (= [:primitive :hierarchical :frozen :shuffled-transitions]
+    (is (= [:primitive :hierarchical :frozen :shuffled-transitions :no-reward]
            (mapv :arm (:config a))))
     (testing "the task contains only generic state, action, and reward signals"
       (is (= #{:s0 :s1 :s2 :s3 :s4 :s5 :s6 :s7 :s8 :s9 :s10 :s11 :s12}

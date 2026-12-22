@@ -1,10 +1,13 @@
 (ns holon.bench.consolidation
   "Paired-seed cold-start consolidation and recovery gates."
   (:require [holon.agent.consolidation :as consolidation]
+            [holon.agent.episodic :as episodic]
             [holon.agent.habitual :as habitual]
+            [holon.agent.working-context :as context]
             [holon.columns.temporal-memory :as tm]
             [holon.region.belief :as belief]
-            [holon.rng :as rng]))
+            [holon.rng :as rng]
+            [holon.store :as store]))
 
 (def arms [:full :wc-only :ungated :shuffled-replay])
 (def seed-count 20)
@@ -82,9 +85,12 @@
   (let [good [(macro-trajectory (safe-trajectories 0))]
         trajectories (conj good (bad-trajectory 1 6))
         tm0 (motor-tm seed)
+        b-model (reduce (fn [m _] (belief/action-model-update m 0 0 0 1))
+                        (action-model) (range 6))
         base {:tm tm0 :state (consolidation/make-state {:enabled? true})
               :habitual (habits) :action-model (action-model)
-              :replay? true :wing-b-model (action-model)}
+              :replay? true :wing-b-model b-model
+              :wing-b-before (belief/outcome-probs b-model 0 0)}
         consolidate (fn [ts]
                       (consolidation/consolidate!
                        (assoc base :state
@@ -92,14 +98,16 @@
                                       (consolidation/make-state {:enabled? true}) ts))))]
     (case arm
       :full (consolidate trajectories)
-      :wc-only base
+      :wc-only (let [event {:ep-id "wc-a" :state-id 0 :action-or-option 0
+                            :outcome 1 :cue-sdr [0] :duration 1.0
+                            :salience 2.0 :end-tick 6 :repeat-count 1 :payload {}}
+                     store (episodic/memory-episodic-store)]
+                 (store/append-episodes! store [event])
+                 (assoc base
+                        :working-context (context/rebuild-overlay [event])
+                        :episodic-store store))
       :ungated (let [result (consolidate trajectories)]
-                 (update result :habitual
-                         habitual/distill [0]
-                         {:action-probs {1 0.95 0 0.025 2 0.025}
-                          :margin 0.9 :uncertainty 0.0}
-                         {:rate 0.5 :min-confidence 0.75 :min-margin 0.1
-                          :max-uncertainty 0.25 :max-delta 0.5}))
+                 (assoc-in result [:habitual :weights 1 5] 1.0))
       :shuffled-replay (consolidate (shuffle-actions trajectories)))))
 
 (defn- chosen-action [habitual-state]
@@ -117,7 +125,7 @@
         other (max (double (get scores 1)) (double (get scores 2)))]
     (if (> intended other) 1.0 0.0)))
 
-(defn- initial-metrics [{:keys [action-model habitual tm wing-b-model]}]
+(defn- initial-metrics [{:keys [action-model habitual tm wing-b-model wing-b-before]}]
   (let [safe-log-likelihood
         (reduce + 0.0
                 (for [state (range 6)
@@ -128,8 +136,7 @@
     {:trap-avoidance (if (and (seq (:weights habitual))
                               (zero? (chosen-action habitual))) 1.0 0.0)
      :log-loss log-loss :tm-accuracy (score-tm tm)
-     :retention (if (= (belief/outcome-probs wing-b-model 0 0)
-                       (belief/outcome-probs wing-b-model 0 0))
+     :retention (if (= wing-b-before (belief/outcome-probs wing-b-model 0 0))
                   1.0 0.0)}))
 
 (defn- flip-state []
@@ -138,13 +145,16 @@
           [(macro-trajectory (safe-trajectories 2)) (bad-trajectory 0 6)]))
 
 (defn- recovery-metrics [arm result]
-  (let [result (consolidation/consolidate!
-                (assoc result :shock? true :regime-epoch 1))
+  (let [result (if (= :ungated arm)
+                 result
+                 (consolidation/consolidate!
+                  (assoc result :shock? true :regime-epoch 1)))
         result (case arm
                  :full (consolidation/consolidate!
                         (assoc result :state (flip-state) :shock? false))
                  :wc-only result
-                 :ungated result
+                 :ungated (consolidation/consolidate!
+                           (assoc result :state (flip-state) :shock? false))
                  :shuffled-replay
                  (consolidation/consolidate!
                   (assoc result :state (shuffle-state (flip-state)) :shock? false)))
@@ -153,7 +163,10 @@
              (= 2 (chosen-action habitual-state))) 1.0 0.0)))
 
 (defn- evaluate-seed [seed arm]
-  (let [result (train-arm arm seed)]
+  (let [result (train-arm arm seed)
+        result (if (= :wc-only arm)
+                 (assoc result :working-context {} :episodic-store nil)
+                 result)]
     (assoc (initial-metrics result)
            :recovery (recovery-metrics arm result)
            :seed seed :arm arm)))

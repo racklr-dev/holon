@@ -87,7 +87,8 @@
 
 (defn- run-episodes [kind opts seed]
   (let [r0 (engine/call :make-runtime opts)
-        n (run-episode-count)]
+        n (run-episode-count)
+        sc/*flip-after* (or (:flip-after *run-opts*) nil)]
     (loop [r r0 ep 0 rows [] lats [] first-decision nil]
       (if (>= ep n)
         {:runtime r :rows rows :latency lats

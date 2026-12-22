@@ -50,6 +50,19 @@
       (is (not (contains? (:state result) :store)))
       (is (not (contains? (:state result) :episodic-store))))))
 
+(deftest scan-accounting-counts-examined-nonmatches-within-budget
+  (let [inner (episodic/memory-episodic-store)
+        stale (for [i (range 1 101)]
+                (episode (str "stale-" i) cell-a i i [0]))
+        recent (episode "recent" cell-a 100 1 [0])]
+    (store/append-episodes! inner (concat stale [recent]))
+    (let [result (retrieval/retrieve-context inner {} (request 100 cell-a))]
+      (is (= 32 (count (:entries result))))
+      (is (= 32 (get-in result [:counters :loaded])))
+      (is (= 39 (get-in result [:counters :scanned]))
+          "six recent rows plus the first stale row, then 32 salient rows")
+      (is (<= (get-in result [:counters :scanned]) 256)))))
+
 (deftest warm-cache-and-surprise-cooldown-avoid-redundant-queries
   (let [inner (episodic/memory-episodic-store)
         calls (atom 0)

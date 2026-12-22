@@ -166,7 +166,8 @@
         new-ids (set (keys (:basin->micros candidate)))
         transfers (if old (transfer-descriptors old candidate opts) [])
         [reg err] (sync-basin-registry (:registry c) old-ids new-ids)]
-    {:old old :transfers transfers :registry reg :error err}))
+    {:old old :transfers transfers :registry reg
+     :registry-before (:registry c) :error err}))
 
 (defn- attach-portals [old candidate transfers]
   (assoc candidate :portals
@@ -186,6 +187,7 @@
         last-tr (last transfers)]
     (-> c
         (assoc :partition new-part :registry (:registry commit)
+               :registry-before (:registry commit)
                :pending-candidate nil :pending-count 0
                :history histories :transfers old-transfers
                :last-transfer last-tr
