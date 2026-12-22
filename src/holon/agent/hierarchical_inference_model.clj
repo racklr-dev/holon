@@ -50,8 +50,11 @@
               (seq from-reg) from-reg
               (seq from-am) from-am
               :else [0])
+        ;; observing anything at all rules out the terminal state
+        terminal (when (map? registry)
+                   (grounding/state-index registry grounding/terminal-state-id))
         idxs (->> raw
-                  (filter #(and (integer? %)
+                  (filter #(and (integer? %) (not= % terminal)
                                 (<= 0 (long %) (dec (long n)))))
                   (map long) distinct sort vec)]
     (if (seq idxs) idxs [0])))

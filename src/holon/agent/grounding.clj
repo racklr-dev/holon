@@ -67,6 +67,32 @@
                             :active (conj (vec (:active reg)) id)))]
         [reg' n]))))
 
+(def terminal-state-id
+  "External ID of the absorbing latent state entered when an episode ends and
+  the environment names no destination of its own."
+  ::terminal)
+
+(defn allocatable?
+  "True when id already has a slot or one is free within the registry and the
+  optional model state count."
+  [reg id model-states]
+  (boolean
+   (or (state-index reg id)
+       (seq (:free-indices reg))
+       (< (long (:next-index reg))
+          (min (long (:max-active reg))
+               (long (or model-states Long/MAX_VALUE)))))))
+
+(defn absorb-terminal
+  "Record that the terminal state persists under every action with the outcome
+  that ended the episode, so planning neither explores past it nor treats it as
+  free of consequences."
+  [model index outcome]
+  (reduce (fn [m action]
+            (belief/update-action-model
+             m {:action action :state index :next-state index :outcome outcome}))
+          model (range (long (:actions model)))))
+
 (defn archive-state [reg id]
   (if-let [i (state-index reg id)]
     (-> reg
