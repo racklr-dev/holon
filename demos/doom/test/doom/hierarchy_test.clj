@@ -99,6 +99,7 @@
         r2 (rt/step r1)
         resets2 (get @counter :resets 0)
         r3 (rt/step r2)
+        r4 (rt/step r3)
         resets3 (get @counter :resets 0)]
     (is (= 1 resets0) "runtime construction observes and resets once")
     (is (= 2 resets1) "first step observes the retained initial episode flag")
@@ -114,7 +115,8 @@
     (is (= 3 resets3) "fresh episode resets the sidecar once")
     (is (not (:terminal? r3)))
     (is (some? (:hierarchy r3)) "hierarchy learning state persists across episodes")
-    (is (>= (long (get-in r3 [:hierarchy :clock :tick])) 3)))
+    (is (= 4 (long (get-in r4 [:hierarchy :clock :tick])))
+        "deferred grounding closes the pending hierarchy tick on the next step"))
   (testing "default-off runtime without episode reset keeps rfn single-episode behavior"
     (let [{:keys [scenario session counter]} (small-runtime)
           r0 (sm/make-runtime scenario session {:seed 1})

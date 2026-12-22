@@ -8,6 +8,10 @@
             [holon.bench.inference-learning-test]
             [holon.bench.hierarchical-inference-test]
             [holon.bench.beyond-horizon-test]
+            [holon.bench.capability-test]
+            [holon.bench.episodic-test]
+            [holon.bench.consolidation-test]
+            [holon.bench.cross-domain-test]
             [holon.bench.inference-promotion-test]
             [holon.bench.retirement-ablation-test]
             [holon.bench.perception-test]
@@ -24,6 +28,10 @@
     holon.bench.inference-learning-test
     holon.bench.hierarchical-inference-test
     holon.bench.beyond-horizon-test
+    holon.bench.capability-test
+    holon.bench.episodic-test
+    holon.bench.consolidation-test
+    holon.bench.cross-domain-test
     holon.bench.inference-promotion-test
     holon.bench.retirement-ablation-test
     holon.bench.perception-test
