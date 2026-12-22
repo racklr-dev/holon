@@ -92,10 +92,12 @@
       (sequential? ek) (nth ek idx state)
       :else state)))
 
-(defn- weighted-block-log-likelihood [emission state blocks bits predicted-bits]
+(defn- weighted-block-log-likelihood
+  [emission state blocks bits predicted-bits observation-precision precisions]
   (reduce-kv
-   (fn [acc _ ll]
-     (+ acc (* (em/precision-gain (- (double ll))) (double ll))))
+   (fn [acc block-id ll]
+     (let [weight (double (get precisions block-id observation-precision))]
+       (+ acc (* weight (double ll)))))
    0.0
    (em/block-log-likelihoods
     emission state blocks bits {:predicted-bits predicted-bits})))
@@ -106,10 +108,18 @@
         blocks (:blocks opts)
         predicted-bits (:predicted-bits opts)
         precision (em/sdr-precision emission bits)
+        observation-precision
+        (double (or (:observation-precision opts) 1.0))
+        _ (when-not (and (im/finite-number? observation-precision)
+                         (<= 0.0 observation-precision 1.0))
+            (im/fail! "observation precision must be in [0,1]"
+                      {:observation-precision observation-precision}))
         ll (if (seq blocks)
              (weighted-block-log-likelihood
-              emission ekey blocks bits predicted-bits)
-             (em/log-likelihood emission ekey bits))]
+              emission ekey blocks bits predicted-bits observation-precision
+              (:observation-precisions opts))
+             (* observation-precision
+                (em/log-likelihood emission ekey bits)))]
     (+ (* precision ll) (channel-term state opts))))
 
 (defn level0-log-psi

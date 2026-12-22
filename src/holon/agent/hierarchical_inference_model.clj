@@ -8,6 +8,7 @@
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
+            [holon.agent.state-discovery :as state-discovery]
             [holon.agent.working-context :as wc]
             [holon.canonical :as canon]))
 
@@ -168,6 +169,7 @@
      :level-ids ids :partitions parts
      :observe-blocks (hobs/descriptor-blocks-edn
                       (or (:space opts) (:descriptor opts)))
+     :state-discovery (state-discovery/make-state)
      :timestep 0 :last-observed-state nil :pending-signals nil
      :last-metrics nil :last-decision nil :last-attention nil}))
 
@@ -376,26 +378,6 @@
              :level-ids (:ids new-c)
              :partitions (:partitions new-c)))))
 
-(defn- recycle-evidence [inf action-model hierarchy previous-inf]
-  (let [transfer (get-in hierarchy [:consolidation :partitioner :last-transfer])
-        registry-before (get-in hierarchy [:consolidation :partitioner :registry-before])]
-    (if (and (= :merge (:kind transfer))
-             (seq (:retired-ids transfer)) registry-before)
-      (let [result (grounding/merge-and-recycle
-                    {:action-model action-model :registry registry-before
-                     :emission (:emission previous-inf)
-                     :inference-model (get-in previous-inf [:learner :model])
-                     :state-discovery (:state-discovery previous-inf)
-                     :survivor-id (:survivor-id transfer)
-                     :retired-id (first (:retired-ids transfer))})]
-        [(-> inf
-             (assoc :emission (:emission result)
-                    :action-model (:action-model result))
-             (assoc-in [:learner :model] (:inference-model result))
-             (assoc :state-discovery (:state-discovery result)))
-         (:action-model result)])
-      [inf action-model])))
-
 (defn sync-state [inf ctx]
   (let [cfg (:config inf)
         hierarchy (:hierarchy ctx)
@@ -407,7 +389,7 @@
         new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
         active (active-state-indices states am registry)
         synced (chain-synced inf old-c new-c active)]
-    (first (recycle-evidence synced am hierarchy inf))))
+    synced))
 
 (defn marginal-vector [inf l]
   (let [ms (:marginals (:last-result (:learner inf)))
@@ -488,22 +470,25 @@
                      candidates))))))
 
 (defn- context-log-psi [inf ctx bits]
-  (let [state-ids (:state-ids inf)]
+  (let [state-ids (:state-ids inf)
+        precision (em/sdr-precision (:emission inf) bits)]
     (vec (map-indexed
           (fn [i state-id]
-            (state-context-delta inf ctx state-ids i state-id bits))
+            (* precision
+               (state-context-delta inf ctx state-ids i state-id bits)))
           state-ids))))
 
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
         states (:state-ids inf)
+        observation-precision (double (or (:observation-precision ctx) 1.0))
         base (merge {:emission em-used :states states :bits bits
                      :emission-keys (zipmap states (range (count states)))
                      :floor (get-in cfg [:emission :prob-floor] 1.0e-12)
                      :blocks (:observe-blocks inf)
-                     :predicted-bits (get-in ctx [:observation-packet
-                                                   :predicted-columns])}
+                     :observation-precision observation-precision
+                     :observation-precisions (:observation-precisions ctx)}
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)

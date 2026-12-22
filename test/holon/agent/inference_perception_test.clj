@@ -86,6 +86,27 @@
                      (nth out 1) 1e-12))
         (is (approx? (nth expected 2) (nth out 2) 1e-12))))))
 
+(deftest observation-precision-is-external-and-state-independent
+  (let [model (em/make-model
+               {:width 8 :alpha0 1.0 :beta0 1.0 :pi-emit 1.0 :kbar 1.0
+                :states {:expected {:n 20.0 :counts {1 19.0}}
+                         :other {:n 20.0 :counts {2 19.0}}}})
+        blocks [{:id :a :offset 0 :width 8}]
+        states [:expected :other]
+        bits [3]
+        base {:emission model :states states :bits bits :blocks blocks}
+        attenuation 0.25
+        got (ip/level0-log-psi
+             (assoc base :observation-precision attenuation))
+        expected (mapv (fn [state]
+                         (* attenuation
+                            (em/sdr-precision model bits)
+                            (double (get (em/block-log-likelihoods
+                                          model state blocks bits) :a))))
+                       states)]
+    (is (approx-vec? expected got 1.0e-12))
+    (is (not= got (ip/level0-log-psi base)))))
+
 (defn- hazard-model []
   (let [m0 (sm/make-model
             {:outcomes 2 :states [:b0 :b1 :b2]

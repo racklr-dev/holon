@@ -96,6 +96,16 @@
         (vec (distinct (sort (map #(mod (+ off (long %)) w) bits)))))
       [])))
 
+(defn recall-apical-bits
+  "Map recalled cues into a dedicated slice after all goal and spatial blocks."
+  [registry max-level bits apical-size]
+  (let [w (long apical-size)]
+    (if (pos? w)
+      (let [goal-width (max 1 (long (:width registry 64)))
+            off (* (inc (long max-level)) (+ goal-width 60))]
+        (vec (distinct (sort (map #(mod (+ off (long %)) w) bits)))))
+      [])))
+
 
 (defn archive-retired
   "Archive each old goal ID that is no longer present in new IDs, keeping its

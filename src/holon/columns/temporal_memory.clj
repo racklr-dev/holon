@@ -44,7 +44,7 @@
    :cells-per-column 32
    :activation-threshold 13
    :apical-activation-threshold 3
-   :reduced-basal-threshold 13
+   :reduced-basal-threshold 10
    :initial-permanence 0.21
    :connected-permanence 0.50
    :min-threshold 10
@@ -710,7 +710,7 @@
         ap-pot ^longs (:potential ap-act)
         active-ap (conn/indices-where ^longs (:connected ap-act) ap-at)
         matching-ap (conn/indices-where ap-pot ap-mt)
-        reduced-cells (if (or learn? (not use-mod) (zero? (alength active-ap)))
+        reduced-cells (if (or (not use-mod) (zero? (alength active-ap)))
                         (long-array 0)
                         (conn/map-segments-to-cells (:apical tm) active-ap))
         outright (conn/indices-where bas-con at)

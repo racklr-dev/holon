@@ -697,7 +697,7 @@
         "free-energy growth ablation omits the baseline route")))
 
 
-(deftest observation-packet-separates-sp-evidence-from-tm-context
+(deftest observation-packet-separates-raw-evidence-from-tm-context
   (let [inf {:width 16 :config {:max-observe-bits 64}}
         ctx {:features [0 1]
              :spatial-columns [4 5]
@@ -706,17 +706,21 @@
                    :prev-predicted-cells [2 3]
                    :predicted-cells [2 3]
                    :winner-cells [4 5]}}
-        packet (hobs/observation-packet inf ctx)]
-    (is (= [4 5] (:emission-bits packet))
-        "SP columns are the observation likelihood bits")
+        packet (hobs/observation-packet inf ctx)
+        measured (hobs/observation-packet inf (assoc ctx :activation-burst 0.25))]
+    (is (= [0 1] (:emission-bits packet))
+        "raw feature coordinates match the emission width and block offsets")
     (is (= [1] (:predicted-columns packet))
         "TM predictions remain separate prior/error signals")
     (is (= [4 5] (:context-bits packet))
         "winner-cell trajectory context is not observation evidence")
     (is (= 1.0 (double (:burst-rate packet))))
+    (is (= 0.25 (double (:burst-rate measured)))
+        "runtime's measured activation burst reaches the observation packet")
+    (is (= 1.0 (double (:prediction-error packet))))
     (is (not-any? #{2 3 4 5} (:predicted-columns packet)))
     (is (not-any? #{0 1} (:context-bits packet)))
-    (is (every? #{4 5} (:emission-bits packet)))))
+    (is (every? #{0 1} (:emission-bits packet)))))
 
 
 (defn- expected-bit-model []
@@ -764,6 +768,32 @@
         "predicted cells stay out of the learned emission model")))
 
 
+(deftest observation-packet-drives-bounded-alias-proposal
+  (let [am (belief/make-action-model
+            {:actions 2 :states 3 :outcomes 2 :prior 1.0 :forget 1.0})
+        cfg (hinf/normalize-config {})
+        inf0 (hinf/make-state {:runtime-config cfg :action-model am :width 8
+                               :registry (:registry (inference-ctx am cfg))})
+        base (-> (inference-ctx am cfg)
+                 (assoc :observation-packet
+                        {:emission-bits [1] :predicted-columns []
+                         :context-bits [4 5] :burst-rate 1.0}))
+        result (reduce (fn [inf i]
+                         (let [burst (if (< i 4) 1.0 0.0)]
+                           (:state (hinf/step
+                                    inf (assoc-in base [:observation-packet :burst-rate]
+                                                  burst)))))
+                       inf0 (range 9))
+        proposal (:alias-proposal result)
+        ids ((var-get #'holon.sensorimotor.runtime/grounding-state-ids)
+             {:env-result {} :grounding {:registry (assoc (:registry base) :max-active 3)}
+              :ctx {:alias-proposal proposal
+                    :grounding {:registry (assoc (:registry base) :max-active 3)}
+                    :beliefs {:action-model am}}})]
+    (is (= :context-alias (:kind proposal)))
+    (is (= [4 5] (:context-bits proposal)))
+    (is (= [[:context-alias :a [4 5]] [:context-alias :a [4 5]]] ids))))
+
 (deftest context-likelihood-hydrates-cold-rows-without-changing-hot-counts
   (let [ctx0 (two-state-context)
         cfg (hinf/normalize-config {})
@@ -796,11 +826,18 @@
           "matching hot transitions remain unchanged")
       (is (= {0 1.0} (get rows 1))
           "cold transition rows hydrate from context"))
-    (let [opts (hcontrol/context-efe-options ctx :s0 0)]
+    (let [opts (hcontrol/context-efe-options ctx :s0 0)
+          forwarded (hr/decision-efe-opts
+                     {} {:inference-decision opts} {:costs [0.25 0.5]})]
       (is (= 4.0 (get-in opts [:action-durations 0 :mean])))
-      (is (= -1.0 (get-in opts [:intrinsic-bonus 0]))))))
+      (is (= 1.0 (get-in opts [:costs 0])))
+      (is (not (contains? opts :intrinsic-bonus)))
+      (is (= 1.25 (get-in forwarded [:costs 0])))
+      (is (= 0.5 (get-in forwarded [:costs 1])))
+      (is (= (:action-durations opts) (:root-action-durations forwarded)))
+      (is (not (contains? forwarded :action-durations))))))
 
-(deftest attach-inference-permits-at-most-one-context-rerun
+(deftest attach-inference-does-not-rerun-identical-context
   (let [ctx0 (two-state-context)
         cfg {:hierarchical-inference {:learner {:precision-sweeps 0 :max-sweeps 1}}}
         inf (hinf/make-state {:runtime-config cfg :action-model (:action-model ctx0)
@@ -819,13 +856,13 @@
                                 (swap! calls inc)
                                 (original model psi))]
       (let [res (hr/attach-inference ctx runtime)]
-        (is (<= @calls 4)
-            "Pass 1/2 plus one context rerun never grows into repeated replay")
-        (is (= 2 (get-in res [:working-context :passes])))
+        (is (= 1 @calls)
+            "unchanged context and log-psi are evaluated only once")
+        (is (= 1 (get-in res [:working-context :passes])))
         (is (some? (:inference res)))))))
 
 
-(deftest production-sync-recycles-evidence-without-remapping-higher-levels
+(deftest basin-merge-does-not-recycle-level0-evidence
   (let [reg0 (first (grounding/ensure-state
                      (first (grounding/ensure-state
                              (grounding/make-state-registry {:max-active 2}) :s0)) :s1))
@@ -847,23 +884,19 @@
                                                          [[0.5 0.5] [0.5 0.5]]]
                                        :coupling-counts [{[0 0] 1.0 [1 0] 2.0}
                                                          {[1 1] 4.0}]})))
-        hierarchy {:levels [{:level 0}
-                            {:level 1 :basin-map {:micro->basin {0 :s0 1 :s0}
-                                                  :basin->micros {:s0 [0 1]}}}]
+        hierarchy {:levels [{:level 0}]
                    :consolidation
                    {:partitioner
                     {:registry-before reg0
                      :last-transfer {:kind :merge :survivor-id :s0
                                      :retired-ids [:s1]}}}}
-        registry (grounding/archive-state reg0 :s1)
         result (hmodel/sync-state
-                initial {:hierarchy hierarchy :grounding {:registry registry}
+                initial {:hierarchy hierarchy :grounding {:registry reg0}
                          :regions {:action-model action}})]
-    (is (= 10.0 (reduce + 0.0 (:transition-counts (:action-model result)))))
-    (is (= 10.0 (reduce + 0.0 (:outcome-counts (:action-model result)))))
-    (is (= 5.0 (get-in result [:emission :states 0 :n])))
-    (is (not (contains? (get-in result [:emission :states]) 1)))
-    (is (= {[0 0] 3.0}
+    (is (nil? (:action-model result))
+        "no corrupted Level-0 action model is attached by a basin transfer")
+    (is (= emission (:emission result)))
+    (is (= {[0 0] 1.0 [1 0] 2.0}
            (get-in result [:learner :model :coupling-counts 0])))
     (is (= {[1 1] 4.0}
            (get-in result [:learner :model :coupling-counts 1]))))

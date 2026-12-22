@@ -264,12 +264,23 @@
                    {} counts))
       counts)))
 
-(defn- update-edge-counts [old joint {:keys [innovation prune max-effective-count]}]
-  (let [added (add-joint-counts old joint innovation)
-        parents (distinct
+(defn- discount-parent-row [counts parent forgetting]
+  (reduce-kv (fn [m [p c] v]
+               (if (= p parent)
+                 (assoc m [p c] (* (double forgetting) (double v)))
+                 m))
+             {} counts))
+
+(defn- update-edge-counts
+  [old joint {:keys [innovation prune max-effective-count forgetting]}]
+  (let [parents (distinct
                  (for [[p row] (map-indexed vector joint)
                        :when (pos? (reduce + 0.0 (map double row)))]
-                   p))]
+                   p))
+        old (reduce (fn [m p]
+                      (merge m (discount-parent-row m p forgetting)))
+                    old parents)
+        added (add-joint-counts old joint innovation)]
     (prune-counts
      (reduce (fn [m p]
                (let [row (into {} (for [[[p0 c] v] added
@@ -290,9 +301,9 @@
 
 (defn update-coupling-counts
   "Update sparse Dirichlet coupling counts N_l(p,c) from pairwise posteriors:
-  N' = N + innovation_l*q_l(c,p). Rescale only parent rows whose total exceeds
-  :max-effective-count, then prune entries <= prune. Unvisited parent rows are
-  unchanged."
+  visited parent rows decay by :forgetting before adding innovation_l*q_l(c,p).
+  Rescale only parent rows whose total exceeds :max-effective-count, then prune
+  entries <= prune. Unvisited parent rows are unchanged."
   ([model result] (update-coupling-counts model result nil))
   ([model result opts]
    (let [params (coupling-params model opts)
@@ -378,12 +389,12 @@
                      (if (nil? parent-map)
                        (long survivor)
                        (if (contains? parent-map level)
-                         (long (get (get parent-map level) survivor survivor))
+                         (long (get (get parent-map level) retired x))
                          (long x)))
                      (long x)))
            counts (mapv (fn [level-idx level]
                           (reduce-kv (fn [m [p c] v]
-                                       (let [p' (remap level-idx p)
+                                       (let [p' (remap (inc (long level-idx)) p)
                                              c' (remap level-idx c)]
                                          (assoc m [p' c']
                                                 (+ (double (get m [p' c'] 0.0))

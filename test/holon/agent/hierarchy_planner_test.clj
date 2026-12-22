@@ -5,6 +5,7 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-levels :as levels]
             [holon.agent.hierarchy-planner :as planner]
+            [holon.agent.hierarchy-stage :as stage]
             [holon.agent.semimarkov :as sm]
             [holon.canonical :as canon]))
 
@@ -93,6 +94,50 @@
           :drive-features {:needs {} :total-drive 0.0}
           :uncertainty 0.0}
          extra))
+
+(deftest parent-topdown-projection-composes-with-inferred-belief
+  (let [level (make-level {})
+        coord {:config (:config level)
+               :levels [level level
+                        (assoc-in level [:cache :top-down]
+                                  {:V {A 1.0} :precision 1.0})]}
+        seen (atom nil)]
+    (with-redefs [planner/project-for-level
+                  (fn [td _]
+                    (reset! seen td)
+                    {:state-prior {0 1.0} :state-prior-precision 1.0})]
+      (let [result ((var-get #'stage/merge-parent-opts)
+                    {:inferred-beliefs {1 {A 0.25 B 0.75}}}
+                    coord 1 level)]
+        (is (some? @seen))
+        (is (= {A 0.25 B 0.75} (:inferred-belief result)))
+        (is (= {0 1.0} (:state-prior result)))))))
+
+(deftest soft-belief-aligns-root-options-by-identity
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        rAB (sm/reach-option-id A B)
+        oids (planner/available-option-ids level A)
+        idx (long (.indexOf (vec oids) rAB))
+        result (planner/select-option
+                level (ctx [0.0 0.0 4.0]
+                           {:inferred-belief {A 0.5 B 0.5}})
+                (:config level))]
+    (is (= {A 1.0}
+           (get-in result [:efe :candidate-scores idx :basin-weights]))
+        "A→B is evaluated only where that option exists, not as B→C"))
+  (let [level (seed-multihop (make-level {:level-horizon 2}))
+        stay (sm/stay-option-id A)
+        oids (planner/available-option-ids level A)
+        idx (long (.indexOf (vec oids) stay))
+        result (planner/select-option
+                level (ctx [0.0 0.0 4.0]
+                           {:inferred-belief {A 0.5 C 0.5}})
+                (:config level))
+        candidate (get-in result [:efe :candidate-scores idx])]
+    (is (= {A 0.5 C 0.5} (:basin-weights candidate))
+        "stay is aligned by policy role across basins")
+    (is (> (double (get-in candidate [:terms :info-gain])) 0.0)
+        "different basin outcome rows produce relational state information gain")))
 
 (deftest planner-multihop-planning-uses-actual-continuation-options
   (let [level (seed-multihop (make-level {:level-horizon 3}))

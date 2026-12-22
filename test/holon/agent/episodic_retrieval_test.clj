@@ -35,6 +35,13 @@
   {:tick tick :frame (frame cell 1) :goal-frames []
    :cue-bits [0] :hot-evidence 100 :regime-epoch 1})
 
+(deftest base-recency-descriptors-are-present-from-tick-zero
+  (let [descriptors (var-get (resolve 'holon.agent.episodic-retrieval/base-descriptors))
+        result (descriptors {:tick 0 :frame {:level 2 :cell-id :cell :sojourn-scale 4}})]
+    (is (some #(and (= :cell (:cell-id %)) (contains? % :since-tick)) result))
+    (is (every? #(= 0 (long (:since-tick % 0)))
+                (filter #(contains? % :since-tick) result)))))
+
 (deftest cold-retrieval-is-bounded-and-deterministic
   (let [inner (episodic/memory-episodic-store)
         episodes (for [i (range 300)]

@@ -154,6 +154,19 @@
         (is (= :posterior-payoff (:method d2)))))))
 
 
+(deftest efe-fallback-retains-epistemic-terms
+  (let [m (assoc (b/make-action-model
+                  {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+                 :outcome-counts [10.0 0.0 0.0 10.0]
+                 :observations 0)
+        step (efe/step-efe m 0 [0.5 0.5] [0.0 0.0] {})]
+    (is (:fallback? step))
+    (is (> (double (get-in step [:terms :info-gain])) 0.0))
+    (is (< (double (get-in step [:terms :efe]))
+           (double (get-in step [:terms :pragmatic-cost])))
+        "fallback EFE still rewards state information gain")
+    (is (> (double (get-in step [:terms :parameter-novelty])) 0.0))))
+
 (deftest efe-dirichlet-parameter-novelty-and-beam-bounds
   (let [m0 (b/make-action-model {:actions 2 :states 1 :outcomes 2
                                  :prior 1.0 :forget 1.0})
@@ -348,6 +361,17 @@
                                                 {0 {:mean 0.5}}))))
     (is (thrown? Exception (efe/rollout m (assoc base :duration-discount-mode :bad))))
     (is (thrown? Exception (efe/rollout m (assoc base :duration-cost-mode :bad))))))
+
+(deftest efe-root-action-durations-do-not-leak-into-continuations
+  (let [m (informative-model)
+        result (efe/rollout
+                m {:state-belief [0.5 0.5] :preferences [0.0 0.0]
+                   :horizon 2 :gamma 0.5
+                   :root-action-durations {0 2.0 1 3.0}})
+        trace (get-in result [:candidate-scores 0 :trace])]
+    (is (approx= 2.0 (get-in trace [0 :terms :expected-duration])))
+    (is (not (contains? (:terms (second trace)) :expected-duration)))
+    (is (not (contains? (second trace) :duration)))))
 
 (deftest efe-top-down-state-prior-and-attenuation
   (let [m (topdown-model)

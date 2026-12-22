@@ -192,6 +192,14 @@
         (is (map? (em/block-log-likelihoods model :s blocks [1]))))))
 )
 
+(deftest merge-states-relabels-retired-node-when-survivor-is-missing
+  (let [model (em/make-model
+               {:width 4 :states {1 {:n 3.0 :counts {1 2.0}}}})
+        merged (em/merge-states model 0 1)]
+    (is (= 3.0 (get-in merged [:states 0 :n])))
+    (is (= {1 2.0} (get-in merged [:states 0 :counts])))
+    (is (not (contains? (:states merged) 1)))))
+
 (deftest sparse-block-likelihood-matches-dense-likelihood
   (let [model (em/make-model
                {:width 8 :alpha0 1.0 :beta0 1.0

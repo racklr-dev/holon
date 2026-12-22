@@ -61,7 +61,7 @@
 (defn observe-bits [inf ctx]
   (let [bits (vec (sort (distinct (filter #(and (integer? %)
                                                   (<= 0 (long %) (dec (long (:width inf)))))
-                                              (or (:spatial-columns ctx) (:features ctx) [])))))
+                                              (or (:features ctx) (:spatial-columns ctx) [])))))
         cap (long (get-in (:config inf) [:max-observe-bits]))
         groups (block-groups bits (observe-blocks inf ctx))
         quotas (allocate-quotas (mapv count groups) cap)]
@@ -84,8 +84,19 @@
         (/ (double bursts) (double (count active-cols))))
       0.0)))
 
+(defn- prediction-error-for [htm]
+  (let [cpc (get-in htm [:params :cells-per-column] 1)
+        active (set (columns-for-cells cpc (:active-cells htm)))
+        predicted (set (columns-for-cells cpc (:prev-predicted-cells htm)))
+        union (into active predicted)]
+    (if (seq union)
+      (/ (double (count (remove #(and (contains? active %)
+                                      (contains? predicted %)) union)))
+         (double (count union)))
+      0.0)))
+
 (defn observation-packet
-  "Separate SP observation evidence from TM prior predictions and winner-cell
+  "Separate raw observation evidence from TM prior predictions and winner-cell
   trajectory context. Only :emission-bits may enter P(observation|state)."
   [inf ctx]
   (let [htm (:htm ctx)
@@ -94,7 +105,8 @@
      :predicted-columns (when (:predicted-cells htm)
                           (columns-for-cells cpc (:predicted-cells htm)))
      :context-bits (vec (sort (distinct (map long (:winner-cells htm)))))
-     :burst-rate (burst-rate-for htm)}))
+     :burst-rate (double (or (:activation-burst ctx) (burst-rate-for htm)))
+     :prediction-error (prediction-error-for htm)}))
 
 (defn- current-regions [ctx]
   (or (get-in ctx [:regions :regions])
@@ -159,15 +171,21 @@
         em state [block] bits {:predicted-bits predicted-bits})
        (:id block) 0.0))
 
-(defn- block-attention [{:keys [em active q block bits predicted-bits pi nov]}]
+(defn- block-attention
+  [{:keys [em active q block bits predicted-bits pi burst-rate prediction-error
+           observation-precision]}]
   (let [ll (reduce + 0.0
                    (for [s active]
                      (* (double (get q s 0.0))
                         (state-block-ll em s block bits predicted-bits))))
-        surprise (max (double (or nov 0.0))
-                      (min 1.0 (- (double ll))))
+        nll-rate (/ (max 0.0 (- (double ll)))
+                    (double (max 1 (long (:width block 1)))))
+        surprise (max (min 1.0 nll-rate)
+                      (double (or burst-rate 0.0))
+                      (double (or prediction-error 0.0)))
         precision (max 0.0 (min 2.0 (* (double pi)
-                                       (em/precision-gain surprise))))]
+                                       (double (or observation-precision 1.0))
+                                       (- 1.0 (min 1.0 surprise)))))]
     [precision surprise]))
 
 (defn- block-attention-entry [inf ctx b]
@@ -184,7 +202,10 @@
                 :predicted-bits (get-in ctx [:observation-packet
                                               :predicted-columns])
                 :pi (double (or (:pi-control m) 1.0))
-                :nov (double (or (:novelty-mass m) 0.0))})]
+                :burst-rate (get-in ctx [:observation-packet :burst-rate])
+                :prediction-error (get-in ctx [:observation-packet
+                                               :prediction-error])
+                :observation-precision (get-in ctx [:observation-precisions b])})]
     [b {:precision p :surprise s}]))
 
 (defn attention-maps [inf ctx]
@@ -194,4 +215,7 @@
         maps (into {} (for [b blocks] (block-attention-entry inf ctx b)))]
     {:precision (into {} (map (fn [[b v]] [b (:precision v)]) maps))
      :surprise (into {} (map (fn [[b v]] [b (:surprise v)]) maps))
+     :burst-rate (double (get-in ctx [:observation-packet :burst-rate] 0.0))
+     :prediction-error (double (get-in ctx [:observation-packet
+                                         :prediction-error] 0.0))
      :precision-salience? true}))

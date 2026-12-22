@@ -28,7 +28,7 @@
    (let [cfg (merge defaults opts)]
      {:schema-version 1 :type :consolidation :config cfg
       :pending [] :baseline [] :layout-epoch 0 :regime-epoch 0
-      :wing-statistics {} :pi0-samples [] :rng-state (long (:seed cfg))
+      :wing-statistics {} :prior-evidence {} :pi0-samples [] :rng-state (long (:seed cfg))
       :priors-consolidated? false :last-quiet-tick nil
       :counters {:realized-enqueued 0 :rejected-recalled 0
                  :consolidations 0 :last-tick nil}})))
@@ -50,10 +50,10 @@
                   (update :pending #(vec (take-last queue-cap (conj (vec %) item))))
                   (update :baseline #(vec (take-last baseline-cap (conj (vec %) item))))
                   (update-in [:counters :realized-enqueued] (fnil inc 0)))
-        (and (:wing item) (eligible-trajectory? item)
+        (and (eligible-trajectory? item)
              (canon/finite-number? (:duration item))
              (>= (double (:duration item)) 1.0))
-        (update-wing-statistics! [(:wing item) (:kind item :stay)]
+        (update-wing-statistics! [(or (:wing item) :global) (:kind item :stay)]
                                  (double (:duration item)))))))
 
 (defn quiet-boundary?
@@ -204,8 +204,11 @@
           mu (max 1.0e-3 (- mean 1.0))
           variance (max 1.0e-3 (/ m2 (double (dec n))))
           cap (double (:duration-prior-cap model 2.0))
-          shape (min cap (/ (* mu mu) variance))
-          rate (min cap (/ mu variance))]
+          raw-shape (/ (* mu mu) variance)
+          raw-rate (/ mu variance)
+          scale (min 1.0 (/ cap (max raw-shape raw-rate)))
+          shape (* scale raw-shape)
+          rate (* scale raw-rate)]
       (assoc-in model [:group-duration-priors :priors wing kind]
                 {:shape shape :rate rate}))))
 
@@ -269,12 +272,12 @@
     (update v (long i) (fnil inc 0.0))))
 
 (defn- prior-evidence-step [acc step]
-  (let [wing (:wing step)
+  (let [wing (or (:wing step) :global)
         action (:action step)
         state (:state-index step)
         next-state (:next-state-index step)
         outcome (:outcome step)]
-    (if-not (and wing (integer? action))
+    (if-not (integer? action)
       acc
       (let [acc (cond-> acc
                   (some? state) (assoc-in [:group-of state] wing)
@@ -322,24 +325,32 @@
                    (assoc-in table [wing action] (shrunk-dirichlet-prior counts)))
                  {} (:stay-counts evidence))}))
 
+(defn- merge-prior-evidence [old new]
+  (cond
+    (and (map? old) (map? new)) (merge-with merge-prior-evidence old new)
+    (and (sequential? old) (sequential? new)) (mapv + old new)
+    (and (number? old) (number? new)) (+ old new)
+    :else (or new old)))
+
 (defn- consolidate-action-priors [model state]
-  (if (or (nil? model) (:priors-consolidated? state))
+  (if (nil? model)
     [model state]
-    (let [evidence (reduce (fn [acc trajectory]
-                             (if (eligible-trajectory? trajectory)
-                               (reduce prior-evidence-step acc (trajectory-steps trajectory))
-                               acc))
-                           {:flat-K (:outcomes model)
-                            :modality-K (into {}
-                                              (for [m (:modalities model)]
-                                                [(:id m) (:K m)]))}
-                           (:pending state))
-            evidence (dissoc evidence :flat-K :modality-K)]
+    (let [new-evidence (reduce (fn [acc trajectory]
+                                 (if (eligible-trajectory? trajectory)
+                                   (reduce prior-evidence-step acc (trajectory-steps trajectory))
+                                   acc))
+                               {:flat-K (:outcomes model)
+                                :modality-K (into {}
+                                                  (for [m (:modalities model)]
+                                                    [(:id m) (:K m)]))}
+                               (:pending state))
+          new-evidence (dissoc new-evidence :flat-K :modality-K)
+          evidence (merge-prior-evidence (:prior-evidence state {}) new-evidence)]
       (if (empty? evidence)
         [model state]
         [(belief/reset-prepared-cache
           (assoc model :prior-table (evidence-prior-table evidence)))
-         (assoc state :priors-consolidated? true)]))))
+         (assoc state :priors-consolidated? true :prior-evidence evidence)]))))
 
 (defn- consolidate-duration-priors [model state]
   (if (nil? model)
@@ -347,10 +358,10 @@
     (let [external-groups (reduce (fn [groups trajectory]
                                     (let [step (first (trajectory-steps trajectory))]
                                       (cond-> groups
-                                        (and (:wing step) (:state-id step))
-                                        (assoc (:state-id step) (:wing step))
-                                        (and (:wing step) (:next-state-id step))
-                                        (assoc (:next-state-id step) (:wing step)))))
+                                        (:state-id step)
+                                        (assoc (:state-id step) (or (:wing step) :global))
+                                        (:next-state-id step)
+                                        (assoc (:next-state-id step) (or (:wing step) :global)))))
                                   {} (filter eligible-trajectory? (:pending state)))
           model (update model :group-duration-priors
                         (fn [table]
@@ -394,7 +405,7 @@
                    (update :pending #(vec (remove affected? %)))
                    (update :baseline #(vec (remove affected? %)))
                    (assoc :pi0-samples [] :quiet-reason :shock
-                          :priors-consolidated? false))
+                          :prior-evidence {} :priors-consolidated? false))
         factor (double (:shock-factor cfg))
         action-rows (distinct
                      (keep (fn [trajectory]
@@ -431,7 +442,8 @@
       (:shock? components)
       (shock-sweep components cfg)
 
-      (>= (long (get-in state [:counters :consolidations] 0)) 3)
+      (>= (long (get-in state [:counters :consolidations] 0))
+          (long (:max-consolidations-per-ep cfg)))
       components
 
       :else

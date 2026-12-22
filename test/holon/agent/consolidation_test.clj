@@ -126,7 +126,14 @@
            (get-in updated [:group-duration-priors :priors :wing :stay])))
     (is (= {:shape 1.0 :rate 1.0} (:duration-prior updated)))
     (is (= model (consolidation/update-wing-duration-prior
-                  model :wing :stay {:n 1 :mean 3.0 :m2 0.0})))))
+                  model :wing :stay {:n 1 :mean 3.0 :m2 0.0})))
+  (let [updated (consolidation/update-wing-duration-prior
+                 model :wing :stay {:n 5 :mean 5.0 :m2 4.0})
+        {:keys [shape rate]} (get-in updated [:group-duration-priors
+                                              :priors :wing :stay])]
+    (is (= 2.0 (max shape rate)))
+    (is (= 4.0 (/ shape rate))
+        "joint scaling preserves the duration predictive mean"))))
 
 
 (defn- wing-trajectory [i]
@@ -135,7 +142,7 @@
          :state-id :a :next-state-id :a :regime-epoch 0
          :duration 2 :margin 0.9 :uncertainty 0.0))
 
-(deftest wing-priors-consolidate-only-once
+(deftest wing-priors-consolidate-incrementally
   (let [model (belief/make-action-model
                {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
         state (consolidation/enqueue-realized!
@@ -156,7 +163,26 @@
     (is (> (first (get-in table [:stay-bias :wing-a 0]))
            (second (get-in table [:stay-bias :wing-a 0]))))
     (is (true? (get-in result [:state :priors-consolidated?])))
-    (is (= table (get-in second-result [:action-model :prior-table])))))
+    (let [second-table (get-in second-result [:action-model :prior-table])]
+      (is (not= table second-table))
+      (is (> (first (get-in second-table [:outcomes :wing-a 0]))
+             (first (get-in table [:outcomes :wing-a 0])))
+          "new realized outcome evidence updates the existing wing prior"))))
+
+(deftest ungrouped-realized-evidence-uses-global-wing-priors
+  (let [model (belief/make-action-model
+               {:actions 1 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(assoc (realized 0) :duration 2)
+                       (assoc (realized 1) :duration 2)])
+        result (consolidation/consolidate!
+                {:state state :action-model model
+                 :semimarkov (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                 :replay-fn (fn [tm _ _] tm)})]
+    (is (some? (get-in result [:action-model :prior-table :outcomes :global 0])))
+    (is (some? (get-in result [:semimarkov :group-duration-priors
+                               :priors :global :stay])))))
 
 (deftest consolidation-replay-count-is-capped-at-three
   (let [result (reduce (fn [out i]
@@ -168,6 +194,18 @@
                         :replay-fn (fn [tm _ _] tm)}
                        (range 4))]
     (is (= 3 (get-in result [:state :counters :consolidations])))
+    (is (= 1 (count (get-in result [:state :pending]))))))
+
+(deftest consolidation-honors-configured-per-episode-cap
+  (let [result (reduce (fn [out i]
+                         (let [state (consolidation/enqueue-realized!
+                                      (:state out) (wing-trajectory i))]
+                           (consolidation/consolidate! (assoc out :state state))))
+                       {:state (consolidation/make-state
+                                {:enabled? true :max-consolidations-per-ep 1})
+                        :replay-fn (fn [tm _ _] tm)}
+                       (range 2))]
+    (is (= 1 (get-in result [:state :counters :consolidations])))
     (is (= 1 (count (get-in result [:state :pending]))))))
 
 (deftest shock-sweep-rejects-stale-evidence-and-discounts-affected-models

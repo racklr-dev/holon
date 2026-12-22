@@ -4,6 +4,7 @@
             [holon.agent.hierarchical-inference-model :as him]
             [holon.agent.inference :as inf]
             [holon.agent.inference-control :as ctrl]
+            [holon.agent.inference-model :as im]
             [holon.agent.inference-learning :as learn]
             [holon.agent.hierarchy-transfer :as htransfer]
             [holon.canonical :as canon]))
@@ -73,8 +74,8 @@
         m1 (inf/update-coupling-counts m r {:forgetting 0.9 :innovation 1.0
                                             :prune 1e-12})
         c (first (:coupling-counts m1))]
-    (is (approx? 2.6 (get c [0 0] 0.0) 1e-10))
-    (is (approx? 1.4 (get c [0 1] 0.0) 1e-10))
+    (is (approx? 2.4 (get c [0 0] 0.0) 1e-10))
+    (is (approx? 1.3 (get c [0 1] 0.0) 1e-10))
     (is (approx? 3.0 (get c [1 0] 0.0) 1e-10)
         "unvisited parent row is unchanged")
     (is (approx? 5.0 (get c [1 1] 0.0) 1e-10)))
@@ -89,7 +90,7 @@
                     (inf/update-coupling-counts
                      m r {:forgetting 0.9 :innovation 0.5
                           :prune 1e-12})))]
-      (is (approx? 4.25 (get c [0 0] 0.0) 1e-10))
+      (is (approx? 3.85 (get c [0 0] 0.0) 1e-10))
       (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)))))
 
 (deftest coupling-rows-rescale-only-above-effective-count-cap
@@ -149,7 +150,7 @@
         expected2 (reduce (fn [m [p row]]
                             (reduce (fn [m2 [c q]]
                                       (let [k [p c]]
-                                        (assoc m2 k (+ (double (get m2 k 0.0))
+                                        (assoc m2 k (+ (* 0.9 (double (get m2 k 0.0)))
                                                        (* 0.25 (double q))))))
                                     m (map-indexed vector row)))
                           c1
@@ -171,7 +172,7 @@
         p0 [[1.0 -1.0] [0.0 0.0]]
         p1 [[-1.0 1.0] [0.0 0.0]]
         learner (learn/make-learner
-                 {:model m :dwell-innovation 0.1
+                 {:model (assoc m :coupling-forget 0.999) :dwell-innovation 0.1
                   :precision-sweeps 1})
         frozen (learn/make-learner
                 {:model (assoc m :coupling-forget 1.0)
@@ -300,6 +301,22 @@
       (is (approx? 8.0 (get cm [0 0] 0.0) 1e-10))
       (is (approx? 12.0 (get cm [0 1] 0.0) 1e-10)))
     (is (map? (htransfer/partition-transfer-map old-part split-part {})))))
+
+(deftest merge-state-evidence-remaps-parents-at-the-next-level
+  (let [model (inf/make-model
+               {:sizes [3 3 3]
+                :G [[[0.5 0.25 0.25] [0.5 0.25 0.25] [0.5 0.25 0.25]]
+                    [[0.5 0.25 0.25] [0.5 0.25 0.25] [0.5 0.25 0.25]]]
+                :coupling-counts [{[1 0] 1.0 [0 1] 2.0 [2 2] 4.0}
+                                  {[1 1] 8.0 [0 1] 16.0}]})
+        merged (im/merge-state-evidence
+                model 2 1 {0 {1 2 2 0}
+                           1 {1 0 2 1}
+                           2 {1 2 2 0}})]
+    (is (= {[0 0] 1.0 [0 2] 2.0 [2 2] 4.0}
+           (get-in merged [:coupling-counts 0])))
+    (is (= {[2 0] 8.0 [0 0] 16.0}
+           (get-in merged [:coupling-counts 1])))))
 
 (deftest free-energy-routes-into-consolidation-residual-window
   (let [coord {:config {:level-horizon 2 :spawn-min-evidence 4}

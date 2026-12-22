@@ -134,3 +134,17 @@
            (vec (hr/efference-apical-input
                  {:params {:apical-input-size 512}} {:hierarchy hierarchy})))
         "without a spatial layout the legacy goal-only input is unchanged")))
+
+(deftest recall-apical-bits-have-a-dedicated-slice
+  (let [{:keys [state]} (learned-layout)
+        registry (goals/empty-registry 64 4)
+        hierarchy {:config {:max-levels 2 :goal-block-width 64}
+                   :goal-ids registry :goal-sdrs {}
+                   :active {:top-level 0}}
+        out (vec (hr/efference-apical-input
+                  {:params {:apical-input-size 512}}
+                  {:hierarchy hierarchy :spatial-layout state
+                   :env-observation {:state-id :a}
+                   :working-context {:recall-bits [0 1]}}))]
+    (is (some #(>= (long %) 372) out)
+        "recall starts after all goal and spatial blocks")))

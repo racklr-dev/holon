@@ -186,13 +186,14 @@
   (let [S (long (:states model))
         sidx (get (zipmap state-ids (range)) state)
         base (when sidx (* (+ (* (long action) S) (long sidx)) S))
+        counts (when base
+                 (mapv #(double (get (:transition-counts model) (+ base %) 0.0))
+                       (range S)))
         param (when base
-                (into {} (for [j (range S)]
-                           [(nth state-ids j)
-                            (double (get (:transition-counts model) (+ base j) 0.0))])))
+                (zipmap state-ids (belief/transition-probs model action sidx)))
         ep (get-in context [:overlays :transitions [state action]])]
-    (when param
-      (let [n-hot (reduce + 0.0 (vals param))
+    (when (and param (seq ep))
+      (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
                     {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)
@@ -203,12 +204,14 @@
         O (long (:outcomes model))
         sidx (get (zipmap state-ids (range)) state)
         base (when sidx (* (+ (* (long action) S) (long sidx)) O))
+        counts (when base
+                 (mapv #(double (get (:outcome-counts model) (+ base %) 0.0))
+                       (range O)))
         param (when base
-                (into {} (for [o (range O)]
-                           [o (double (get (:outcome-counts model) (+ base o) 0.0))])))
+                (zipmap (range O) (belief/outcome-probs model action sidx)))
         ep (get-in context [:overlays :outcomes [state action]])]
-    (when param
-      (let [n-hot (reduce + 0.0 (vals param))
+    (when (and param (seq ep))
+      (let [n-hot (reduce + 0.0 counts)
             pooled (hydrate-distribution
                     {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)
@@ -235,13 +238,15 @@
         sidx (get (zipmap state-ids (range)) state)
         base (when sidx (* (+ (* (long action) S) (long sidx)) K))
         counts (get-in model [:modality-counts modality])
+        param-counts (when base
+                       (mapv #(double (get counts (+ base %) 0.0)) (range K)))
         param (when base
-                (into {} (for [o (range K)]
-                           [o (double (get counts (+ base o) 0.0))])))
+                (zipmap (range K)
+                        (get (belief/outcome-probs model action sidx) modality)))
         ep (modality-ep-probs
             (get-in context [:overlays :outcomes [state action]] {}) modality)]
-    (when param
-      (let [n-hot (reduce + 0.0 (vals param))
+    (when (and param (seq ep))
+      (let [n-hot (reduce + 0.0 param-counts)
             pooled (hydrate-distribution
                     {:param-probs param :ep-probs ep :n-hot n-hot :weight-scale (:weight-scale context 1.0)})]
         (when (seq pooled)

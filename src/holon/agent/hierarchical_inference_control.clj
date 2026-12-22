@@ -151,18 +151,21 @@
                    (into {} (for [[j v] row] [j (/ (double v) total)]))
                    {i 1.0})])))))
 
-(defn- transition-evidence [am state-ids state action]
-  (let [sidx (get (hmodel/index-map state-ids) state)
-        S (long (:states am))]
-    (if (and sidx (integer? action))
-      (let [base (* (+ (* (long action) S) (long sidx)) S)
-            counts (vec (for [next-state state-ids
-                              :let [j (get (hmodel/index-map state-ids) next-state)]]
-                          (double (get (:transition-counts am) (+ base j) 0.0))))
-            hot (reduce + 0.0 counts)]
-        {:param-probs (into {} (map vector state-ids counts))
-         :n-hot hot})
-      {:param-probs {} :n-hot 0.0})))
+(defn- transition-evidence
+  ([am state-ids state action]
+   (transition-evidence am state-ids state action (hmodel/index-map state-ids)))
+  ([am state-ids state action index]
+   (let [sidx (get index state)
+         S (long (:states am))]
+     (if (and sidx (integer? action))
+       (let [base (* (+ (* (long action) S) (long sidx)) S)
+             counts (vec (for [next-state state-ids
+                               :let [j (get index next-state)]]
+                           (double (get (:transition-counts am) (+ base j) 0.0))))
+             hot (reduce + 0.0 counts)]
+         {:param-probs (into {} (map vector state-ids counts))
+          :n-hot hot})
+       {:param-probs {} :n-hot 0.0}))))
 
 (defn- episodic-transition-evidence [ctx state]
   (reduce (fn [acc [[s _] row]]
@@ -175,13 +178,13 @@
 (defn transition-rows-with-context
   "Normalized empirical transition rows with count-safe context pooling."
   [am state-ids ctx]
-  (let [am-states (long (or (:states am) (count state-ids)))
-        actions (long (or (:actions am) 1))]
+  (let [actions (long (or (:actions am) 1))
+        index (hmodel/index-map state-ids)]
     (into {}
           (for [i (range (count state-ids))
                 :let [state (nth state-ids i)
                       evidence (reduce (fn [acc action]
-                                         (let [e (transition-evidence am state-ids state action)]
+                                         (let [e (transition-evidence am state-ids state action index)]
                                            (-> acc
                                                (update :param-probs
                                                        #(merge-with + (or % {})
@@ -194,7 +197,7 @@
                               (merge evidence episodic))
                       row (into {}
                                 (keep (fn [[next-state p]]
-                                        (when-let [j (get (hmodel/index-map state-ids) next-state)]
+                                        (when-let [j (get index next-state)]
                                           [j (double p)])))
                                 pooled)]]
             [i (if (seq row) row {i 1.0})]))))
@@ -225,7 +228,7 @@
     (cond-> {}
       duration (assoc :action-durations
                       {action {:mean (+ 1.0 (* w (- (double (:mean duration)) 1.0)))}})
-      risk (assoc :intrinsic-bonus {action (- (* w (risk-penalty risk)))}))))
+      risk (assoc :costs {action (* w (risk-penalty risk))}))))
 
 (defn- context-action-options [ctx]
   (let [state (hmodel/observation-state-id ctx)
@@ -239,8 +242,8 @@
                 (cond-> opts
                   (:action-durations o)
                   (update :action-durations merge (:action-durations o))
-                  (:intrinsic-bonus o)
-                  (update :intrinsic-bonus merge (:intrinsic-bonus o)))))
+                  (:costs o)
+                  (update :costs merge (:costs o)))))
             {} actions)))
 
 (defn- goal-state-prior [ctx inf active]

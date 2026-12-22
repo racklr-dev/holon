@@ -90,8 +90,7 @@
                     :outcome-counts [5.0 5.0 0.0 0.0])
         base (belief/with-prepared-cache base {:stale true})
         context {:overlays
-                 {:transitions {[:s0 0] {:s1 10.0}
-                                [:s1 0] {:s0 10.0}}
+                 {:transitions {[:s0 0] {:s1 10.0}}
                   :outcomes {[:s0 0] {1 10.0}}}}
         view (wc/contextual-action-model base [:s0 :s1] context)
         transition (vec (belief/transition-probs view 0 0))
@@ -101,7 +100,10 @@
     (is (= 1.0 (+ (first transition) (second transition))))
     (is (< 0.0 (first outcome) 0.5))
     (is (> (second outcome) 0.5))
-    (is (= [1.0 0.0] (vec (belief/transition-probs view 0 1))))
+    (is (= (vec (belief/transition-probs base 0 1))
+           (vec (belief/transition-probs view 0 1)))
+        "rows without episodic evidence retain their Dirichlet posterior")
+    (is (not (contains? (:context-transition-probs view) [0 1])))
     (is (nil? @(belief/prepared-cache-holder view)))
     (let [stripped (wc/strip-context-view view)]
       (is (= (vec (belief/transition-probs base 0 0))

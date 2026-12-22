@@ -228,8 +228,9 @@
     (is (= 1.0 (:last-reward r1)))
     (is (= 1 (long (:step (:habitual r1))))
         "habitual prior step advances each tick")
-    (is (zero? (long (or (:distill-step (:habitual r1)) 0)))
-        "per-tick learning waits for realized-outcome consolidation")
+    (is (seq (:weights (:habitual r1)))
+        "online habitual TD learning writes weights from the realized reward")
+    (is (number? (:last-td (:habitual r1))))
     (is (not (contains? r1 :habitual-pending))
         "no deferred TD pending state remains")
     (is (not (contains? r1 :attention)))
@@ -270,6 +271,104 @@
       (is (thrown? Exception (rt/make-runtime (dissoc opts :descriptor))))
       (is (thrown? Exception (rt/advance r0 -1)))
       (is (thrown? Exception (rt/step (assoc r0 :observation {:schema-version 99})))))))
+
+(deftest terminal-quiet-boundary-prunes-episodic-store
+  (let [inner (episodic/memory-episodic-store)
+        calls (atom 0)
+        episodic-store (reify store/EpisodicStore
+                         (append-episodes! [_ episodes]
+                           (store/append-episodes! inner episodes))
+                         (query-episodes [_ query]
+                           (store/query-episodes inner query))
+                         (update-episode-stats! [_ updates]
+                           (store/update-episode-stats! inner updates))
+                         (prune-episodes! [_ opts]
+                           (swap! calls inc)
+                           (store/prune-episodes! inner opts)))
+        opts (-> ((var-get (resolve 'holon.sensorimotor.runtime-test/soft-reset-opts)))
+                 (assoc-in [:config :consolidation :enabled?] true)
+                 (assoc-in [:config :episodic-store] episodic-store))]
+    (rt/advance (rt/make-runtime opts) 2)
+    (is (= 1 @calls))))
+
+(deftest working-context-scoring-resolves-observation-state-id
+  (let [score (var-get (resolve 'holon.sensorimotor.runtime/score-working-context))
+        model (belief/make-action-model
+               {:actions 1 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+        registry (first (grounding/ensure-state
+                         (grounding/make-state-registry {:max-active 2}) :room))
+        working {:entries [{:ep-id "early" :state-id :room :action-or-option 0
+                            :outcome 0 :salience 1.0}]
+                 :overlays {:outcomes {[:room 0] {0 1.0}}}
+                 :blend-log-weights [0.0 0.0]}
+        result (score {} {:working-context working
+                          :env-observation {:state-id :room}
+                          :grounding {:registry registry}
+                          :beliefs {:action-model model}}
+                      {} 0 {:outcome 0} 0)]
+    (is (contains? result :prequential-scores))
+    (is (number? (:context-gain result)))))
+
+(deftest runtime-updates-agenda-once-per-step
+  (let [opts ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+        calls (atom 0)
+        opts (assoc-in opts [:config :agenda-candidates-fn]
+                       (fn [_] (swap! calls inc) {}))]
+    (rt/step (rt/make-runtime opts))
+    (is (= 1 @calls))))
+
+(deftest realized-transition-overrides-stale-deferred-grounding
+  (let [realized (var-get (resolve 'holon.sensorimotor.runtime/realized-trajectory))
+        item (realized {:action 1 :reward 1.0
+                        :grounding {:last-grounded {:state 9 :next-state 8
+                                                    :state-id :old :next-state-id :older}}
+                        :realized-transition {:state 2 :next-state 3
+                                              :state-id :current :next-state-id :next
+                                              :outcome 1}
+                        :selection {} :efe {} :env-result {}} 4)]
+    (is (= 2 (:state-index item)))
+    (is (= 3 (:next-state-index item)))
+    (is (= :current (:state-id item)))
+    (is (= :next (:next-state-id item)))
+    (is (= 1 (:outcome item)))))
+
+(deftest runtime-forwards-configured-efe-options
+  (let [opts (synthetic-opts)
+        seen (atom nil)
+        original decision/decide]
+    (with-redefs [decision/decide
+                  (fn [call-opts]
+                    (reset! seen (:efe-opts call-opts))
+                    (original call-opts))]
+      (rt/step (rt/make-runtime opts)))
+    (is (= 2 (:horizon @seen)))
+    (is (= 0.9 (:gamma @seen)))
+    (is (= [0.0 0.5] (:costs @seen)))))
+
+(deftest realized-trajectory-reads-efe-candidate-and-margin
+  (let [realized (var-get (resolve 'holon.sensorimotor.runtime/realized-trajectory))
+        item (realized {:action 1
+                        :selection {:scores {0 0.25 1 0.75}}
+                        :efe {:margin 0.4
+                              :candidate-scores {1 {:terms {:expected-utility 2.5}}}}
+                        :env-result {}}
+                       7)]
+    (is (= 2.5 (:expected-utility item)))
+    (is (= 0.4 (:margin item)))
+    (is (= {0 0.25 1 0.75} (:target-probs item)))))
+
+(deftest joint-sdr-preserves-active-cell-burst-density
+  (let [descriptor (sm/feature-space-descriptor
+                    [{:id :htm :width 4 :modality :htm}])
+        predicted (rt/standard-joint-sdr
+                   descriptor {}
+                   {:htm {:active-cells [0 1] :winner-cells [0]}})
+        bursting (rt/standard-joint-sdr
+                  descriptor {}
+                  {:htm {:active-cells [0 1 2 3] :winner-cells [0]}})]
+    (is (= [0 1] (vec predicted)))
+    (is (= [0 1 2 3] (vec bursting))
+        "bursting columns expose every active cell rather than one winner per column")))
 
 (deftest runtime-snapshot-restore-reset-whole-loop
   (let [opts (synthetic-opts)
@@ -566,9 +665,6 @@
                                            :focus-gate-fn
                                            (fn [{:keys [features]}]
                                              (vec (take 1 features))))))
-          block (get-in base [:feature-space :blocks :cam/tile-mean])
-          lo (long (:offset block))
-          hi (+ lo (long (:width block)))
           r-full (rt/step (rt/make-runtime (assoc base :env env')))
           full-features (vec (sensory/observation->features
                               (:sensory (:observation r-full))
@@ -576,12 +672,8 @@
       (is (seq default-fs))
       (is (= (set full-features) (set default-fs))
           "default attention focus never zeroes sensory features")
-      (is (seq optin-fs))
-      (is (every? #(and (>= (long %) lo) (< (long %) hi)) optin-fs)
-          "explicit :focus-gating? true gates within the focused block")
-      (is (every? (set full-features) optin-fs)
-          "opt-in gated features are a subset of full features")
-      (is (not= (set default-fs) (set optin-fs)))
+      (is (= (set full-features) (set optin-fs))
+          "focus down-weights inference precision without starving the spatial pooler")
       (is (= [(first full-features)] custom-fs)
           "custom :focus-gate-fn hook is honored"))))
 
@@ -1698,10 +1790,18 @@
         stepped (rt/step runtime)
         restored (rt/restore (rt/snapshot stepped))]
     (is (some? (:spatial-layout runtime)))
-    (is (= (online/feature-state layout :a)
-           (online/feature-state @seen :a)))
-    (is (= (online/feature-state layout :a)
+    (is (= 1 (long (:stream-event-count @seen))))
+    (is (= (online/feature-state (:spatial-layout stepped) :a)
            (online/feature-state (:spatial-layout restored) :a)))))
+
+(deftest quiet-boundary-consolidates-spatial-layout
+  (let [layout (online/make-map
+                {:n-max 4 :initial-features {:a {:u [1.0 0.0 0.0]}}})
+        opts (-> ((var-get (resolve 'holon.sensorimotor.runtime-test/soft-reset-opts)))
+                 (assoc :spatial-layout layout)
+                 (assoc-in [:config :consolidation :enabled?] true))
+        result (rt/advance (rt/make-runtime opts) 2)]
+    (is (= 1 (long (get-in result [:spatial-layout :consolidations]))))))
 
 
 (deftest episodic-context-runs-after-scope-and-scores-before-learning
@@ -1795,18 +1895,26 @@
   (let [opts (soft-reset-opts)
         runtime (rt/make-runtime
                  (assoc-in opts [:config :consolidation :enabled?] true))
-        r1 (rt/step runtime)
-        snapshot (rt/snapshot r1)
-        r2 (rt/step r1)
-        restored-r2 (rt/step (rt/restore snapshot))]
+        replayed (atom [])
+        original tm/replay-trajectory]
+    (with-redefs [tm/replay-trajectory
+                  (fn [tm-state trajectory opts]
+                    (swap! replayed conj (count (:steps trajectory)))
+                    (original tm-state trajectory opts))]
+      (let [r1 (rt/step runtime)
+            snapshot (rt/snapshot r1)
+            r2 (rt/step r1)
+            restored-r2 (rt/step (rt/restore snapshot))]
     (is (= :terminal (get-in r2 [:consolidation :quiet-reason])))
     (is (= 1 (get-in r2 [:consolidation :counters :consolidations])))
+    (is (seq @replayed))
+    (is (every? #{2} @replayed) "terminal HTM replay receives both realized steps")
     (is (empty? (get-in r2 [:consolidation :pending])))
     (is (zero? (alength ^longs (get-in r2 [:htm :active-cells]))))
     (is (zero? (alength ^longs (get-in r2 [:htm :winner-cells]))))
     (is (zero? (alength ^longs (get-in r2 [:htm :predicted-cells]))))
     (is (= (runtime-key r2) (runtime-key restored-r2)))
-    (is (= (:consolidation r2) (:consolidation restored-r2)))))
+    (is (= (:consolidation r2) (:consolidation restored-r2)))))))
 
 (deftest terminal-replay-honors-quiet-scheduler-cap
   (let [opts (soft-reset-opts)
@@ -1816,7 +1924,8 @@
         r2 (rt/advance runtime 2)]
     (is (nil? (get-in r2 [:consolidation :quiet-reason])))
     (is (zero? (long (get-in r2 [:consolidation :counters :consolidations]))))
-    (is (= 2 (count (get-in r2 [:consolidation :pending]))))))
+    (is (= 1 (count (get-in r2 [:consolidation :pending]))))
+    (is (= 2 (count (get-in r2 [:consolidation :pending 0 :steps]))))))
 
 
 (deftest terminal-consolidation-does-not-distill-worse-than-expected-outcome
@@ -1893,7 +2002,7 @@
     (is (= (digest plain) (digest recalled)))))
 
 
-(deftest poor-prequential-score-reduces-context-influence-and-triggers-rerun
+(deftest poor-prequential-score-reduces-context-influence-without-bp-rerun
   (let [episodic-store (episodic/memory-episodic-store)
         episode {:ep-id "bad-runtime-context" :level 1
                  :layout-epoch 0 :regime-epoch 0 :episode-number 0
@@ -1920,7 +2029,7 @@
     (is (true? (get-in first-step [:working-context :rerun?])))
     (is (< scale 1.0))
     (is (true? (get-in second-context [:working-context :rerun?])))
-    (is (= 2 (get-in second-context [:working-context :passes])))))
+    (is (= 1 (get-in second-context [:working-context :passes])))))
 
 
 (deftest retrieval-request-uses-current-and-active-goal-spacetime-frames

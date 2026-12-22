@@ -47,9 +47,7 @@
                  since (max 0 (- tick (* 4 (long (Math/ceil scale)))))]
            :when cell
            descriptor [{:level level :cell-id cell :since-tick since :limit max-scanned}
-                       {:level level :cell-id cell :min-salience 1.0 :limit max-loaded}]
-           :when (or (pos? (long (:since-tick descriptor 0)))
-                     (= 32 (long (:limit descriptor))))]
+                       {:level level :cell-id cell :min-salience 1.0 :limit max-loaded}]]
        (merge common descriptor)))))
 
 (defn- widening-descriptors [request widening]
