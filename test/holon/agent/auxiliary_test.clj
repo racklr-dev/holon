@@ -1,6 +1,22 @@
 (ns holon.agent.auxiliary-test
   (:require [clojure.test :refer [deftest is testing]]
-            [holon.agent.auxiliary :as aux]))
+            [holon.agent.auxiliary :as aux]
+            [holon.agent.skill :as skill]))
+
+(deftest optional-proposals-are-normalized-before-fusion
+  (let [state (aux/initial-state
+               {:arbiter {:feature-width 4 :prior-var 0.04 :sigma2 0.01
+                          :explore :greedy :tau 1.0}
+                :skill {:width 4 :actions 2 :mode :lags :horizon 1}})
+        state (-> state
+                  (update-in [:skill :default] skill/observe! [0] 0 1.0)
+                  (update-in [:skill :default] skill/observe! [0] 1 0.0))
+        {:keys [options]} (aux/decision-proposals state {:phi [0 1] :actions 2})]
+    (is (true? (get-in options [:arbiter-proposal :normalized?])))
+    (is (= 0.04 (get-in options [:arbiter-proposal :prior-var])))
+    (is (map? (:skill-proposal options)))
+    (is (= 1.0 (get-in options [:skill-proposal :scores 0]))
+        "skill scores are not multiplied by their spread again")))
 
 (deftest signed-credit-composition-is-bounded-and-updates-curiosity
   (let [state (aux/initial-state

@@ -564,7 +564,7 @@
       (seq extra-proposals)
       (assoc :extra-proposals extra-proposals))))
 
-(defn- decision-result [{:keys [res phi ground-res model]}]
+(defn- decision-result [{:keys [res phi ground-res model aux-state]}]
   (cond-> {:head (:head res)
            :selection (:selection res)
            :efe (:efe res)
@@ -579,7 +579,9 @@
     (assoc :action-rng-state (long (get-in res [:selection :rng-state])))
     (:grounding ground-res) (assoc :grounding (:grounding ground-res))
     (get-in res [:extra-proposals :tm-motor])
-    (assoc :tm-motor-proposal (get-in res [:extra-proposals :tm-motor]))))
+    (assoc :tm-motor-proposal (get-in res [:extra-proposals :tm-motor]))
+    (:arbiter aux-state) (assoc :arbiter (:arbiter aux-state))
+    (:skill aux-state) (assoc :skill (:skill aux-state))))
 
 (defn- sync-grounding-models [regions beliefs grounding]
   (let [model (or (:action-model regions) (:action-model beliefs))]
@@ -624,12 +626,17 @@
           opts (hierarchy-runtime/decision-efe-opts config ctx base-opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
           extra-proposals (when tm-prop {:tm-motor tm-prop})
-          res (decision/decide
-               (decision-call-opts {:ctx ctx :config config :model model
-                                    :opts opts :phi phi
-                                    :extra-proposals extra-proposals}))]
+          aux-res (when (or (:arbiter ctx) (:skill ctx))
+                    (auxiliary/decision-proposals
+                     (select-keys ctx [:arbiter :skill])
+                     (assoc ctx :phi phi :actions A)))
+          call-opts (merge (decision-call-opts
+                            {:ctx ctx :config config :model model
+                             :opts opts :phi phi :extra-proposals extra-proposals})
+                           (:options aux-res))
+          res (decision/decide call-opts)]
       (decision-result {:res res :phi phi :ground-res ground-res
-                        :model model}))))
+                        :model model :aux-state (:state aux-res)}))))
 
 (defn- standard-learn [config ctx]
   (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
@@ -646,7 +653,15 @@
             :drive (double (or (:total-drive ctx) 0.0))
             :uncertainty (double (or (:uncertainty ctx) 0.0))
             :prediction-error (double (or (:uncertainty ctx) 0.0))})
-          [nil (double (or (:reward ctx) 0.0))])]
+          [nil (double (or (:reward ctx) 0.0))])
+        aux-state (if (or (:arbiter ctx) (:skill ctx))
+                    (merge aux-state
+                           (auxiliary/observe-outcome
+                            (select-keys ctx [:arbiter :skill])
+                            {:action action :reward learning-reward
+                             :cues (vec (or (:phi ctx) []))
+                             :terminal? (boolean (:terminal? ctx))}))
+                    aux-state)]
     (if-not learn?
       {:habitual hab0}
       (if-not (and hab0 (integer? action))
@@ -1385,6 +1400,8 @@
                    :habitual (:habitual runtime)
                    :credit (:credit runtime)
                    :curiosity (:curiosity runtime)
+                   :arbiter (:arbiter runtime)
+                   :skill (:skill runtime)
                    :grounding (:grounding runtime)
                    :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
@@ -1666,6 +1683,8 @@
         habitual-final (:habitual consolidated)
         credit-final (when (contains? learn-res :credit) (:credit learn-res))
         curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))
+        arbiter-final (when (contains? learn-res :arbiter) (:arbiter learn-res))
+        skill-final (when (contains? learn-res :skill) (:skill learn-res))
         beliefs-final (cond-> beliefs2
                         (:action-model consolidated)
                         (assoc :action-model (:action-model consolidated)))
@@ -1724,7 +1743,9 @@
                  retrieval-final (assoc :retrieval retrieval-final)
                  consolidation'' (assoc :consolidation consolidation'')
                  credit-final (assoc :credit credit-final)
-                 curiosity-final (assoc :curiosity curiosity-final))]
+                 curiosity-final (assoc :curiosity curiosity-final)
+                 arbiter-final (assoc :arbiter arbiter-final)
+                 skill-final (assoc :skill skill-final))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

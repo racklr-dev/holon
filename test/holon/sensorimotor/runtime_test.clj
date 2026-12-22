@@ -10,6 +10,7 @@
             [holon.agent.grounding :as grounding]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
+            [holon.agent.skill :as skill]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
@@ -236,6 +237,34 @@
     (is (some? (:credit result)))
     (is (some? (:curiosity result)))
     (is (< (Math/abs (double (:last-td (:habitual result)))) 1.0))))
+
+(deftest optional-arbiter-and-skill-close-fusion-and-learning-loops
+  (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
+        opts (assoc opts :config
+                    (merge (:config opts)
+                           {:credit {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0}
+                            :curiosity {}
+                            :arbiter {:feature-width 64 :prior-var 0.04
+                                      :sigma2 0.01 :explore :greedy :tau 1.0}
+                            :skill {:width 64 :actions 2 :mode :lags :horizon 1}}))
+        trained (reduce (fn [sk [action reward]]
+                          (skill/observe! sk [0] action reward))
+                        (skill/make-skill 64 2 {:mode :lags :horizon 1})
+                        [[0 1.0] [1 0.0]])
+        opts (assoc-in opts [:config :skill-state] {:default trained})
+        seen (atom nil)
+        original decision/decide
+        result (with-redefs [decision/decide
+                             (fn [call-opts]
+                               (reset! seen call-opts)
+                               (original call-opts))]
+                 (rt/step (rt/make-runtime opts)))]
+    (is (true? (get-in @seen [:arbiter-proposal :normalized?])))
+    (is (= 0.04 (get-in @seen [:arbiter-proposal :prior-var])))
+    (is (map? (:skill-proposal @seen)))
+    (is (some? (:arbiter result)))
+    (is (some? (:skill result)))
+    (is (pos? (long (get-in result [:skill :default :counts 0]))))))
 
 (deftest inference-uses-pre-transition-model
   (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)

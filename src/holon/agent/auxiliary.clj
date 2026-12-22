@@ -1,14 +1,34 @@
 (ns holon.agent.auxiliary
   "Optional auxiliary-module lifecycle adapters for the canonical runtime."
-  (:require [holon.agent.credit :as credit]
-            [holon.agent.curiosity :as curiosity]))
+  (:require [holon.agent.arbiter :as arbiter]
+            [holon.agent.credit :as credit]
+            [holon.agent.curiosity :as curiosity]
+            [holon.agent.habitual :as habitual]
+            [holon.agent.inference-policy :as policy]
+            [holon.agent.skill :as skill]))
 
 (defn initial-state [config]
   (cond-> {}
     (contains? config :credit)
     (assoc :credit (credit/make-credit (:credit config)))
     (contains? config :curiosity)
-    (assoc :curiosity (curiosity/make-curiosity (:curiosity config)))))
+    (assoc :curiosity (curiosity/make-curiosity (:curiosity config)))
+    (contains? config :arbiter)
+    (assoc :arbiter
+           (let [opts (:arbiter config)
+                 actions (long (or (:actions opts) 2))]
+             (reduce arbiter/add-candidate
+                     (arbiter/make-arbiter (dissoc opts :actions))
+                     (range actions))))
+    (contains? config :skill)
+    (assoc :skill
+           (if (some? (:skill-state config))
+             (:skill-state config)
+             (hash-map :default
+                       (skill/make-skill
+                        (long (get-in config [:skill :width]))
+                        (long (get-in config [:skill :actions]))
+                        (dissoc (:skill config) :width :actions)))))))
 
 (defn compose-credit [state {:keys [observation-key env-reward drive-reduction
                                    feedback drive uncertainty prediction-error]
@@ -38,3 +58,38 @@
        credit-state (assoc :credit credit-state)
        curiosity-state (assoc :curiosity curiosity-state))
      (double reward)]))
+
+(defn decision-proposals [state {:keys [phi actions] :as ctx}]
+  (let [phi (vec (or phi []))
+        actions (long (or actions 2))
+        features (into {} (map (fn [a] [a phi]) (range actions)))
+        [arbiter-state proposal]
+        (when-let [arb (:arbiter state)]
+          (habitual/arbiter-proposal arb features))
+        normalized (when proposal
+                     (policy/arbiter-term-proposal
+                      proposal (or (:prior-var (:arbiter state)) 0.01)))
+        cues (if-let [f (:skill-cues-fn ctx)] (f ctx) phi)
+        skill-proposal (when-let [sk (get-in state [:skill :default])]
+                         (when-let [prediction (skill/predict sk cues)]
+                           (policy/skill-term-proposal
+                            (update prediction :scores
+                                    (fn [scores]
+                                      (into {} (map-indexed vector scores)))))))]
+    {:state (cond-> state
+              arbiter-state (assoc :arbiter arbiter-state))
+     :options (cond-> {}
+                normalized (assoc :arbiter-proposal normalized)
+                skill-proposal (assoc :skill-proposal skill-proposal))}))
+
+(defn observe-outcome [state {:keys [action reward cues terminal?]}]
+  (let [reward (double reward)
+        cues (vec (or cues []))]
+    (cond-> state
+      (:arbiter state)
+      (update :arbiter arbiter/observe (long action) cues reward)
+      (get-in state [:skill :default])
+      (update-in [:skill :default]
+                 (fn [sk]
+                   (let [sk (skill/observe! sk cues (long action) reward)]
+                     (if terminal? (skill/end-episode! sk) sk)))))))
