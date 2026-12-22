@@ -67,6 +67,29 @@
                             :active (conj (vec (:active reg)) id)))]
         [reg' n]))))
 
+(defn canonical-id
+  "The live external ID for id: a state folded into another answers to its
+  survivor, so memories recorded under the old name stay reachable."
+  [reg id]
+  (if (some? (get-in reg [:id->state id]))
+    id
+    (get-in reg [:redirects id] id)))
+
+(defn- redirect-state
+  "Point retired, and everything already folded into it, at survivor. Only the
+  most recent redirects are kept, in proportion to the registry's capacity."
+  [reg survivor retired]
+  (let [cap (* 64 (long (:max-active reg)))
+        order (conj (vec (remove #{retired} (:redirect-order reg []))) retired)
+        dropped (take (max 0 (- (count order) cap)) order)
+        redirects (reduce-kv (fn [m id target]
+                               (assoc m id (if (= target retired) survivor target)))
+                             {} (:redirects reg {}))]
+    (assoc reg
+           :redirects (-> (apply dissoc redirects survivor dropped)
+                          (assoc retired survivor))
+           :redirect-order (vec (drop (count dropped) order)))))
+
 (def terminal-state-id
   "External ID of the absorbing latent state entered when an episode ends and
   the environment names no destination of its own."
@@ -82,6 +105,12 @@
        (< (long (:next-index reg))
           (min (long (:max-active reg))
                (long (or model-states Long/MAX_VALUE)))))))
+
+(defn can-make-room?
+  "True when a full registry can fold live states to admit the terminal state
+  and still tell a source from its destination."
+  [reg model-states]
+  (<= 3 (long (:max-active reg)) (long (or model-states Long/MAX_VALUE))))
 
 (defn absorb-terminal
   "Record that the terminal state persists under every action with the outcome
@@ -218,6 +247,7 @@
     (cond
       (and both? (= (long si) (long ri))) [model reg]
       both? (let [reg' (-> (archive-state reg retired)
+                           (redirect-state survivor retired)
                            (update :free-indices conj (long ri))
                            (update :free-indices #(vec (sort %))))
                   m1 (belief/reset-prepared-cache
@@ -302,7 +332,7 @@
                              (* d d)))
                          a b)))
           (survivor-for [registry retired]
-            (let [candidates (remove #{retired} (:active registry))
+            (let [candidates (remove #{retired terminal-state-id} (:active registry))
                   embeddings (:embeddings registry)
                   retired-embedding (get embeddings retired)
                   embedding-candidates (filter #(sequential? (get embeddings %)) candidates)]
@@ -332,7 +362,8 @@
           (if (or (seq free) (< next-index max-active))
             (let [[registry' idx] (ensure-state registry id)]
               (assoc current :registry registry' :index (long idx)))
-            (let [candidates (sort-by str (remove (or protected-ids #{}) (:active registry)))
+            (let [protected-ids (conj (or protected-ids #{}) terminal-state-id)
+                  candidates (sort-by str (remove protected-ids (:active registry)))
                   retired (first
                            (sort-by (fn [candidate]
                                       [(evidence-score registry candidate)

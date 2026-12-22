@@ -277,12 +277,27 @@
         nsid (or (get-in env-result [:transition :next-state-id])
                  (when next-fn (next-fn ctx))
                  (when (and terminal?
-                            (grounding/allocatable?
-                             (:registry grounding) grounding/terminal-state-id
-                             model-states))
+                            (or (grounding/allocatable?
+                                 (:registry grounding) grounding/terminal-state-id
+                                 model-states)
+                                (grounding/can-make-room?
+                                 (:registry grounding) model-states)))
                    grounding/terminal-state-id)
-                 sid)]
-    [sid nsid]))
+                 sid)
+        canonical (partial grounding/canonical-id (:registry grounding))]
+    [(canonical sid) (canonical nsid)]))
+
+(defn- grounding-default-id [ctx state-fn]
+  (or (when state-fn (state-fn ctx))
+      (when-not state-fn (get (:env-observation ctx) :state-id))
+      (when-not state-fn (get (:env-observation ctx) :decision-state))
+      (when-not state-fn (:scope-fine-id ctx))))
+
+(defn- observed-ground-id [config ctx]
+  (let [g (:grounding ctx)
+        id (or (grounding-default-id ctx (get-in config [:grounding :state-fn]))
+               (:current-id g))]
+    (when (some? id) (grounding/canonical-id (:registry g) id))))
 
 (defn- grounding-record [{:keys [si nsii sid nsid outcome deltas]}]
   {:state si :next-state nsii :state-id sid
@@ -375,6 +390,7 @@
         grounding-cfg (get-in ctx [:config :grounding])
         state-id (:state-id pending)
         next-id (or (pre-step-grounding-id grounding-cfg ctx) state-id)
+        state-id (grounding/canonical-id (:registry grounding) state-id)
         [updated si nsii] (ensure-ground-registry
                            (grounding-model-state grounding ctx) state-id next-id)
         closed (assoc pending :next-state-id next-id
@@ -395,6 +411,22 @@
                  (or (:inference ctx) (get-in ctx [:runtime :inference])) g)
      :transition (closed-transition-map closed si nsii)
      :pending closed}))
+
+(defn- ground-observation
+  "Bind the observed state before anything reads the models. Making room may
+  fold two states together, so every model that indexes states moves with it."
+  [ctx config]
+  (when-let [g (:grounding ctx)]
+    (when-let [id (observed-ground-id config ctx)]
+      (when-not (grounding/state-index (:registry g) id)
+        (let [[updated] (ensure-ground-registry (grounding-model-state g ctx) id nil)
+              model (:action-model updated)]
+          {:grounding (assoc g :registry (:registry updated) :current-id id)
+           :regions (cond-> (:regions ctx) model (assoc :action-model model))
+           :beliefs (cond-> (:beliefs ctx) model (assoc :action-model model))
+           :inference (merged-inference-state
+                       (or (:inference ctx) (get-in ctx [:runtime :inference]))
+                       updated)})))))
 
 (defn- region-shock? [regs]
   (goals/region-shock? {:regions regs}))
@@ -505,12 +537,6 @@
       (fail! "focus-gated features out of range" {:space-n n}))
     (sm/sorted-sdr xs)))
 
-(defn- grounding-default-id [ctx state-fn]
-  (or (when state-fn (state-fn ctx))
-      (when-not state-fn (get (:env-observation ctx) :state-id))
-      (when-not state-fn (get (:env-observation ctx) :decision-state))
-      (when-not state-fn (:scope-fine-id ctx))))
-
 (defn- resolve-current-ground-state
   "Resolve the current grounded state index before planning from the current
   observation/ctx via grounding :state-fn (with env-observation :state-id and
@@ -518,10 +544,7 @@
   nil when grounding is disabled."
   [config ctx]
   (when-let [g (:grounding ctx)]
-    (let [gcfg (:grounding config)
-          state-fn (:state-fn gcfg)
-          ext-id (or (grounding-default-id ctx state-fn)
-                     (:current-id g))
+    (let [ext-id (observed-ground-id config ctx)
           [reg idx] (if (some? ext-id)
                       (grounding/ensure-state (:registry g) ext-id)
                       [(:registry g) nil])]
@@ -1277,6 +1300,20 @@
       (double (nth xs (max 0 (dec (long (Math/ceil (* 0.99 (count xs))))))))
       0.0)))
 
+(defn- canonical-entries
+  "Recalled entries renamed to the states that now hold their evidence."
+  [registry entries]
+  (if-not registry
+    entries
+    (let [rename #(when (some? %) (grounding/canonical-id registry %))
+          rename-in (fn [m k] (if (contains? m k) (update m k rename) m))]
+      (mapv (fn [entry]
+              (cond-> (rename-in entry :state-id)
+                (map? (:payload entry))
+                (update :payload #(-> % (rename-in :to-micro)
+                                      (rename-in :next-state-id)))))
+            entries))))
+
 (defn- attach-working-context [runtime ecfg ctx step-no]
   (if-let [episodic-store (:episodic-store ecfg)]
     (let [started (System/nanoTime)
@@ -1285,7 +1322,8 @@
                   episodic-store previous (retrieval-request ctx step-no))
           elapsed (/ (double (- (System/nanoTime) started)) 1.0e6)
           context (working-context/rebuild-overlay
-                   (:entries result)
+                   (canonical-entries (get-in ctx [:grounding :registry])
+                                      (:entries result))
                    {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
           state (merge (select-keys previous [:rerun? :passes])
                        (:state result)
@@ -1527,11 +1565,14 @@
                 (assoc ctx3a :last-transition (:transition close)
                        :grounding (:grounding close))
                 ctx3a)
+        bound (when-not close (ground-observation ctx3b ecfg))
+        ctx3b (cond-> ctx3b bound (assoc :grounding (:grounding bound)))
         regions-fn (require-collab collab :regions)
-        regions' (or (:regions close) (:regions runtime))
-        beliefs' (or (:beliefs close) (:beliefs runtime))
-        inference-runtime (if (:inference close)
-                            (assoc runtime :inference (:inference close))
+        settled (or close bound)
+        regions' (or (:regions settled) (:regions runtime))
+        beliefs' (or (:beliefs settled) (:beliefs runtime))
+        inference-runtime (if (:inference settled)
+                            (assoc runtime :inference (:inference settled))
                             runtime)
         layout0 (:spatial-layout runtime)
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)

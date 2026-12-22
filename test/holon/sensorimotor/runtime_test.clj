@@ -519,6 +519,26 @@
         "three realized transitions plus one absorbing row per action")
     (is (= model (get-in r [:regions :action-model])))))
 
+(deftest a-full-registry-makes-room-for-the-terminal-state
+  (let [rooms [:r1 :r2 :r3 :r4 :r5 :r6 :r7]
+        opts (-> (terminal-opts {:deferred? true :capacity 3})
+                 (update-in [:env :step]
+                            (fn [step-fn]
+                              (fn [env action]
+                                (let [t (long (:t env 0))]
+                                  (assoc-in (step-fn env action) [:env :room]
+                                            (nth rooms (mod t 7))))))))
+        states (vec (take 8 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                     (rt/make-runtime opts))))
+        ended (nth states 3)]
+    (is (:terminal? ended))
+    (is (some? (grounding/state-index (get-in ended [:grounding :registry])
+                                      grounding/terminal-state-id)))
+    (is (every? #(<= (count (get-in % [:grounding :registry :active])) 3) states))
+    (is (some? (grounding/state-index (get-in (peek states) [:grounding :registry])
+                                      grounding/terminal-state-id))
+        "ordinary states never displace the terminal state")))
+
 (deftest terminal-state-does-not-leak-into-the-next-episode
   (let [r3 (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
         snapshot (rt/snapshot r3)
@@ -897,6 +917,32 @@
                (get-in restored [:inference :emission])))
         (is (= (get-in direct [:inference :learner :model])
                (get-in restored [:inference :learner :model])))))))
+
+(deftest new-episode-in-an-unseen-state-fits-a-full-registry
+  (doseq [deferred? [false true]]
+    (let [r (rt/advance (rt/make-runtime
+                         (capacity-integration-opts
+                          {:deferred? deferred? :terminal-step 2
+                           :rooms [:scope/b :scope/a]})) 2)
+          r' (rt/step (assoc-in r [:env :room] :scope/new))]
+      (is (:terminal? r))
+      (is (some? (grounding/state-index (get-in r' [:grounding :registry])
+                                        :scope/new)))
+      (assert-capacity-model-consistency r'))))
+
+(deftest a-folded-state-answers-to-its-survivor
+  (let [rooms (vec (take 30 (cycle [:scope/b :scope/c :scope/a])))
+        states (vec (take 30 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                      (rt/make-runtime
+                                       (capacity-integration-opts {:rooms rooms})))))
+        bindings (map #(get-in % [:grounding :registry :id->state]) states)
+        registry (get-in (peek states) [:grounding :registry])]
+    (is (= 1 (count (distinct (drop 6 bindings))))
+        "returning states do not keep displacing one another")
+    (doseq [room [:scope/a :scope/b :scope/c]]
+      (is (some? (grounding/state-index
+                  registry (grounding/canonical-id registry room)))))
+    (assert-capacity-model-consistency (peek states))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)

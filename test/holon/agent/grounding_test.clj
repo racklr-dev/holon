@@ -363,3 +363,21 @@
                               {:state 0 :preferences [0.0 0.0]
                                :horizon 2 :selection-mode :argmax})))
     (is (true? (:cache-invalidated result)))))
+
+(deftest redirects-follow-chained-merges-and-stay-bounded
+  (let [model (belief/make-action-model {:actions 1 :states 3 :outcomes 2
+                                         :prior 1.0 :forget 1.0})
+        [r1 _] (gr/ensure-state (gr/make-state-registry {:max-active 3}) :a)
+        [r2 _] (gr/ensure-state r1 :b)
+        [r3 _] (gr/ensure-state r2 :c)
+        [m1 r4] (gr/merge-states model r3 :b :a)
+        [_ r5] (gr/merge-states m1 r4 :c :b)]
+    (is (= :a (gr/canonical-id r3 :a)))
+    (is (= :b (gr/canonical-id r4 :a)))
+    (is (= [:c :c :c] (map #(gr/canonical-id r5 %) [:a :b :c])))
+    (is (= :unknown (gr/canonical-id r5 :unknown)))
+    (let [[_ reg] (reduce (fn [[m reg] n]
+                            (let [[reg _] (gr/ensure-state reg n)]
+                              (gr/merge-states m reg :c n)))
+                          [m1 r5] (range 500))]
+      (is (= (* 64 3) (count (:redirects reg)) (count (:redirect-order reg)))))))
