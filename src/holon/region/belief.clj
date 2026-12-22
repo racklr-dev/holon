@@ -236,6 +236,7 @@
 (def with-prepared-cache am/with-prepared-cache)
 (def reset-prepared-cache am/reset-prepared-cache)
 (def set-active-state-indices am/set-active-state-indices)
+(def update-action-model am/update-action-model)
 (def make-action-model am/make-action-model)
 (def factored-action-model? am/factored-action-model?)
 (def validate-action-model am/validate-action-model)

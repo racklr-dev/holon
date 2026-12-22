@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Use Jolt >= 0.8.35 and no JVM libraries or Java-only behavior.
-- Reactive planning is the default; `:reactive? false` preserves open-loop behavior.
+- Reactive planning is opt-in with `:reactive? true` until issue #24 is fixed; open-loop is the default.
 - Exact one-step risk/ambiguity identities and deterministic outputs remain unchanged.
 - Default `:observation-beam-width` is 32; retained probabilities are renormalized and retained mass is reported.
 - No sampled beliefs, new dependencies, or unbounded observation-enumeration contract.

@@ -1491,6 +1491,31 @@
     (is (zero? (double (get before 0))))
     (is (> (double (get intended 0)) (double (get other 0))))))
 
+(deftest action-scores-weigh-correct-size-and-precision
+  (let [state (assoc ((var-get (resolve 'holon.agent.inference-policy-test/motor-tm)))
+                     :active-cells (long-array [0 1]))
+        k (count (distinct (map #(quot % (long (get-in state [:params :cells-per-column])))
+                                [0 1])))
+        predictions {0 [0], 1 [0 1 2 3], 2 [0 1 2 3 90 91 92 93], 3 [], 4 [90]}
+        score-with (fn [goal]
+                     (let [queue (atom (map predictions (range 5)))]
+                       (with-redefs [tm/basal-predicted-for-action
+                                     (fn [_ _ _]
+                                       (let [p (first @queue)]
+                                         (swap! queue rest)
+                                         (long-array p)))
+                                     tm/apical-goal-cells (fn [& _] (long-array goal))]
+                         (tm/score-action-sdrs state (vec (repeat 5 [0]))))))
+        [one full broad none wrong :as scores] (score-with [0 1 2 3])]
+    (is (= (/ 1.0 (+ 1 k)) one))
+    (is (= (/ 4.0 (+ 4 k)) full))
+    (is (< one full) "one hit cannot tie a larger correct match")
+    (is (< broad full) "wrong extra predictions cost")
+    (is (= 0.0 none wrong))
+    (is (= scores (score-with (range 80)))
+        "a goal set grown by other states changes nothing")
+    (is (every? zero? (score-with [])))))
+
 (deftest replay-options-preserve-ordinary-activation-defaults
   (let [params {:column-count 2 :cells-per-column 1
                 :min-threshold 1 :activation-threshold 1

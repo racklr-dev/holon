@@ -763,12 +763,19 @@
                     action-res :connected)]
     (conn/map-segments-to-cells (:basal tm) active-bas)))
 
+(defn- code-size
+  "Columns active in the current input, the size one precise prediction is
+  expected to have."
+  [tm]
+  (let [cpc (long (param tm :cells-per-column))]
+    (count (into #{} (map #(quot (long %) cpc)) (:active-cells tm)))))
+
 (defn- action-score [tm action-sdr apical-cells cp]
   (let [action-in (normalize-action-input tm action-sdr)
         basal-in (merge-basal-context tm (:active-cells tm) action-in)
         pred (basal-predicted-for-action tm basal-in cp)
         overlap (alength (sorted-intersection pred apical-cells))
-        denom (max 1 (alength pred))]
+        denom (+ (alength pred) (max 1 (long (code-size tm))))]
     (/ (double overlap) (double denom))))
 
 (defn score-action-sdrs
@@ -776,10 +783,11 @@
   action id -> action SDR bits, or sequential SDRs). Computes apical
   goal-depolarized cells once from opts :apical-input (default current
   :prev-apical-input) and, per candidate action, merges the action bits into
-  the current active-cell basal context and scores overlap/|predicted||
-  against apical goal cells, so a full predicted match scores 1.0 regardless
-  of how many apical goal cells are active while broad noisy predictions are
-  penalized. No RNG, learning or generation mutation."
+  the current active-cell basal context and scores
+  |predicted∩goal|/(|predicted|+k), where k is the number of columns active
+  now. Wrong predictions lower the score, a match much smaller than a normal
+  code earns little, and the size of the goal set does not matter: it pools
+  every state seen under the goal. No RNG, learning or generation mutation."
   ([tm action-sdrs] (score-action-sdrs tm action-sdrs {}))
   ([tm action-sdrs {:keys [apical-input active-cells]}]
    (check-gen! tm)

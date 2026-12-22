@@ -109,7 +109,7 @@
         s1 (get-in sel [:candidate-scores 1])
         d1 (efe/step-efe m 1 [0.5 0.5] [0.0 0.0] opts)
         t1 (:terms d1)]
-    (is (= :reactive-efe-rollout (:method sel)))
+    (is (= :recursive-efe-rollout (:method sel)))
     (is (= 2 (:horizon sel)))
     (is (< (double (:efe s1)) (double (:efe s0)))
         "informative action has lower EFE (higher score) under equal marginal outcomes")
@@ -147,7 +147,7 @@
   (let [m (reactive-test-model)
         opts {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 1.0
               :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0
-              :beam-width 2}
+              :beam-width 2 :reactive? true}
         result (efe/rollout m opts)
         candidate (get-in result [:candidate-scores 0])
         policy (:policy candidate)
@@ -168,7 +168,7 @@
     (is (= result (efe/rollout m opts)))
     (is (= [0 0] (:continuation candidate))
         "the maximum-probability primary path remains a flat action sequence")
-    (let [open-loop (efe/rollout m (assoc opts :reactive? false))]
+    (let [open-loop (efe/rollout m (dissoc opts :reactive?))]
       (is (= :recursive-efe-rollout (:method open-loop)))
       (is (nil? (get-in open-loop [:candidate-scores 0 :policy]))))))
 

@@ -492,7 +492,7 @@
 (defn- rollout-ctx [model opts setup]
   (assoc setup :prep (prepare-model model) :opts opts
                :evaluated (volatile! 0)
-               :reactive? (not= false (:reactive? opts))
+               :reactive? (boolean (:reactive? opts))
                :duration? (ext/duration-opts? opts)))
 
 (defn- root-step [ctx a]
@@ -553,7 +553,8 @@
   :preferences-fn/:modality-preferences-fns dynamic per-depth/state providers,
   :beta, :costs, :cost-weight, :risk-weight, :info-gain-weight,
   :parameter-novelty-weight, :intrinsic-weight, :intrinsic-bonus,
-  :planning-temperature, :beam-width, optional :action-durations,
+  :planning-temperature, :beam-width, :reactive? (default false: plan over
+  observation-conditioned branches, see issue #24), optional :action-durations,
   :duration-discount-mode, :duration-cost-mode, :duration-cost-weight and
   :state-prior/:state-prior-precision. Returns scored candidates, chosen
   action, traces, entropy-based :uncertainty, score margin, :beam-width and
