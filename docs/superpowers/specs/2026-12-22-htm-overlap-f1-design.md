@@ -1,5 +1,7 @@
 # HTM Action-SDR F1 Scoring
 
+> **Superseded scoring rule.** F1 divides by the goal set, which pools every state seen under a goal, so it shrinks correct matches as experience grows. The implementation uses `|predicted∩goal| / (|predicted| + k)`, with `k` the number of currently active columns.
+
 ## Intent
 
 Issue #16 removes the tie between a one-cell match and a much larger correct match while preserving penalties for over-broad predictions.

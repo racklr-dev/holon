@@ -109,13 +109,14 @@
                m))]
     (tm/reset mf)))
 
-(deftest tm-action-score-reflects-goal-coverage
+(deftest tm-action-score-is-not-diluted-by-large-apical-goal-set
   (let [m (-> (large-apical-tm)
               (tm/activate-step {:active-columns [0] :action-sdr nil :learn? false}))
         scores (tm/score-action-sdrs m {0 [0] 1 [1]} {:apical-input [0 1]})]
     (is (> (double (get scores 1)) (double (get scores 0)))
-        (str "larger goal coverage scores above the one-cell match: " scores))
-    (is (< (double (get scores 0)) 0.1))
+        (str "a larger correct match scores above the one-cell match: " scores))
+    (is (= 0.5 (double (get scores 0)))
+        "one correct cell for a one-column code, whatever the goal set's size")
     (is (> (double (get scores 1)) 0.99))))
 
 (deftest runtime-tm-motor-proposal-opt-in-wiring

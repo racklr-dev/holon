@@ -1,5 +1,7 @@
 # HTM Action-SDR F1 Scoring Implementation Plan
 
+> **Superseded scoring rule.** F1 divides by the goal set, which pools every state seen under a goal, so it shrinks correct matches as experience grows. The implementation uses `|predicted∩goal| / (|predicted| + k)`, with `k` the number of currently active columns.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Score HTM action SDR predictions with F1 so one-cell matches cannot tie larger correct matches.
