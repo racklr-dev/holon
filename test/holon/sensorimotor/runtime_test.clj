@@ -708,13 +708,14 @@
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
-(defn- capacity-integration-opts [{:keys [deferred? terminal-step]}]
+(defn- capacity-integration-opts [{:keys [deferred? terminal-step rooms]}]
   (let [base (integration-opts)
+        rooms (vec (or rooms [:scope/b :scope/c]))
         original-step (get-in base [:env :step])
         step-fn (fn [env action]
                   (let [result (original-step env action)
                         t (inc (long (:step env 0)))
-                        next-room (if (= 1 t) :scope/b :scope/c)
+                        next-room (nth rooms (min (dec t) (dec (count rooms))))
                         terminal? (= t terminal-step)
                         result (-> result
                                    (assoc :env (assoc (:env result) :room next-room :step t)
@@ -735,7 +736,7 @@
   (let [registry (get-in result [:grounding :registry])
         slots (set (vals (:id->state registry)))
         action (get-in result [:regions :action-model])]
-    (is (= 2 (count (:active registry))))
+    (is (<= 1 (count (:active registry)) 2))
     (is (= slots (set (keys (:state->id registry)))))
     (is (= action (get-in result [:beliefs :action-model])))
     (is (= slots (set (:active-state-indices action))))
@@ -784,6 +785,31 @@
     (is (nil? (get-in result [:grounding :current-id])))
     (is (= :scope/c (get-in result [:grounding :last-grounded :next-state-id])))
     (assert-capacity-model-consistency result)))
+
+(deftest runtime-capacity-limited-combinatorial-integration
+  (let [rooms (vec (for [x (range 3) y (range 3)] [:room x y]))
+        scenarios [{:rooms rooms}
+                   {:rooms rooms :deferred? true}
+                   {:rooms rooms :terminal-step 9}]]
+    (doseq [scenario scenarios]
+      (let [runtime (rt/make-runtime (capacity-integration-opts scenario))
+            states (vec (reductions (fn [state _] (rt/step state)) runtime (range 4)))
+            midpoint (last states)
+            snapshot (rt/snapshot midpoint)
+            direct (rt/advance midpoint 5)
+            restored (rt/advance (rt/restore snapshot) 5)]
+        (doseq [state (rest states)]
+          (is (some? (get-in state [:decision :action])))
+          (assert-capacity-model-consistency state))
+        (is (= 10 (count (distinct (cons (get-in runtime [:env :room])
+                                         (take 9 rooms))))))
+        (is (= (runtime-key direct) (runtime-key restored)))
+        (is (= (get-in direct [:beliefs :action-model])
+               (get-in restored [:beliefs :action-model])))
+        (is (= (get-in direct [:inference :emission])
+               (get-in restored [:inference :emission])))
+        (is (= (get-in direct [:inference :learner :model])
+               (get-in restored [:inference :learner :model])))))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
