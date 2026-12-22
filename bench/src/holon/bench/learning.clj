@@ -1,0 +1,262 @@
+(ns holon.bench.learning
+  "Does the agent learn anything? Small worlds with no domain knowledge, an
+  empty model and no state IDs: the agent gets a picture, one need and some
+  actions, and has to work out the rest.
+
+  Each seed is a new world: which picture means what, and which action does
+  what, are shuffled. The agent trains on some episodes, is frozen, and is
+  scored on episodes it has not seen. It is compared with the same agent
+  frozen before training and with random choice.
+
+  - :cue       one picture, one choice. Needs perception and outcomes.
+  - :corridor  walk to the food from anywhere. Needs transitions.
+  - :memory    the first picture decides which way to turn later, after
+               pictures that are always the same. Needs sequence memory.
+
+  Runner: jolt -A:bench -m holon.bench.learning [seeds] [train] [test] [world].
+  Prints one EDN map."
+  (:require [holon.agent.features :as features]
+            [holon.agent.goals :as goals]
+            [holon.agent.habitual :as habitual]
+            [holon.columns.spatial-pooler :as sp]
+            [holon.columns.temporal-memory :as tm]
+            [holon.region.belief :as belief]
+            [holon.region.calibration :as calibration]
+            [holon.region.decision :as region-decision]
+            [holon.region.state :as rst]
+            [holon.agent.grounding :as grounding]
+            [holon.rng :as rng]
+            [holon.scope.runtime :as srt]
+            [holon.sensorimotor :as sm]
+            [holon.sensorimotor.runtime :as rt]
+            [holon.sensory :as sensory]
+            [holon.sensory.visual :as visual]))
+
+(def needs
+  [{:id :energy :setpoint 1.0 :range [0.9 1.0] :weight 1.0 :exponent 2.0}])
+
+(def hungry 0.5)
+(def fed 1.0)
+(def starved 0.1)
+(def model-states 32)
+(def columns 64)
+
+;; --- worlds ------------------------------------------------------------------
+
+(defn- shuffled [seed n]
+  (let [r (rng/make-rng (long seed))]
+    (vec (sort-by (fn [_] (rng/next-long! r)) (range n)))))
+
+(defn- draw [seed episode n]
+  (let [r (rng/make-rng (+ (* 7919 (long seed)) (long episode)))]
+    (dotimes [_ 3] (rng/next-long! r))
+    (mod (bit-and (rng/next-long! r) 0x7fffffff) (long n))))
+
+(defn- cue-world [act]
+  {:actions 2 :max-steps 1
+   :start (fn [n] (mod n 2))
+   :picture identity
+   :move (fn [cue a]
+           {:state cue :ended? true
+            :energy (if (= cue (act a)) fed starved)})})
+
+(defn- corridor-world [act]
+  {:actions 2 :max-steps 8
+   :start (fn [n] (mod n 4))
+   :picture identity
+   :move (fn [cell a]
+           (let [cell (max 0 (min 4 (+ cell (if (zero? (act a)) -1 1))))]
+             {:state cell :ended? (= 4 cell)
+              :energy (if (= 4 cell) fed hungry)}))})
+
+(defn- memory-world [act]
+  {:actions 2 :max-steps 4
+   :start (fn [n] {:cue (mod n 2) :at 0})
+   :picture (fn [{:keys [cue at]}] (if (zero? at) cue (inc at)))
+   :move (fn [{:keys [cue at] :as state} a]
+           (if (< at 2)
+             {:state (assoc state :at (inc at)) :ended? false :energy hungry}
+             {:state state :ended? true
+              :energy (if (= cue (act a)) fed starved)}))})
+
+(def worlds {:cue cue-world :corridor corridor-world :memory memory-world})
+
+(defn- make-world [id seed]
+  ((get worlds id) (shuffled (+ 17 (long seed)) 2)))
+
+(defn- picture
+  "Sixteen distinct 4x4 pictures: each quarter is dark or bright."
+  [i]
+  (vec (for [y (range 4) x (range 4)]
+         (if (bit-test (long i) (+ (* 2 (quot y 2)) (quot x 2))) 0.85 0.15))))
+
+(defn- env-spec [world seed first-episode]
+  (let [pictures (shuffled (+ 101 (long seed)) 16)
+        begin (fn [episode]
+                {:episode episode :t 0 :energy hungry
+                 :state ((:start world) (draw seed episode 1024))})
+        look (fn [state energy]
+               {:inputs {:frame (picture (nth pictures ((:picture world) state)))}
+                :need-values {:energy energy}})]
+    {:initial (begin first-episode)
+     :observe (fn [env] (look (:state env) (:energy env)))
+     :step (fn [{:keys [episode t] :as env} {:keys [action]}]
+             (let [{:keys [state energy ended?]} ((:move world) (:state env) action)
+                   cut? (and (not ended?) (>= (inc t) (:max-steps world)))
+                   success? (= fed energy)]
+               {:env (assoc (if (or ended? cut?)
+                              (begin (inc episode))
+                              (assoc env :state state :energy energy :t (inc t)))
+                            :success? success?)
+                :terminal? ended? :truncated? cut?
+                :final-observation (when (or ended? cut?) (look state energy))
+                :need-values {:energy energy}
+                :transition {:action action}}))}))
+
+;; --- agent -------------------------------------------------------------------
+
+(defn- adapters []
+  [{:id :frame :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
+                                         :active-bits 2 :event-threshold 1.0})}])
+
+(defn- agent-opts [world seed]
+  (let [actions (long (:actions world))
+        aspace (sm/action-space [{:id :act :actions actions}])
+        probe (second (sensory/pipeline-observe
+                       (sensory/make-pipeline (adapters)) {:frame (picture 0)}))
+        space (features/make-space (sensory/observation->feature-blocks probe))
+        bits (fn [i]
+               (vec (sensory/observation->features
+                     (second (sensory/pipeline-observe
+                              (sensory/make-pipeline (adapters)) {:frame (picture i)}))
+                     space)))
+        descriptor (sm/feature-space-descriptor
+                    (vec (concat [{:id :htm :width columns :modality :htm}
+                                  {:id :region :width 8 :modality :region}]
+                                 (goals/drive-block-descriptors needs))))
+        outcomes (grounding/make-outcome-schema needs [] {:factored? true
+                                                          :threshold 0.05})
+        binary {:channel-id :seen :type :binary :K 2 :prior {:alpha 1.0 :beta 1.0}
+                :support-bins [{:outcome 0} {:outcome 1}]}]
+    {:adapters (adapters)
+     :action-space aspace :feature-space space :descriptor descriptor
+     :initial
+     {:htm (tm/sequence-memory
+            {:column-count columns :cells-per-column 8
+             :min-threshold 4 :activation-threshold 4 :reduced-basal-threshold 4
+             :sample-size 8 :initial-permanence 0.5 :connected-permanence 0.6
+             :permanence-increment 0.1 :permanence-decrement 0.02
+             :basal-predicted-segment-decrement 0.05
+             :apical-input-size 0 :action-input-size (:n aspace)
+             :seed (+ 42 (long seed))})
+      :spatial-pooler (sp/make-sp
+                       {:column-dimensions [columns] :input-size (:n space)
+                        :activation-level 0.125 :ff-potential-radius 1.0
+                        :ff-init-frac 0.5
+                        :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+      :scope (srt/make-runtime
+              {:n columns :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+              {:channels 1 :decays [0.5 0.93] :forget 0.98
+               :level-discount 0.95 :prior-weight 1.0
+               :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
+                       :parent-same 0.05 :parent-cross 0.002
+                       :neighbor-same 0.08 :neighbor-cross 0.001}
+               :scale-split [0.6 0.4] :max-branching 0.95
+               :action-count actions :action-forget 0.9 :action-prior-weight 1.0})
+      :regions (rst/make-state
+                {:seed (+ 101 (long seed))
+                 :initial-columns [{:id :col:0 :atom :a :slice (bits 0)}
+                                   {:id :col:1 :atom :b :slice (bits 15)}]
+                 :initial-regions [{:id :region:0 :members [:col:0 :col:1]
+                                    :channels {:seen binary}}]
+                 :action-model (belief/make-action-model
+                                {:actions actions :states model-states
+                                 :outcome-schema outcomes
+                                 :prior 1.0 :forget 0.99})})
+      :decision {:head (region-decision/make-head
+                        {:option-values (vec (repeat actions 0.0))})
+                 :selection nil :efe nil :action nil}
+      :habitual (habitual/make-habitual
+                 {:actions actions :n-inputs (:n descriptor) :alpha 0.2 :eta 0.2
+                  :gamma 0.9 :lambda 0.9 :epsilon 0.0})}
+     :config {:learn? true :needs needs
+              :grounding {:max-active model-states :threshold 0.05 :beta 1.0}
+              :efe-opts {:horizon 3 :gamma 0.95 :beam-width 8
+                         :costs (vec (repeat actions 0.0))}
+              :combine {:selection-mode :sample :seed (+ 1 (long seed))}}}))
+
+(defn- play
+  "Run whole episodes. Returns the runtime and whether each one succeeded."
+  [runtime episodes]
+  (loop [r runtime left (long episodes) wins []]
+    (if (zero? left)
+      [r wins]
+      (let [r' (rt/step r)
+            over? (rt/episode-end? r')]
+        (recur r' (if over? (dec left) left)
+               (if over? (conj wins (boolean (:success? (:env r')))) wins))))))
+
+(defn- score-on [agent spec tests]
+  (let [frozen (-> (rt/freeze (rt/restore (rt/snapshot agent)))
+                   (assoc :env (:initial spec)))]
+    (second (play frozen tests))))
+
+(defn- random-play [world spec seed tests]
+  (let [r (rng/make-rng (+ 5003 (long seed)))]
+    (loop [env (:initial spec) left (long tests) wins []]
+      (if (zero? left)
+        wins
+        (let [action (mod (bit-and (rng/next-long! r) 0x7fffffff)
+                          (long (:actions world)))
+              res ((:step spec) env {:action action})
+              over? (or (:terminal? res) (:truncated? res))]
+          (recur (:env res) (if over? (dec left) left)
+                 (if over? (conj wins (:success? (:env res))) wins)))))))
+
+(defn- rate [wins]
+  (/ (double (count (filter true? wins))) (max 1 (count wins))))
+
+(defn run-seed
+  "Success rates of the trained, untrained and random agents in one world."
+  [id seed {:keys [train test]}]
+  (let [world (make-world id seed)
+        unseen (env-spec world seed 1000000)
+        start (rt/make-runtime (assoc (agent-opts world seed)
+                                      :env (env-spec world seed 0)))
+        untrained (score-on start unseen test)
+        [trained history] (play start train)]
+    {:world id :seed seed
+     :trained (rate (score-on trained unseen test))
+     :untrained (rate untrained)
+     :random (rate (random-play world unseen seed (* 10 (long test))))
+     :late-training (rate (take-last (max 1 (quot (long train) 4)) history))
+     :states (count (get-in trained [:grounding :registry :active]))}))
+
+(defn summarize
+  "Mean rates and paired 95% bootstrap intervals over seeds. Learning counts
+  as shown only when the trained agent beats both controls clearly."
+  [rows]
+  (let [mean (fn [k] (/ (reduce + 0.0 (map k rows)) (count rows)))
+        gain (fn [k] (calibration/paired-bootstrap
+                      (map #(- (double (:trained %)) (double (k %))) rows)))
+        [over-untrained over-random] (map gain [:untrained :random])]
+    {:seeds (count rows)
+     :trained (mean :trained) :untrained (mean :untrained) :random (mean :random)
+     :over-untrained (select-keys over-untrained [:mean :lower :upper])
+     :over-random (select-keys over-random [:mean :lower :upper])
+     :learns? (and (pos? (double (:lower over-untrained)))
+                   (pos? (double (:lower over-random))))}))
+
+(defn run
+  "Results per world for :seeds, with :train and :test episodes each."
+  [{:keys [seeds train test only]}]
+  (into (sorted-map)
+        (for [id (or (seq only) (keys worlds))]
+          (let [rows (mapv #(run-seed id % {:train train :test test}) seeds)]
+            [id (assoc (summarize rows) :rows rows)]))))
+
+(defn -main [& [seeds train test world]]
+  (let [parse #(if %1 (Long/parseLong %1) %2)]
+    (prn (run {:seeds (range (parse seeds 10))
+               :train (parse train 60) :test (parse test 20)
+               :only (when world [(keyword world)])}))))
