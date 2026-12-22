@@ -66,7 +66,7 @@ The 32-branch default is a builder call: it covers the project's small factored 
 
 Preserve the existing candidate score API and the primary maximum-probability path in `:continuation` and `:trace`. Add a recursive `:policy` / observation-branch trace containing each observation, probability, posterior belief, selected continuation action, value, and retained mass. Mark rollout method/planning mode as reactive so open-loop and reactive telemetry cannot be confused.
 
-Expose the new novelty fields in per-step terms, trace projections, and existing telemetry without removing current keys. `step-efe` and prepared predictive callers receive transition novelty even when they do not request a reactive rollout.
+Expose the new novelty fields in per-step terms, trace projections, and existing telemetry without removing current keys. `step-efe` and prepared predictive callers receive transition novelty even when they do not request a reactive rollout. The sparse semi-Markov option planner also receives these terms. Its independent transition and outcome statistics do not identify a nontrivial joint observation/state posterior, so this PR does not invent reactive branches for that separate planner.
 
 ## Verification
 
