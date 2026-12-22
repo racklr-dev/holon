@@ -40,7 +40,7 @@
 
 - [ ] **Step 1: Write failing hand-computed evidence tests**
 
-Add `partition-evidence-matches-hand-computed-dirichlet-bic`: two singleton basins with two internal transitions each and no cross edges have log marginal likelihood `-2*ln(3)` at `alpha=1`; with `M=4`, BIC is `ln(2)` and the log prior penalty is zero when `:structure-penalty` is zero. Assert exact approximate log evidence. Add zero-row/zero-edge, invalid-alpha, empty-candidate, deterministic-tie, and posterior-normalization cases.
+Add `partition-evidence-matches-hand-computed-dirichlet-bic`: two singleton basins with one directed edge in each direction have log marginal likelihood `-4*ln(2)` at `alpha=beta=1`; with four ordered pairs, BIC is `2*ln(4)` and the log prior penalty is zero when `:structure-penalty` is zero. Assert exact approximate log evidence. Add zero-row/zero-edge, invalid-prior, empty-candidate, deterministic-tie, and posterior-normalization cases; the planted posterior fixture has strong internal edges and absent cross-basin edges.
 
 - [ ] **Step 2: Run tests to verify the evidence APIs are absent**
 
@@ -49,7 +49,7 @@ Expected: missing `partition-evidence` or `compare-partition-candidates`.
 
 - [ ] **Step 3: Implement the pure evidence model**
 
-Aggregate all transition counts by source/target basin. Use `augur.math/log-gamma` for the Dirichlet-multinomial row marginal likelihood, subtract `0.5*K*(K-1)*log(max(1,M))` for BIC, and expose `:structure-penalty` as an explicit log-prior penalty. Validate positive finite alpha and deterministic cluster inputs. Normalize candidates with a max-shifted log-sum-exp, returning an empty vector unchanged and equal log posteriors for exact ties.
+Aggregate edge presence by source/target basin over all ordered node pairs. Use `augur.math/log-beta` for the beta-Bernoulli block marginal likelihood, subtract `0.5*K^2*log(max(1,N^2))` for BIC, and expose `:structure-penalty` as an explicit log-prior penalty. Validate positive finite alpha/beta and deterministic cluster inputs. Normalize candidates with a max-shifted log-sum-exp, returning an empty vector unchanged and equal log posteriors for exact ties.
 
 - [ ] **Step 4: Run the metastable tests**
 

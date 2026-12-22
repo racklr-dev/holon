@@ -9,7 +9,8 @@
   partitions (min-basin-size/max-basins/min-clusters) replaces spectral
   eigendecomposition/k-means and fixed timescale-gap thresholds; dwell/flux
   remain explicit sojourn-quality controls."
-  (:require [holon.agent.graph :as graph]
+  (:require [augur.math :as amath]
+            [holon.agent.graph :as graph]
             [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
@@ -99,6 +100,75 @@
 
 (defn- assignment [clusters]
   (into {} (for [c clusters m c] [m c])))
+
+(defn partition-evidence
+  "Directed beta-Bernoulli adjacency-block likelihood with BIC and an explicit
+  log-prior penalty, all in nats."
+  [counts clusters opts]
+  (let [alpha (double (or (:alpha opts) 1.0))
+        beta (double (or (:beta opts) 1.0))]
+    (when-not (and (canon/finite-number? alpha) (pos? alpha)
+                   (canon/finite-number? beta) (pos? beta))
+      (invalid! "partition beta prior parameters must be positive finite"
+                {:alpha alpha :beta beta}))
+    (let [clusters (vec clusters)
+          k (count clusters)
+          sizes (mapv count clusters)
+          n (reduce + 0 sizes)
+          block-index (into {} (for [i (range k)
+                                     state (nth clusters i)]
+                                 [state i]))
+          edges (reduce-kv
+                 (fn [present from row]
+                   (reduce-kv
+                    (fn [present2 to w]
+                      (when-not (and (canon/finite-number? w)
+                                     (>= (double w) 0.0))
+                        (invalid! "partition transition counts must be finite non-negative"
+                                  {:from from :to to :count w}))
+                      (if (and (pos? (double w))
+                               (contains? block-index from)
+                               (contains? block-index to))
+                        (update present2 [(get block-index from)
+                                          (get block-index to)] (fnil inc 0))
+                        present2))
+                    present row))
+                 {} counts)
+          possible (* n n)
+          log-ml (reduce + 0.0
+                         (for [r (range k) s (range k)
+                               :let [trials (* (long (nth sizes r)) (long (nth sizes s)))
+                                     observed (long (get edges [r s] 0))]]
+                           (- (amath/log-beta (+ observed alpha)
+                                              (+ trials (- observed) beta))
+                              (amath/log-beta alpha beta))))
+          bic (* 0.5 k k (Math/log (max 1.0 possible)))
+          prior-penalty (* (double (or (:structure-penalty opts)
+                                       structure-penalty-weight))
+                           0.5 k k (Math/log (+ 1.0 possible)))]
+      {:log-marginal-likelihood (double log-ml)
+       :bic-penalty (double bic)
+       :log-prior-penalty (double prior-penalty)
+       :log-evidence (- (double log-ml) (double bic) (double prior-penalty))})))
+
+(defn compare-partition-candidates
+  "Score and normalize a candidate vector with a stable log-sum-exp."
+  [counts candidates opts]
+  (let [scored (mapv (fn [clusters]
+                       (assoc (partition-evidence counts clusters opts)
+                              :clusters (vec clusters)))
+                     candidates)]
+    (if (empty? scored)
+      []
+      (let [maximum (apply max (map :log-evidence scored))
+            z (reduce + 0.0
+                      (map #(Math/exp (- (double (:log-evidence %)) maximum))
+                           scored))
+            log-z (+ maximum (Math/log z))]
+        (mapv (fn [candidate]
+                (assoc candidate :log-posterior
+                       (- (double (:log-evidence candidate)) log-z)))
+              scored)))))
 
 (defn- block-score
   [{:keys [offdiag totals active penalty-weight]} clusters]

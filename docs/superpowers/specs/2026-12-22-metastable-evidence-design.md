@@ -21,7 +21,7 @@ Issue #7 replaces the modularity-derived pseudo-Bayesian score with a directed g
 
 ## Approaches considered
 
-1. **Directed Dirichlet-multinomial block model with BIC (selected).** Aggregate transitions by source and target basin, integrate each source-basin categorical row with a symmetric Dirichlet prior, and penalize the block parameter count with BIC. This is a directed generative model with tractable marginal likelihood and clear units.
+1. **Directed beta-Bernoulli adjacency block model with BIC (selected after falsifying the categorical alternative).** Model each ordered node pair's edge presence by its source/target basin, integrate each block probability with a beta prior, and penalize the block parameter count with BIC. This is a directed generative graph model with tractable marginal likelihood and clear units. A source-basin categorical model was evaluated first, but its flat `K=1` likelihood is always one, so it cannot select planted structure; the user approved this correction.
 2. Full degree-corrected SBM. This more closely matches the old configuration null but requires substantially more estimation and numerical validation; rejected for this PR.
 3. Keep modularity as an explicitly non-Bayesian heuristic. This would remove misleading names but would not provide the requested calibrated model comparison; rejected.
 
@@ -29,15 +29,15 @@ The user selected the directed Dirichlet-block BIC model.
 
 ## Evidence model
 
-For a partition with `K` basins, aggregate every transition count into a `K x K` matrix. Self-transitions and inter-microstate transitions inside a basin count toward that basin pair; they are not discarded from the generative likelihood.
+For a partition with `K` basins and `N` total microstates, aggregate edge presence into a `K x K` matrix. Every ordered node pair is a Bernoulli trial. Positive transition weight marks presence; zero weight or a missing entry marks absence. Self-transitions are excluded from the discovery input's off-diagonal graph, preserving the existing interpretation while all ordered pairs remain explicit in the likelihood.
 
-Each source-basin row is a categorical distribution over target basins with symmetric Dirichlet prior `alpha` (default `1.0`, configurable and positive finite). For counts `n_rs`, total `N_r`, and total transition mass `M`:
+For block `(r,s)`, let `P_rs = |r| |s|` be possible ordered pairs and `x_rs` be observed edges. With beta prior parameters `alpha = beta = 1.0` (configurable positive finite values):
 
-`log p(counts | partition) = sum_r [logGamma(K alpha) - logGamma(N_r + K alpha) + sum_s (logGamma(n_rs + alpha) - logGamma(alpha))]`
+`log p(x_rs | partition) = logBeta(x_rs + alpha, P_rs - x_rs + beta) - logBeta(alpha, beta)`
 
-Use the existing `augur.math/log-gamma` dependency. Zero-count rows contribute zero and empty graphs remain finite.
+Use the existing `augur.math/log-beta` dependency. Zero-edge blocks and empty graphs remain finite; an empty partition has zero log likelihood.
 
-The BIC approximation subtracts `0.5 * K * (K-1) * log(max(1, M))`. The parameter count is `K * (K-1)` independent row probabilities. The optional `:structure-penalty` remains as an explicitly named log-prior penalty with the same `0.5 * K * (K-1) * log(1 + M)` form, not as an unnamed likelihood correction. Its default remains compatible with current configuration. A uniform prior is obtained by setting it to zero.
+The BIC approximation subtracts `0.5 * K^2 * log(max(1, N^2))`, with one independent edge probability per ordered basin pair. The optional `:structure-penalty` remains as an explicitly named log-prior penalty with the same `0.5 * K^2 * log(1 + N^2)` form, not as an unnamed likelihood correction. Its default remains compatible with current configuration. A uniform prior is obtained by setting it to zero.
 
 Expose pure `partition-evidence` and candidate-normalization helpers so small models can be checked independently of discovery. Evidence maps include log marginal likelihood, BIC penalty, log prior penalty, approximate log evidence, and the existing modularity value as `:modularity` only.
 

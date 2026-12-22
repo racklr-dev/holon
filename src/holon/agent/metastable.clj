@@ -10,6 +10,8 @@
 (def schema-version disc/schema-version)
 (def defaults disc/defaults)
 (def discover-partition disc/discover-partition)
+(def partition-evidence disc/partition-evidence)
+(def compare-partition-candidates disc/compare-partition-candidates)
 (def validate-partition disc/validate-partition)
 (def update-portals disc/update-portals)
 (def portal-probs disc/portal-probs)
