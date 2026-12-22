@@ -74,7 +74,9 @@
                :micro-diameter (dec (count micros))
                :basin-diameter (dec (count basin-ids))
                :internal-dwell-ratio 0.9 :boundary-flux 0.1
-               :spectral-gap 0.2 :timescale-separation 2.0}
+               :modularity 0.5 :block-null-gain 4.0
+               :complexity-penalty 1.0 :log-evidence-gain 3.0
+               :bayes-factor 20.0855 :model-posterior 0.9526}
      :status :partition
      :canonical-order (vec (sort-by pr-str micros))}))
 

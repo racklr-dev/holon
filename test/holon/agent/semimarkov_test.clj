@@ -393,3 +393,40 @@
     (is (= m merged)
         "merging an option-only model with itself is structure-idempotent")
     (is (= (sm/available-options m :a) (sm/available-options merged :a)))))
+
+
+(deftest grouped-duration-priors-preserve-global-conjugate-metadata
+  (let [table {:group-of {:a :wing}
+               :priors {:wing {:stay {:shape 4.0 :rate 2.0}
+                               :reach {:shape 1.5 :rate 0.5}}}}
+        model (assoc (base-model)
+                     :group-duration-priors table :duration-prior-cap 2.0)
+        stay (sm/stay-option-id :a)
+        reach (sm/reach-option-id :a :b)
+        stay-node (sm/duration-node model :a stay)
+        reach-node (sm/duration-node model :a reach)
+        observed (sm/observe-option model :a stay :a 0 3)
+        merged (sm/merge-models observed observed)]
+    (is (= 2.0 (double (:shape stay-node))) "pooled starts are capped")
+    (is (= 2.0 (double (:rate stay-node))))
+    (is (= 1.5 (double (:shape reach-node))))
+    (is (= 0.5 (double (:rate reach-node))))
+    (doseq [node [stay-node reach-node]]
+      (is (= 1.0 (double (:prior-shape node))))
+      (is (= 1.0 (double (:prior-rate node))))
+      (is (zero? (long (:observations node)))))
+    (is (= model (sm/validate-model model)))
+    (is (= 7.0 (double (get-in merged [:durations [:a stay] :shape]))))
+    (is (= table (:group-duration-priors merged)))
+    (is (= merged (sm/restore (sm/snapshot merged))))))
+
+
+(deftest duration-prior-cap-does-not-clamp-global-prior
+  (let [model (assoc (base-model)
+                     :duration-prior {:shape 3.0 :rate 4.0}
+                     :duration-prior-cap 2.0)
+        node (sm/duration-node model :a (sm/stay-option-id :a))]
+    (is (= 3.0 (double (:shape node))))
+    (is (= 4.0 (double (:rate node))))
+    (is (= 3.0 (double (:prior-shape node))))
+    (is (= 4.0 (double (:prior-rate node))))))

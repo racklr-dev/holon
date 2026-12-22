@@ -4,9 +4,12 @@
   bounded Bellman-max diffusion over action-model transition rows, Pi_ctrl
   state-prior projection, inference-derived attention/learning gain and the
   unified log-linear policy combine config."
-  (:require [holon.agent.hierarchical-inference-model :as hmodel]
+  (:require [holon.agent.grounding :as grounding]
+            [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchical-inference-observation :as hobs]
             [holon.agent.inference-control :as ctrl]
+            [holon.agent.semimarkov :as sm]
+            [holon.agent.working-context :as wc]
             [holon.canonical :as canon]
             [holon.region.belief :as belief]))
 
@@ -56,13 +59,28 @@
              :pidx (hmodel/index-map parent-ids)}]
     (into {} (keep-indexed #(count-entry ctx %1 %2) child-ids))))
 
-(defn- subgoal-potential [inf cfg active model]
+(defn- pooled-portal-probs [ctx active]
+  (let [source (:basin active)
+        target (:target active)
+        model (get-in active [:level-map :semimarkov])
+        episodic (get-in ctx [:working-context :overlays :portals [source target]])]
+    (when episodic
+      (let [param (sm/portal-probs model source target)
+            hot (reduce + 0.0 (vals param))]
+        (wc/hydrate-distribution
+         {:param-probs param :ep-probs episodic :n-hot hot})))))
+
+(defn- subgoal-potential [ctx inf cfg active model]
   (let [k (long (:level active))
         part (nth (:partitions inf) k)
         counts (perceptual-counts inf model (dec k))
         G0 (ctrl/perceptual-prior part counts)
         G (if (get-in cfg [:ablate :shuffle-goal?]) (shuffle-G G0) G0)
-        opts (select-keys (:control cfg) [:target-weight :portal-weight])]
+        opts (select-keys (:control cfg) [:target-weight :portal-weight])
+        opts (if-let [portals (and (= :reach (:kind active))
+                                   (pooled-portal-probs ctx active))]
+               (assoc opts :portal-probs portals)
+               opts)]
     (when (contains? G (:basin active))
       (ctrl/subgoal-seed (:level-map active)
                          {:kind (:kind active) :target (:target active)}
@@ -133,17 +151,109 @@
                    (into {} (for [[j v] row] [j (/ (double v) total)]))
                    {i 1.0})])))))
 
+(defn- transition-evidence [am state-ids state action]
+  (let [sidx (get (hmodel/index-map state-ids) state)
+        S (long (:states am))]
+    (if (and sidx (integer? action))
+      (let [base (* (+ (* (long action) S) (long sidx)) S)
+            counts (vec (for [next-state state-ids
+                              :let [j (get (hmodel/index-map state-ids) next-state)]]
+                          (double (get (:transition-counts am) (+ base j) 0.0))))
+            hot (reduce + 0.0 counts)]
+        {:param-probs (into {} (map vector state-ids counts))
+         :n-hot hot})
+      {:param-probs {} :n-hot 0.0})))
+
+(defn- episodic-transition-evidence [ctx state]
+  (reduce (fn [acc [[s _] row]]
+            (if (= s state)
+              (update acc :ep-probs #(merge-with + (or % {}) row))
+              acc))
+          {:ep-probs {} :present? false}
+          (get-in ctx [:working-context :overlays :transitions] {})))
+
+(defn transition-rows-with-context
+  "Normalized empirical transition rows with count-safe context pooling."
+  [am state-ids ctx]
+  (let [am-states (long (or (:states am) (count state-ids)))
+        actions (long (or (:actions am) 1))]
+    (into {}
+          (for [i (range (count state-ids))
+                :let [state (nth state-ids i)
+                      evidence (reduce (fn [acc action]
+                                         (let [e (transition-evidence am state-ids state action)]
+                                           (-> acc
+                                               (update :param-probs
+                                                       #(merge-with + (or % {})
+                                                                    (:param-probs e)))
+                                               (update :n-hot + (:n-hot e)))))
+                                       {:param-probs {} :n-hot 0.0}
+                                       (range actions))
+                      episodic (episodic-transition-evidence ctx state)
+                      pooled (wc/hydrate-distribution
+                              (merge evidence episodic))
+                      row (into {}
+                                (keep (fn [[next-state p]]
+                                        (when-let [j (get (hmodel/index-map state-ids) next-state)]
+                                          [j (double p)])))
+                                pooled)]]
+            [i (if (seq row) row {i 1.0})]))))
+
+(defn- risk-penalty [risk]
+  (let [observations (max 1.0 (double (:observations risk 0.0)))]
+    (+ (/ (double (:failures risk 0.0)) observations)
+       (/ (double (:damage risk 0.0)) observations))))
+
+(defn- context-hot-evidence [ctx state]
+  (let [model (hmodel/action-model-of ctx)
+        registry (get-in ctx [:grounding :registry])]
+    (if-not model
+      0.0
+      (let [state-ids (mapv (fn [i] (or (when registry (grounding/state-id registry i)) i))
+                            (range (long (:states model))))]
+        (reduce + 0.0
+                (for [action (range (long (:actions model)))]
+                  (:n-hot (transition-evidence model state-ids state action))))))))
+
+(defn context-efe-options
+  "Duration and risk terms for one external state/action row."
+  [ctx state action]
+  (let [overlays (get-in ctx [:working-context :overlays])
+        duration (get-in overlays [:durations [state action]])
+        risk (get-in overlays [:risks [state action]])
+        w (wc/context-weight (context-hot-evidence ctx state) 1.0)]
+    (cond-> {}
+      duration (assoc :action-durations
+                      {action {:mean (+ 1.0 (* w (- (double (:mean duration)) 1.0)))}})
+      risk (assoc :intrinsic-bonus {action (- (* w (risk-penalty risk)))}))))
+
+(defn- context-action-options [ctx]
+  (let [state (hmodel/observation-state-id ctx)
+        overlays (get-in ctx [:working-context :overlays])
+        actions (distinct (for [table [:durations :risks]
+                                [[s action] _] (get overlays table {})
+                                :when (= s state)]
+                            action))]
+    (reduce (fn [opts action]
+              (let [o (context-efe-options ctx state action)]
+                (cond-> opts
+                  (:action-durations o)
+                  (update :action-durations merge (:action-durations o))
+                  (:intrinsic-bonus o)
+                  (update :intrinsic-bonus merge (:intrinsic-bonus o)))))
+            {} actions)))
+
 (defn- goal-state-prior [ctx inf active]
   (let [cfg (:config inf)
         model (get-in inf [:learner :model])
         am (hmodel/action-model-of ctx)
-        V0 (when am (subgoal-potential inf cfg active model))]
+        V0 (when am (subgoal-potential ctx inf cfg active model))]
     (when (and V0 (seq V0))
       (let [Vmicro (flatten-potential
                     {:inf inf :model model :hierarchy (:hierarchy ctx)
                      :level-index (:level active) :V0 V0})
             Vidx (potential->indices (:state-ids inf) Vmicro)
-            rows (transition-rows am (count (:state-ids inf)))]
+            rows (transition-rows-with-context am (:state-ids inf) ctx)]
         (when (seq Vidx)
           (ctrl/diffuse-subgoal
            Vidx rows
@@ -159,14 +269,16 @@
         pi-ctrl (if control? (double (:pi-control metrics 0.0)) 0.0)
         V (when (and goal? active) (goal-state-prior ctx inf active))
         goal (when (seq V) (ctrl/efe-goal-opts V pi-ctrl {}))]
-    {:state-belief state-belief
-     :state-prior (or (:state-prior goal) {})
-     :state-prior-precision (if (and goal control?)
-                              (double (:state-prior-precision goal)) 0.0)
-     :goal-potential (or V {})
-     :pi-control pi-ctrl
-     :active-option (when active
-                      (select-keys active [:level :basin :kind :target]))}))
+    (merge
+     {:state-belief state-belief
+      :state-prior (or (:state-prior goal) {})
+      :state-prior-precision (if (and goal control?)
+                               (double (:state-prior-precision goal)) 0.0)
+      :goal-potential (or V {})
+      :pi-control pi-ctrl
+      :active-option (when active
+                       (select-keys active [:level :basin :kind :target]))}
+     (context-action-options ctx))))
 
 (def ^:private runtime-combine-keys
   [:log-habitual-weight :log-habitual-warmup :log-efe-precision

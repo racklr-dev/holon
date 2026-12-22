@@ -7,7 +7,10 @@
   IDs are discretized per-need drive-delta bins plus optional event
   categories; EFE preference distributions derive from goals/log-preference
   drive reduction. Default-off, EDN-safe/checkpointable, no domain tokens."
-  (:require [holon.agent.goals :as goals]
+  (:require [holon.agent.emission :as emission]
+            [holon.agent.goals :as goals]
+            [holon.agent.inference-model :as inference-model]
+            [holon.agent.state-discovery :as state-discovery]
             [holon.canonical :as canon]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]))
@@ -30,7 +33,7 @@
   ([{:keys [max-active embeddings]}]
    {:schema-version schema-version :max-active (long (or max-active 64))
     :embeddings (or embeddings {}) :id->state {} :state->id {}
-    :next-index 0 :active [] :archived {} :overflow 0}))
+    :next-index 0 :active [] :archived {} :free-indices [] :overflow 0}))
 
 (defn- check-space [reg]
   (when-not (and (map? reg) (= schema-version (:schema-version reg)))
@@ -42,23 +45,25 @@
 
 (defn ensure-state
   "Return [registry' idx]. Existing active IDs keep their index; unseen IDs
-  allocate the next index (birth), bounded by :max-active / model state
-  capacity on :next-index (archived IDs keep their indices and are never
-  reused). Throws explicitly when bounded capacity is exhausted."
+  consume a deterministic free slot before extending :next-index. Ordinary
+  archived IDs remain monotonic; only atomically merged slots are recycled."
   [reg id]
   (check-space reg)
   (if-let [i (get-in reg [:id->state id])]
     [reg (long i)]
-    (let [n (long (:next-index reg))
+    (let [free (vec (:free-indices reg))
+          recycled? (seq free)
+          n (long (if recycled? (first free) (:next-index reg)))
           max-e (long (:max-active reg))]
-      (when (>= n max-e)
+      (when (and (not recycled?) (>= n max-e))
         (throw (ex-info "state registry active state capacity exhausted"
                         {:max-active max-e :next-index n
                          :active (count (:active reg)) :id id})))
       (let [reg' (-> reg
+                     (assoc :free-indices (if recycled? (vec (rest free)) free))
                      (assoc-in [:id->state id] n)
                      (assoc-in [:state->id n] id)
-                     (assoc :next-index (inc n)
+                     (assoc :next-index (if recycled? (:next-index reg) (inc n))
                             :active (conj (vec (:active reg)) id)))]
         [reg' n]))))
 
@@ -178,15 +183,17 @@
   "Merge retired state into survivor: collapse outgoing rows and incoming
   columns of the retired latent state into the survivor for both transition
   and outcome Dirichlet counts (retired row/columns become zero), then
-  archive the retired external ID without index reuse. Returns
-  [model registry']."
+  archive the retired external ID and expose its slot for deterministic reuse.
+  Returns [model registry']."
   [model reg survivor retired]
   (let [si (state-index reg survivor)
         ri (state-index reg retired)
         both? (and (some? si) (some? ri))]
     (cond
       (and both? (= (long si) (long ri))) [model reg]
-      both? (let [reg' (archive-state reg retired)
+      both? (let [reg' (-> (archive-state reg retired)
+                           (update :free-indices conj (long ri))
+                           (update :free-indices #(vec (sort %))))
                   m1 (belief/reset-prepared-cache
                       (merge-model-states model (long si) (long ri)))
                   m2 (if (contains? m1 :active-state-indices)
@@ -195,6 +202,38 @@
                        m1)]
               [m2 reg'])
       :else [model (if (some? ri) (archive-state reg retired) reg)])))
+
+(defn merge-and-recycle
+  "Atomically fold retired evidence into survivor across action, emission,
+  coupling, and alias state, then expose the retired slot for deterministic
+  reuse. Returns one complete value with cache invalidation metadata."
+  [{:keys [action-model registry emission inference-model state-discovery
+           survivor-id retired-id]
+    :as current}]
+  (let [si (state-index registry survivor-id)
+        ri (state-index registry retired-id)]
+    (cond
+      (or (nil? si) (nil? ri))
+      (assoc current :cache-invalidated false)
+      (= (long si) (long ri))
+      (assoc current :cache-invalidated false)
+      :else
+      (let [[model registry'] (merge-states action-model registry
+                                            survivor-id retired-id)
+            registry' (update registry' :free-indices
+                              (fn [free]
+                                (vec (sort (distinct (conj (vec free) (long ri)))))))]
+        (assoc current
+               :action-model model
+               :registry registry'
+               :emission (emission/merge-states emission si ri)
+               :inference-model (inference-model/merge-state-evidence
+                                 inference-model si ri
+                                 (:parent-map current {0 {ri si}}))
+               :state-discovery (state-discovery/merge-states
+                                 state-discovery survivor-id retired-id)
+               :cache-invalidated true
+               :freed-index (long ri))))))
 
 (def factored-schema-version 2)
 
@@ -265,6 +304,27 @@
 (defn- schema-fail [msg data]
   (throw (ex-info msg (assoc data :error :invalid-outcome-schema))))
 
+(defn- reward-modality [spec]
+  (when spec
+    (let [spec (if (map? spec) spec {:id spec})
+          id (or (:id spec) :external)
+          edges (vec (or (:bin-edges spec) [-1.0e-9 1.0e-9]))
+          outcomes (vec (or (:outcomes spec)
+                            (mapv (fn [i] {:id (keyword (str "bin-" i))})
+                                  (range (inc (count edges))))))]
+      (when-not (and (keyword? id)
+                     (every? canon/finite-number? edges)
+                     (apply < edges)
+                     (= (count outcomes) (inc (count edges))))
+        (schema-fail "reward modality requires sorted finite bin edges and matching outcomes"
+                     {:reward spec}))
+      {:id (modality-key "reward" id)
+       :source :reward :reward id :type :categorical
+       :K (count outcomes)
+       :precision 1.0
+       :bin-edges edges
+       :outcomes outcomes})))
+
 (defn- apply-modality-weights [modalities opts]
   (if-let [weights (:modality-weights opts)]
     (do (canon/check-nonneg-keyed-map (map :id modalities) weights schema-fail)
@@ -278,7 +338,9 @@
         needs (vec needs)
         specs (mapv event-spec (or events []))
         modalities (apply-modality-weights
-                    (into (need-modalities needs) (map event-modality specs))
+                    (vec (concat (need-modalities needs)
+                                 (map event-modality specs)
+                                 (when-let [r (reward-modality (:reward opts))] [r])))
                     opts)]
     {:schema-version factored-schema-version
      :mode :factored
@@ -392,17 +454,31 @@
       :binary (if (pos? n) 1 0)
       0)))
 
-(defn- factored-modality-outcome [modality deltas events th]
+(defn- reward-outcome-index [modality reward]
+  (let [x (double (or reward 0.0))]
+    (count (filter #(<= (double %) x) (:bin-edges modality)))))
+
+(defn- factored-modality-outcome [modality deltas events th reward]
   (case (:source modality)
     :need (need-outcome-index th (get deltas (:need modality) 0.0))
     :event (event-modality-outcome modality events)
+    :reward (reward-outcome-index modality reward)
     0))
 
-(defn- factored-encode-outcome [schema deltas events]
+(defn- factored-encode-outcome [schema deltas events reward]
   (let [th (double (:threshold schema 0.05))]
     (into {}
           (for [m (:modalities schema)]
-            [(:id m) (factored-modality-outcome m deltas events th)]))))
+            [(:id m) (factored-modality-outcome m deltas events th reward)]))))
+
+(defn encode-observation-outcome
+  "Encode one observation map with :need-deltas, :events and optional :reward.
+  Factored schemas return every modality independently, including signed reward
+  bins when configured. Legacy schemas preserve winner-take-all behavior."
+  [schema {:keys [need-deltas events reward]}]
+  (if (factored-schema? schema)
+    (factored-encode-outcome schema (or need-deltas {}) (or events #{}) reward)
+    (legacy-encode-outcome schema (or need-deltas {}) (or events #{}))))
 
 (defn encode-outcome
   "Encode observations to an outcome. Legacy flat schema returns a single
@@ -411,7 +487,7 @@
   need/event modality, preserving simultaneous events and per-need deltas."
   [schema deltas events]
   (if (factored-schema? schema)
-    (factored-encode-outcome schema deltas events)
+    (factored-encode-outcome schema deltas events nil)
     (legacy-encode-outcome schema deltas events)))
 
 (defn- need-inside? [need h]
@@ -491,11 +567,28 @@
             (:outcomes modality))
       (vec (repeat (long (:K modality)) 0.0)))))
 
+(defn- explicit-outcome-utilities [opts modality]
+  (let [um (or (:outcome-utilities opts) (:outcome-preferences opts) {})
+        ks [(:id modality) (:event modality) (:reward modality)]
+        u (some #(get um %) ks)]
+    (when (some? u)
+      (let [v (vec u)]
+        (if-not (= (count v) (long (:K modality)))
+          (throw (ex-info "outcome utility vector has wrong modality cardinality"
+                          {:modality (:id modality)
+                           :expected (long (:K modality))
+                           :actual (count v)}))
+          (mapv double v))))))
+
 (defn- event-modality-utilities [opts modality]
-  (let [u (event-utility opts (:event modality))
+  (let [explicit (explicit-outcome-utilities opts modality)
+        u (event-utility opts (or (:reward modality) (:event modality)))
         K (long (:K modality))]
-    (if (= :count (:type modality))
+    (cond
+      explicit explicit
+      (= :count (:type modality))
       (vec (for [k (range K)] (* (double k) u)))
+      :else
       (vec (for [o (range K)] (if (zero? (long o)) 0.0 u))))))
 
 (defn- factored-outcome-utilities [schema needs values opts]
@@ -507,6 +600,7 @@
                               {:schema schema :needs needs :values values
                                :opts opts :modality m})
                        :event (event-modality-utilities opts m)
+                       :reward (event-modality-utilities opts m)
                        (vec (repeat (long (:K m)) 0.0)))]))))
 
 (defn outcome-utilities

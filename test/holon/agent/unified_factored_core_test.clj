@@ -249,6 +249,22 @@
         (is (= #{:need/health :need/ammo :event/hit :event/kill}
                (set (keys prefs))))))))
 
+(deftest runtime-wires-per-depth-preferences-into-rollouts
+  (let [base ((var-get
+               (resolve 'holon.sensorimotor.runtime-test/synthetic-opts)))
+        seen (atom #{})
+        prefs-fn (fn [ctx]
+                   (let [d (long (or (:depth ctx) 0))]
+                     (swap! seen conj d)
+                     (if (< d 1) [0.0 2.0] [2.0 0.0])))
+        opts (assoc-in base [:config :preferences-fn] prefs-fn)
+        r1 (rt/step (rt/make-runtime opts))]
+    (is (some? r1))
+    (is (contains? @seen 0))
+    (is (some #(>= (long %) 1) @seen)
+        "EFE continuation depth reaches runtime preference provider")
+    (is (= :log-linear (get-in r1 [:decision :selection :combination-mode])))))
+
 (deftest factored-schema-now-accepted-by-hierarchy-and-semimarkov
   (let [schema (factored-schema)
         reg (grounding/make-state-registry {:max-active 4})

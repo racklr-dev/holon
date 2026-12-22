@@ -1,7 +1,12 @@
 (ns holon.bench.hierarchical-inference-scenarios
   "Scenarios (deterministic pure-Jolt offline Doom-shaped and multi-room tasks)
   and runtime options for the unified single-path hierarchical
-  active-inference benchmark."
+  active-inference benchmark.
+
+  Tasks expose factored need/event outcome modalities, grounded per-modality
+  preferences, and seeded factored action models whose outcome counts match
+  the task transitions. The `:flat-legacy?` option builds the old flat-schema
+  comparator for empirical proof."
   (:require [holon.bench.hierarchical-inference-engine :as engine]))
 
 (set! *unchecked-math* true)
@@ -14,34 +19,47 @@
 (defn- unit-rand [seed step salt]
   (/ (double (lcg seed step salt)) 2147483647.0))
 
-(defn- frame-for [idx]
-  (vec (for [i (range 16)]
-         (if (or (= (mod i 4) idx) (= (mod (quot i 4) 4) idx)) 0.9 0.1))))
+(defn- clamp [lo hi x]
+  (max (double lo) (min (double hi) (double x))))
+
+(defn- need [id & {:as opts}]
+  (merge {:id id :setpoint 0.0 :range [0.0 0.0] :weight 1.0
+          :exponent 1.0 :floor nil}
+         opts))
 
 (defn scenario-needs [kind]
   (case kind
-    :basic [{:id :aim :setpoint 0.0 :range [0.0 0.12] :weight 4.0
-             :exponent 1.0 :floor nil}
-            {:id :threat :setpoint 0.0 :range [0.0 0.0] :weight 1.0
-             :exponent 1.0 :floor nil}]
-    :health_gathering [{:id :health :setpoint 100.0 :range [70.0 100.0]
-                        :weight 0.001 :exponent 2.0 :floor nil}]
-    :defend_the_center [{:id :health :setpoint 100.0 :range [70.0 100.0]
-                         :weight 0.002 :exponent 2.0 :floor nil}
-                        {:id :aim :setpoint 0.0 :range [0.0 0.12]
-                         :weight 4.0 :exponent 1.0 :floor nil}]
-    :wide_multiroom [{:id :energy :setpoint 1.0 :range [0.5 1.0]
-                      :weight 0.05 :exponent 1.0 :floor 0.1}]
-    :multi_room_sparse [{:id :energy :setpoint 1.0 :range [0.5 1.0]
-                         :weight 0.05 :exponent 1.0 :floor 0.1}]))
+    :basic
+    [(need :aim :setpoint 0.0 :range [0.0 0.12] :weight 4.0 :exponent 1.0)
+     (need :threat :setpoint 0.0 :range [0.0 0.0] :weight 1.0 :exponent 1.0)]
+    :health_gathering
+    [(need :health :setpoint 100.0 :range [70.0 100.0]
+           :weight 0.001 :exponent 2.0)]
+    :defend_the_center
+    [(need :health :setpoint 100.0 :range [70.0 100.0]
+           :weight 0.002 :exponent 2.0)
+     (need :aim :setpoint 0.0 :range [0.0 0.12] :weight 4.0 :exponent 1.0)]
+    :wide_multiroom
+    [(need :energy :setpoint 1.0 :range [0.5 1.0]
+           :weight 0.05 :exponent 1.0 :floor 0.1)]
+    :multi_room_sparse
+    [(need :energy :setpoint 1.0 :range [0.5 1.0]
+           :weight 0.05 :exponent 1.0 :floor 0.1)]))
 
 (defn scenario-states [kind]
   (case kind
-    :basic [:explore :combat]
+    (:basic :defend_the_center) [:left :center :right]
     :health_gathering [:far :near :pickup]
-    :defend_the_center [:left :center :right]
     :wide_multiroom [0 1 2 3 4 5]
     :multi_room_sparse [0 1 2 3]))
+
+(defn scenario-events [kind]
+  (case kind
+    :defend_the_center [:goal :damage]
+    :basic [:goal]
+    :health_gathering [:goal]
+    :wide_multiroom [:goal]
+    :multi_room_sparse [:goal]))
 
 (defn- scenario-groups [kind]
   (case kind
@@ -60,208 +78,350 @@
   (reduce * (map #(count (:actions %)) (scenario-groups kind))))
 
 (defn max-steps [kind]
-  (case kind :basic 10 :health_gathering 10 :defend_the_center 12
-    :wide_multiroom 12 :multi_room_sparse 14))
+  (case kind
+    :basic 8
+    :health_gathering 8
+    :defend_the_center 12
+    :wide_multiroom 10
+    :multi_room_sparse 12))
+
+(defn- bearing-of [sid]
+  (case sid :left -1 :center 0 :right 1 0))
+
+(defn- state-values [kind sid]
+  (case kind
+    :basic {:aim (Math/abs (double (bearing-of sid))) :threat 1.0}
+    :health_gathering {:health (case sid :far 75.0 :near 90.0 :pickup 100.0 75.0)}
+    :defend_the_center {:health 100.0
+                        :aim (Math/abs (double (bearing-of sid)))}
+    :wide_multiroom
+    {:energy (+ 0.5 (* 0.5 (/ (double (long sid)) 5.0)))}
+    :multi_room_sparse
+    {:energy (+ 0.5 (* 0.5 (/ (double (long sid)) 3.0)))}))
 
 (defn initial-state [kind seed ep]
   (case kind
-    :basic {:state-id :combat :bearing (dec (mod (+ (long seed) (long ep)) 3))
-            :enemy-alive? true :episode-reached? false :step 0}
-    :health_gathering {:state-id :far :dist 2 :health 92.0
-                       :episode-reached? false :step 0}
-    :defend_the_center {:state-id :center
-                        :bearing (dec (mod (+ (long seed) (long ep)) 3))
-                        :health 100.0 :episode-reached? false :step 0}
-    :wide_multiroom {:state-id (mod (long seed) 2)
-                     :episode-reached? false :step 0}
-    :multi_room_sparse {:state-id (mod (long seed) 2)
-                        :episode-reached? false :step 0}))
+    (:basic :defend_the_center)
+    (nth [:left :center :right]
+         (mod (+ (* 7 (long seed)) (long ep)) 3))
+    :health_gathering
+    (if (zero? (mod (+ (long seed) (long ep)) 2)) :far :near)
+    :wide_multiroom (mod (+ (long seed) (long ep)) 2)
+    :multi_room_sparse (mod (+ (long seed) (long ep)) 2)))
 
-(defn- state-index [kind state]
-  (let [ids (scenario-states kind)]
-    (or (.indexOf ^java.util.List (vec ids) (:state-id state)) 0)))
+(defn- turn-fire [action]
+  (let [a (long action)]
+    {:turn (dec (quot a 2))
+     :fire (odd? a)}))
 
-(defn- need-values [kind state]
+(defn- next-bearing [b turn]
+  (long (max -1 (min 1 (+ (long b) (long turn))))))
+
+(defn- bearing-state [b]
+  (case (long b) -1 :left 0 :center 1 :right))
+
+(defn- basic-branches [sid action]
+  (let [{:keys [turn fire]} (turn-fire action)
+        b (bearing-of sid)
+        b1 (next-bearing b turn)]
+    (if (and fire (= 0 (long b)))
+      [{:next-state sid :prob 1.0 :events #{:goal} :goal? true}]
+      [{:next-state (bearing-state b1) :prob 1.0 :events #{}}])))
+
+(defn- defend-branches [sid action seed step]
+  (let [{:keys [turn fire]} (turn-fire action)
+        b (bearing-of sid)
+        b1 (next-bearing b turn)
+        ns (bearing-state b1)]
+    (cond
+      (and fire (= 0 (long b)))
+      [{:next-state ns :prob 1.0 :events #{:goal} :goal? true}]
+      fire
+      (let [p-dmg 0.3
+            dmg? (< (unit-rand seed step 11) p-dmg)]
+        (if dmg?
+          [{:next-state ns :prob p-dmg :events #{:damage}}]
+          [{:next-state ns :prob (- 1.0 p-dmg) :events #{}}]))
+      :else [{:next-state ns :prob 1.0 :events #{}}])))
+
+(defn- health-branches [sid action]
+  (let [forward? (odd? (long action))
+        ns (if forward?
+             (case sid :far :near :near :pickup :pickup :pickup)
+             sid)
+        goal? (and forward? (= :near sid))]
+    [{:next-state ns :prob 1.0
+      :events (if goal? #{:goal} #{}) :goal? goal?}]))
+
+(def ^:dynamic *flip-after* nil)
+
+(defn- room-move [sid action max-room step]
+  (let [action (if (and *flip-after* (>= (long step) (long *flip-after*)))
+                 (case (long action) 0 2 1 1 2 0 (long action))
+                 (long action))]
+    (case action
+      0 (max 0 (dec (long sid)))
+      1 (long sid)
+      2 (min (long max-room) (inc (long sid)))
+      (long sid))))
+
+(defn- wide-branches [sid action step]
+  (let [ns (room-move sid action 5 step)
+        goal? (and (= 5 (long ns)) (not= 5 (long sid)))]
+    [{:next-state ns :prob 1.0
+      :events (if goal? #{:goal} #{}) :goal? goal?}]))
+
+(defn- sparse-branches [sid action seed step]
+  (let [sticky? (and (= 1 (long sid)) (= 2 (long action))
+                     (< (unit-rand seed step 17) 0.5))]
+    (if sticky?
+      [{:next-state 1 :prob 0.5 :events #{}}
+       {:next-state 2 :prob 0.5 :events #{}}]
+      (let [ns (room-move sid action 3 step)
+            goal? (and (= 3 (long ns)) (not= 3 (long sid)))]
+        [{:next-state ns :prob 1.0
+          :events (if goal? #{:goal} #{}) :goal? goal?}]))))
+
+(defn- branches [kind sid action seed step]
   (case kind
-    :basic {:aim (Math/abs (double (:bearing state 0)))
-            :threat (if (:enemy-alive? state) 1.0 0.0)}
-    :health_gathering {:health (double (:health state 92.0))}
-    :defend_the_center {:health (double (:health state 100.0))
-                        :aim (Math/abs (double (:bearing state 0)))}
-    :wide_multiroom {:energy (/ (double (:state-id state 0)) 5.0)}
-    :multi_room_sparse {:energy (/ (double (:state-id state 0)) 3.0)}))
+    :basic (basic-branches sid action)
+    :defend_the_center (defend-branches sid action seed step)
+    :health_gathering (health-branches sid action)
+    :wide_multiroom (wide-branches sid action step)
+    :multi_room_sparse (sparse-branches sid action seed step)))
 
-(defn- observe-spec [kind env seed]
-  (let [state (if (:episode-start? env)
-                (initial-state kind seed (long (:episode env 0)))
-                (:state env))]
-    {:inputs {:frame (frame-for (state-index kind state))}
-     :need-values (need-values kind state)
-     :needs (need-values kind state)
-     :state-id (:state-id state)
-     :decision-state (state-index kind state)
+(defn- outcome-map-for [kind schema from-sid to-sid events]
+  (let [th (double (:threshold schema 0.05))
+        v0 (state-values kind from-sid)
+        v1 (state-values kind to-sid)]
+    (into {}
+          (for [m (:modalities schema)
+                :let [mid (:id m)]]
+            [mid
+             (case (:source m)
+               :need (let [d (- (double (get v1 (:need m) 0.0))
+                                (double (get v0 (:need m) 0.0)))]
+                       (cond (> d th) 2 (< d (- th)) 0 :else 1))
+               :event (if (contains? events (:event m)) 1 0)
+               0)]))))
+
+(defn- need-deltas [kind from-sid to-sid]
+  (let [v0 (state-values kind from-sid)
+        v1 (state-values kind to-sid)]
+    (into {} (for [n (scenario-needs kind)
+                   :let [id (:id n)]]
+               [id (- (double (get v1 id 0.0))
+                      (double (get v0 id 0.0)))]))))
+
+(defn- event-utilities []
+  {:goal 2.0 :damage -2.0 :hit 0.5})
+
+(defn- scenario-schema [kind factored?]
+  (engine/call :make-outcome-schema
+               (vec (scenario-needs kind))
+               (vec (scenario-events kind))
+               (cond-> {:threshold 0.05}
+                 factored? (assoc :factored? true))))
+
+(defn- schema-modalities [schema]
+  (if (= :factored (:mode schema))
+    (:modalities schema)
+    (vec (for [e (:entries schema)]
+           {:id (keyword "flat" (str (:index e))) :K 1}))))
+
+(defn- flat-outcome [kind schema from-sid to-sid events]
+  (let [deltas (need-deltas kind from-sid to-sid)]
+    (engine/call :encode-outcome schema deltas (set events))))
+
+(defn- seed-entries [kind schema from-sid action seed]
+  (let [bs (branches kind from-sid action seed 0)
+        total (reduce + 0.0 (map :prob bs))
+        norm (if (pos? total) total 1.0)]
+    (mapv (fn [b] (assoc b :prob (/ (double (:prob b)) norm))) bs)))
+
+(defn- seed-transition-counts [kind states actions seed scale]
+  (let [state-index (zipmap states (range))
+        S (count states)
+        A (long actions)
+        zero (vec (repeat (* A S S) 0.0))]
+    (reduce
+     (fn [tc a]
+       (reduce
+        (fn [tc sid]
+          (let [i (long (get state-index sid))
+                base (* (+ (* a S) i) S)]
+            (reduce
+             (fn [t b]
+               (let [j (long (get state-index (:next-state b)))
+                     idx (+ base j)]
+                 (assoc t idx (+ (double (nth t idx))
+                                 (* scale (double (:prob b)))))))
+             tc (seed-entries kind nil sid a seed))))
+        tc states))
+     zero (range A))))
+
+(defn- seed-modality-counts [kind schema states actions seed scale]
+  (let [state-index (zipmap states (range))
+        S (count states)
+        A (long actions)
+        mods (:modalities schema)]
+    (into {}
+          (for [m mods
+                :let [mid (:id m) K (long (:K m))]]
+            [mid
+             (reduce
+              (fn [vec-counts a]
+                (reduce
+                 (fn [vc sid]
+                   (let [i (long (get state-index sid))
+                         base (* (+ (* a S) i) K)]
+                     (reduce
+                      (fn [vc2 b]
+                        (let [om (outcome-map-for kind schema sid
+                                                  (:next-state b) (:events b))
+                              o (long (get om mid 0))
+                              idx (+ base o)]
+                          (assoc vc2 idx (+ (double (nth vc2 idx))
+                                            (* scale (double (:prob b)))))))
+                      vc (seed-entries kind schema sid a seed))))
+                 vec-counts states))
+              (vec (repeat (* A S K) 0.0)) (range A))]))))
+
+(defn- seed-flat-outcome-counts [kind schema states actions seed scale]
+  (let [state-index (zipmap states (range))
+        S (count states)
+        A (long actions)
+        O (long (:size schema))]
+    (reduce
+     (fn [oc a]
+       (reduce
+        (fn [oc sid]
+          (let [i (long (get state-index sid))
+                base (* (+ (* a S) i) O)]
+            (reduce
+             (fn [o2 b]
+               (let [o (long (flat-outcome kind schema sid
+                                           (:next-state b) (:events b)))
+                     idx (+ base o)]
+                 (assoc o2 idx (+ (double (nth o2 idx))
+                                  (* scale (double (:prob b)))))))
+             oc (seed-entries kind schema sid a seed))))
+        oc states))
+     (vec (repeat (* A S O) 0.0)) (range A))))
+
+(defn- seeded-action-model [kind schema states actions seed factored?]
+  (let [S (count states)
+        A (long actions)
+        opts (if factored?
+               {:actions A :states S :outcome-schema schema
+                :prior 0.2 :forget 0.99}
+               {:actions A :states S :outcomes (long (:size schema))
+                :prior 0.2 :forget 0.99})
+        m0 (engine/call :make-action-model opts)
+        tc (seed-transition-counts kind states actions seed 20.0)]
+    (if factored?
+      (assoc m0
+             :transition-counts tc
+             :modality-counts (seed-modality-counts
+                               kind schema states actions seed 10.0)
+             :observations (* 20 A S))
+      (assoc m0
+             :transition-counts tc
+             :outcome-counts (seed-flat-outcome-counts
+                              kind schema states actions seed 10.0)
+             :observations (* 20 A S)))))
+
+(defn- sensor-frame [idx]
+  (let [i (long idx)]
+    (vec (for [y (range 4) x (range 4)]
+           (let [tile (+ (* 2 (quot y 2)) (quot x 2))]
+             (if (bit-test i tile) 0.85 0.15))))))
+
+(defn- observe-spec [kind seed env]
+  (let [state-id (if (:episode-start? env)
+                   (initial-state kind seed (long (:episode env 0)))
+                   (:state-id env))
+        states (vec (scenario-states kind))
+        idx (.indexOf ^java.util.List states state-id)
+        vals (state-values kind state-id)]
+    {:inputs {:frame (sensor-frame (max 0 idx))}
+     :need-values vals
+     :needs vals
+     :state-id state-id
+     :decision-state (max 0 idx)
      :channels {:reward (max 0.0 (double (:last-reward env 0.0))) :seen 1}
      :attention {:focus []}}))
 
-(defn- step-result [m]
-  {:next (:next m) :reward (:reward m) :terminal? (:terminal? m)
-   :events (:events m) :reached? (:reached? m)
-   :damage (double (or (:damage m) 0.0)) :shock? (boolean (:shock? m))
-   :state-id (:state-id m)})
+(defn- reward-for [kind action events goal?]
+  (let [a (long action)]
+    (cond
+      goal? 1.0
+      (contains? events :damage) -0.3
+      (and (#{:basic :defend_the_center} kind) (odd? a)) -0.05
+      :else -0.02)))
 
-(defn- drift-bearing [b1 seed step salt]
-  (if (< (unit-rand seed step salt) 0.5)
-    (max -1 (min 1 (dec (long b1))))
-    (max -1 (min 1 (inc (long b1))))))
-
-(defn- basic-hit? [state fire]
-  (and fire (= 0 (long (:bearing state 0))) (:enemy-alive? state)))
-
-(defn- basic-next [state action seed step]
-  (let [turn (dec (quot (long action) 2))
-        fire (odd? (long action))
-        hit? (basic-hit? state fire)
-        b1 (max -1 (min 1 (+ (long (:bearing state 0)) turn)))
-        b2 (if (and (:enemy-alive? state) (not hit?)
-                    (< (unit-rand seed step 3) 0.25))
-             (drift-bearing b1 seed step 4) b1)
-        reached? (or (:episode-reached? state) hit?)]
-    {:b2 b2 :hit? hit? :reached? reached? :fire fire}))
-
-(defn- basic-step [state action seed step]
-  (let [{:keys [b2 hit? reached? fire]} (basic-next state action seed step)
-        nxt {:state-id (if hit? :explore :combat) :bearing b2
-             :enemy-alive? (and (:enemy-alive? state) (not hit?))
-             :episode-reached? reached? :step (inc (long step))}
-        reward (cond hit? 1.0 fire -0.1 :else -0.02)]
-    (step-result {:next nxt :state-id (:state-id state) :reward reward
-                  :terminal? false :reached? reached?
-                  :events (if hit? [:goal] [])})))
-
-(defn- health-step [state action seed step]
-  (let [forward? (odd? (long action))
-        d0 (long (:dist state 2))
-        d1 (if forward? (max 0 (dec d0)) (min 2 d0))
-        pickup? (and forward? (zero? d1))
-        health1 (max 0.0 (min 100.0 (+ (double (:health state 92.0))
-                                      (if pickup? 25.0 -2.0))))
-        sid (cond pickup? :pickup (<= d1 1) :near :else :far)
-        reached? (or (:episode-reached? state) pickup?)
-        nxt {:state-id sid :dist (if pickup? 2 d1) :health health1
-             :episode-reached? reached? :step (inc (long step))}
-        reward (if pickup? 1.0 -0.02)]
-    (step-result {:next nxt :state-id (:state-id state) :reward reward
-                  :terminal? false :reached? reached?
-                  :events (if pickup? [:goal] [])})))
-
-(defn- defend-hit? [state fire]
-  (and fire (= 0 (long (:bearing state 0)))))
-
-(defn- defend-next [state action seed step]
-  (let [turn (dec (quot (long action) 2))
-        fire (odd? (long action))
-        hit? (defend-hit? state fire)
-        b1 (max -1 (min 1 (+ (long (:bearing state 0)) turn)))
-        b2 (max -1 (min 1 (+ b1 (if (< (unit-rand seed step 5) 0.5) -1 1))))
-        hurt? (and (not hit?) (< (unit-rand seed step 6) 0.2))
-        health1 (max 0.0 (- (double (:health state 100.0))
-                            (if hurt? 15.0 0.0)))
-        reward (cond hit? 1.0 hurt? -0.3 :else -0.01)]
-    {:b2 b2 :hit? hit? :hurt? hurt? :health1 health1 :reward reward}))
-
-(defn- defend-step [state action seed step]
-  (let [{:keys [b2 hit? hurt? health1 reward]}
-        (defend-next state action seed step)
-        reached? (or (:episode-reached? state) (>= reward 0.5))
-        sid (case (max -1 (min 1 b2)) -1 :left 0 :center 1 :right)
-        nxt {:state-id sid :bearing b2 :health health1
-             :episode-reached? reached? :step (inc (long step))}]
-    (step-result {:next nxt :state-id (:state-id state) :reward reward
-                  :terminal? (<= health1 0.0) :reached? reached?
-                  :events (if hit? [:goal] [])
-                  :damage (if hurt? 1.0 0.0) :shock? hurt?})))
-
-(defn- room-goal? [max-room s0 s1]
-  (and (= s1 (long max-room)) (not= s0 (long max-room))))
-
-(defn- room-next-index [s0 action max-room]
-  (case (long action) 0 (max 0 (dec s0)) 1 s0
-    2 (min (long max-room) (inc s0))))
-
-(defn- sparse-sticky? [s0 action seed step]
-  (and (= s0 1) (= (long action) 2) (< (unit-rand seed step 7) 0.5)))
-
-(defn- room-step
-  [{:keys [state action seed step sticky? max-room]}]
-  (let [s0 (long (:state-id state 0))
-        sticky2? (and sticky? (sparse-sticky? s0 action seed step))
-        s1 (if sticky2? s0 (room-next-index s0 action max-room))
-        goal? (room-goal? max-room s0 s1)
-        reached? (or (:episode-reached? state) goal?)
-        nxt {:state-id s1 :episode-reached? reached? :step (inc (long step))}
-        reward (if goal? 1.0 -0.02)]
-    (step-result {:next nxt :state-id s0 :reward reward
-                  :terminal? goal? :reached? reached?
-                  :events (if goal? [:goal] [])})))
-
-(defn- wide-step [state action seed step]
-  (room-step {:state state :action action :seed seed :step step
-              :sticky? false :max-room 5}))
-
-(defn- sparse-step [state action seed step]
-  (room-step {:state state :action action :seed seed :step step
-              :sticky? true :max-room 3}))
-
-(def ^:private step-fns
-  {:basic basic-step :health_gathering health-step
-   :defend_the_center defend-step :wide_multiroom wide-step
-   :multi_room_sparse sparse-step})
-
-(defn- env-next [{:keys [kind env res step seed]}]
-  (let [terminal? (or (:terminal? res) (>= (inc step) (max-steps kind)))
-        raw (+ (double (:episode-raw-reward env 0.0))
-               (double (:reward res 0.0)))
-        ep1 (inc (long (:episode env 0)))]
-    (if terminal?
-      {:episode-start? true :episode ep1
-       :state (initial-state kind seed ep1)
-       :episode-reached? false :last-reward (:reward res)
-       :episode-raw-reward raw :episode-success? (:reached? res)}
-      (assoc env :episode-start? false :state (:next res)
-             :last-reward (:reward res)
-             :episode-reached? (:reached? res)
-             :episode-raw-reward raw))))
-
-(defn- env-transition [state res action]
-  {:action action :state (:state-id state)
-   :next-state (:state-id (:next res))
-   :state-id (:state-id state) :next-state-id (:state-id (:next res))
-   :outcome (if (seq (:events res)) 1 0)
-   :reward (double (:reward res 0.0))})
-
-(defn- env-step [{:keys [kind env action-ctx seed]}]
-  (let [state (:state env)
-        step (long (or (:step state) 0))
+(defn- env-step [kind seed env action-ctx]
+  (let [state-id (:state-id env)
+        old-reached? (boolean (:episode-reached? env))
         action (long (:action action-ctx 0))
-        res ((get step-fns kind) state action seed step)
-        terminal? (or (:terminal? res) (>= (inc step) (max-steps kind)))
-        env' (env-next {:kind kind :env env :res res :step step :seed seed})]
-    {:env env' :reward (double (:reward res 0.0)) :terminal? terminal?
-     :need-values (need-values kind (:next res))
-     :need-deltas {}
-     :drive-reduction (if (pos? (double (:reward res 0.0))) 0.2 -0.01)
-     :feedback 0.0 :events (set (:events res))
-     :damage (double (:damage res 0.0)) :shock? (boolean (:shock? res))
-     :transition (env-transition state res action)}))
+        step-in (long (or (:step-in-episode env) 0))
+        bs (branches kind state-id action seed step-in)
+        total (reduce + 0.0 (map :prob bs))
+        u (if (> (count bs) 1)
+            (* (double total) (unit-rand seed step-in 23))
+            0.0)
+        chosen (loop [xs bs acc 0.0]
+                 (let [b (first xs)
+                       nxt (+ acc (double (:prob b)))]
+                   (if (or (nil? (next xs)) (< u nxt))
+                     b
+                     (recur (rest xs) nxt))))
+        next-state (:next-state chosen)
+        events (set (:events chosen))
+        goal? (boolean (:goal? chosen))
+        reached? (or old-reached? goal?)
+        terminal? (or goal? (>= (inc step-in) (max-steps kind)))
+        reward (double (reward-for kind action events goal?))
+        raw (+ (double (:episode-raw-reward env 0.0)) reward)
+        ep (long (:episode env 0))
+        env' (if terminal?
+               {:episode-start? true
+                :episode (inc ep)
+                :state-id (initial-state kind seed (inc ep))
+                :step-in-episode 0
+                :episode-reached? false
+                :episode-success? reached?
+                :last-reward reward
+                :episode-raw-reward raw}
+               (assoc env
+                      :episode-start? false
+                      :state-id next-state
+                      :step-in-episode (inc step-in)
+                      :episode-reached? reached?
+                      :last-reward reward
+                      :episode-raw-reward raw))
+        transition {:action action
+                    :state state-id :next-state next-state
+                    :state-id state-id :next-state-id next-state
+                    :outcome (if goal? 1 0) :reward reward}]
+    {:env env'
+     :reward reward
+     :terminal? terminal?
+     :need-values (state-values kind next-state)
+     :need-deltas (need-deltas kind state-id next-state)
+     :events events
+     :feedback 0.0
+     :damage (if (contains? events :damage) 1.0 0.0)
+     :shock? (contains? events :damage)
+     :transition transition}))
 
 (defn- env-spec [kind seed]
   {:initial {:episode-start? true :episode 0
-             :state (initial-state kind seed 0)
-             :episode-reached? false :last-reward 0.0
-             :episode-raw-reward 0.0}
-   :observe (fn [env] (observe-spec kind env seed))
-   :step (fn [env action-ctx]
-           (env-step {:kind kind :env env :action-ctx action-ctx :seed seed}))})
+             :state-id (initial-state kind seed 0)
+             :step-in-episode 0 :episode-reached? false
+             :last-reward 0.0 :episode-raw-reward 0.0}
+   :observe (fn [env] (observe-spec kind seed env))
+   :step (fn [env action-ctx] (env-step kind seed env action-ctx))})
 
 (defn- make-adapter []
   {:id :frame
@@ -275,13 +435,13 @@
                        {:frame frame})))
 
 (defn- feature-space []
-  (let [obs (observe-steps (frame-for 0))
+  (let [obs (observe-steps (sensor-frame 0))
         sm-obs (engine/call :encode-observation obs {})]
     (engine/call :make-space
                  (engine/call :observation->feature-blocks (:sensory sm-obs)))))
 
 (defn- columns-for [space idx]
-  (let [obs (observe-steps (frame-for idx))
+  (let [obs (observe-steps (sensor-frame (long idx)))
         sm-obs (engine/call :encode-observation obs {})]
     (engine/call :observation->features (:sensory sm-obs) space)))
 
@@ -296,58 +456,24 @@
                              {:id :region :width 8 :modality :region}]
                             (engine/call :drive-block-descriptors needs)))))
 
-(defn- wide-trans [a s sp]
-  (cond
-    (and (= a 2) (= sp (min 5 (inc s)))) 10.0
-    (and (= a 0) (= sp (max 0 (dec s)))) 10.0
-    (and (= a 1) (= sp s)) 10.0
-    :else 0.0))
-
-(defn- health-trans [a s sp]
-  (if (or (and (odd? a) (= sp (max 0 (dec s))))
-          (and (even? a) (= sp s))) 10.0 0.0))
-
-(defn- flat-trans [a s sp]
-  (if (and (odd? a) (= sp s)) 10.0 0.0))
-
-(def ^:private trans-fns
-  {:wide_multiroom wide-trans :health_gathering health-trans
-   :basic flat-trans :defend_the_center flat-trans
-   :multi_room_sparse wide-trans})
-
-(defn- transition-model [kind states actions]
-  (let [S (count states)
-        A (long actions)
-        tf (get trans-fns kind)
-        trans (vec (for [a (range A) s (range S) sp (range S)]
-                     (tf a s sp)))
-        outcomes (vec (for [a (range A) s (range S) o (range 2)]
-                        (if (and (odd? a) (zero? o)) 10.0 0.0)))]
-    (assoc (engine/call :make-action-model
-                        {:actions A :states S :outcomes 2 :prior 0.2
-                         :forget 0.99})
-           :transition-counts trans :outcome-counts outcomes
-           :observations (* 40 (max 1 A)))))
-
-(defn- initial-regions [{:keys [kind space states actions seed]}]
+(defn- initial-regions [{:keys [kind space states actions seed action-model]}]
   (let [cnt {:channel-id :reward :type :count :K 1
-             :prior {:alpha 1.0 :beta 1.0} :support-bins [{:lo 0 :hi :inf}]}
+             :prior {:alpha 1.0 :beta 1.0}
+             :support-bins [{:lo 0 :hi :inf}]}
         bin {:channel-id :seen :type :binary :K 2
              :prior {:alpha 1.0 :beta 1.0}
              :support-bins [{:outcome 0} {:outcome 1}]}
+        col-slices (mapv #(columns-for space %) [0 1])
         reg (engine/call :make-state
                          {:seed seed
                           :initial-columns
-                          [{:id :col:0 :atom :frame-a
-                            :slice (vec (columns-for space 0))}
-                           {:id :col:1 :atom :frame-b
-                            :slice (vec (columns-for space 1))}]
+                          [{:id :col:0 :atom :frame-a :slice (vec (nth col-slices 0))}
+                           {:id :col:1 :atom :frame-b :slice (vec (nth col-slices 1))}]
                           :initial-regions
                           [{:id :region:0 :members [:col:0 :col:1]
                             :channels {:reward cnt :seen bin}}]
-                          :action-model {:actions actions :states (count states)
-                                         :outcomes 2 :prior 0.2 :forget 0.99}})]
-    (assoc reg :action-model (transition-model kind states actions))))
+                          :action-model action-model})]
+    reg))
 
 (defn- initial-htm [as seed]
   (let [ks [:column-count :cells-per-column :min-threshold
@@ -365,8 +491,8 @@
   (engine/call :make-sp
                {:column-dimensions [16] :input-size (:n space)
                 :activation-level 0.25 :ff-potential-radius 1.0
-                :ff-init-frac 0.5 :proximal {:stimulus-threshold 2
-                                             :learn-threshold 2}}))
+                :ff-init-frac 0.5
+                :proximal {:stimulus-threshold 2 :learn-threshold 2}}))
 
 (defn- initial-scope [actions]
   (engine/call :make-scope-runtime
@@ -380,28 +506,13 @@
                 :action-count actions :action-forget 0.9
                 :action-prior-weight 1.0}))
 
-(defn- initial-arbiter [desc actions seed]
-  (reduce (fn [arb a] (engine/call :add-candidate arb a))
-          (engine/call :make-arbiter
-                       {:feature-width (:n desc) :prior-var 0.04
-                        :sigma2 0.02 :forget 0.99 :explore :greedy
-                        :tau 1.0 :seed (+ 1000 (long seed))})
-          (range actions)))
-
 (defn- initial-actor [desc actions]
   {:habitual (engine/call :make-habitual
                           {:actions actions :n-inputs (:n desc)
                            :alpha 0.2 :eta 0.2 :gamma 0.9 :lambda 0.9
-                           :epsilon 0.0})
-   :attention (engine/call :make-attention
-                           [:htm :region :action :drive :reward]
-                           {:budget 6 :fund 12.0 :sti 0.2 :rent-rate 0.02
-                            :wage-rate 0.2 :lti-floor 0.0})
-   :credit (engine/call :make-credit
-                        {:w-drive 1.0 :w-env 1.0 :w-feedback 1.0
-                         :scale-rate 0.05 :scale-floor 1.0})})
+                           :epsilon 0.0})})
 
-(defn- initial-defs [{:keys [kind space as desc seed]}]
+(defn- initial-defs [{:keys [kind space as desc seed action-model]}]
   (let [states (scenario-states kind)
         actions (long (engine/call :joint-action-count as))
         head (engine/call :make-head
@@ -411,9 +522,9 @@
       :spatial-pooler (initial-sp space)
       :scope (initial-scope actions)
       :regions (initial-regions {:kind kind :space space :states states
-                                 :actions actions :seed seed})
-      :decision {:head head :selection nil :efe nil :action nil}
-      :arbiter (initial-arbiter desc actions seed)}
+                                 :actions actions :seed seed
+                                 :action-model action-model})
+      :decision {:head head :selection nil :efe nil :action nil}}
      (initial-actor desc actions))))
 
 (defn- prebuilt-registry [kind]
@@ -424,31 +535,30 @@
 
 (defn- hierarchy-config []
   {:enabled? true :max-levels 2 :max-basins 4 :min-basin-size 1
-   :min-clusters 2 :max-clusters 2 :min-timescale-separation 1.0
-   :min-dwell-ratio 0.3 :max-boundary-flux 0.8 :min-edge-count 1.0
+   :min-clusters 2 :max-clusters 2 :min-dwell-ratio 0.3
+   :max-boundary-flux 0.8 :min-edge-count 1.0
    :consolidation-interval 4 :min-evidence-observations 2
    :partition-hysteresis {:cadences 1 :min-overlap 0.5}
    :level-horizon 2 :option-exploration-weight 1.0})
 
-(defn- grounding-config [kind]
-  (let [needs (scenario-needs kind)]
-    {:max-active (count (scenario-states kind)) :threshold 0.05
-     :outcome-schema (engine/call :make-outcome-schema [] [:goal :hit])
-     :registry (prebuilt-registry kind)
-     :state-fn (fn [ctx] (get-in ctx [:env-observation :state-id]))
-     :next-state-fn (fn [ctx]
-                      (get-in ctx [:env-result :env :state :state-id]))
-     :needs needs}))
+(defn- grounding-config [kind schema]
+  {:max-active (count (scenario-states kind)) :threshold 0.05 :beta 1.0
+   :outcome-schema schema
+   :event-utilities (event-utilities)
+   :registry (prebuilt-registry kind)
+   :state-fn (fn [ctx] (get-in ctx [:env-observation :state-id]))
+   :needs (scenario-needs kind)})
 
-(defn- base-config [kind needs]
-  {:learn? true :needs needs :preferences [0.0 2.0]
-   :efe-opts {:horizon 2 :gamma 0.9 :costs [0.0 0.0] :beam-width 4}
-   :skill {:width 8 :actions (long (action-count kind))
-           :mode :event :horizon 1 :epsilon 0.0
-           :outcomes (into {} (for [n needs] [(:id n) {}]))}
+(defn- base-config [kind needs schema]
+  {:learn? true :needs needs
+   :preferences-fn nil
+   :combine {:selection-mode :argmax}
+   :efe-opts {:horizon 2 :gamma 0.9
+              :costs (vec (repeat (long (action-count kind)) 0.0))
+              :beam-width 4}
    :agenda {:max-entries 8 :floor 0.01 :decay-rate 0.02 :aging-rate 0.01
             :aging-cap 2.0 :hysteresis 0.1 :cooldown 2 :ttl 500}
-   :grounding (dissoc (grounding-config kind) :needs)
+   :grounding (dissoc (grounding-config kind schema) :needs)
    :hierarchy (hierarchy-config)
    :scope-observation-fn
    (fn [ctx] (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))})
@@ -489,25 +599,39 @@
                    :candidates (vec (range A)) :policy-complexity 0.0}
        :efe {:method :random-control :fallback? true :scores {}}})))
 
-(defn- configure-arm [opts config as seed]
-  (let [opts (cond-> (merge opts (inference-overrides config))
-               (:runtime-config config)
-               (update :config merge (:runtime-config config)))]
-    (if (:random? config)
-      (assoc opts
-             :collaborators {:decision (random-decision as seed)
-                             :learn (fn [_] {:credit-reward 0.0
-                                             :habitual-pending nil})})
-      opts)))
-
 (defn runtime-opts [kind config seed]
   (let [needs (scenario-needs kind)
+        flat? (or (true? (:flat-legacy? config))
+                  (false? (:factored? config))
+                  (false? (get-in config [:runtime-config :factored?])))
+        factored? (not flat?)
+        schema (scenario-schema kind factored?)
+        states (vec (scenario-states kind))
         as (action-space kind)
         space (feature-space)
         desc (descriptor needs)
-        opts {:adapters [(make-adapter)] :env (env-spec kind seed)
+        actions (long (engine/call :joint-action-count as))
+        am (seeded-action-model kind schema states actions seed factored?)
+        base {:adapters [(make-adapter)] :env (env-spec kind seed)
               :action-space as :feature-space space :descriptor desc
-              :config (base-config kind needs)
+              :config (base-config kind needs schema)
               :initial (initial-defs {:kind kind :space space :as as
-                                      :desc desc :seed seed})}]
-    (configure-arm opts config as seed)))
+                                      :desc desc :seed seed
+                                      :action-model am})
+              :factored? factored?}
+        opts (merge base (inference-overrides config))
+        opts (cond-> opts
+               (:runtime-config config)
+               (update :config merge (:runtime-config config))
+               (:hinf config)
+               (assoc-in [:config :hierarchical-inference]
+                         (deep-merge (get-in opts [:config :hierarchical-inference])
+                                     (:hinf config)))
+               (:freeze? config)
+               (update :config merge {:learn? false}))]
+    (if (:random? config)
+      (assoc opts
+             :collaborators {:decision (random-decision as seed)
+                             :learn (fn [_] {:habitual
+                                             (get-in opts [:initial :habitual])})})
+      opts)))

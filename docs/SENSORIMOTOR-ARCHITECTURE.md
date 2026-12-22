@@ -87,7 +87,13 @@ The canonical stage order is `holon.sensorimotor/closed-loop-stages`:
    the unified inference-policy log-linear posterior, selecting one shared
    action-space action. Every candidate is a real scored option; no
    inert/always-empty candidate maps. Owns decision head, rollout traces,
-   arbiter state.
+   arbiter state. Optional episodic retrieval runs after scope and before
+   hierarchical inference. The host owns the episodic store handle; the runtime
+   owns only a bounded pure-EDN working context with normalized transition,
+   emission, outcome, portal, duration and risk overlays. Recalled evidence is
+   pooled by pre-update log score rather than added to hot counts. TTL/regime
+   eviction rebuilds overlays from the remaining entries, leaving no residue
+   or live store handles in snapshots.
 8. **Act** — environment step using the selected action-space action; returns
    next raw observation + env reward + terminal flag.
 9. **Learn** — one composed learning reward/drive-delta/terminal-loss update
@@ -233,11 +239,11 @@ glue fixes:
   precision `floor + (1-floor)*(1-planning-uncertainty)` scales the EFE
   log-likelihood; habitual warmup, absolute-precision arbiter and skill/extra
   terms are configured with `:log-*` keys and `KL(combined||habitual)` is
-  `:policy-complexity`. Combined selection defaults to deterministic
-  `:selection-mode :argmax` (lowest-action ties);
-  opt-in `:selection-mode :sample` (or `:sample-action? true`) samples from
-  the combined distribution using `:rng-state`/`:seed` or an explicit `:rng`
-  and returns the advanced `:rng-state`; the runtime persists it under
+  `:policy-complexity`. Canonical selection defaults to
+  `:selection-mode :sample`, drawing once from the final EFE-plus-habit
+  posterior with persistent RNG state. Explicit `:selection-mode :argmax`
+  remains available for deterministic evaluation. Habitual epsilon is not a
+  separate exploration channel; the runtime persists the policy stream under
   `:decision :action-rng-state` so snapshots/replay stay deterministic. With
   `:action-space` returns one shared action-space action. No candidate list is
   ever always-empty.

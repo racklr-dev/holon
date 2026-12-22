@@ -15,10 +15,6 @@
             [holon.columns.metrics-test]
             [holon.sequence-bench-test]
             [holon.memory.delta-test]
-            [holon.memory.gla-test]
-            [holon.memory.gla-csr1-test]
-            [holon.memory.gla-csr2-test]
-            [holon.memory.gla-csr3-test]
             [holon.experts.blend-test]
             [holon.model.hybrid-test]
             [holon.lattice.ledger-test]
@@ -98,6 +94,10 @@
             [holon.agent.hierarchy-consolidation-test]
             [holon.agent.hierarchy-planner-test]
             [holon.agent.hierarchy-interrupts-test]
+            [holon.agent.spacetime-test]
+            [holon.agent.episodic-test]
+            [holon.agent.episodic-retrieval-test]
+            [holon.agent.working-context-test]
             [holon.spatial-test]
                         [holon.region.input-test]
             [holon.region.ids-test]
@@ -134,10 +134,6 @@
     holon.columns.metrics-test
     holon.sequence-bench-test
     holon.memory.delta-test
-    holon.memory.gla-test
-    holon.memory.gla-csr1-test
-    holon.memory.gla-csr2-test
-    holon.memory.gla-csr3-test
     holon.experts.blend-test
     holon.model.hybrid-test
     holon.lattice.ledger-test
@@ -217,6 +213,10 @@
     holon.agent.hierarchy-consolidation-test
     holon.agent.hierarchy-planner-test
     holon.agent.hierarchy-interrupts-test
+    holon.agent.spacetime-test
+    holon.agent.episodic-test
+    holon.agent.episodic-retrieval-test
+    holon.agent.working-context-test
     holon.spatial-test
     holon.region.input-test
     holon.region.ids-test

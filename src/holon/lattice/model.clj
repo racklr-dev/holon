@@ -149,6 +149,27 @@
    :action-forget 0.99
    :action-prior-weight 1.0})
 
+(def default-level-decays
+  {0 [0.5 0.93]
+   1 [0.7 0.97]
+   2 [0.85 0.99]})
+
+(defn decays-for-level
+  "Resolve fast/slow history decays for a hierarchy level. Explicit flat
+  :decays preserve legacy models; :level-decays overrides the nearest level at
+  or below the requested level, and every level >=2 uses the coarse default."
+  [config level]
+  (let [cfg (or (:config config) config {})
+        level (long level)
+        configured (:level-decays cfg)
+        selected (when (map? configured)
+                   (or (get configured level)
+                       (some (fn [[l decays]]
+                               (when (<= (long l) level) decays))
+                             (sort-by (comp - key) configured))))]
+    (vec (or selected (:decays cfg)
+             (get default-level-decays (min 2 (max 0 level)))))))
+
 (defn- finite? [x]
   (and (number? x) (= x x) (< (Math/abs (double x)) Double/POSITIVE_INFINITY)))
 

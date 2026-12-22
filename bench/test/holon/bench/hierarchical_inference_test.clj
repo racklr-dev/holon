@@ -116,3 +116,56 @@
                                           :mean-inference-free-energy]))))
           (is (zero? (double (get-in arms [:legacy-hierarchy
                                            :mean-inference-free-energy])))))))))
+
+
+(deftest learning-canary-reports-model-and-action-deltas
+  (let [s (bench/run-all {:seeds [11] :episodes 2
+                          :arms (take 2 bench/arms)
+                          :scenarios [:wide_multiroom]})
+        learned (get-in s [:scenarios :wide_multiroom :arms :hierarchical
+                           :learning-canary])
+        frozen (get-in s [:scenarios :wide_multiroom :arms :frozen-hierarchical
+                          :learning-canary])]
+    (is (seq learned))
+    (is (seq frozen))
+    (doseq [row (concat learned frozen)]
+      (is (contains? row :log-g-before))
+      (is (contains? row :log-g-after))
+      (is (contains? row :coupling-counts-before))
+      (is (contains? row :coupling-counts-after))
+      (is (contains? row :emission-evidence-before))
+      (is (contains? row :emission-evidence-after))
+      (is (contains? row :action-posterior-before))
+      (is (contains? row :action-posterior-after)))
+    (is (some :log-g-changed? learned)
+        "learning changes the empirical coupling model")
+    (is (some #(pos? (double (:coupling-learning-delta %))) learned)
+        "learning adds evidence beyond structural coupling seeds")
+    (is (some #(pos? (double (:emission-evidence-delta %))) learned)
+        "learning accumulates emission evidence")
+    (is (some #(pos? (double (:action-posterior-delta %))) learned)
+        "the action posterior changes after experience")
+    (is (every? #(zero? (double (:coupling-learning-delta %))) frozen)
+        "frozen inference adds no evidence beyond structural coupling seeds")
+    (is (every? #(zero? (double (:emission-evidence-delta %))) frozen)
+        "frozen inference leaves emission evidence unchanged")))
+
+
+(deftest nonstationary-canary-adapts-after-planted-flip
+  (let [before ((var-get #'holon.bench.hierarchical-inference-scenarios/branches)
+                :wide_multiroom 2 2 11 4)
+        after (binding [holon.bench.hierarchical-inference-scenarios/*flip-after* 5]
+                ((var-get #'holon.bench.hierarchical-inference-scenarios/branches)
+                 :wide_multiroom 2 2 11 6))
+        _ (is (not= before after))
+        s (bench/run-all {:seeds [11] :episodes 2 :flip-after 5
+                          :arms (take 2 bench/arms)
+                          :scenarios [:wide_multiroom]})
+        learned (get-in s [:scenarios :wide_multiroom :arms :hierarchical
+                           :learning-canary])
+        frozen (get-in s [:scenarios :wide_multiroom :arms :frozen-hierarchical
+                          :learning-canary])]
+    (is (some :log-g-changed? learned))
+    (is (some #(pos? (double (:action-posterior-delta %))) learned))
+    (is (every? #(zero? (double (:coupling-learning-delta %))) frozen))
+    (is (every? #(zero? (double (:emission-evidence-delta %))) frozen))))

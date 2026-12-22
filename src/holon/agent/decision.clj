@@ -181,7 +181,7 @@
   (let [mode (or (:selection-mode props)
                  (:action-selection-mode props)
                  (when (:sample-action? props) :sample)
-                 :argmax)]
+                 :sample)]
     (when-not (contains? #{:argmax :sample} mode)
       (throw (ex-info "decision :selection-mode must be :argmax or :sample"
                       {:error :invalid-decision-proposal

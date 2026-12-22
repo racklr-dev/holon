@@ -92,11 +92,24 @@
       (sequential? ek) (nth ek idx state)
       :else state)))
 
+(defn- weighted-block-log-likelihood [emission state blocks bits predicted-bits]
+  (reduce-kv
+   (fn [acc _ ll]
+     (+ acc (* (em/precision-gain (- (double ll))) (double ll))))
+   0.0
+   (em/block-log-likelihoods
+    emission state blocks bits {:predicted-bits predicted-bits})))
+
 (defn- emission-base [opts state ekey]
   (let [emission (:emission opts)
         bits (:bits opts)
-        ll (em/log-likelihood emission ekey bits)
-        precision (em/sdr-precision emission bits)]
+        blocks (:blocks opts)
+        predicted-bits (:predicted-bits opts)
+        precision (em/sdr-precision emission bits)
+        ll (if (seq blocks)
+             (weighted-block-log-likelihood
+              emission ekey blocks bits predicted-bits)
+             (em/log-likelihood emission ekey bits))]
     (+ (* precision ll) (channel-term state opts))))
 
 (defn level0-log-psi
@@ -121,6 +134,13 @@
                                      :prev-q (:prev-q opts)
                                      :floor floor})]
     (mapv + base prior)))
+
+(defn temporal-prediction-context
+  "Return TM prior/prediction-error inputs separately from observation evidence.
+  Predicted columns and burst rate must not be added to emission bit sets."
+  [{:keys [predicted-columns burst-rate]}]
+  {:predicted-columns (vec (or predicted-columns []))
+   :burst-rate (double (or burst-rate 0.0))})
 
 (defn sojourn-hazard
   "Gamma-Poisson sojourn exit hazard h = rate/(shape+rate), the plug-in

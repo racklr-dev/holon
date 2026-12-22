@@ -1,0 +1,126 @@
+(ns holon.agent.working-context-test
+  (:require [clojure.test :refer [deftest is]]
+            [holon.agent.working-context :as wc]
+            [holon.region.belief :as belief]))
+
+(defn- entry [id state outcome cues]
+  {:ep-id id :level 1 :state-id state :action-or-option :act
+   :outcome outcome :cue-sdr cues :duration 4.0 :repeat-count 2
+   :recall-count 0 :reward 1.0 :damage 0.0 :failure? false
+   :salience 2.0 :end-tick 10
+   :payload {:to-micro :next-state :to-basin :next-basin
+             :portal-exit :exit-a :kind :option-terminated}})
+
+(deftest overlay-rebuild-is-bounded-canonical-edn
+  (let [entries (concat [(entry "a" :s {:reward/external 2} [0 2])
+                         (entry "b" :s 1 [2 3])]
+                        (for [i (range 35)]
+                          (entry (str "extra-" i) (keyword (str "s" i)) 0 [4])))
+        result (wc/rebuild-overlay entries {})
+        overlays (:overlays result)]
+    (is (= 32 (count (:entries result))))
+    (is (= (set (keys overlays))
+           #{:emissions :transitions :outcomes :portals :durations :risks}))
+    (is (= {0 2.0 2 4.0 3 2.0}
+           (get-in overlays [:emissions :s :cue-counts])))
+    (is (= 4.0 (get-in overlays [:transitions [:s :act] :next-state])))
+    (is (= 2.0 (get-in overlays [:outcomes [:s :act] {:reward/external 2}])))
+    (is (= 2.0 (get-in overlays [:outcomes [:s :act] 1])))
+    (is (= 4.0 (get-in overlays [:portals [:s :next-basin] :exit-a])))
+    (is (= 4.0 (get-in overlays [:durations [:s :act] :mean])))
+    (is (= 16.0 (get-in overlays [:durations [:s :act] :total-duration])))
+    (is (= 4.0 (get-in overlays [:risks [:s :act] :observations])))
+    (is (vector? (:blend-log-weights result)))
+    (is (every? number? (:blend-log-weights result)))
+    (is (not (contains? result :store)))
+    (is (not (contains? result :episodic-store)))
+    (is (= result (wc/rebuild-overlay entries {})))))
+
+(deftest eviction-rebuild-leaves-no-overlay-residue
+  (let [warm (wc/rebuild-overlay [(entry "a" :s 1 [0])] {})
+        empty-context (wc/rebuild-overlay [] {})]
+    (is (seq (:outcomes (:overlays warm))))
+    (is (= 32 (get-in empty-context [:counters :capacity])))
+    (is (= 0 (get-in empty-context [:counters :entries])))
+    (is (= {} (:overlays empty-context)))
+    (is (= [] (:entries empty-context)))))
+
+
+(deftest hydration-pools-normalized-distributions-without-double-counting
+  (let [hot {:param-probs {:a 0.5 :b 0.5}
+             :ep-probs {:a 0.5 :b 0.5} :n-hot 100.0}
+        same (wc/hydrate-distribution hot)
+        different (wc/hydrate-distribution
+                   (assoc hot :ep-probs {:a 0.9 :b 0.1}))
+        cold (wc/hydrate-distribution
+              {:param-probs {:a 1.0} :ep-probs {:a 0.25 :b 0.75}
+               :n-hot 0.0})]
+    (is (= {:a 0.5 :b 0.5} same)
+        "recalling the same hot event does not sharpen or duplicate evidence")
+    (is (< 0.5 (:a different) 0.9))
+    (is (= 1.0 (+ (:a different) (:b different))))
+    (is (= 1.0 (+ (:a cold 0.0) (:b cold 0.0))))
+    (is (= 0.25 (:a cold)))
+    (is (= 0.75 (:b cold)))
+    (is (= 1.0 (wc/context-weight 0.0 1.0)))))
+
+(deftest prequential-pooling-uses-pre-update-scores-and-edn-weights
+  (let [pool (wc/make-prequential-pool [0.0 0.0])
+        experts [(double-array [0.5 0.5]) (double-array [0.9 0.1])]
+        scored (wc/score-prequential pool experts 0)
+        worse (wc/score-prequential scored experts 1)]
+    (is (vector? (:mixture scored)))
+    (is (vector? (:log-weights scored)))
+    (is (> (second (:log-weights scored)) (first (:log-weights scored))))
+    (is (< (second (:log-weights worse)) (second (:log-weights scored))))
+    (is (= 0.0 (wc/context-gain (assoc-in scored [:expert-log-scores 1]
+                                         (get-in scored [:expert-log-scores 0])))))
+    (is (pos? (wc/context-gain scored)))))
+
+(deftest stale-regime-context-is-rejected-before-hydration
+  (is (false? (wc/context-eligible? {:regime-epoch 2} {:regime-epoch 1})))
+  (is (true? (wc/context-eligible? {:regime-epoch 1} {:regime-epoch 1}))))
+
+
+(deftest contextual-action-model-is-a-transient-pooled-view
+  (let [base (belief/make-action-model
+              {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        base (assoc base
+                    :transition-counts [5.0 5.0 0.0 0.0]
+                    :outcome-counts [5.0 5.0 0.0 0.0])
+        base (belief/with-prepared-cache base {:stale true})
+        context {:overlays
+                 {:transitions {[:s0 0] {:s1 10.0}
+                                [:s1 0] {:s0 10.0}}
+                  :outcomes {[:s0 0] {1 10.0}}}}
+        view (wc/contextual-action-model base [:s0 :s1] context)
+        transition (vec (belief/transition-probs view 0 0))
+        outcome (vec (belief/outcome-probs view 0 0))]
+    (is (< 0.0 (first transition) 0.5))
+    (is (> (second transition) 0.5))
+    (is (= 1.0 (+ (first transition) (second transition))))
+    (is (< 0.0 (first outcome) 0.5))
+    (is (> (second outcome) 0.5))
+    (is (= [1.0 0.0] (vec (belief/transition-probs view 0 1))))
+    (is (nil? @(belief/prepared-cache-holder view)))
+    (let [stripped (wc/strip-context-view view)]
+      (is (= (vec (belief/transition-probs base 0 0))
+             (vec (belief/transition-probs stripped 0 0))))
+      (is (not (contains? stripped :context-transition-probs)))
+      (is (not (contains? stripped :context-outcome-probs))))))
+
+
+(deftest blend-weights-persist-and-scale-context-influence
+  (let [entries [(entry "a" :s 1 [0])]
+        rebuilt (wc/rebuild-overlay entries {:blend-log-weights [0.2 -0.7]})
+        pooled (wc/hydrate-distribution
+                {:param-probs {0 1.0 1 0.0} :ep-probs {0 0.0 1 1.0}
+                 :n-hot 0.0 :weight-scale 0.0})]
+    (is (= [0.2 -0.7] (:blend-log-weights rebuilt)))
+    (is (= {0 1.0} pooled))
+    (is (< (wc/blend-context-scale [0.0 -4.0]) 0.2))))
+
+(deftest emission-overlay-counts-each-episode-once
+  (let [result (wc/rebuild-overlay [(assoc (entry "a" :s 1 [0 2]) :repeat-count 1)] {})]
+    (is (= 1.0 (double (get-in result [:overlays :emissions :s :observations]))))
+    (is (= 1.0 (double (get-in result [:overlays :emissions :s :cue-counts 0]))))))

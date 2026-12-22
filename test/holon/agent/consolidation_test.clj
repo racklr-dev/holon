@@ -1,0 +1,293 @@
+(ns holon.agent.consolidation-test
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
+            [holon.agent.consolidation :as consolidation]
+            [holon.agent.inference :as inf]
+            [holon.agent.semimarkov :as sm]
+            [holon.region.belief :as belief]))
+
+(defn- realized [i]
+  {:provenance :realized :tick i :active-columns [(mod i 8)]
+   :action 0 :outcome 1 :expected-utility 0.5 :realized-utility 1.0
+   :phi [(mod i 8)] :target-probs {0 0.75 1 0.25}
+   :macro-apical-bits [0] :surprise 0.1 :log-score-lift 0.2
+   :drive-reduction 0.3 :failure? false :shock? false})
+
+(deftest only-realized-trajectories-enter-bounded-queues
+  (let [state0 (consolidation/make-state)
+        rejected (consolidation/enqueue-realized!
+                  state0 (assoc (realized 0) :provenance :recalled))
+        state (reduce consolidation/enqueue-realized!
+                      rejected (map realized (range 80)))]
+    (is (= 1 (get-in rejected [:counters :rejected-recalled])))
+    (is (= 64 (count (:pending state))))
+    (is (= 16 (count (:baseline state))))
+    (is (= 16 (:tick (first (:pending state)))))
+    (is (= 79 (:tick (last (:pending state)))))
+    (is (= 80 (get-in state [:counters :realized-enqueued])))
+    (let [entry (last (:pending state))]
+      (is (set/subset? #{:active-columns :action :outcome :expected-utility
+                         :realized-utility :phi :target-probs :macro-apical-bits
+                         :surprise :log-score-lift :drive-reduction :failure? :shock?
+                         :consolidated-count :priors-consolidated?}
+                       (set (keys entry)))))))
+
+(deftest quiet-boundaries-honor-cadence-and-consolidation-cap
+  (let [state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (realized 0))]
+    (is (= :terminal (consolidation/quiet-boundary? state {:terminal? true :tick 1})))
+    (is (= :macro-option
+           (consolidation/quiet-boundary?
+            state {:kind :option-terminated :tick 1})))
+    (is (nil? (consolidation/quiet-boundary? state {:tick 0})))
+    (is (nil? (consolidation/quiet-boundary? state {:tick 499})))
+    (is (= :idle (consolidation/quiet-boundary? state {:tick 500})))
+    (let [done (consolidation/mark-consolidated! state 500)
+          capped (reduce (fn [s _] (consolidation/mark-consolidated! s 501)) done (range 2))]
+      (is (empty? (:pending done)))
+      (is (= 1 (get-in done [:counters :consolidations])))
+      (is (false? (:priors-consolidated? done)))
+      (is (nil? (consolidation/quiet-boundary? capped {:terminal? true :tick 502})))
+      (is (= 3 (get-in capped [:counters :consolidations])))))
+  (testing "opt-in leaves quiet scheduling disabled"
+    (let [state (consolidation/enqueue-realized!
+                 (consolidation/make-state) (realized 0))]
+      (is (nil? (consolidation/quiet-boundary? state {:terminal? true :tick 1}))))))
+
+
+(deftest replay-interleaves-salient-and-baseline-deterministically
+  (let [trajectory (fn [id salience]
+                     {:trajectory-id id :provenance :realized
+                      :surprise salience :log-score-lift salience
+                      :drive-reduction salience
+                      :steps [{:active-columns [0] :action [0]
+                               :macro-apical-bits [0]}]})
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      (list (trajectory :salient-a 3.0) (trajectory :baseline-a 0.1)
+                            (trajectory :salient-b 2.0) (trajectory :baseline-b 0.2)
+                            (trajectory :salient-c 1.0)))
+        selected (consolidation/select-replay-trajectories state)
+        again (consolidation/select-replay-trajectories state)]
+    (is (= [:salient-a :baseline-a :salient-b :baseline-b :salient-c]
+           (mapv :trajectory-id selected)))
+    (is (= (mapv :trajectory-id selected) (mapv :trajectory-id again)))
+    (let [calls (atom [])
+          result (consolidation/replay-consolidation
+                  :tm state
+                  (fn [tm trajectory opts]
+                    (swap! calls conj [tm (:trajectory-id trajectory)
+                                       (:perm-scale opts)])
+                    tm))]
+      (is (= 5 (count @calls)))
+      (is (every? #(= 0.35 (nth % 2)) @calls))
+      (is (= :tm (:tm result)))
+      (is (empty? (get-in result [:state :pending])))
+      (is (= 1 (get-in result [:state :counters :consolidations])))
+      (is (= 5 (count (get-in result [:state :baseline])))))))
+
+
+(deftest replay-keeps-anonymous-realized-trajectories-distinct
+  (let [state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(realized 0) (realized 1)])
+        selected (consolidation/select-replay-trajectories state)]
+    (is (= 2 (count selected)))
+    (is (= 2 (count (distinct (map :trajectory-id selected)))))))
+
+
+(deftest empirical-bayes-priors-shrink-to-bounded-total-mass
+  (let [uniform (consolidation/shrunk-dirichlet-prior [0.0 0.0])
+        learned (consolidation/shrunk-dirichlet-prior [8.0 2.0])]
+    (is (= [1.0 1.0] uniform))
+    (is (< (Math/abs (- 2.0 (reduce + learned))) 1.0e-12))
+    (is (> (first learned) (second learned)))
+    (is (< 1.0 (first learned) 2.0))
+    (is (thrown? Exception (consolidation/shrunk-dirichlet-prior [])))))
+
+(deftest quiet-pi0-update-trims-and-bounds-log-ema
+  (let [samples (conj (vec (repeat 9 1.0)) 100.0)
+        updated (consolidation/update-pi0-edge 2.0 samples {})
+        clamped (consolidation/update-pi0-edge
+                 1.0 (conj (vec (repeat 9 100.0)) 1.0) {})]
+    (is (< (Math/abs (- (Math/exp (* 0.9 (Math/log 2.0))) updated)) 1.0e-12))
+    (is (= 1.25 clamped))
+    (is (= 2.0 (consolidation/update-pi0-edge 2.0 [100 100 100 100] {})))
+    (is (= 20.0 (consolidation/update-pi0-edge
+                 20.0 (repeat 10 1000.0) {:min-pi 0.05 :max-pi 20.0})))))
+
+(deftest wing-duration-statistics-update-only-the-pooled-start
+  (let [model {:duration-prior {:shape 1.0 :rate 1.0}
+               :duration-prior-cap 2.0
+               :group-duration-priors {:group-of {:a :wing}}}
+        updated (consolidation/update-wing-duration-prior
+                 model :wing :stay {:n 5 :mean 3.0 :m2 8.0})]
+    (is (= {:shape 2.0 :rate 1.0}
+           (get-in updated [:group-duration-priors :priors :wing :stay])))
+    (is (= {:shape 1.0 :rate 1.0} (:duration-prior updated)))
+    (is (= model (consolidation/update-wing-duration-prior
+                  model :wing :stay {:n 1 :mean 3.0 :m2 0.0})))))
+
+
+(defn- wing-trajectory [i]
+  (assoc (realized i)
+         :wing :wing-a :state-index 0 :next-state-index 0
+         :state-id :a :next-state-id :a :regime-epoch 0
+         :duration 2 :margin 0.9 :uncertainty 0.0))
+
+(deftest wing-priors-consolidate-only-once
+  (let [model (belief/make-action-model
+               {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
+        state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (wing-trajectory 0))
+        result (consolidation/consolidate!
+                {:state state :action-model model
+                 :replay-fn (fn [tm _ _] tm)})
+        table (get-in result [:action-model :prior-table])
+        second-state (consolidation/enqueue-realized!
+                      (:state result) (assoc (wing-trajectory 1) :outcome 0))
+        second-result (consolidation/consolidate!
+                       {:state second-state :action-model (:action-model result)
+                        :replay-fn (fn [tm _ _] tm)})]
+    (is (= 3 (count (get-in table [:outcomes :wing-a 0]))))
+    (is (= 2.0 (reduce + (get-in table [:outcomes :wing-a 0]))))
+    (is (> (second (get-in table [:outcomes :wing-a 0]))
+           (first (get-in table [:outcomes :wing-a 0]))))
+    (is (> (first (get-in table [:stay-bias :wing-a 0]))
+           (second (get-in table [:stay-bias :wing-a 0]))))
+    (is (true? (get-in result [:state :priors-consolidated?])))
+    (is (= table (get-in second-result [:action-model :prior-table])))))
+
+(deftest consolidation-replay-count-is-capped-at-three
+  (let [result (reduce (fn [out i]
+                         (let [state (consolidation/enqueue-realized!
+                                      (:state out) (wing-trajectory i))]
+                           (consolidation/consolidate!
+                            (assoc out :state state))))
+                       {:state (consolidation/make-state {:enabled? true})
+                        :replay-fn (fn [tm _ _] tm)}
+                       (range 4))]
+    (is (= 3 (get-in result [:state :counters :consolidations])))
+    (is (= 1 (count (get-in result [:state :pending]))))))
+
+(deftest shock-sweep-rejects-stale-evidence-and-discounts-affected-models
+  (let [action-model (belief/action-model-update
+                      (belief/make-action-model
+                       {:actions 1 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+                      0 0 0 1)
+        stay (sm/stay-option-id :a)
+        semimarkov (-> (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                       (sm/set-local-options :a [])
+                       (sm/observe-option :a stay :a 1 2))
+        inference (inf/make-model
+                   {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}] :pi0 4.0})
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(wing-trajectory 0)
+                       (assoc (wing-trajectory 1) :shock? true :regime-epoch 1)])
+        state (assoc state :priors-consolidated? true)
+        result (consolidation/consolidate!
+                {:state state :action-model action-model :semimarkov semimarkov
+                 :inference-model inference :shock? true :regime-epoch 1
+                 :replay-fn (fn [tm _ _] tm)})]
+    (is (empty? (get-in result [:state :pending])))
+    (is (empty? (get-in result [:state :baseline])))
+    (is (false? (get-in result [:state :priors-consolidated?])))
+    (is (zero? (long (get-in result [:state :counters :consolidations]))))
+    (is (= 2.0 (get-in result [:inference-model :pi0])))
+    (is (= 0.5 (get-in result [:action-model :transition-counts 0])))
+    (is (= 0.5 (get-in result [:action-model :outcome-counts 1])))
+    (is (= 0.5 (get-in result [:semimarkov :transition-counts [:a stay] :a])))
+    (is (= 0.5 (get-in result [:semimarkov :outcome-counts [:a stay] 1])))))
+
+
+(deftest realized-durations-feed-wing-pooled-semimarkov-starts
+  (let [state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(wing-trajectory 0) (wing-trajectory 1)])
+        stay (sm/stay-option-id :a)
+        model (-> (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                  (sm/set-local-options :a []))
+        result (consolidation/consolidate!
+                {:state state :semimarkov model :replay-fn (fn [tm _ _] tm)})
+        node (sm/duration-node (:semimarkov result) :a stay)]
+    (is (= 2 (long (get-in state [:wing-statistics [:wing-a :stay] :n]))))
+    (is (some? (get-in result [:semimarkov :group-duration-priors
+                               :priors :wing-a :stay])))
+    (is (= 1.0 (double (:prior-shape node))))
+    (is (= 1.0 (double (:prior-rate node))))))
+
+
+(deftest macro-sweep-without-htm-replay-preserves-rng-progress
+  (let [state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      (map wing-trajectory (range 5)))
+        seed (:rng-state state)
+        result (consolidation/consolidate!
+                {:state state :replay? false :replay-fn (fn [tm _ _] tm)})]
+    (is (not= seed (get-in result [:state :rng-state])))
+    (is (nil? (:tm result)))))
+
+
+(deftest failed-trajectories-do-not-contaminate-duration-priors
+  (let [bad (map #(assoc (wing-trajectory %)
+                         :damage 1.0 :failure? true :reward -1.0
+                         :realized-utility -1.0 :drive-reduction 0.0
+                         :log-score-lift 0.0)
+                 (range 2))
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true}) bad)
+        stay (sm/stay-option-id :a)
+        model (-> (sm/make-model {:outcomes 2 :states [:a] :forget 1.0})
+                  (sm/set-local-options :a []))
+        result (consolidation/consolidate!
+                {:state state :semimarkov model :replay-fn (fn [tm _ _] tm)})]
+    (is (empty? (:wing-statistics state)))
+    (is (nil? (get-in result [:semimarkov :group-duration-priors
+                              :priors :wing-a :stay])))
+    (is (= 1.0 (double (:shape (sm/duration-node (:semimarkov result) :a stay)))))))
+
+
+(deftest prior-attachment-preserves-flat-hot-evidence
+  (let [model (belief/action-model-update
+               (belief/make-action-model
+                {:actions 1 :states 1 :outcomes 2 :prior 1.0 :forget 1.0})
+               0 0 0 1)
+        before (select-keys model [:transition-counts :outcome-counts :observations])
+        state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (wing-trajectory 0))
+        result (consolidation/consolidate!
+                {:state state :action-model model :replay-fn (fn [tm _ _] tm)})]
+    (is (= before (select-keys (:action-model result)
+                               [:transition-counts :outcome-counts :observations])))))
+
+(deftest prior-attachment-preserves-factored-hot-evidence
+  (let [model (belief/action-model-update
+               (belief/make-action-model
+                {:actions 1 :states 1 :prior 1.0 :forget 1.0
+                 :modalities [{:id :signal :type :categorical :K 2}]})
+               0 0 0 {:signal 1})
+        before (select-keys model [:transition-counts :modality-counts :observations])
+        state (consolidation/enqueue-realized!
+               (consolidation/make-state {:enabled? true}) (wing-trajectory 0))
+        result (consolidation/consolidate!
+                {:state state :action-model model :replay-fn (fn [tm _ _] tm)})]
+    (is (= before (select-keys (:action-model result)
+                               [:transition-counts :modality-counts :observations])))))
+
+
+(deftest replay-uses-historical-baseline-buffer
+  (let [trajectory (fn [id salience]
+                     {:trajectory-id id :provenance :realized
+                      :surprise salience :log-score-lift salience
+                      :drive-reduction salience
+                      :steps [{:active-columns [0] :action-sdr [0]
+                               :macro-apical-bits [0]}]})
+        state (reduce consolidation/enqueue-realized!
+                      (consolidation/make-state {:enabled? true})
+                      [(trajectory :ordinary-a 0.1) (trajectory :ordinary-b 0.2)])
+        state (consolidation/mark-consolidated! state 1)
+        state (consolidation/enqueue-realized! state (trajectory :new-salient 3.0))
+        selected (consolidation/select-replay-trajectories state)]
+    (is (= [:new-salient :ordinary-a :ordinary-b]
+           (mapv :trajectory-id selected)))))

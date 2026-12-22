@@ -16,9 +16,8 @@
    :max-basins 8
    :min-basin-size 2
    :min-clusters 2 :max-clusters 8
-   :min-timescale-separation 1.5
    :min-dwell-ratio 0.75 :max-boundary-flux 0.25
-   :min-edge-count 1.0 :likelihood-tau 1.0
+   :min-edge-count 1.0 :structure-penalty 0.05
    :prior 1.0 :forget 0.99
    :duration-prior {:shape 1.0 :rate 1.0}
    :duration-discount-mode :expected
@@ -127,14 +126,15 @@
 
 (defn- check-config-ranges [cfg]
   (check-fields cfg
-                [[:min-edge-count :positive] [:likelihood-tau :positive]
-                 [:prior :positive] [:min-timescale-separation :positive]
+                [[:min-edge-count :positive]
+                 [:prior :positive]
                  [:min-dwell-ratio :unit] [:max-boundary-flux :unit]
                  [:forget :unit] [:level-gamma :unit]
                  [:hindsight-weight :nonneg] [:interrupt-quantile :nonneg]
                  [:option-exploration-weight :nonneg]
                  [:failure-risk-weight :nonneg]
-                 [:damage-risk-weight :nonneg]])
+                 [:damage-risk-weight :nonneg]
+                 [:structure-penalty :nonneg]])
   (ensure! (<= (long (:level-horizon cfg)) 5)
            "level-horizon must be <=5" {:level-horizon (:level-horizon cfg)})
   (ensure! (contains? #{:expected :mean} (:duration-discount-mode cfg))

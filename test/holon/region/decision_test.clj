@@ -242,7 +242,8 @@
       (is (thrown? Exception (dec/combine-proposals sel {:habitual hab
                                                        :planning-uncertainty 2.0}))))
     (testing "ties choose the lowest action deterministically"
-      (let [tie (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 1.0}}})]
+      (let [tie (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 1.0}}
+                                            :selection-mode :argmax})]
         (is (= 0 (:action tie)))
         (is (= 0 (:chosen tie)))))))
 
@@ -268,14 +269,16 @@
                        :arbiter arb1 :arbiter-features {0 [0 1] 1 [2 3]}
                        :combine {:log-habitual-weight 1.0
                                  :log-efe-precision 1.0
-                                 :log-arbiter-precision 1.0}})
+                                 :log-arbiter-precision 1.0
+                                 :selection-mode :argmax}})
         res-low (dec/decide {:action-model m
                            :efe-opts {:state 0 :preferences [0.0 2.0]
                                       :horizon 2 :action-space as}
                            :habitual hab :phi [1 3]
                            :combine {:planning-uncertainty 0.9
                                      :log-habitual-weight 1.0
-                                     :log-efe-precision 1.0}})]
+                                     :log-efe-precision 1.0
+                                     :selection-mode :argmax}})]
     (is (= 1 (:action res)))
     (is (= 1 (:action (:selection res))))
     (is (= 0 (:action (:habitual res))))
@@ -329,7 +332,8 @@
         with-hab (dec/combine-proposals efe {:habitual {:scores {0 1.0 1 0.0}}
                                              :planning-uncertainty 0.9})
         only-hab (dec/combine-proposals nil {:habitual {:scores {0 1.0 1 0.0}}
-                                             :planning-uncertainty 0.9})]
+                                             :planning-uncertainty 0.9
+                                             :selection-mode :argmax})]
     (is (approx= 1.0 (reduce + (vals (:scores only-efe)))))
     (is (approx= 1.0 (reduce + (vals (:scores with-hab)))))
     (is (approx= 1.0 (reduce + (vals (:scores only-hab)))))

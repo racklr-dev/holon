@@ -33,6 +33,10 @@
 
 (set! *unchecked-math* true)
 
+(def ^:dynamic *perm-scale* 1.0)
+(def ^:dynamic *grow?* true)
+(def ^:dynamic *create-new-segments?* true)
+
 (def default-params
   {:column-count 2048
    :basal-input-size 0
@@ -777,9 +781,10 @@
   of how many apical goal cells are active while broad noisy predictions are
   penalized. No RNG, learning or generation mutation."
   ([tm action-sdrs] (score-action-sdrs tm action-sdrs {}))
-  ([tm action-sdrs {:keys [apical-input]}]
+  ([tm action-sdrs {:keys [apical-input active-cells]}]
    (check-gen! tm)
-   (let [cp (double (param tm :connected-permanence))
+   (let [tm (if active-cells (assoc tm :active-cells (as-arr active-cells)) tm)
+         cp (double (param tm :connected-permanence))
          ap-at (long (or (param tm :apical-activation-threshold)
                          (param tm :activation-threshold)))
          apical-in (or apical-input (:prev-apical-input tm) [])
@@ -850,13 +855,15 @@
 
 (defn- grow-existing-split
   [{:keys [tm conn-key conn seg-ids growth-input budgets initial]}]
-  (if (and (= conn-key :basal) (pos? (long (param tm :action-input-size))))
-    (let [[act ctx] (split-growth-candidates tm conn-key growth-input)
-          [ab cb] (split-existing-budgets budgets (alength ^longs act)
-                                          (alength ^longs ctx))
-          conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids act ab initial)]
-      (conn/grow-synapses-to-sample conn (:rng tm) seg-ids ctx cb initial))
-    (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input budgets initial)))
+  (if-not *grow?*
+    conn
+    (if (and (= conn-key :basal) (pos? (long (param tm :action-input-size))))
+      (let [[act ctx] (split-growth-candidates tm conn-key growth-input)
+            [ab cb] (split-existing-budgets budgets (alength ^longs act)
+                                            (alength ^longs ctx))
+            conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids act ab initial)]
+        (conn/grow-synapses-to-sample conn (:rng tm) seg-ids ctx cb initial))
+      (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input budgets initial))))
 
 (defn- learn-existing-segments
   "Adjust permanences and grow existing learning segments while preserving the
@@ -867,8 +874,10 @@
     (let [conn (get tm conn-key)
           initial (double (param tm :initial-permanence))
           conn (conn/adjust-synapses conn seg-ids reinforce-input
-                                     (double (param tm :permanence-increment))
-                                     (- (double (param tm :permanence-decrement))))
+                                     (* (double *perm-scale*)
+                                        (double (param tm :permanence-increment)))
+                                     (- (* (double *perm-scale*)
+                                           (double (param tm :permanence-decrement)))))
           budgets (existing-growth-budgets
                    {:seg-ids seg-ids :overlaps overlaps
                     :seg-syn-count (:seg-syn-count conn)
@@ -907,7 +916,8 @@
   are connected preferentially so efference-copy context conditions new
   sensorimotor segments."
   [tm conn-key new-cells growth-input learn?]
-  (if (or (not learn?) (zero? (asize growth-input)) (zero? (asize new-cells)))
+  (if (or (not learn?) (not *create-new-segments?*)
+          (zero? (asize growth-input)) (zero? (asize new-cells)))
     tm
     (let [sample-size (long (param tm :sample-size))
           max-syn (long (param tm :max-synapses-per-segment))
@@ -1116,8 +1126,10 @@
                   (learn-existing-segments :apical learning-active-ap apical-rein apical-growth apical-pot-overlaps true)
                   (learn-existing-segments :apical learning-matching-ap apical-rein apical-growth apical-pot-overlaps true))
               tm)
-        basal-dec (double (param tm :basal-predicted-segment-decrement))
-        apical-dec (double (param tm :apical-predicted-segment-decrement))
+        basal-dec (* (double *perm-scale*)
+                     (double (param tm :basal-predicted-segment-decrement)))
+        apical-dec (* (double *perm-scale*)
+                      (double (param tm :apical-predicted-segment-decrement)))
         tm' (if (and learn? (not (zero? basal-dec)) (pos? (asize basal-to-punish)))
               (update tm' :basal conn/adjust-active-synapses basal-to-punish basal-rein (- basal-dec))
               tm')
@@ -1181,35 +1193,44 @@
   the previous active/winner cells plus a_{t-1}, activates `active-columns`
   against the prior predictions, and updates active/winner cells. Does not
   depolarize; call `depolarize-step` after the next action is selected."
-  [tm {:keys [active-columns action-sdr learn?] :or {learn? true}}]
+  [tm opts]
   (check-gen! tm)
-  (let [active-cols (as-arr active-columns)
-        action-in (normalize-action-input tm action-sdr)
-        [basal-rein basal-growth] (basal-context-pair tm action-in)
-        tm (assoc tm :prev-predicted-cells (:predicted-cells tm)
-                     :prev-action-input action-in)]
-    (activate-cells tm active-cols basal-rein (:prev-apical-input tm)
-                    basal-growth (:prev-apical-growth-candidates tm)
-                    learn?)))
+  (binding [*perm-scale* (double (or (:perm-scale opts) 1.0))
+            *grow?* (if (nil? (:grow? opts)) true (boolean (:grow? opts)))
+            *create-new-segments?* (if (nil? (:create-new-segments? opts))
+                                     true (boolean (:create-new-segments? opts)))]
+    (let [active-cols (as-arr (:active-columns opts))
+          action-in (normalize-action-input tm (:action-sdr opts))
+          learn? (if (contains? opts :learn?) (boolean (:learn? opts)) true)
+          [basal-rein basal-growth] (basal-context-pair tm action-in)
+          tm (assoc tm :prev-predicted-cells (:predicted-cells tm)
+                       :prev-action-input action-in)]
+      (activate-cells tm active-cols basal-rein (:prev-apical-input tm)
+                      basal-growth (:prev-apical-growth-candidates tm)
+                      learn?))))
 
 (defn depolarize-step
   "Depolarize/predict sequence step after action a_t is selected: build basal
   context from the current active cells plus `action-sdr` a_t and predict the
   next observation, storing prior apical/action context for the next
   activate-step."
-  [tm {:keys [apical-input apical-growth action-sdr learn?]
-       :or {apical-input [] learn? true}}]
+  [tm opts]
   (check-gen! tm)
-  (let [apical-in (as-arr apical-input)
-        apical-growth (if (nil? apical-growth)
-                        apical-in
-                        (as-arr apical-growth))
-        action-in (normalize-action-input tm action-sdr)
-        current-basal (merge-basal-context tm (:active-cells tm) action-in)
-        tm (depolarize-cells tm current-basal apical-in learn?)]
-    (assoc tm :prev-action-input action-in
-           :prev-apical-input apical-in
-           :prev-apical-growth-candidates apical-growth)))
+  (binding [*perm-scale* (double (or (:perm-scale opts) 1.0))
+            *grow?* (if (nil? (:grow? opts)) true (boolean (:grow? opts)))
+            *create-new-segments?* (if (nil? (:create-new-segments? opts))
+                                     true (boolean (:create-new-segments? opts)))]
+    (let [apical-in (as-arr (or (:apical-input opts) []))
+          apical-growth (if (nil? (:apical-growth opts))
+                          apical-in
+                          (as-arr (:apical-growth opts)))
+          action-in (normalize-action-input tm (:action-sdr opts))
+          learn? (if (contains? opts :learn?) (boolean (:learn? opts)) true)
+          current-basal (merge-basal-context tm (:active-cells tm) action-in)
+          tm (depolarize-cells tm current-basal apical-in learn?)]
+      (assoc tm :prev-action-input action-in
+             :prev-apical-input apical-in
+             :prev-apical-growth-candidates apical-growth))))
 
 (defn- sequence-step [tm {:keys [active-columns apical-input apical-growth
                                 action-sdr learn?]
@@ -1343,3 +1364,36 @@
                 (filter-activity-for-dead))]
     (invalidate-gen! tm)
     (fresh-gen res)))
+
+
+(defn replay-trajectory
+  "Replay one realized trajectory with gentle permanence scaling and macro/goal
+  apical context. Resets activity before and after replay, preserving learned
+  connections. New segments are disabled by default."
+  ([tm trajectory] (replay-trajectory tm trajectory {}))
+  ([tm trajectory opts]
+   (let [opts (merge {:perm-scale 0.35 :grow? true
+                      :create-new-segments? false} (or opts {}))
+         steps (vec (take 64 (or (:steps trajectory) [trajectory])))
+         prepare (fn [step learn?]
+                   (merge step opts
+                          {:learn? learn?
+                           :apical-input (or (:apical-input step)
+                                             (:macro-apical-bits step))
+                           :apical-growth (or (:apical-growth step)
+                                              (:macro-apical-bits step))}))
+         tm (reset tm)
+         tm (if (seq steps)
+              (let [first-step (prepare (first steps) false)]
+                (-> tm
+                    (activate-step first-step)
+                    (depolarize-step first-step)))
+              tm)
+         tm' (reduce (fn [tm [previous step]]
+                       (let [step (prepare step true)
+                             incoming (assoc step :action-sdr (:action-sdr previous))]
+                         (-> tm
+                             (activate-step incoming)
+                             (depolarize-step step))))
+                     tm (map vector steps (rest steps)))]
+     (reset tm'))))

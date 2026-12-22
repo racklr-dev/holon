@@ -7,9 +7,9 @@
   clamped Pi, deterministic random exploration) using paired-seed bootstrap.
   Runner: jolt -A:bench -m holon.bench.control [out-dir]."
   (:require [clojure.java.io :as io]
+            [holon.agent.decision :as decision]
             [holon.agent.efe :as efe]
             [holon.agent.inference-control :as ctrl]
-            [holon.agent.inference-policy :as policy]
             [holon.bench.spatial-eval :as ev]
             [holon.canonical :as canon]
             [holon.region.belief :as belief]))
@@ -117,16 +117,17 @@
              (goal-efe-opts cfg target arm)))))
 
 (defn- policy-action [model {:keys [cfg target arm state]}]
-  (let [sel (efe/rollout model (efe-opts cfg target arm state))
-        res (policy/policy-step
-             {:efe sel
+  (let [res (decision/decide
+             {:action-model model
+              :efe-opts (efe-opts cfg target arm state)
               :combine {:log-habitual-weight 0.0
                         :log-efe-precision 2.0
                         :log-efe-temperature 1.0
                         :log-precision-floor 0.0
                         :log-arbiter-precision 0.0
                         :log-skill-weight 0.0
-                        :log-prob-floor 1.0e-12}})]
+                        :log-prob-floor 1.0e-12
+                        :selection-mode :argmax}})]
     (long (:action res))))
 
 (defn- rand-action [seed step]

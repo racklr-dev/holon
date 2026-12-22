@@ -8,11 +8,13 @@
 (def defaults
   {:emission {:alpha0 1.0 :beta0 9.0 :forget 0.98 :count-prune 1.0e-12
               :support-threshold 1.0e-9 :pi-emit 1.0 :kbar nil
-              :prob-floor 1.0e-12 :max-bits-per-state 256}
+              :prob-floor 1.0e-12 :max-bits-per-state 256
+              :max-effective-count 50.0}
    :learner {:dwell-innovation 0.25 :coupling-prior 1.0
              :precision-sweeps 1 :update-precisions? true
              :update-coupling? true :coupling-forget 0.99
-             :coupling-prune 1.0e-12 :max-sweeps 1 :min-pi 0.05
+             :coupling-prune 1.0e-12 :max-effective-count 100.0
+             :max-sweeps 1 :min-pi 0.05
              :max-pi 5.0 :step-size 0.2 :backtracks 4 :lambda 0.2
              :grad-tol 1.0e-8}
    :learn? true
@@ -23,7 +25,8 @@
              :shock-gate 0.05 :negative-recovery-weight 1.0}
    :combine {:log-habitual-weight 1.0 :log-habitual-warmup 0.0
              :log-efe-precision 1.0 :log-efe-temperature 1.0
-             :log-precision-floor 0.0 :log-prob-floor 1.0e-12}
+             :log-precision-floor 0.0 :log-prob-floor 1.0e-12
+             :selection-mode :sample}
    :ablate {:emission? true :coupling? true :precision? true
             :goal? true :shuffle-goal? false :control? true
             :learn-coupling? true :tree-bp? true
@@ -64,6 +67,7 @@
                             (:support-threshold e) #(>= % 0.0))
   (im/validate-hyper-number :pi-emit (:pi-emit e) pos?)
   (im/validate-hyper-number :prob-floor (:prob-floor e) pos?)
+  (im/validate-hyper-number :max-effective-count (:max-effective-count e) pos?)
   (when (some? (:kbar e))
     (im/validate-hyper-number :kbar (:kbar e) pos?))
   e)
@@ -80,6 +84,7 @@
   (im/validate-hyper-number :coupling-forget
                             (:coupling-forget l) #(<= 0.0 % 1.0))
   (im/validate-hyper-number :coupling-prune (:coupling-prune l) #(>= % 0.0))
+  (im/validate-hyper-number :max-effective-count (:max-effective-count l) pos?)
   (im/validate-hyper-number :min-pi (:min-pi l) pos?)
   (im/validate-hyper-number :max-pi (:max-pi l)
                             #(>= % (double (:min-pi l))))

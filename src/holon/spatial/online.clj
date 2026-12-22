@@ -669,6 +669,27 @@
        :birth-event (long (aget ^longs (:birth-events state) slot))
        :slot slot})))
 
+(defn cell-for-id
+  "Resolve a tracked feature at its current address, or project its learned
+  continuous position to another A5 resolution."
+  ([state id] (:addr (feature-state state id)))
+  ([state id resolution]
+   (when-let [feature (feature-state state id)]
+     (let [target (long resolution)
+           current (long (:L state))]
+       (cond
+         (neg? target) (throw (ex-info "cell resolution must be non-negative"
+                                       {:resolution resolution}))
+         (= target current) (:addr feature)
+         (> target current) (raw-cell target (:u feature))
+         :else (spatial/cell-parent (:addr feature) target))))))
+
+(defn where-block
+  "Coarse where-block over current online learned addresses."
+  ([state active-ids] (where-block state active-ids {}))
+  ([state active-ids opts]
+   (spatial/where-block-by #(cell-for-id state %) active-ids opts)))
+
 (defn addresses [state]
   (into {} (for [id (:slot-ids state)]
              [id (:addr (feature-state state id))])))

@@ -283,8 +283,6 @@
           :needs (:need-values obs {})
           :need-values (:need-values obs {})
           :curiosity-key (state-id-for obs)
-          :decision-state (state-index-for obs)
-          :state-id (state-id-for obs)
           :entity (entity-id-for obs)
           :attention {:focus []}}))
      :step
@@ -330,8 +328,7 @@
           :events events
           :prediction-error pe
           :outcome raw-reward
-          :transition {:action action :state-id (state-id-for before-obs)
-                       :next-state-id state-id :reward reward}}))}))
+          :transition {:action action :reward reward}}))}))
 
 (defn- probe-features [space frame model]
   (let [[_ obs] (sensory/pipeline-observe
@@ -424,9 +421,7 @@
     {:learn? true
      :needs needs
      :grounding {:max-active model-states :threshold 0.05 :beta 1.0
-                 :events outcome-events
-                 :state-fn (fn [ctx] (get-in ctx [:env-observation :state-id]))
-                 :next-state-fn (fn [ctx] (get-in ctx [:env-result :env :state-id]))}
+                 :events outcome-events}
      :agenda {:max-entries 16 :floor 0.01 :decay-rate 0.02
               :aging-rate 0.01 :aging-cap 2.0 :hysteresis 0.1
               :cooldown 2 :ttl 500}

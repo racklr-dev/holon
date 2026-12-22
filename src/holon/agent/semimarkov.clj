@@ -48,7 +48,8 @@
   "Create a sparse Semi-Markov model. Options: :outcomes positive int,
   :states/:state-universe optional declared state ids, :max-degree positive
   int (default 8), :prior positive finite (default 1.0), :forget in [0,1]
-  (default 0.99), :duration-prior {:shape :rate} (default 1/1)."
+  (default 0.99), :duration-prior {:shape :rate} (default 1/1), and optional
+  :group-duration-priors with :duration-prior-cap (default 2.0)."
   ([] (make-model {}))
   ([opts]
    (let [m (assoc (val/validate-construction opts)
@@ -63,7 +64,11 @@
                   :durations {}
                   :observations 0)]
      (cond-> m
-       (val/factored? m) (assoc :modality-outcome-counts {})))))
+       (val/factored? m) (assoc :modality-outcome-counts {})
+       (some? (:group-duration-priors opts))
+       (assoc :group-duration-priors (:group-duration-priors opts))
+       (some? (:duration-prior-cap opts))
+       (assoc :duration-prior-cap (double (:duration-prior-cap opts)))))))
 
 (defn available-options
   "Ordered local option ids available in `state` (stay first then reach by
@@ -475,7 +480,7 @@
 
 (defn- bump-duration [model k tau]
   (let [node (or (get-in model [:durations k])
-                 (dur/duration-node-default model))]
+                 (dur/duration-node-default model (first k) (second k)))]
     (assoc-in model [:durations k] (dur/update-duration-node node tau))))
 
 (defn observe-option
@@ -580,11 +585,16 @@
   (when-not (= (val/factored? a) (val/factored? b))
     (val/bad! "cannot merge flat and factored semi-markov models" {}))
   (doseq [k (if (val/factored? a)
-              [:modalities :prior :forget :max-degree :duration-prior]
-              [:outcomes :prior :forget :max-degree :duration-prior])]
+              [:modalities :prior :forget :max-degree :duration-prior :group-duration-priors]
+              [:outcomes :prior :forget :max-degree :duration-prior :group-duration-priors])]
     (when-not (= (get a k) (get b k))
       (val/bad! "cannot merge incompatible semi-markov models"
-                {:field k :a (get a k) :b (get b k)}))))
+                {:field k :a (get a k) :b (get b k)})))
+  (when-not (== (double (:duration-prior-cap a 2.0))
+                (double (:duration-prior-cap b 2.0)))
+    (val/bad! "cannot merge incompatible semi-markov models"
+              {:field :duration-prior-cap
+               :a (:duration-prior-cap a) :b (:duration-prior-cap b)})))
 
 (defn- merge-modality-outcome-maps [ma mb]
   (merge-with (fn [ra rb]
@@ -670,7 +680,11 @@
     (val/factored? a)
     (assoc :mode :factored :modalities (:modalities a))
     (not (val/factored? a))
-    (assoc :outcomes (:outcomes a))))
+    (assoc :outcomes (:outcomes a))
+    (:group-duration-priors a)
+    (assoc :group-duration-priors (:group-duration-priors a))
+    (:duration-prior-cap a)
+    (assoc :duration-prior-cap (:duration-prior-cap a))))
 
 (defn- merged-count-tables [a b]
   (cond-> {:transition-counts (merge-row-maps (:transition-counts a)

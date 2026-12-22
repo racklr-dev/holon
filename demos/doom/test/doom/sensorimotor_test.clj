@@ -89,7 +89,7 @@
     (is (= 2 (count (get-in r1 [:decision :action-vector]))))
     (is (= 6 (count (get-in r1 [:decision :selection :scores]))))
     (is (= :factored (get-in r1 [:grounding :outcome-schema :mode])))
-    (is (map? (get-in r1 [:grounding :last-grounded :outcome])))
+    (is (map? (get-in r2 [:grounding :last-grounded :outcome])))
     (is (= 2 (count (:needs (:outcome-schema (:grounding r1))))))
     (is (= 6 (long (get-in r1 [:regions :action-model :actions]))))
     (is (= 4 (long (get-in r1 [:regions :action-model :states]))))
@@ -137,7 +137,7 @@
     (is (= 0.25 (get-in default-ro [:initial :spatial-pooler :params
                                     :activation-level])))
     (is (= 0.2 (get-in default-ro [:initial :habitual :alpha])))
-    (is (= 0.05 (get-in default-ro [:initial :habitual :epsilon])))
+    (is (nil? (get-in default-ro [:initial :habitual :epsilon])))
     (is (= 2 (get-in default-ro [:config :efe-opts :horizon])))
     (is (= 32 (get-in ro [:initial :htm :params :column-count])))
     (is (= 2 (get-in ro [:initial :htm :params :cells-per-column])))
@@ -150,7 +150,7 @@
            (get-in ro [:initial :habitual :n-inputs])))
     (is (nil? (get-in ro [:initial :arbiter])))
     (is (= 0.1 (get-in ro [:initial :habitual :alpha])))
-    (is (= 0.1 (get-in ro [:initial :habitual :epsilon])))
+    (is (nil? (get-in ro [:initial :habitual :epsilon])))
     (is (= 3 (get-in ro [:config :efe-opts :horizon])))
     (is (= 6 (get-in ro [:config :efe-opts :beam-width])))
     (is (== 0.8 (get-in ro [:config :efe-opts :planning-temperature])))
@@ -239,3 +239,19 @@
     (is (contains? prefs :event/kill))
     (is (= (set (map :id (:modalities (sm/outcome-schema (:needs scenario)))))
            (set (keys prefs))))))
+
+
+(deftest doom-grounding-uses-spatiotemporal-context-not-phase-ids
+  (let [scenario (sc/load-scenario :basic)
+        env (sm/env-spec scenario (toy-session scenario))
+        initial (:initial env)
+        observation ((:observe env) initial)
+        transition ((:step env) initial {:action [0 0] :action-vector [0 0]})
+        grounding (:grounding (sm/runtime-config scenario (sm/action-space scenario)
+                                                (:needs scenario)))]
+    (is (not (contains? grounding :state-fn)))
+    (is (not (contains? grounding :next-state-fn)))
+    (is (not (contains? observation :state-id)))
+    (is (not (contains? observation :decision-state)))
+    (is (not (contains? (:transition transition) :state-id)))
+    (is (not (contains? (:transition transition) :next-state-id)))))

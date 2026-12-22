@@ -100,50 +100,48 @@
                  1e-12))
     (is (thrown? Exception (em/channel-log-prob bnode 2)))))
 
-(deftest responsibility-scaled-forgetting-bounds-and-refresh
+(deftest cumulative-responsibility-preserves-evidence-and-caps
   (let [model (em/make-model {:width 8 :alpha0 1.0 :beta0 2.0
-                              :forget 0.5 :support-threshold 1e-6
-                              :count-prune 1e-8})
-        bits [0 1 4]
-        u1 (em/update model bits {:s 1.0 :zero 0.0 :tiny 1e-9})
+                              :support-threshold 1e-6 :count-prune 1e-8})
+        u1 (em/update model [0 1 4] {:s 1.0 :zero 0.0 :tiny 1e-9})
         s1 (em/state-node u1 :s)]
     (is (= 1.0 (double (:n s1))))
     (is (= {0 1.0 1 1.0 4 1.0} (:counts s1)))
-    (is (approx? (em/baseline-Z u1 1.0 (:counts s1)) (:Z s1) 1e-12))
     (is (not (contains? (:states u1) :zero)))
     (is (not (contains? (:states u1) :tiny)))
     (let [u2 (em/update u1 [1 2] {:s 0.25})
-          s2 (em/state-node u2 :s)
-          rho-eff (- 1.0 (* 0.25 (- 1.0 0.5)))
-          n2 (+ (* rho-eff 1.0) 0.25)
-          counts2 {0 (* rho-eff 1.0) 1 (+ (* rho-eff 1.0) 0.25)
-                   2 0.25 4 (* rho-eff 1.0)}]
-      (is (approx? n2 (:n s2) 1e-12))
-      (doseq [[j c] counts2]
-        (is (approx? c (double (get (:counts s2) j 0.0)) 1e-12)))
-      (is (approx? (em/baseline-Z u2 n2 (:counts s2)) (:Z s2) 1e-12))
-      (is (every? #(<= (double %)
-                       (+ (double (:n s2)) 1e-12))
-                  (vals (:counts s2))))
-      (testing "unsupported states remain unchanged and pruning drops tiny bits"
-        (let [u3 (em/update u2 [2] {:s 0.0})
-              u4 (em/update u2 [3] {:s 1.0} {:count-prune 0.5})
-              s4 (em/state-node u4 :s)]
-          (is (= u2 u3) "zero responsibility skips state update")
-          (is (< (count (:counts s4)) (count (:counts (em/state-node u2 :s))))
-              "counts below prune are removed sparsely")
-          (is (approx? (em/baseline-Z u4 (:n s4) (:counts s4))
-                       (:Z s4) 1e-12)))))
-    (testing "forgetting bounds under sustained responsibility"
-      (let [m2 (em/make-model {:width 4 :forget 0.5})
-            final (reduce (fn [m _]
-                            (em/update m [0] {:s 1.0}))
-                          m2 (range 20))
+          s2 (em/state-node u2 :s)]
+      (is (approx? 1.25 (:n s2) 1e-12))
+      (is (= {0 1.0 1 1.25 2 0.25 4 1.0} (:counts s2)))
+      (is (approx? (em/baseline-Z u2 (:n s2) (:counts s2)) (:Z s2) 1e-12))
+      (is (= u2 (em/update u2 [2] {:s 0.0}))
+          "zero responsibility leaves the complete model untouched"))
+    (testing "constant high and low responsibilities have different ESS"
+      (let [train (fn [q]
+                    (reduce (fn [m _] (em/update m [0] {:s q}))
+                            model (range 10)))]
+        (is (approx? 10.0 (get-in (train 1.0) [:states :s :n]) 1e-12))
+        (is (approx? 1.0 (get-in (train 0.1) [:states :s :n]) 1e-12))))
+    (testing "two full visits produce two effective observations"
+      (let [m2 (reduce (fn [m _] (em/update m [0] {:s 1.0}))
+                       model (range 2))]
+        (is (approx? 2.0 (get-in m2 [:states :s :n]) 1e-12))))
+    (testing "unvisited rooms retain identical evidence"
+      (let [seeded (em/make-model
+                    {:width 8 :states {:b {:n 2.0 :counts {7 2.0}}}})
+            after (reduce (fn [m _] (em/update m [0] {:a 1.0}))
+                          seeded (range 200))]
+        (is (= (get-in seeded [:states :b])
+               (get-in after [:states :b])))))
+    (testing "only states above their ESS cap rescale"
+      (let [capped (em/make-model {:width 8 :max-effective-count 2.0})
+            final (reduce (fn [m _] (em/update m [0] {:s 1.0}))
+                          capped (range 3))
             node (em/state-node final :s)]
-        (is (<= (double (:n node)) 2.0))
-        (is (pos? (double (:n node))))
-        (is (<= (double (get (:counts node) 0 0.0))
-                (+ (double (:n node)) 1e-12)))))
+        (is (approx? 2.0 (:n node) 1e-12))
+        (is (approx? 2.0 (get-in node [:counts 0]) 1e-12))
+        (is (approx? (em/baseline-Z final (:n node) (:counts node))
+                     (:Z node) 1e-12))))
     (is (thrown? Exception (em/update model [8] {:s 1.0})))
     (is (thrown? Exception (em/update model [0] {:s -0.1})))))
 
@@ -162,3 +160,50 @@
     (is (thrown? Exception (em/make-model {:width 0})))
     (is (thrown? Exception (em/make-model {:width 4 :alpha0 0.0})))
     (is (thrown? Exception (em/make-model {:width 4 :forget 1.5})))))
+
+
+(deftest sparse-block-likelihood-covers-missing-and-false-bits
+  (let [model (em/make-model
+               {:width 8 :alpha0 1.0 :beta0 1.0
+                :states {:s {:n 4.0 :counts {1 3.0}}}})
+        blocks [{:id :a :offset 0 :width 4}
+                {:id :b :offset 4 :width 4}]
+        p (/ 2.0 3.0)
+        pbg (/ 1.0 6.0)
+        missing-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log (- 1.0 p)))
+        present-ll (+ (* 3 (Math/log (- 1.0 pbg))) (Math/log p))
+        false-ll (+ (* 2 (Math/log (- 1.0 pbg)))
+                    (Math/log pbg)
+                    (Math/log (- 1.0 p)))
+        missing (em/block-log-likelihoods model :s blocks [])
+        present (em/block-log-likelihoods model :s blocks [1])
+        false-bit (em/block-log-likelihoods model :s blocks [2])]
+    (is (approx? missing-ll (get missing :a) 1e-12)
+        "all expected bits absent contributes their negative log likelihood")
+    (is (approx? (* 4 (Math/log (- 1.0 pbg))) (get missing :b) 1e-12)
+        "an untouched block contributes its background likelihood")
+    (is (approx? present-ll (get present :a) 1e-12))
+    (is (approx? false-ll (get false-bit :a) 1e-12)
+        "a false activation contributes its Bernoulli likelihood")
+    (testing "block computation does not recompute full-width baselines"
+      (with-redefs [em/baseline-Z
+                    (fn [& _]
+                      (throw (ex-info "full-width baseline recomputed" {})))]
+        (is (map? (em/block-log-likelihoods model :s blocks [1]))))))
+)
+
+(deftest sparse-block-likelihood-matches-dense-likelihood
+  (let [model (em/make-model
+               {:width 8 :alpha0 1.0 :beta0 1.0
+                :states {:s {:n 4.0 :counts {1 3.0}}}})
+        blocks [{:id :a :offset 0 :width 4}
+                {:id :b :offset 4 :width 4}]
+        check (fn [observed predicted]
+                (let [parts (em/block-log-likelihoods
+                             model :s blocks observed {:predicted-bits predicted})]
+                  (is (approx? (em/log-likelihood model :s observed)
+                               (reduce + 0.0 (vals parts)) 1.0e-12))))]
+    (check [] [])
+    (check [1] [])
+    (check [1 2] [7])
+    (check [] [1 7])))

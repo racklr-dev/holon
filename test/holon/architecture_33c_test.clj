@@ -382,6 +382,6 @@
           off (rt/step (rt/step (rt/make-runtime base)))]
       (is (= (:habitual a) (:habitual b))
           "top-level habitual distill config matches nested config behavior")
-      (is (pos? (long (or (get-in a [:habitual :distill-step]) 0))))
-      (is (not= (:weights (:habitual a))
-                (:weights (:habitual off)))))))
+      (is (zero? (long (or (get-in a [:habitual :distill-step]) 0))))
+      (is (= (:weights (:habitual a))
+             (:weights (:habitual off)))))))

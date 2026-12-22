@@ -1617,3 +1617,39 @@ byte-identically from their clean archives; aggregate artifacts matched
 byte-identically. Engine `src/holon` was unchanged since review-6; accepted
 v5/v5-post-remediation/tuning-r1/rfn/hierarchy artifacts and parked S1b-2
 files are untouched. No defaults or adoption changed (`:adopted? false`).
+
+
+## Active-inference SP/scope smoke evaluation (2026-12-21)
+
+The generic capability, episodic, consolidation, and cross-domain gates passed
+before this adapter evaluation. The protocol and independent output directories
+are in `demos/doom/ACTIVE-INFERENCE-PREREGISTRATION.md`. Grounding uses
+SP/scope context with deferred next-state closure rather than the adapter's old
+`:explore`/`:combat`/`:retreat` phase IDs.
+
+Two episodes were run for each seed `1`, `2`, and `3`, with seeds `2` and `3`
+held out. Values below are raw simulator reward. The small protocol is a smoke
+check and does not establish Doom competence.
+
+| Arm | Seed 1 mean | Seed 2 mean | Seed 3 mean | Overall mean | Reached |
+|---|---:|---:|---:|---:|---:|
+| Structured `basic` | -55.5 | -377.5 | -151.0 | -194.667 | 2/6 |
+| Pixel-only `basic_pixels` | -55.5 | -380.0 | -153.5 | -196.333 | 2/6 |
+
+The structured seed-1 learning curve was `68.0` then `-179.0` raw reward.
+Both arms have high variance and negative means. Structured results are below
+the committed random reference (`-142.697`), linear-Q reference (`-72.080`),
+frozen agent reference (`17.717`), and scripted reference (`57.027`). Those
+references used a larger, different evaluation protocol, so their paired
+confidence intervals are not evidence of statistical significance for this
+smoke run. Pixel-only has no compatible frozen, random, linear-Q, or scripted
+reference in `results/effectiveness-v5`; the summary explicitly contains nil
+reference comparisons.
+
+Artifacts:
+
+- `demos/doom/results/active-inference-r1/structured/`
+- `demos/doom/results/active-inference-r1/pixel-only/`
+
+No seeds, rewards, model sizes, or acceptance gates were changed after seeing
+these results. A larger confirmatory evaluation needs a new preregistration.

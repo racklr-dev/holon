@@ -24,6 +24,8 @@
 
  :aliases {:test {:extra-paths ["test" "bench/src"]
                   :main-opts ["-m" "holon.test-runner"]}
+           :slow-test {:extra-paths ["test" "bench/src"]
+                       :main-opts ["-m" "holon.slow-test-runner"]}
            :bench {:extra-paths ["bench/src"]}
            :bench-test {:extra-paths ["bench/src" "bench/test"]
                         :main-opts ["-m" "holon.bench.test-runner"]}
@@ -39,12 +41,16 @@
                      :extra-paths ["test"]
                      :main-opts ["-m" "holon.quality"]}}
 
- :tasks {test {:doc "run the engine test suite"
+ :tasks {test {:doc "run the fast engine test suite"
                :task (jolt "-M:test")}
+         test-slow {:doc "run the slow GLA test suite"
+                    :task (jolt "-M:slow-test")}
          bench-test {:doc "run the benchmark test suite"
                      :task (jolt "-M:bench-test")}
-         test-all {:doc "run the engine and benchmark test suites"
-                   :task (do (jolt "-M:test") (jolt "-M:bench-test"))}
+         test-all {:doc "run the fast, slow, and benchmark test suites"
+                   :task (do (jolt "-M:test")
+                             (jolt "-M:slow-test")
+                             (jolt "-M:bench-test"))}
          quality {:doc "run the opt-in jolt-metrics quality gate (not part of test-all)"
                   :task (apply jolt "-M:quality" "quality" *command-line-args*)}
          metrics-report {:doc "write full jolt-metrics reports to target/metrics"

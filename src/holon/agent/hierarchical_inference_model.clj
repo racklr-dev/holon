@@ -8,6 +8,7 @@
             [holon.agent.inference :as inf]
             [holon.agent.inference-learning :as learn]
             [holon.agent.inference-perception :as ip]
+            [holon.agent.working-context :as wc]
             [holon.canonical :as canon]))
 
 (set! *unchecked-math* true)
@@ -109,16 +110,18 @@
     (inf/make-model (assoc model :log-G (mapv rotate-rows (:log-G model))))
     model))
 
-(defn- build-model [sizes counts precs cfg]
-  (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
-        lg (if (get-in cfg [:ablate :coupling?] true)
-             (inf/coupling-log-G {:sizes sizes} counts prior)
-             (uniform-log-G sizes))
-        m (inf/make-model
-           (merge (model-base-opts cfg)
-                  {:sizes sizes :log-G lg :coupling-counts counts
-                   :precisions (vec precs)}))]
-    (shuffle-coupling-model m cfg)))
+(defn- build-model
+  ([sizes counts precs cfg] (build-model sizes counts precs cfg 1.0))
+  ([sizes counts precs cfg pi0]
+   (let [prior (get-in cfg [:learner :coupling-prior] 1.0)
+         lg (if (get-in cfg [:ablate :coupling?] true)
+              (inf/coupling-log-G {:sizes sizes} counts prior)
+              (uniform-log-G sizes))
+         m (inf/make-model
+            (merge (model-base-opts cfg)
+                   {:sizes sizes :log-G lg :coupling-counts counts
+                    :precisions (vec precs) :pi0 pi0}))]
+     (shuffle-coupling-model m cfg))))
 
 (defn- seed-counts [partitions ids cfg]
   (vec (for [l (range (dec (count ids)))
@@ -327,7 +330,11 @@
         sizes (mapv count (:ids new-c))
         counts (vec (for [l (range edges)] (edge-counts old-model old-c new-c l)))
         precs (vec (take edges (concat (:precisions old-model []) (repeat 1.0))))
-        m2 (cap-model (build-model sizes counts precs cfg) cfg)]
+        old-pi0 (:pi0 old-model)
+        pi0 (if (sequential? old-pi0)
+              (vec (take edges (concat old-pi0 (repeat 1.0))))
+              (or old-pi0 1.0))
+        m2 (cap-model (build-model sizes counts precs cfg pi0) cfg)]
     (-> learner
         (assoc :model m2 :last-result nil)
         (assoc-in [:metrics :precision] (:precisions m2)))))
@@ -369,6 +376,26 @@
              :level-ids (:ids new-c)
              :partitions (:partitions new-c)))))
 
+(defn- recycle-evidence [inf action-model hierarchy previous-inf]
+  (let [transfer (get-in hierarchy [:consolidation :partitioner :last-transfer])
+        registry-before (get-in hierarchy [:consolidation :partitioner :registry-before])]
+    (if (and (= :merge (:kind transfer))
+             (seq (:retired-ids transfer)) registry-before)
+      (let [result (grounding/merge-and-recycle
+                    {:action-model action-model :registry registry-before
+                     :emission (:emission previous-inf)
+                     :inference-model (get-in previous-inf [:learner :model])
+                     :state-discovery (:state-discovery previous-inf)
+                     :survivor-id (:survivor-id transfer)
+                     :retired-id (first (:retired-ids transfer))})]
+        [(-> inf
+             (assoc :emission (:emission result)
+                    :action-model (:action-model result))
+             (assoc-in [:learner :model] (:inference-model result))
+             (assoc :state-discovery (:state-discovery result)))
+         (:action-model result)])
+      [inf action-model])))
+
 (defn sync-state [inf ctx]
   (let [cfg (:config inf)
         hierarchy (:hierarchy ctx)
@@ -378,8 +405,9 @@
         registry (get-in ctx [:grounding :registry])
         old-c (old-chain inf)
         new-c (assoc (new-chain hierarchy registry states) :cfg cfg)
-        active (active-state-indices states am registry)]
-    (chain-synced inf old-c new-c active)))
+        active (active-state-indices states am registry)
+        synced (chain-synced inf old-c new-c active)]
+    (first (recycle-evidence synced am hierarchy inf))))
 
 (defn marginal-vector [inf l]
   (let [ms (:marginals (:last-result (:learner inf)))
@@ -424,21 +452,68 @@
             (if (contains? active i) (double v) Double/NEGATIVE_INFINITY))
           psi))))
 
+(defn- episodic-bit-rate [ep j]
+  (let [counts (:cue-counts ep {})
+        observations (max 1.0 (double (:observations ep 0.0))
+                            (reduce max 0.0 (map double (vals counts))))]
+    (/ (double (get counts j 0.0)) observations)))
+
+(defn- context-bit-delta [emission node ep n-hot j observed?]
+  (let [param (if node (em/bit-rate emission node j)
+                  (/ (double (:alpha0 emission))
+                     (+ (double (:alpha0 emission)) (double (:beta0 emission)))))
+        episodic (episodic-bit-rate ep j)
+        pooled (wc/hydrate-distribution
+                {:param-probs {true param false (- 1.0 param)}
+                 :ep-probs {true episodic false (- 1.0 episodic)}
+                 :n-hot n-hot})
+        p (get pooled observed?)
+        p0 (if observed? param (- 1.0 param))]
+    (- (Math/log (max 1.0e-12 (double p)))
+       (Math/log (max 1.0e-12 (double p0))))))
+
+(defn- state-context-delta [inf ctx state-ids i state-id bits]
+  (let [emission (:emission inf)
+        node (get-in emission [:states i])
+        ep (get-in ctx [:working-context :overlays :emissions state-id])
+        observed (set bits)]
+    (if-not ep
+      0.0
+      (let [n-hot (double (:n node 0.0))
+            candidates (distinct (concat (keys (:counts node))
+                                         (keys (:cue-counts ep)) observed))]
+        (reduce + 0.0
+                (map #(context-bit-delta emission node ep n-hot %
+                                         (contains? observed %))
+                     candidates))))))
+
+(defn- context-log-psi [inf ctx bits]
+  (let [state-ids (:state-ids inf)]
+    (vec (map-indexed
+          (fn [i state-id]
+            (state-context-delta inf ctx state-ids i state-id bits))
+          state-ids))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
         states (:state-ids inf)
         base (merge {:emission em-used :states states :bits bits
                      :emission-keys (zipmap states (range (count states)))
-                     :floor (get-in cfg [:emission :prob-floor] 1.0e-12)}
+                     :floor (get-in cfg [:emission :prob-floor] 1.0e-12)
+                     :blocks (:observe-blocks inf)
+                     :predicted-bits (get-in ctx [:observation-packet
+                                                   :predicted-columns])}
                     (channel-options ctx cfg states))
         am (action-model-of ctx)
         action (action-id ctx)
-        psi (if (and am action)
-              (ip/level0-log-psi
-               (assoc base :action-model am :action action
-                      :prev-q (prev-q-map inf 0)))
-              (ip/level0-log-psi base))]
+        psi0 (if (and am action)
+               (ip/level0-log-psi
+                (assoc base :action-model am :action action
+                       :prev-q (prev-q-map inf 0)))
+               (ip/level0-log-psi base))
+        psi (mapv #(+ (double %1) (double %2)) psi0
+                  (context-log-psi inf ctx bits))]
     (mask-inactive-psi inf psi)))
 
 (defn- higher-psi [inf cfg ctx]

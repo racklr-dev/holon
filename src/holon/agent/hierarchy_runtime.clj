@@ -7,13 +7,12 @@
             [holon.agent.efe-extensions :as ext]
             [holon.agent.grounding :as grounding]
             [holon.agent.hierarchical-inference :as hinf]
-            [holon.agent.habitual :as habitual]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-goals :as goals]
             [holon.agent.hierarchy-telemetry :as htelemetry]
             [holon.agent.hierarchy-validation :as hv]
-            [holon.agent.inference-policy :as inference-policy]
+            [holon.agent.spacetime :as spacetime]
             [holon.sensorimotor :as sm]))
 
 (set! *unchecked-math* true)
@@ -191,6 +190,11 @@
     :terminal? (boolean (:terminal? ctx))
     :preferences (prefs-for state ctx)
     :grounding (:grounding ctx)
+    :beliefs (:beliefs ctx)
+    :episodic-store (:episodic-store ctx)
+    :active-columns (:spatial-columns ctx)
+    :interoceptive-bits (:interoceptive-bits ctx)
+    :spacetime-frame (:spacetime-frame ctx)
     :outcome-schema (outcome-schema-of state ctx)}
    (step-preference-providers state ctx)))
 
@@ -348,21 +352,34 @@
            (agenda-candidate-wrapper (:agenda-candidates-fn cfg)))
     cfg))
 
-(defn- apical-bits [hierarchy apical-size]
+(defn- apical-bits [hierarchy apical-size ctx]
   (let [w (max 0 (long apical-size))]
     (if (pos? w)
-      (let [reg (:goal-ids hierarchy {})]
-        (vec (sort (distinct
-                    (mapcat (fn [[lvl bits]]
-                              (goals/level-apical-bits reg lvl bits w))
-                            (:goal-sdrs hierarchy {}))))))
+      (let [reg (:goal-ids hierarchy {})
+            goal-bits (mapcat (fn [[lvl bits]]
+                                (goals/level-apical-bits reg lvl bits w))
+                              (:goal-sdrs hierarchy {}))
+            layout (or (:spatial-layout ctx)
+                       (get-in ctx [:runtime :spatial-layout]))
+            state-id (hmodel/observation-state-id ctx)
+            level (get-in hierarchy [:active :top-level] 0)
+            max-levels (get-in hierarchy [:config :max-levels] 0)
+            where-bits (when (and layout state-id)
+                         (spacetime/where-apical-bits
+                          {:level level :layout layout :state-id state-id
+                           :registry reg :max-levels max-levels :apical-size w}))
+            recall-bits (get-in ctx [:working-context :recall-bits])
+            recall-bits (when (seq recall-bits)
+                          (goals/where-apical-bits reg level max-levels
+                                                   recall-bits w))]
+        (vec (sort (distinct (concat goal-bits where-bits recall-bits)))))
       [])))
 
 (defn efference-apical-input [tm-state ctx]
   (long-array
    (if-let [hierarchy (:hierarchy ctx)]
      (apical-bits hierarchy
-                  (get-in tm-state [:params :apical-input-size] 0))
+                  (get-in tm-state [:params :apical-input-size] 0) ctx)
      [])))
 
 (defn- habitual-summary [state]
@@ -408,12 +425,24 @@
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
-  attach the updated state/decision overrides to ctx."
+  attach the updated state/decision overrides to ctx. An eligible context rerun
+  is capped at one and skips permanent learning."
   [ctx runtime]
   (let [inf (:inference runtime)
-        res (when inf (hinf/step inf ctx))]
-    (cond-> (assoc ctx :inference (or (:state res) inf))
-      res (assoc :inference-decision (:decision res)))))
+        res (when inf (hinf/step inf ctx))
+        rerun? (and res (get-in ctx [:working-context :rerun?]))
+        res (if rerun?
+              (hinf/step (:state res) (assoc ctx :skip-learning? true))
+              res)
+        passes (if res (if rerun? 2 1) 0)
+        inf' (or (:state res) inf)
+        action-model (:action-model inf')]
+    (cond-> (assoc ctx :inference inf')
+      res (assoc :inference-decision (:decision res))
+      action-model (assoc-in [:beliefs :action-model] action-model)
+      action-model (assoc-in [:regions :action-model] action-model)
+      (get-in ctx [:working-context :rerun?])
+      (assoc-in [:working-context :passes] passes))))
 
 (defn finalize-inference [inf env-result terminal?]
   (when inf
@@ -440,37 +469,11 @@
       (seq sp)
       (assoc :state-prior sp
              :state-prior-precision
-             (double (or (:state-prior-precision d) 0.0))))))
-
-(defn- refined-policy [action-space config ctx res]
-  (let [combine0 (decision-combine-config config ctx)
-        tm? (get-in res [:extra-proposals :tm-motor])
-        combine (cond-> combine0
-                  tm? (assoc-in [:log-extra-weights :tm-motor]
-                                (double (or (:tm-motor-weight config) 0.1))))
-        props {:efe (:efe res) :habitual-proposal (:habitual res)
-               :arbiter (:arbiter-proposal res)
-               :skill (:skill-proposal res)
-               :extra-proposals (:extra-proposals res)
-               :combine combine :action-space action-space
-               :prior-var (double (or (get-in ctx [:arbiter :prior-var])
-                                      (get-in config [:arbiter :prior-var])
-                                      0.01))
-               :habitual-step (long (or (get-in res [:habitual-state :step])
-                                        (get-in ctx [:habitual :step]) 0))
-               :planning-uncertainty
-               (double (or (:uncertainty (:efe res)) 0.0))}]
-    (inference-policy/policy-posterior props)))
-
-(defn refine-decision [action-space config ctx res]
-  (let [sel (refined-policy action-space config ctx res)
-        action (:action sel)
-        same-action? (= action (:action res))]
-    (assoc res :selection sel :action action
-           :action-vector (or (:action-vector sel)
-                              (when same-action? (:action-vector res)))
-           :action-sdr (or (:action-sdr sel)
-                           (when same-action? (:action-sdr res))))))
+             (double (or (:state-prior-precision d) 0.0)))
+      (seq (:action-durations d))
+      (assoc :action-durations (:action-durations d))
+      (seq (:intrinsic-bonus d))
+      (assoc :intrinsic-bonus (:intrinsic-bonus d)))))
 
 (defn learning-gain [config ctx]
   (let [enabled? (if (contains? config :inference-gain?)
@@ -479,28 +482,6 @@
     (if enabled?
       (hinf/gain-factor (:inference ctx))
       1.0)))
-
-(defn distill-habitual
-  "Distill the unified policy posterior selection into habitual prior weights
-  (posterior-distilled policy prior sharing the EFE objective). Scales the
-  configured `:habitual-distill-rate` by the inference precision/novelty gain."
-  [config ctx habitual-state]
-  (let [rate (double (or (:habitual-distill-rate config) 0.0))]
-    (if-not (pos? rate)
-      habitual-state
-      (let [selection (:selection ctx)
-            target (when (map? selection)
-                     (inference-policy/distill-target
-                      selection {:efe (:efe ctx)}))]
-        (if target
-          (habitual/distill
-           habitual-state (:phi ctx) target
-           {:rate (* rate (learning-gain config ctx))
-            :min-confidence (or (:habitual-distill-min-confidence config) 0.0)
-            :min-margin (or (:habitual-distill-min-margin config) 0.0)
-            :max-uncertainty (or (:habitual-distill-max-uncertainty config) 1.0)
-            :max-delta (or (:habitual-distill-max-delta config) 0.1)})
-          habitual-state)))))
 
 (defn telemetry-extras
   "Inference telemetry block and top-level policy complexity."

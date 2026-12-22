@@ -13,7 +13,8 @@
 
   Runner: jolt -A:bench -m holon.bench.hierarchical-inference [out-dir]."
   (:require [holon.bench.hierarchical-inference-engine :as engine]
-            [holon.bench.hierarchical-inference-scenarios :as sc]))
+            [holon.bench.hierarchical-inference-scenarios :as sc]
+            [holon.agent.inference-perception :as ip]))
 
 (set! *unchecked-math* true)
 
@@ -54,14 +55,17 @@
   (vec (or (:scenarios *run-opts*) scenarios)))
 
 (defn- episode-loop [r max-n]
-  (loop [r r n 0 reward 0.0 lat []]
+  (loop [r r n 0 reward 0.0 lat [] first-decision nil]
     (if (or (>= n (long max-n)) (and (pos? n) (:terminal? r)))
-      {:runtime r :reward reward :steps n :latency lat}
+      {:runtime r :reward reward :steps n :latency lat
+       :first-decision first-decision}
       (let [t0 (System/nanoTime)
             r' (engine/call :step r)
-            dt (/ (double (- (System/nanoTime) t0)) 1.0e6)]
+            dt (/ (double (- (System/nanoTime) t0)) 1.0e6)
+            first-decision (or first-decision
+                               (get-in r' [:decision :selection :scores]))]
         (recur r' (inc n) (+ reward (double (or (:last-reward r') 0.0)))
-               (conj lat dt))))))
+               (conj lat dt) first-decision)))))
 
 (defn- current-pc [r]
   (double (or (get-in r [:decision :selection :policy-complexity]) 0.0)))
@@ -78,18 +82,23 @@
   (let [res (episode-loop r (sc/max-steps kind))
         r' (:runtime res)]
     {:runtime r' :row (episode-row r' res ep seed)
-     :latency (:latency res)}))
+     :latency (:latency res)
+     :first-decision (:first-decision res)}))
 
 (defn- run-episodes [kind opts seed]
   (let [r0 (engine/call :make-runtime opts)
-        n (run-episode-count)]
-    (loop [r r0 ep 0 rows [] lats []]
+        n (run-episode-count)
+        sc/*flip-after* (or (:flip-after *run-opts*) nil)]
+    (loop [r r0 ep 0 rows [] lats [] first-decision nil]
       (if (>= ep n)
-        {:runtime r :rows rows :latency lats}
-        (let [{:keys [runtime row latency]}
-              (run-episode-steps kind r ep seed)]
+        {:runtime r :rows rows :latency lats
+         :inference-start (:inference r0)
+         :first-decision first-decision}
+        (let [{:keys [runtime row latency] :as step}
+              (run-episode-steps kind r ep seed)
+              first-decision (or first-decision (:first-decision step))]
           (recur runtime (inc ep) (conj rows row)
-                 (into lats latency)))))))
+                 (into lats latency) first-decision))))))
 
 (defn- capacity-snapshots [r]
   {:spatial-pooler (engine/call :spatial-pooler-snapshot (:spatial-pooler r))
@@ -115,13 +124,65 @@
      :inference-novelty-mass
      (double (or (get-in tel [:inference :novelty-mass]) 0.0))}))
 
+(defn- emission-evidence [inf]
+  (reduce + 0.0
+          (map #(double (get % :n 0.0))
+               (vals (get-in inf [:emission :states] {})))))
+
+(defn- distribution-delta [a b]
+  (let [a (or a {}) b (or b {})
+        ks (distinct (concat (keys a) (keys b)))]
+    (reduce + 0.0
+            (map #(Math/abs (- (double (get b % 0.0))
+                               (double (get a % 0.0)))) ks))))
+
+(defn- structural-coupling-counts [inf]
+  (let [ids (:level-ids inf)
+        parts (:partitions inf)]
+    (vec (for [l (range (dec (count ids)))
+               :let [part (get parts (inc l))]]
+           (if part
+             (ip/seed-coupling-counts part (nth ids l) (nth ids (inc l)))
+             {})))))
+
+(defn- count-total [counts]
+  (reduce + 0.0 (mapcat #(map (comp double val) %) counts)))
+
+(defn- coupling-learning-evidence [inf]
+  (max 0.0 (- (count-total (get-in inf [:learner :model :coupling-counts]))
+              (count-total (structural-coupling-counts inf)))))
+
+(defn- learning-canary [start runtime first-decision seed]
+  (let [end (:inference runtime)
+        lg0 (get-in start [:learner :model :log-G])
+        lg1 (get-in end [:learner :model :log-G])
+        nc0 (get-in start [:learner :model :coupling-counts])
+        nc1 (get-in end [:learner :model :coupling-counts])
+        em0 (emission-evidence start)
+        em1 (emission-evidence end)
+        ap1 (get-in runtime [:decision :selection :scores])]
+    {:seed seed
+     :log-g-before lg0 :log-g-after lg1
+     :log-g-changed? (not= lg0 lg1)
+     :coupling-counts-before nc0 :coupling-counts-after nc1
+     :coupling-counts-changed? (not= nc0 nc1)
+     :coupling-learning-delta (- (coupling-learning-evidence end)
+                                 (coupling-learning-evidence start))
+     :emission-evidence-before em0 :emission-evidence-after em1
+     :emission-evidence-delta (- em1 em0)
+     :action-posterior-before first-decision
+     :action-posterior-after ap1
+     :action-posterior-delta (distribution-delta first-decision ap1)}))
+
 (defn- run-trial [kind config seed]
   (let [opts (sc/runtime-opts kind config seed)
-        {:keys [runtime rows latency]} (run-episodes kind opts seed)]
+        {:keys [runtime rows latency inference-start first-decision]}
+        (run-episodes kind opts seed)]
     {:metrics (trial-metrics rows runtime)
      :telemetry (:telemetry runtime) :episode-rows rows
      :state-bytes (safe-bytes runtime)
      :step-latency-ms (engine/call :summary-stats latency)
+     :learning-canary (learning-canary inference-start runtime first-decision seed)
      :inference-caps
      (select-keys (:inference (:telemetry runtime))
                   [:coupling-entries :emission-bits :outer-sweeps])
@@ -188,6 +249,7 @@
    :per-seed (seed-means rows)
    :inference-caps (caps-summary rows)
    :latency (arm-capacity rows)
+   :learning-canary (vec (keep #(get-in % [:result :learning-canary]) rows))
    :learning-diagnostics
    (engine/call :learning-diagnostics
                 (vec (mapcat :episode-rows rows)))})

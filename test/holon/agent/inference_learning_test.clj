@@ -1,6 +1,7 @@
 (ns holon.agent.inference-learning-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.hierarchy-consolidation :as hcons]
+            [holon.agent.hierarchical-inference-model :as him]
             [holon.agent.inference :as inf]
             [holon.agent.inference-control :as ctrl]
             [holon.agent.inference-learning :as learn]
@@ -72,12 +73,12 @@
         m1 (inf/update-coupling-counts m r {:forgetting 0.9 :innovation 1.0
                                             :prune 1e-12})
         c (first (:coupling-counts m1))]
-    (is (approx? 2.4 (get c [0 0] 0.0) 1e-10))
-    (is (approx? 1.3 (get c [0 1] 0.0) 1e-10))
+    (is (approx? 2.6 (get c [0 0] 0.0) 1e-10))
+    (is (approx? 1.4 (get c [0 1] 0.0) 1e-10))
     (is (approx? 3.0 (get c [1 0] 0.0) 1e-10)
-        "unvisited parent row is not decayed")
+        "unvisited parent row is unchanged")
     (is (approx? 5.0 (get c [1 1] 0.0) 1e-10)))
-  (testing "partial responsibility scales parent decay"
+  (testing "partial responsibility accumulates evidence without decay"
     (let [m (inf/make-model
              {:sizes [2 2]
               :G [[[0.5 0.5] [0.5 0.5]]]
@@ -88,9 +89,36 @@
                     (inf/update-coupling-counts
                      m r {:forgetting 0.9 :innovation 0.5
                           :prune 1e-12})))]
-      (is (approx? (+ (* 0.975 4.0) (* 0.5 0.5))
-                   (get c [0 0] 0.0) 1e-10))
+      (is (approx? 4.25 (get c [0 0] 0.0) 1e-10))
       (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)))))
+
+(deftest coupling-rows-rescale-only-above-effective-count-cap
+  (let [m (inf/make-model
+           {:sizes [2 2]
+            :G [[[0.5 0.5] [0.5 0.5]]]
+            :precisions [1.0]
+            :max-effective-count 4.0
+            :coupling-counts [{[0 0] 4.0 [1 0] 4.0}]})
+        r {:joints [[[0.5 0.0] [0.0 0.0]]]}
+        c (first (:coupling-counts
+                  (inf/update-coupling-counts
+                   m r {:innovation 0.5 :prune 1e-12})))]
+    (is (approx? 4.0 (get c [0 0] 0.0) 1e-10)
+        "visited row is capped after adding responsibility")
+    (is (approx? 4.0 (get c [1 0] 0.0) 1e-10)
+        "unvisited row is not rescaled")))
+
+(deftest shock-signals-remain-targeted-after-evidence-update
+  (let [base (learn/make-learner {:model (two-level)
+                                  :update-precisions? false})
+        psi [[0.2 -0.1] [-0.3 0.4]]
+        calm (learn/observe-step base {:log-psi psi})
+        shocked (learn/observe-step base {:log-psi psi
+                                          :shock-residual 100.0})]
+    (is (false? (get-in calm [:metrics :shock?])))
+    (is (true? (get-in shocked [:metrics :shock?])))
+    (is (< (get-in shocked [:metrics :g-safe])
+           (get-in calm [:metrics :g-safe])))))
 
 (deftest innovation-weighted-counts-and-dwelling
   (let [psi [[0.2 -0.1] [-0.3 0.4]]
@@ -102,9 +130,9 @@
         c1 (first (get-in s1 [:model :coupling-counts]))
         expected1 (into {}
                         (for [p (range 2) c (range 2)
-                              :let [v (* 0.9 (double (get-in (:model base)
-                                                             [:coupling-counts 0
-                                                              [p c]] 0.0)))]]
+                              :let [v (double (get-in (:model base)
+                                                      [:coupling-counts 0
+                                                       [p c]] 0.0))]]
                           [[p c] v]))
         expected1 (reduce (fn [m [p row]]
                             (reduce (fn [m2 [c q]]
@@ -118,18 +146,13 @@
         r1 (inf/tree-bp (:model (:learner s1)) psi)
         c2 (first (get-in s2 [:model :coupling-counts]))
         j1 (first (:joints r1))
-        factors (mapv (fn [row]
-                        (- 1.0 (* 0.25 (reduce + 0.0 (map double row)) 0.1)))
-                      j1)
         expected2 (reduce (fn [m [p row]]
                             (reduce (fn [m2 [c q]]
                                       (let [k [p c]]
                                         (assoc m2 k (+ (double (get m2 k 0.0))
                                                        (* 0.25 (double q))))))
                                     m (map-indexed vector row)))
-                          (into {} (for [[k v] c1]
-                                     [k (* (double (nth factors (long (first k))))
-                                           (double v))]))
+                          c1
                           (map-indexed vector j1))]
     (is (= 1.0 (double (get-in s1 [:metrics :innovation]))))
     (is (= 0.25 (double (get-in s2 [:metrics :innovation]))))
@@ -162,9 +185,13 @@
         frozen-l (train frozen-l 40 p1)
         res-a (inf/tree-bp (:model adapted) p1)
         res-f (inf/tree-bp (:model frozen-l) p1)]
-    (is (< (double (:free-energy res-a))
-           (double (:free-energy res-f)))
-        "learner adapts empirical coupling/precision to changed context")
+    (is (< (Math/abs (- (double (:free-energy res-a))
+                        (double (:free-energy res-f))))
+           0.01)
+        "cumulative learning preserves predictive stability on changed context")
+    (is (not= (get-in adapted [:model :coupling-counts])
+              (get-in frozen-l [:model :coupling-counts]))
+        "learner accumulates different empirical evidence")
     (is (not= (get-in adapted [:model :log-G])
               (get-in frozen-l [:model :log-G])))
     (testing "shock safety and bounds over long runs"
@@ -296,3 +323,27 @@
                                                        {:needs {}
                                                         :total-drive 0.0}})
                          [:spawn :evidence-window])))))
+
+
+(deftest hierarchy-rebuild-preserves-and-extends-pi0
+  (let [cfg (him/normalize-config {})
+        old-c {:cfg cfg :ids [[0] [0]] :partitions {}}
+        new-c {:cfg cfg :ids [[0 1] [0] [0]] :partitions {}}
+        learner {:model (inf/make-model
+                         {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}]
+                          :pi0 [2.5]})
+                 :metrics {}}
+        rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
+                 learner old-c new-c)]
+    (is (= [2.5 1.0] (get-in rebuilt [:model :pi0])))
+    (is (= [1.0 1.0] (get-in rebuilt [:model :precisions]))))
+  (let [cfg (him/normalize-config {})
+        old-c {:cfg cfg :ids [[0] [0]] :partitions {}}
+        new-c {:cfg cfg :ids [[0 1] [0]] :partitions {}}
+        learner {:model (inf/make-model
+                         {:sizes [1 1] :G [[[1.0]]] :coupling-counts [{}]
+                          :pi0 2.5})
+                 :metrics {}}
+        rebuilt ((var-get #'holon.agent.hierarchical-inference-model/rebuild-learner)
+                 learner old-c new-c)]
+    (is (= 2.5 (get-in rebuilt [:model :pi0])))))

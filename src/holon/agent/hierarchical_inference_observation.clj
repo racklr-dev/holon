@@ -2,7 +2,7 @@
   "Observation projection, state-channel potentials and per-block attention
   maps for hierarchical active inference."
   (:require [holon.canonical :as canon]
-            [holon.sensorimotor :as sm]))
+            [holon.agent.emission :as em]))
 
 (set! *unchecked-math* true)
 
@@ -42,7 +42,7 @@
             scaled (mapv #(* extra (/ (double %) (double total))) sizes)
             floors (mapv #(long (Math/floor (double %))) scaled)
             used (reduce + floors)
-            order (vec (sort-by (fn [[i s f]] [(- (double s) (double (nth floors i)))
+            order (vec (sort-by (fn [[i s _]] [(- (double s) (double (nth floors i)))
                                                (long i)])
                                 (map-indexed (fn [i f] [i f (nth sizes i)])
                                              scaled)))
@@ -61,13 +61,40 @@
 (defn observe-bits [inf ctx]
   (let [bits (vec (sort (distinct (filter #(and (integer? %)
                                                   (<= 0 (long %) (dec (long (:width inf)))))
-                                              (or (:features ctx) (:spatial-columns ctx) [])))))
+                                              (or (:spatial-columns ctx) (:features ctx) [])))))
         cap (long (get-in (:config inf) [:max-observe-bits]))
         groups (block-groups bits (observe-blocks inf ctx))
         quotas (allocate-quotas (mapv count groups) cap)]
     (if (<= (count bits) cap)
       bits
       (vec (sort (distinct (mapcat sample-block-bits groups quotas)))))))
+
+(defn- columns-for-cells [cells-per-column cells]
+  (let [cpc (max 1 (long (or cells-per-column 1)))]
+    (vec (sort (distinct (map #(quot (long %) cpc) cells))))))
+
+(defn- burst-rate-for [htm]
+  (let [cpc (get-in htm [:params :cells-per-column] 1)
+        active (get htm :active-cells)
+        previous (get htm :prev-predicted-cells)]
+    (if (and active previous (pos? (count active)))
+      (let [active-cols (columns-for-cells cpc active)
+            previous-cols (set (columns-for-cells cpc previous))
+            bursts (count (remove previous-cols active-cols))]
+        (/ (double bursts) (double (count active-cols))))
+      0.0)))
+
+(defn observation-packet
+  "Separate SP observation evidence from TM prior predictions and winner-cell
+  trajectory context. Only :emission-bits may enter P(observation|state)."
+  [inf ctx]
+  (let [htm (:htm ctx)
+        cpc (get-in htm [:params :cells-per-column] 1)]
+    {:emission-bits (observe-bits inf ctx)
+     :predicted-columns (when (:predicted-cells htm)
+                          (columns-for-cells cpc (:predicted-cells htm)))
+     :context-bits (vec (sort (distinct (map long (:winner-cells htm)))))
+     :burst-rate (burst-rate-for htm)}))
 
 (defn- current-regions [ctx]
   (or (get-in ctx [:regions :regions])
@@ -127,28 +154,20 @@
         raw (or (:active-state-indices inf) (range n))]
     (filterv #(and (integer? %) (<= 0 (long %) (dec (long n)))) raw)))
 
-(defn- bit-predictive [em active q bit]
-  (let [alpha (double (:alpha0 em 1.0))
-        beta (double (:beta0 em 1.0))]
-    (loop [i 0 wsum 0.0 psum 0.0]
-      (if (< i (count active))
-        (let [s (long (nth active i))
-              qi (double (get q s 0.0))
-              node (get-in em [:states s])
-              n (double (:n node 0.0))
-              c (double (get-in node [:counts (long bit)] 0.0))
-              p (/ (+ alpha c) (+ alpha beta n))]
-          (recur (inc i) (+ wsum qi) (+ psum (* qi p))))
-        (if (pos? wsum) (/ psum wsum) 0.5)))))
+(defn- state-block-ll [em state block bits predicted-bits]
+  (get (em/block-log-likelihoods
+        em state [block] bits {:predicted-bits predicted-bits})
+       (:id block) 0.0))
 
-(defn- block-attention [{:keys [em active q bits pi nov]}]
-  (let [pbar (if (and em (seq bits) (pos? (reduce + 0.0 q)))
-               (/ (reduce + 0.0 (map #(bit-predictive em active q %) bits))
-                  (double (count bits)))
-               (let [act (if (seq bits) (min 1.0 (/ (double (count bits)) 4.0)) 0.5)]
-                 (- 1.0 (* 0.5 act))))
-        precision (max 0.0 (min 1.0 (* pi (+ 0.2 (* 0.8 pbar)))))
-        surprise (max 0.0 (min 1.0 (* nov (+ 0.2 (* 0.8 (- 1.0 pbar))))))]
+(defn- block-attention [{:keys [em active q block bits predicted-bits pi nov]}]
+  (let [ll (reduce + 0.0
+                   (for [s active]
+                     (* (double (get q s 0.0))
+                        (state-block-ll em s block bits predicted-bits))))
+        surprise (max (double (or nov 0.0))
+                      (min 1.0 (- (double ll))))
+        precision (max 0.0 (min 2.0 (* (double pi)
+                                       (em/precision-gain surprise))))]
     [precision surprise]))
 
 (defn- block-attention-entry [inf ctx b]
@@ -160,7 +179,10 @@
                {:em (:emission inf)
                 :active (attention-active inf)
                 :q (attention-belief inf ctx)
+                :block block
                 :bits bits
+                :predicted-bits (get-in ctx [:observation-packet
+                                              :predicted-columns])
                 :pi (double (or (:pi-control m) 1.0))
                 :nov (double (or (:novelty-mass m) 0.0))})]
     [b {:precision p :surprise s}]))

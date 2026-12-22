@@ -35,6 +35,30 @@
     "In one transaction: replaces each part in the map `parts`, inserts or
     replaces `rows` by id, and deletes the rows with ids in `deleted`."))
 
+(defprotocol EpisodicStore
+  (append-episodes! [store episodes]
+    "Fold and append canonical episode rows in one atomic operation.")
+  (query-episodes [store query]
+    "Return a deterministic bounded sequence of episodes matching `query`.")
+  (update-episode-stats! [store updates]
+    "Atomically update repeat, recall, recency, and salience statistics.")
+  (prune-episodes! [store opts]
+    "Prune bounded per-cell histories and roll fine evidence upward."))
+
+(defprotocol EpisodicQueryAccounting
+  (query-episodes-accounted [store query]
+    "Return {:rows [...] :scanned n}, where scanned counts candidates examined
+    by the store rather than only matching rows returned to the caller."))
+
+(defn query-episodes-with-stats
+  "Query with examined-row accounting when the host supports it. Other hosts
+  retain the compatible fallback of counting rows returned by the query."
+  [episodic-store query]
+  (if (satisfies? EpisodicQueryAccounting episodic-store)
+    (query-episodes-accounted episodic-store query)
+    (let [rows (vec (query-episodes episodic-store query))]
+      {:rows rows :scanned (count rows)})))
+
 (defn ->text "A part as text, for a host to store." [v] (pr-str v))
 (defn <-text "A part from its text." [s] (when s (edn/read-string s)))
 

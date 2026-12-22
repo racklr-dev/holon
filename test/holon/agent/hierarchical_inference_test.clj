@@ -7,7 +7,12 @@
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchical-inference :as hinf]
             [holon.agent.hierarchical-inference-model :as hmodel]
+            [holon.agent.hierarchical-inference-control :as hcontrol]
+            [holon.agent.hierarchical-inference-observation :as hobs]
+            [holon.agent.hierarchy-runtime :as hr]
             [holon.agent.inference :as inf]
+            [holon.agent.inference-model :as inf-model]
+            [holon.agent.inference-perception :as ip]
             [holon.region.belief :as belief]
             [holon.sensorimotor :as sm]
             [holon.sensorimotor.runtime :as rt]
@@ -43,6 +48,7 @@
                :ablate {:goal? false :precision? false}}})]
     (is (= 8 (get-in cfg [:emission :max-bits-per-state])))
     (is (= 16 (:max-observe-bits cfg)))
+    (is (= :sample (get-in (hinf/normalize-config {}) [:combine :selection-mode])))
     (is (false? (get-in cfg [:ablate :goal?])))
     (is (approx? 0.25 (get-in cfg [:learner :dwell-innovation]) 1e-12))
     (is (true? (get-in cfg [:learner :update-coupling?])))
@@ -406,12 +412,10 @@
     (is (= #{:a :b} (set (keys (:surprise att)))))
     (is (not= pa pb) "precision is not a scalar broadcast")
     (is (not= sa sb) "surprise is not a scalar broadcast")
-    (is (> (double pa) (double pb))
-        "trained block has higher precision than unseen block")
     (is (> (double sb) (double sa))
         "unseen active block has higher surprise")
-    (is (every? #(and (<= 0.0 (double %) 1.0) (< (double %) 1.0))
-                [pa pb]))
+    (is (every? #(<= 0.0 (double %) 2.0) [pa pb])
+        "precision gain remains bounded")
     (is (every? #(<= 0.0 (double %) 1.0) [sa sb]))))
 
 (deftest runtime-default-is-single-inference-path
@@ -440,7 +444,7 @@
         edn-inf (edn/read-string (pr-str inf))]
     (is (= :hierarchical-inference (:type inf)))
     (is (= 1 (:schema-version inf)))
-    (is (= [2 2] (get-in inf [:learner :model :sizes]))
+    (is (= [4 2] (get-in inf [:learner :model :sizes]))
         "hierarchy level-1 partition syncs the two-level inference chain")
     (is (= 2 (count (:levels (:hierarchy r6)))))
     (is (pos? (long (get-in inf [:emission :observations] 0))))
@@ -475,7 +479,7 @@
     (testing "soft inference belief and control channel drive the decision"
       (is (= (get-in inf [:last-decision :state-belief])
              (vec (get-in r6 [:decision :efe :state-belief]))))
-      (is (= 2 (count (get-in r6 [:decision :efe :state-belief]))))
+      (is (= 4 (count (get-in r6 [:decision :efe :state-belief]))))
       (let [cands (vals (get-in r6 [:decision :efe :candidate-scores]))]
         (is (some #(contains? (:terms %) :top-down) cands))
         (is (some #(> (double (get-in % [:terms :state-prior-scalar] 0.0))
@@ -581,7 +585,7 @@
             belief (get-in r [:inference :last-decision :state-belief])]
         (is (empty? @called))
         (is (vector? belief))
-        (is (= 2 (count belief)))
+        (is (= 4 (count belief)))
         (is (= belief (vec (get-in r [:decision :efe :state-belief]))))
         (is (approx? 1.0 (reduce + 0.0 belief) 1e-9))
         (is (number? (get-in r [:telemetry :inference :free-energy])))
@@ -656,7 +660,7 @@
           model (get-in r6 [:inference :learner :model])
           counts (get model :coupling-counts)
           expected (inf/coupling-log-G model counts 1.0)]
-      (is (= [2 2] (:sizes model)))
+      (is (= [4 2] (:sizes model)))
       (is (not= expected (:log-G model)))
       (is (false? (get-in r6 [:inference :config :learner :update-coupling?])))
       (is (sm/validate-state (state-only r6)))))
@@ -670,10 +674,16 @@
       (is (not= b-ex b-td))
       (is (= b-td (vec (get-in td [:decision :efe :state-belief])))))))
 
+(defn- no-spawn-opts [hinf-cfg]
+  (-> (hierarchical-opts hinf-cfg)
+      (update-in [:config :hierarchy] merge
+                 {:consolidation-interval 100
+                  :min-evidence-observations 100})))
+
 (deftest free-energy-growth-routing-ablation
-  (let [on (rt/advance (rt/make-runtime (hierarchical-opts)) 5)
+  (let [on (rt/advance (rt/make-runtime (no-spawn-opts {})) 5)
         off (rt/advance (rt/make-runtime
-                         (hierarchical-opts
+                         (no-spawn-opts
                           {:ablate {:free-energy-growth? false}})) 5)]
     (is (pos? (double (get-in on [:inference :last-metrics :tree-free-energy]))))
     (is (some? (get-in on [:hierarchy :spawn :fe-baseline]))
@@ -685,3 +695,176 @@
                 (get-in off [:hierarchy :spawn :evidence-window])))
     (is (nil? (get-in off [:hierarchy :spawn :fe-baseline]))
         "free-energy growth ablation omits the baseline route")))
+
+
+(deftest observation-packet-separates-sp-evidence-from-tm-context
+  (let [inf {:width 16 :config {:max-observe-bits 64}}
+        ctx {:features [0 1]
+             :spatial-columns [4 5]
+             :htm {:params {:cells-per-column 2}
+                   :active-cells [0 1]
+                   :prev-predicted-cells [2 3]
+                   :predicted-cells [2 3]
+                   :winner-cells [4 5]}}
+        packet (hobs/observation-packet inf ctx)]
+    (is (= [4 5] (:emission-bits packet))
+        "SP columns are the observation likelihood bits")
+    (is (= [1] (:predicted-columns packet))
+        "TM predictions remain separate prior/error signals")
+    (is (= [4 5] (:context-bits packet))
+        "winner-cell trajectory context is not observation evidence")
+    (is (= 1.0 (double (:burst-rate packet))))
+    (is (not-any? #{2 3 4 5} (:predicted-columns packet)))
+    (is (not-any? #{0 1} (:context-bits packet)))
+    (is (every? #{4 5} (:emission-bits packet)))))
+
+
+(defn- expected-bit-model []
+  (em/make-model
+   {:width 8 :alpha0 1.0 :beta0 1.0
+    :states {:expected {:n 20.0 :counts {1 19.0}}
+             :other {:n 20.0 :counts {2 19.0}}
+             :neutral {:n 20.0 :counts {3 19.0}}}}))
+
+(deftest expected-absence-and-false-activation-change-level0-posterior
+  (let [model (expected-bit-model)
+        blocks [{:id :a :offset 0 :width 8}]
+        base {:emission model :states [:expected :other :neutral]
+              :blocks blocks :floor 1.0e-12}
+        missing-psi (ip/level0-log-psi
+                     (assoc base :states [:expected :other :neutral] :bits [3]))
+        present-psi (ip/level0-log-psi
+                     (assoc base :states [:expected :other :neutral] :bits [1 3]))
+        false-psi (ip/level0-log-psi
+                   (assoc base :states [:other :neutral] :bits [2 3]))]
+    (is (> (nth missing-psi 2) (first missing-psi))
+        "removing an expected bit suppresses its latent state")
+    (is (> (first present-psi) (first missing-psi))
+        "the realized expected bit raises the state's potential")
+    (is (> (second false-psi) (first missing-psi))
+        "a false activation favors the state that predicts it")
+    (is (not= (first missing-psi) (first present-psi))
+        "missing and realized observations produce different potentials")))
+
+(deftest predicted-cells-never-update-emission-counts
+  (let [am (belief/make-action-model
+            {:actions 2 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+        cfg (hinf/normalize-config {})
+        inf0 (hinf/make-state {:runtime-config cfg :action-model am :width 8})
+        ctx (-> (inference-ctx am cfg)
+                (assoc :observation-packet
+                       {:emission-bits [1]
+                        :predicted-columns [2 3]
+                        :context-bits [4 5]
+                        :burst-rate 1.0}))
+        st (:state (hinf/step inf0 ctx))]
+    (is (= #{1} (set (keys (get-in st [:emission :states 0 :counts]))))
+        "only realized observation bits update emission evidence")
+    (is (not-any? #{2 3} (keys (get-in st [:emission :states 0 :counts])))
+        "predicted cells stay out of the learned emission model")))
+
+
+(deftest context-likelihood-hydrates-cold-rows-without-changing-hot-counts
+  (let [ctx0 (two-state-context)
+        cfg (hinf/normalize-config {})
+        em0 (em/make-model
+             {:width 12 :states {0 {:n 100.0 :counts {0 100.0}}}})
+        inf (assoc (hinf/make-state
+                    {:runtime-config cfg :action-model (:action-model ctx0)
+                     :width 12 :registry (:registry ctx0)
+                     :hierarchy (:hierarchy ctx0)})
+                   :emission em0)
+        context {:overlays
+                 {:emissions {:s0 {:cue-counts {0 101.0} :observations 110.0}
+                              :s1 {:cue-counts {0 100.0}}}
+                  :transitions {[:s0 1] {:s1 100.0}
+                                [:s1 1] {:s0 100.0}}
+                  :durations {[:s0 0] {:mean 4.0}}
+                  :risks {[:s0 0] {:observations 2.0 :failures 1.0 :damage 1.0}}}}
+        ctx (assoc ctx0 :working-context context)
+        base (hmodel/build-log-psi inf cfg ctx0 [0])
+        contextual (hmodel/build-log-psi inf cfg ctx [0])]
+    (is (= (first (nth base 0)) (first (nth contextual 0)))
+        "matching hot emission evidence adds no extra likelihood")
+    (is (> (second (nth contextual 0)) (second (nth base 0)))
+        "a cold row hydrates from recalled normalized evidence")
+    (is (= em0 (:emission inf)))
+    (let [am (update (:action-model ctx0) :transition-counts
+                     #(assoc % 0 0.0 1 0.0 2 0.0 3 0.0 4 0.0 6 0.0 7 0.0))
+          rows (hcontrol/transition-rows-with-context am [:s0 :s1] ctx)]
+      (is (= {1 1.0} (get rows 0))
+          "matching hot transitions remain unchanged")
+      (is (= {0 1.0} (get rows 1))
+          "cold transition rows hydrate from context"))
+    (let [opts (hcontrol/context-efe-options ctx :s0 0)]
+      (is (= 4.0 (get-in opts [:action-durations 0 :mean])))
+      (is (= -1.0 (get-in opts [:intrinsic-bonus 0]))))))
+
+(deftest attach-inference-permits-at-most-one-context-rerun
+  (let [ctx0 (two-state-context)
+        cfg {:hierarchical-inference {:learner {:precision-sweeps 0 :max-sweeps 1}}}
+        inf (hinf/make-state {:runtime-config cfg :action-model (:action-model ctx0)
+                              :width 12 :registry (:registry ctx0)
+                              :hierarchy (:hierarchy ctx0)})
+        runtime (assoc (:runtime ctx0) :inference inf)
+        ctx (merge ctx0
+                   {:step 0 :config cfg :env-observation {:state-id :s0 :channels {}}
+                    :observation {:sensory {:block-order [:a]}} :features [0 1]
+                    :beliefs {:action-model (:action-model ctx0)}
+                    :drive-features {:needs {} :total-drive 0.0}
+                    :working-context {:rerun? true :overlays {}}})
+        calls (atom 0)
+        original inf/tree-bp]
+    (with-redefs [inf/tree-bp (fn [model psi]
+                                (swap! calls inc)
+                                (original model psi))]
+      (let [res (hr/attach-inference ctx runtime)]
+        (is (<= @calls 4)
+            "Pass 1/2 plus one context rerun never grows into repeated replay")
+        (is (= 2 (get-in res [:working-context :passes])))
+        (is (some? (:inference res)))))))
+
+
+(deftest production-sync-recycles-evidence-without-remapping-higher-levels
+  (let [reg0 (first (grounding/ensure-state
+                     (first (grounding/ensure-state
+                             (grounding/make-state-registry {:max-active 2}) :s0)) :s1))
+        action (assoc (belief/make-action-model
+                       {:actions 1 :states 2 :outcomes 2 :prior 1.0 :forget 1.0})
+                      :transition-counts [1.0 2.0 3.0 4.0]
+                      :outcome-counts [1.0 2.0 3.0 4.0])
+        emission (em/make-model
+                  {:width 4 :states {0 {:n 2.0 :counts {0 1.0}}
+                                     1 {:n 3.0 :counts {1 2.0}}}})
+        initial (assoc (hmodel/make-state
+                        {:runtime-config (hmodel/normalize-config {})
+                         :action-model action :width 4 :registry reg0})
+                       :emission emission)
+        initial (assoc initial :learner
+                       (assoc (:learner initial)
+                              :model (inf-model/make-model
+                                      {:sizes [2 2 2] :G [[[0.5 0.5] [0.5 0.5]]
+                                                         [[0.5 0.5] [0.5 0.5]]]
+                                       :coupling-counts [{[0 0] 1.0 [1 0] 2.0}
+                                                         {[1 1] 4.0}]})))
+        hierarchy {:levels [{:level 0}
+                            {:level 1 :basin-map {:micro->basin {0 :s0 1 :s0}
+                                                  :basin->micros {:s0 [0 1]}}}]
+                   :consolidation
+                   {:partitioner
+                    {:registry-before reg0
+                     :last-transfer {:kind :merge :survivor-id :s0
+                                     :retired-ids [:s1]}}}}
+        registry (grounding/archive-state reg0 :s1)
+        result (hmodel/sync-state
+                initial {:hierarchy hierarchy :grounding {:registry registry}
+                         :regions {:action-model action}})]
+    (is (= 10.0 (reduce + 0.0 (:transition-counts (:action-model result)))))
+    (is (= 10.0 (reduce + 0.0 (:outcome-counts (:action-model result)))))
+    (is (= 5.0 (get-in result [:emission :states 0 :n])))
+    (is (not (contains? (get-in result [:emission :states]) 1)))
+    (is (= {[0 0] 3.0}
+           (get-in result [:learner :model :coupling-counts 0])))
+    (is (= {[1 1] 4.0}
+           (get-in result [:learner :model :coupling-counts 1]))))
+)

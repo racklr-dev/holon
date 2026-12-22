@@ -33,7 +33,8 @@
           :log-arbiter-precision 1.0
           :log-skill-weight 1.0
           :log-prob-floor 1.0e-12
-          :log-extra-weights {}}
+          :log-extra-weights {}
+          :selection-mode :argmax}
          overrides))
 
 (deftest arbiter-proposal-preserves-precision-and-variance
@@ -249,7 +250,8 @@
                           :log-habitual-warmup 10.0
                           :log-efe-precision 1.0
                           :log-precision-floor 0.0
-                          :log-prob-floor 1.0e-12}}
+                          :log-prob-floor 1.0e-12
+                          :selection-mode :argmax}}
           r0 (decision/decide base)
           r20 (decision/decide
                (assoc-in base [:habitual :step] 20))]
@@ -374,7 +376,13 @@
     (is (map? (:selection @seen)))
     (is (map? (:efe @seen))))
   (testing "unified log-linear policy is the runtime path and distill is default"
-    (let [base (synthetic-opts)
+    (let [base (update (synthetic-opts) :env
+                       (fn [env]
+                         (update env :step
+                                 (fn [step-fn]
+                                   (fn [e a]
+                                     (assoc (step-fn e a) :terminal? true))))))
+          base (assoc-in base [:config :consolidation :enabled?] true)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step rt/step))
@@ -389,10 +397,16 @@
           "distill can be disabled explicitly")
       (is (not= (:weights (:habitual r0)) (:weights (:habitual off))))))
   (testing "distill active changes habitual weights and tracks step"
-    (let [base (synthetic-opts)
+    (let [base (update (synthetic-opts) :env
+                       (fn [env]
+                         (update env :step
+                                 (fn [step-fn]
+                                   (fn [e a]
+                                     (assoc (step-fn e a) :terminal? true))))))
+          base (assoc-in base [:config :consolidation :enabled?] true)
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
-                    rt/step (rt/step) (rt/step)))
+                    rt/step))
           on (run {:habitual-distill-rate 0.5
                    :habitual-distill-min-confidence 0.3
                    :habitual-distill-min-margin 0.0
