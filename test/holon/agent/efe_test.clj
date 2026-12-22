@@ -106,7 +106,7 @@
         s1 (get-in sel [:candidate-scores 1])
         d1 (efe/step-efe m 1 [0.5 0.5] [0.0 0.0] opts)
         t1 (:terms d1)]
-    (is (= :recursive-efe-rollout (:method sel)))
+    (is (= :reactive-efe-rollout (:method sel)))
     (is (= 2 (:horizon sel)))
     (is (< (double (:efe s1)) (double (:efe s0)))
         "informative action has lower EFE (higher score) under equal marginal outcomes")
@@ -130,6 +130,44 @@
         (is (= [1] (:action-vector sel2)))
         (is (= [1] (sm/decode-action-sdr as (:action-sdr sel2))))
         (is (= (vec (:action-sdr sel2)) (vec (sm/encode-action-sdr as [1]))))))))
+
+(defn- reactive-test-model []
+  (assoc
+   (model-from
+    [[[0.5 0.5] [0.9 0.1] [0.1 0.9]]
+     [[0.5 0.5] [0.1 0.9] [0.9 0.1]]]
+    [[[0.0 0.5 0.5] [0.0 1.0 0.0] [0.0 0.0 1.0]]
+     [[1.0 0.0 0.0] [0.0 1.0 0.0] [0.0 0.0 1.0]]])
+   :prior 1e-9))
+
+(deftest efe-reactive-policy-selects-different-continuations-after-different-observations
+  (let [m (reactive-test-model)
+        opts {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 1.0
+              :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0
+              :beam-width 2}
+        result (efe/rollout m opts)
+        candidate (get-in result [:candidate-scores 0])
+        policy (:policy candidate)
+        branches (:branches policy)
+        branch0 (first (filter #(= 0 (:observation %)) branches))
+        branch1 (first (filter #(= 1 (:observation %)) branches))]
+    (is (= :reactive-efe-rollout (:method result)))
+    (is (= 2 (count branches)))
+    (is (= 0 (:action branch0)))
+    (is (= 1 (:action branch1)))
+    (is (approx= 0.9 (nth (:state-belief branch0) 1)))
+    (is (approx= 0.1 (nth (:state-belief branch0) 2)))
+    (is (approx= 0.1 (nth (:state-belief branch1) 1)))
+    (is (approx= 0.9 (nth (:state-belief branch1) 2)))
+    (is (approx= (+ (* 0.5 (double (:value branch0)))
+                    (* 0.5 (double (:value branch1))))
+                 (double (:total policy))))
+    (is (= result (efe/rollout m opts)))
+    (is (= [0 0] (:continuation candidate))
+        "the maximum-probability primary path remains a flat action sequence")
+    (let [open-loop (efe/rollout m (assoc opts :reactive? false))]
+      (is (= :recursive-efe-rollout (:method open-loop)))
+      (is (nil? (get-in open-loop [:candidate-scores 0 :policy]))))))
 
 (deftest efe-preferences-costs-and-horizon-rollout
   (let [m (model-from

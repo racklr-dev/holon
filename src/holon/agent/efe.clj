@@ -13,6 +13,7 @@
   Default-off opt-in namespace; all inputs/outputs are EDN-safe values."
   (:require [holon.agent.efe-extensions :as ext]
             [holon.agent.efe-math :as math]
+            [holon.agent.efe-reactive :as reactive]
             [holon.agent.preference :as preference]
             [holon.numeric :as numeric]
             [holon.region.belief :as belief]
@@ -285,6 +286,130 @@
                  (* gamma-pow (double (:gamma ctx)))
                  (+ (long evaluated) (count nodes))))))))
 
+(defn- reactive-step-discount [ctx step]
+  (if (:duration? ctx)
+    (double (:duration-discount step))
+    (double (:gamma ctx))))
+
+(defn- expand-reactive-level [ctx paths remaining depth next-id evaluated]
+  (let [candidates (vec
+                    (for [path paths
+                          action (:cont-actions ctx)
+                          :let [step (continuation-step ctx action (:state path) depth)
+                                _ (vswap! evaluated inc)]]
+                      {:id (:id path) :path path :action action :step step
+                       :branches []}))
+        selected (vec (take (long (:beam-width ctx))
+                            (sort-by (fn [node]
+                                       [(+ (double (:rank (:path node) 0.0))
+                                           (double (get-in node [:step :terms :total-efe])))
+                                        (long (:action node)) (long (:id node))])
+                                     candidates)))
+        expanded (if (<= (long remaining) 1)
+                   selected
+                   (mapv
+                    (fn [node]
+                      (let [{:keys [branches mass]}
+                            (reactive/observation-branches
+                             (:prep ctx) (:action node)
+                             (get-in node [:step :next-state-belief]) (:opts ctx))
+                            children (mapv
+                                      (fn [branch]
+                                        (let [id (long @next-id)]
+                                          (vswap! next-id inc)
+                                          (assoc branch :id id :options []
+                                                 :state (:state-belief branch)
+                                                 :rank (+ (double (:rank (:path node) 0.0))
+                                                          (double (get-in node [:step :terms :total-efe]))))))
+                                      branches)]
+                        (assoc node :branches children :observation-mass mass)))
+                    selected))
+        by-parent (group-by :id expanded)]
+    (mapv (fn [path]
+            (assoc path :options (vec (get by-parent (:id path) []))))
+          paths)))
+
+(defn- reactive-option-evaluation [ctx node child-values]
+  (let [step (:step node)
+        action (:action node)
+        immediate (double (get-in step [:terms :total-efe]))
+        branches (mapv (fn [branch]
+                         (assoc branch :policy
+                                (get child-values (:id branch)
+                                     {:action nil :value 0.0 :sequence [] :steps []})))
+                       (:branches node))
+        expected (reduce + 0.0
+                         (map (fn [branch]
+                                (* (double (:probability branch))
+                                   (double (get-in branch [:policy :value]))))
+                              branches))
+        primary (first branches)]
+    {:action action
+     :value (+ immediate (* (reactive-step-discount ctx step) expected))
+     :sequence (into [action] (get-in primary [:policy :sequence] []))
+     :steps (into [step] (get-in primary [:policy :steps] []))
+     :branches branches
+     :observation-mass (double (:observation-mass node 1.0))}))
+
+(defn- reactive-level-evaluation [ctx paths child-values]
+  (into {}
+        (for [path paths
+              :let [best (first
+                          (sort-by (fn [option]
+                                     [(double (:value option)) (:sequence option)])
+                                   (mapv #(reactive-option-evaluation
+                                           ctx % child-values)
+                                         (:options path))))]]
+          [(:id path)
+           (or best {:action nil :value 0.0 :sequence [] :steps [] :branches []
+                     :observation-mass 1.0})])))
+
+(defn- reactive-tree-evaluation [ctx levels]
+  (reduce (fn [values paths]
+            (merge values (reactive-level-evaluation ctx paths values)))
+          {} (reverse levels)))
+
+(defn- reactive-best-continuation
+  [ctx action state remaining depth]
+  (if (<= (long remaining) 0)
+    {:total 0.0 :sequence [] :steps [] :branches [] :evaluated 0}
+    (let [evaluated (volatile! 0)
+          next-id (volatile! 0)
+          {:keys [branches mass]} (reactive/observation-branches
+                                   (:prep ctx) action state (:opts ctx))
+          initial (mapv (fn [branch]
+                          (let [id (long @next-id)]
+                            (vswap! next-id inc)
+                            (assoc branch :id id :options []
+                                   :state (:state-belief branch) :rank 0.0)))
+                        branches)
+          levels (loop [paths initial level remaining node-depth depth result []]
+                   (let [parents (expand-reactive-level
+                                  ctx paths level node-depth next-id evaluated)
+                         result (conj result parents)]
+                     (if (<= (long level) 1)
+                       result
+                       (recur (vec (mapcat (fn [parent]
+                                             (mapcat :branches (:options parent)))
+                                           parents))
+                              (dec (long level)) (inc (long node-depth)) result))))
+          values (reactive-tree-evaluation ctx levels)
+          results (mapv (fn [path]
+                          (let [policy (get values (:id path))]
+                            (assoc path :action (:action policy)
+                                   :value (:value policy) :policy policy
+                                   :sequence (:sequence policy) :steps (:steps policy))))
+                        (first levels))
+          primary (first results)
+          expected (reduce + 0.0
+                           (map (fn [branch]
+                                  (* (double (:probability branch))
+                                     (double (:value branch))))
+                                results))]
+      {:total (* (double (:initial-discount ctx)) expected)
+       :sequence (vec (:sequence primary)) :steps (vec (:steps primary))
+       :branches results :observation-mass mass :evaluated @evaluated})))
+
 (defn- step-terms-projection [st]
   (select-keys (:terms st)
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
@@ -354,6 +479,7 @@
 (defn- rollout-ctx [model opts setup]
   (assoc setup :prep (prepare-model model) :opts opts
                :evaluated (volatile! 0)
+               :reactive? (not= false (:reactive? opts))
                :duration? (ext/duration-opts? opts)))
 
 (defn- root-step [ctx a]
@@ -368,22 +494,29 @@
 
 (defn- rollout-candidate [ctx a]
   (let [step (root-step ctx a)
-        cont (beam-best-continuation
-              {:prep (:prep ctx)
-               :cont-actions (:cont-actions ctx)
-               :prefs (:prefs ctx) :opts (:opts ctx)
-               :gamma (:gamma ctx) :beam-width (:beam-width ctx)
-               :duration? (:duration? ctx)
-               :initial-discount (:duration-discount step)}
-              (:next-state-belief step)
-              (dec (long (:horizon ctx))))
-        _ (vswap! (:evaluated ctx) + (inc (long (:evaluated cont))))]
-    (build-candidate ctx a step cont)))
+        cont-ctx {:prep (:prep ctx)
+                  :cont-actions (:cont-actions ctx)
+                  :prefs (:prefs ctx) :opts (:opts ctx)
+                  :gamma (:gamma ctx) :beam-width (:beam-width ctx)
+                  :duration? (:duration? ctx)
+                  :initial-discount (if (:duration? ctx)
+                                      (:duration-discount step)
+                                      1.0)}
+        remaining (dec (long (:horizon ctx)))
+        cont (if (:reactive? ctx)
+               (reactive-best-continuation cont-ctx a (:next-state-belief step)
+                                           remaining 1)
+               (beam-best-continuation cont-ctx (:next-state-belief step) remaining))
+        _ (vswap! (:evaluated ctx) + (inc (long (:evaluated cont))))
+        candidate (build-candidate ctx a step cont)]
+    (if (:reactive? ctx)
+      (update candidate 1 assoc :policy cont)
+      candidate)))
 
 (defn- rollout-result [ctx setup candidates]
   (let [fin (rollout-final ctx candidates)
         ordered (:ordered fin)]
-    {:method :recursive-efe-rollout
+    {:method (if (:reactive? ctx) :reactive-efe-rollout :recursive-efe-rollout)
      :fallback? (boolean (some #(get-in % [1 :fallback?]) ordered))
      :step-methods (vec (sort (distinct (mapcat #(get-in % [1 :step-methods]) ordered))))
      :horizon (:horizon setup) :beam-width (:beam-width setup)
