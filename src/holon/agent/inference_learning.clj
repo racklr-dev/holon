@@ -1,7 +1,8 @@
 (ns holon.agent.inference-learning
   "Online learning for the hierarchical active-inference engine: sparse
   coupling counts N_l updated from exact pairwise posteriors with event
-  innovation weighting and forgetting, empirical G_l resynchronized from
+  innovation weighting, targeted forgetting and per-visit evidence caps, empirical
+  G_l resynchronized from
   counts, bounded precision learning, partition seeding/transfer across
   hierarchy splits/merges, CUSUM shock/damage safety attenuation and tree
   free-energy routing into hierarchy consolidation growth evidence."
@@ -232,7 +233,7 @@
 (defn observe-step
   "Observe one perception step with unary `:log-psi`. Computes exact tree BP,
   updates sparse coupling counts with innovation weight (1.0 on state change
-  or boundary crossing, h while dwelling) and forgetting, resynchronizes log-G
+  or boundary crossing, h while dwelling) and per-visit evidence caps, resynchronizes log-G
   from counts, optionally runs bounded precision learning, advances the CUSUM
   shock detector, and computes control precision with shock/damage/floor/
   recovery safety attenuation. Returns {:learner :model :result :metrics}."

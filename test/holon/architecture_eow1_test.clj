@@ -66,22 +66,18 @@
         (is (= :external-state (get-in r2 [:grounding :current-id])))
         (is (nil? (get-in r2 [:grounding :registry :id->state fine-id])))))))
 
-(deftest htm-winner-bits-folded-and-runtime-burst-safe
+(deftest htm-active-bits-preserve-burst-density
   (let [default-htm-bits (var-get (resolve 'holon.sensorimotor.runtime/default-htm-bits))
         htm {:params {:cells-per-column 2}
              :active-cells (long-array (range 16))
              :winner-cells (long-array [17 31 129])}]
-    (is (= [1 15] (vec (default-htm-bits htm 16)))
-        "winner cells are sparse and folded into descriptor width")
-    (is (= [] (vec (default-htm-bits {:active-cells (long-array [0 1 2])
-                                      :winner-cells (long-array [])} 4)))
-        "burst steps without winners do not flood active cells")
+    (is (= (vec (range 16)) (vec (default-htm-bits htm 16)))
+        "active cells preserve burst density without modulo folding")
+    (is (= [0 1 2] (vec (default-htm-bits {:active-cells (long-array [0 1 2])
+                                           :winner-cells (long-array [])} 4)))
+        "burst steps expose active cells even when no winner was selected")
     (is (= [] (vec (default-htm-bits nil 4)))))
   (let [base (synthetic-opts)
-        space (:feature-space base)
-        desc (:descriptor base)
-        htm-width (long (or (get-in desc [:blocks :htm :width]) 16))
-        htm-offset (long (or (get-in desc [:blocks :htm :offset]) 0))
         tm4 (tm/sequence-memory
              {:column-count 16 :cells-per-column 4
               :min-threshold 4 :activation-threshold 4
@@ -93,8 +89,11 @@
               :action-input-size (:n (:action-space base)) :seed 42})
         opts (assoc-in base [:initial :htm] tm4)
         r0 (rt/make-runtime opts)
+        desc (get-in r0 [:holon.sensorimotor.runtime/config :descriptor])
+        htm-width (long (get-in desc [:blocks :htm :width]))
+        htm-offset (long (get-in desc [:blocks :htm :offset]))
         rs (->> (iterate rt/step r0) (take 5) rest)]
-    (is (= space space))
+    (is (= 64 htm-width) "descriptor covers every TM cell")
     (doseq [r rs]
       (let [phi (vec (get-in r [:decision :phi]))
             n (long (:n desc))]

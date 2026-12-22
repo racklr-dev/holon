@@ -31,7 +31,9 @@
             [holon.region.state :as rst]
             [holon.scope.runtime :as srt]
             [holon.sensorimotor :as sm]
-            [holon.sensory :as sensory]))
+            [holon.sensory :as sensory]
+            [holon.spatial.online :as online]
+            [holon.store :as store]))
 
 (set! *unchecked-math* true)
 
@@ -89,7 +91,7 @@
 (defn- default-htm-bits [htm width]
   (let [w (long width)]
     (if (and (map? htm) (pos? w))
-      (vec (sort (distinct (map #(mod (long %) w) (seq (:winner-cells htm))))))
+      (vec (sort (distinct (map long (seq (:active-cells htm))))))
       [])))
 
 (defn- default-region-bits [regions width]
@@ -151,6 +153,25 @@
                                         :else [])]]
                        [bid bits]))]
     (habitual/joint-sdr descriptor blocks)))
+
+(defn- fit-htm-layout [layout htm]
+  (let [columns (long (get-in htm [:params :column-count] 0))
+        cells-per-column (long (get-in htm [:params :cells-per-column] 1))
+        cells (* columns cells-per-column)
+        descriptor (:descriptor layout)
+        blocks (vec (sort-by :offset (vals (:blocks descriptor {}))))]
+    (if (and (pos? cells)
+             (some #(and (= :htm (:modality %))
+                         (< (long (:width %)) cells)) blocks))
+      (assoc layout :descriptor
+             (sm/feature-space-descriptor
+              (mapv (fn [block]
+                      (let [b (select-keys block [:id :kind :width :modality])]
+                        (if (= :htm (:modality block))
+                          (update b :width max cells)
+                          b)))
+                    blocks)))
+      layout)))
 
 (defn- region-entity-id [config ctx]
   (or (when-let [f (:regions-entity-fn config)] (f ctx))
@@ -229,9 +250,20 @@
   (let [eo (:env-observation ctx)]
     (or (:state-id eo) (:decision-state eo))))
 
+(defn- alias-state-id [ctx]
+  (when-let [{:keys [parent-id context-bits]} (:alias-proposal ctx)]
+    (let [registry (get-in ctx [:grounding :registry])
+          model-states (get-in ctx [:beliefs :action-model :states])
+          capacity (long (min (long (:max-active registry 0))
+                              (long (or model-states Long/MAX_VALUE))))
+          free? (seq (:free-indices registry))]
+      (when (or free? (< (long (:next-index registry 0)) capacity))
+        [:context-alias parent-id (vec context-bits)]))))
+
 (defn- grounding-state-ids
   [{:keys [env-result grounding state-fn next-fn ctx]}]
-  (let [sid (or (get-in env-result [:transition :state-id])
+  (let [sid (or (alias-state-id ctx)
+                (get-in env-result [:transition :state-id])
                 (when state-fn (state-fn ctx))
                 (obs-state-id ctx)
                 (when-not state-fn (:scope-fine-id ctx))
@@ -401,35 +433,24 @@
         (and (contains? focus-set :hierarchy/goal)
              (= "goal" (namespace bid))))))
 
-(defn- bit-in-block? [b blk]
-  (let [lo (long (:offset blk))]
-    (and (>= (long b) lo)
-         (< (long b) (+ lo (long (:width blk)))))))
-
-(defn- focused-block-features [space features focus]
+(defn- focus-observation-precisions [space focus config]
   (let [fs (set focus)
-        direct (filter #(focus-direct-block-match? fs (:id %))
-                       (vals (:blocks space)))]
-    ;; Focus gating is opt-in and only explicit block/namespace focus keys
-    ;; perform subset gating; agenda need ids never filter unrelated sensory
-    ;; modalities/tiles (they still bias drive blocks via
-    ;; the shared descriptor/drive-features path).
-    (if (empty? direct)
-      features
-      (let [filtered (filter (fn [bit] (some #(bit-in-block? bit %) direct))
-                             features)]
-        (if (and (contains? fs :hierarchy/goal) (empty? filtered))
-          features
-          filtered)))))
+        direct (set (filter #(focus-direct-block-match? fs (:id %))
+                            (vals (:blocks space))))
+        unfocused (max 0.0 (min 1.0 (double (or (:unfocused-precision config)
+                                                0.25))))]
+    (if (and (:focus-gating? config) (seq focus) (seq direct))
+      (into {}
+            (for [block (vals (:blocks space))]
+              [(:id block) (if (contains? direct block) 1.0 unfocused)]))
+      {})))
 
 (defn- gate-features [space features focus config]
   (let [raw (cond
               (:focus-gate-fn config)
               ((:focus-gate-fn config) {:features (vec features) :focus (vec focus)
                                         :space space :config config})
-              (or (not (:focus-gating? config)) (empty? focus))
-              features
-              :else (focused-block-features space features focus))
+              :else features)
         xs (mapv long raw)
         n (long (or (:n space) 0))]
     (when-not (every? #(and (>= (long %) 0) (< (long %) n)) xs)
@@ -591,9 +612,10 @@
                   :else (or (:decision-state (:env-observation ctx)) 0))
           A (long (:actions model))
           belief (get-in ctx [:inference-decision :state-belief])
-          base-opts (decision-efe-opts
-                     {:state state :belief belief :prefs prefs
-                      :action-space action-space :bonus []})
+          base-opts (merge (:efe-opts config)
+                           (decision-efe-opts
+                            {:state state :belief belief :prefs prefs
+                             :action-space action-space :bonus []}))
           base-opts (merge base-opts (preference-provider-opts config ctx))
           opts (hierarchy-runtime/decision-efe-opts config ctx base-opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
@@ -607,10 +629,22 @@
 
 (defn- standard-learn [config ctx]
   (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
-        hab0 (:habitual ctx)]
+        hab0 (:habitual ctx)
+        action (:action ctx)]
     (if-not learn?
       {:habitual hab0}
-      {:habitual (update hab0 :step (fnil inc 0))})))
+      (if-not (and hab0 (integer? action))
+        {:habitual (update hab0 :step (fnil inc 0))}
+        (let [phi (vec (or (:phi ctx) []))
+              next-phi (or (get-in ctx [:env-result :next-phi]) phi)
+              greedy (or (get-in ctx [:efe :chosen])
+                         (get-in ctx [:selection :chosen]) action)]
+          {:habitual
+           (habitual/learn
+            hab0 phi action (double (or (:reward ctx) 0.0)) next-phi
+            (boolean (:terminal? ctx))
+            {:greedy-action greedy
+             :eta-scale (hierarchy-runtime/learning-gain config ctx)})})))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -786,17 +820,19 @@
   (when-not (map? opts)
     (fail! "make-runtime expects an options map" {:opts opts}))
   (let [aspace (:action-space opts)
-        layout (hierarchy-runtime/effective-layout
-                opts (:descriptor opts) (:feature-space opts))
+        initial (or (:initial opts) {})
+        layout (fit-htm-layout
+                (hierarchy-runtime/effective-layout
+                 opts (:descriptor opts) (:feature-space opts))
+                (:htm initial))
         space (:space layout)
         descriptor (:descriptor layout)
         env-spec (:env opts)
         env0 (clone-state (env-initial env-spec))
-        initial (or (:initial opts) {})
         dist-defaults {:habitual-distill-rate 0.15
-                       :habitual-distill-min-confidence 0.0
-                       :habitual-distill-min-margin 0.0
-                       :habitual-distill-max-uncertainty 1.0
+                       :habitual-distill-min-confidence 0.75
+                       :habitual-distill-min-margin 0.1
+                       :habitual-distill-max-uncertainty 0.25
                        :habitual-distill-max-delta 0.1}
         cfg (hierarchy-runtime/augment-config
              (merge {:validate? false}
@@ -1026,8 +1062,10 @@
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
         selection (:selection ctx)
-        candidate (get-in selection [:candidate-scores action])
-        grounded (get-in ctx [:grounding :last-grounded])
+        efe (:efe ctx)
+        candidate (get-in efe [:candidate-scores action])
+        grounded (or (:realized-transition ctx)
+                     (get-in ctx [:grounding :last-grounded]))
         last-event (last (get-in ctx [:hierarchy :events]))
         option-id (get-in ctx [:hierarchy :active :option])
         option-level (get-in ctx [:hierarchy :active :top-level] 0)
@@ -1053,7 +1091,7 @@
      :realized-utility reward :reward reward
      :phi (vec (or (:phi ctx) []))
      :target-probs (or (:scores selection) {})
-     :margin (double (or (:margin selection) 0.0))
+     :margin (double (or (:margin efe) (:margin selection) 0.0))
      :uncertainty (double (or (:planning-uncertainty selection)
                               (:uncertainty selection)
                               (get-in ctx [:efe :uncertainty]) 0.0))
@@ -1068,6 +1106,20 @@
      :shock? (boolean (or (:shock? (:env-result ctx))
                           (get-in ctx [:inference :last-metrics :shock?])))}))
 
+(defn- enqueue-realized-step [state item]
+  (let [previous (last (:pending state))
+        max-steps (long (get-in state [:config :max-replay-steps] 64))
+        state (if previous (update state :pending #(vec (butlast %))) state)
+        item (if previous
+               (let [steps (concat (or (:steps previous)
+                                       [(dissoc previous :steps)])
+                                   [(dissoc item :steps)])]
+                 (-> (merge previous item)
+                     (assoc :trajectory-id (:trajectory-id previous)
+                            :steps (vec (take-last max-steps steps)))))
+               item)]
+    (consolidation/enqueue-realized! state item)))
+
 (defn- update-consolidation [state ctx terminal? step-no]
   (if-not state
     nil
@@ -1076,8 +1128,7 @@
                       (assoc :quiet-reason nil)
                       (assoc-in [:counters :consolidations] 0))
                   state)
-          state (consolidation/enqueue-realized!
-                 state (realized-trajectory ctx step-no))
+          state (enqueue-realized-step state (realized-trajectory ctx step-no))
           last-event (last (get-in ctx [:hierarchy :events]))
           kind (if terminal? :terminal (:kind last-event))
           quiet (consolidation/quiet-boundary?
@@ -1180,11 +1231,12 @@
                                    (+ base next-state) 0.0)))))
     0.0))
 
-(defn- score-working-context [ecfg ctx env0 action-id env-result step-no]
+(defn- score-working-context [ecfg ctx _env0 action-id env-result step-no]
   (let [working (:working-context ctx)
         outcome (or (:outcome env-result)
                     (get-in ctx [:grounding :last-grounded :outcome]))
-        external-state (:state env0)
+        external-state (or (get-in ctx [:grounding :last-grounded :state-id])
+                           (hierarchy-runtime/observation-state-id ctx))
         registry (get-in ctx [:grounding :registry])
         state-index (if (integer? external-state)
                       external-state
@@ -1294,7 +1346,10 @@
         ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
                    :env-observation env-obs :observation sm-obs
                    :sensory-observation (:sensory sm-obs)
-                   :features features :needs needs :drives drives
+                   :features features
+                   :observation-precisions
+                   (focus-observation-precisions space gate-focus ecfg)
+                   :needs needs :drives drives
                    :need-values need-values :drive-features drive-features
                    :total-drive total-drive :agenda agenda0
                    :prev-action (:prev-action runtime)
@@ -1321,7 +1376,7 @@
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
         activation-burst (double (tm-burst-fraction tm'))
-        ctx2 (assoc ctx1 :htm tm')
+        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst)
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
@@ -1337,10 +1392,7 @@
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
-        agenda1 (next-agenda {:agenda-state agenda-state
-                              :drive-features drive-features
-                              :ecfg ecfg :runtime runtime})
-        ctx3a (assoc ctx3 :agenda agenda1)
+        ctx3a (assoc ctx3 :agenda agenda0)
         pending-prev (:grounding-pending runtime)
         close (when (and pending-prev (:grounding ctx3a))
                 (close-grounding-pending ctx3a pending-prev))
@@ -1354,8 +1406,14 @@
         beliefs' (if-let [am (:action-model regions')]
                    (assoc (:beliefs runtime) :action-model am)
                    (:beliefs runtime))
+        layout0 (:spatial-layout runtime)
+        layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
+        layout' (if (and layout0 layout-state-id)
+                  (online/step layout0 [layout-state-id])
+                  layout0)
         ctx4-pre (with-spacetime-frames
-                  (assoc ctx3b :regions regions' :beliefs beliefs') step-no)
+                  (cond-> (assoc ctx3b :regions regions' :beliefs beliefs')
+                    layout' (assoc :spatial-layout layout')) step-no)
         [ctx4-work _working-state retrieval-tel]
         (attach-working-context runtime ecfg ctx4-pre step-no)
         prepared-hierarchy (when rt-hierarchy
@@ -1504,6 +1562,7 @@
                     :terminal? terminal?
                     :next-env env' :pipeline pipe'
                     :grounding grounding' :need-deltas deltas
+                    :realized-transition pending-tr
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
         learn-fn (require-collab collab :learn)
@@ -1562,6 +1621,13 @@
            :action-model (:action-model beliefs2)
            :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
            :inference-model (get-in inference' [:learner :model])})
+        _ (when (and quiet-consolidate? (:quiet-reason consolidation')
+                     (:episodic-store ecfg))
+            (store/prune-episodes! (:episodic-store ecfg) {:now-tick step-no}))
+        layout-final (if (and layout' quiet-consolidate?
+                              (:quiet-reason consolidation'))
+                       (online/consolidate layout')
+                       layout')
         htm-final (if terminal? (tm/reset (:tm consolidated)) (:tm consolidated))
         consolidation'' (:state consolidated)
         habitual-final (:habitual consolidated)
@@ -1585,7 +1651,7 @@
                       :need-values next-values
                       :prev-need-values (if terminal? {} need-values)
                       :drive-features drive-features'
-                      :agenda agenda1
+                      :agenda agenda0
                       :grounding grounding'
                       :observation sm-obs
                       :pipeline pipe'
@@ -1616,6 +1682,7 @@
                           (assoc retrieval-tel :context-gain
                                  (double (:context-gain working-after-outcome 0.0))))
         state1 (cond-> state1
+                 layout-final (assoc :spatial-layout layout-final)
                  hierarchy-final (assoc :hierarchy hierarchy-final)
                  inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)

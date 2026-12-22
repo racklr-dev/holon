@@ -233,8 +233,10 @@
                  model res {:forgetting 0.5 :innovation 2.0 :prune 0.1})
         counts (first (:coupling-counts updated))]
     (doseq [p (range 2) c (range 2)]
-      (let [expected (+ (double (get (first (:coupling-counts model))
-                                     [p c] 0.0))
+      (let [visited? (pos? (reduce + 0.0 (map double (get-in res [:joints 0 p]))))
+            expected (+ (* (if visited? 0.5 1.0)
+                           (double (get (first (:coupling-counts model))
+                                        [p c] 0.0)))
                         (* 2.0 (double (get-in res [:joints 0 p c]))))]
         (if (> expected 0.1)
           (is (approx? expected (double (get counts [p c] 0.0)) 1e-12))

@@ -1,7 +1,7 @@
 (ns holon.agent.inference-policy
   "Unified log-linear policy posterior over one decision_fusion step:
   habitual warmup prior, EFE likelihood, arbiter raw precision relative to
-  prior-var (Thompson scores preferred, never mean-normalized), spread-scaled
+  prior-var (Thompson scores preferred, never mean-normalized), calibrated
   skill evidence and counterfactual TM scores with pred denominator. Confident
   posteriors can be distilled into habitual weights; the selected action and
   apical prediction are sent back to TM to close the motor error loop."
@@ -87,7 +87,7 @@
   the candidate's prior total precision over its active feature count (summed
   feature variances are normalized by k*prior-var, never divided by the
   action mean or double-counting prior-var)."
-  ([proposal] (arbiter-term-proposal proposal 0.01))
+  ([proposal] (arbiter-term-proposal proposal (or (:prior-var proposal) 0.01)))
   ([proposal prior-var]
    (when-not (map? proposal)
      (invalid! "arbiter proposal must be a map" {:arbiter proposal}))
@@ -99,13 +99,13 @@
       :normalized? true})))
 
 (defn skill-term-proposal
-  "Normalize a skill proposal and scale centered scores by its spread."
+  "Normalize a skill proposal without multiplying scores by their own spread."
   [proposal]
   (when-not (map? proposal)
     (invalid! "skill proposal must be a map" {:skill proposal}))
   (let [scores (score-map :skill (proposal-raw-scores proposal))
         spread (nonneg :skill-spread (get proposal :spread 1.0))]
-    {:scores (into {} (for [[a s] scores] [a (* spread (double s))]))
+    {:scores scores
      :spread spread
      :spread-scaled? true}))
 

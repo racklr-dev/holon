@@ -220,11 +220,9 @@
       (< (long observations)
          (long (or (:min-observations opts) 1)))))
 
-(defn- latent-efe [pv info w fallback?]
-  (if fallback?
-    (double (:pragmatic pv))
-    (- (* (double (:rw w)) (double (:pragmatic pv)))
-       (* (double (:iw w)) (double info)))))
+(defn- latent-efe [pv info w _fallback?]
+  (- (* (double (:rw w)) (double (:pragmatic pv)))
+     (* (double (:iw w)) (double info))))
 
 (defn- step-cost-duration [opts action]
   (let [cost (cost-of-action (:costs opts) action)
@@ -290,7 +288,7 @@
   (let [w (term-weights opts)
         fb? (fallback-step? observations opts)
         latent (latent-efe pv info w fb?)
-        pn (if fb? 0.0 (double pn-raw))
+        pn (double pn-raw)
         cd (step-cost-duration opts action)
         td (ext/top-down-term (ext/state-prior-plan opts (count b)) b-next)
         ad (ext/anti-dwell-plan opts b b-next)

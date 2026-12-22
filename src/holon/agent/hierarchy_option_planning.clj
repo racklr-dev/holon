@@ -484,6 +484,7 @@
                       {:pm pm :common common :ctx ctx :cfg cfg
                        :duration? (ext/duration-opts? common)
                        :belief-map (inferred-belief ctx pm)
+                       :root-basin basin
                        :root-state root-state
                        :eval-count (atom 0)})]
       {:rctx rctx :pm pm :scalars scalars :basin basin})))
@@ -502,17 +503,18 @@
                               :root-bonus (root-bonus pm cfg root-state oid)
                               :plans plans :horizon horizon})]))))
 
-(defn- basin-option-row [pm b idx]
+(defn- basin-option-row [pm b oid root-basin]
   (let [sidx (get (:basin-index pm) b)
-        oids (get-in pm [:state-options b] [])
-        oid (nth oids (long idx) nil)]
+        oid (if (= oid (sm/stay-option-id root-basin))
+              (sm/stay-option-id b)
+              oid)]
     (when (and (some? sidx) (some? oid))
       (let [row (get-in pm [:rows-by-index [(long sidx) oid]])]
         (when row {:state-index (long sidx) :oid oid :row row})))))
 
 (defn- basin-root-entry
-  [rctx {:keys [idx plans horizon]} b q]
-  (when-let [br (basin-option-row (:pm rctx) b idx)]
+  [rctx {:keys [idx oid plans horizon]} b q]
+  (when-let [br (basin-option-row (:pm rctx) b oid (:root-basin rctx))]
     (let [pm (:pm rctx) cfg (:cfg rctx)
           sidx (:state-index br)
           res (root-candidate
@@ -522,40 +524,74 @@
                 :plans plans :horizon horizon})]
       {:basin b :mass (double q) :result res})))
 
-(defn- root-summary [contribs mass idx]
-  (let [total (/ (reduce + 0.0
-                         (map #(* (double (:mass %))
-                                  (double (get-in % [:result :efe])))
-                              contribs))
-                 mass)
+(defn- outcome-entropy [probs]
+  (- (reduce + 0.0
+             (map (fn [p]
+                    (let [p (double p)]
+                      (if (pos? p) (* p (Math/log p)) 0.0)))
+                  probs))))
+
+(defn- belief-outcome-info [contribs mass]
+  (let [rows (mapv #(get-in % [:result :trace 0 :outcome-dist]) contribs)]
+    (if (and (seq rows)
+             (every? sequential? rows)
+             (apply = (map count rows)))
+      (let [weights (mapv #(/ (double (:mass %)) mass) contribs)
+            mix (apply mapv (fn [& ps]
+                              (reduce + 0.0 (map * weights ps)))
+                       rows)
+            conditional (reduce + 0.0 (map #(* (double %1)
+                                               (outcome-entropy %2))
+                                           weights rows))]
+        (max 0.0 (- (outcome-entropy mix) conditional)))
+      0.0)))
+
+(defn- root-summary [contribs mass idx info-weight]
+  (let [expected (/ (reduce + 0.0
+                            (map #(* (double (:mass %))
+                                     (double (get-in % [:result :efe])))
+                                 contribs))
+                    mass)
+        info (belief-outcome-info contribs mass)
+        adjustment (* (double info-weight) info)
+        total (- expected adjustment)
         rep (:result
              (first (sort-by (fn [c] [(- (double (:mass c)))
                                       (canon/canonical-key (:basin c))])
                              contribs)))]
-    (assoc rep :action (long idx)
-           :efe total :score (- (double total))
-           :basin-weights (into {}
-                                (for [c contribs]
-                                  [(:basin c) (/ (double (:mass c)) mass)])))))
+    (-> rep
+        (assoc :action (long idx)
+               :efe total :score (- (double total))
+               :basin-weights (into {}
+                                    (for [c contribs]
+                                      [(:basin c) (/ (double (:mass c)) mass)])))
+        (update :terms
+                (fn [terms]
+                  (assoc terms
+                         :info-gain info
+                         :efe (- (double (:efe terms)) adjustment)
+                         :total-efe (- (double (:total-efe terms)) adjustment)))))))
 
-(defn- belief-root-candidate [rctx belief {:keys [idx plans horizon]}]
-  (let [ctl {:idx idx :plans plans :horizon horizon}
-        contribs (vec (keep (fn [[b q]] (basin-root-entry rctx ctl b q))
+(defn- belief-root-candidate [rctx belief {:keys [idx oid plans horizon]}]
+  (let [ctl {:idx idx :oid oid :plans plans :horizon horizon}
+        contribs (vec (keep (fn [[b q]]
+                              (when (pos? (double q))
+                                (basin-root-entry rctx ctl b q)))
                             belief))
         mass (reduce + 0.0 (map :mass contribs))]
     (when (pos? mass)
-      (root-summary contribs mass idx))))
+      (root-summary contribs mass idx
+                    (get-in rctx [:common :info-gain-weight] 1.0)))))
 
 (defn- plan-candidates-belief [rctx oids plans horizon]
-  (let [belief (:belief-map rctx)
-        n (count oids)]
+  (let [belief (:belief-map rctx)]
     (into {}
-          (keep (fn [idx]
+          (keep (fn [[idx oid]]
                   (when-let [res (belief-root-candidate
-                                  rctx belief {:idx idx :plans plans
+                                  rctx belief {:idx idx :oid oid :plans plans
                                                :horizon horizon})]
                     [(long idx) res])))
-          (range n))))
+          (map-indexed vector oids))))
 
 (defn option-rollout
   "Run option-aware multi-hop EFE rollout from `level`'s current basin over

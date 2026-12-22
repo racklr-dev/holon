@@ -375,7 +375,7 @@
     (is (some? r1))
     (is (map? (:selection @seen)))
     (is (map? (:efe @seen))))
-  (testing "unified log-linear policy is the runtime path and distill is default"
+  (testing "unified log-linear policy is the runtime path and distillation is configurable"
     (let [base (update (synthetic-opts) :env
                        (fn [env]
                          (update env :step
@@ -386,13 +386,15 @@
           run (fn [cfg]
                 (-> (rt/make-runtime (update base :config merge cfg))
                     rt/step rt/step))
-          r0 (run {})
+          r0 (run {:habitual-distill-min-confidence 0.0
+                   :habitual-distill-min-margin 0.0
+                   :habitual-distill-max-uncertainty 1.0})
           off (run {:habitual-distill-rate 0.0})]
       (is (= :log-linear (get-in r0 [:decision :selection :combination-mode])))
       (is (contains? (:selection (:decision r0)) :policy-complexity))
       (is (contains? (:telemetry r0) :policy-complexity))
       (is (pos? (long (get-in r0 [:habitual :distill-step])))
-          "posterior distillation is active by default")
+          "posterior distillation runs when its confidence gates are relaxed explicitly")
       (is (zero? (long (or (get-in off [:habitual :distill-step]) 0)))
           "distill can be disabled explicitly")
       (is (not= (:weights (:habitual r0)) (:weights (:habitual off))))))

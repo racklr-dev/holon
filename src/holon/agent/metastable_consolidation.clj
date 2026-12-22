@@ -187,7 +187,7 @@
         last-tr (last transfers)]
     (-> c
         (assoc :partition new-part :registry (:registry commit)
-               :registry-before (:registry commit)
+               :registry-before (:registry-before commit)
                :pending-candidate nil :pending-count 0
                :history histories :transfers old-transfers
                :last-transfer last-tr

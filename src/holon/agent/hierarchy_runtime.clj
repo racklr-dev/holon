@@ -370,8 +370,7 @@
                            :registry reg :max-levels max-levels :apical-size w}))
             recall-bits (get-in ctx [:working-context :recall-bits])
             recall-bits (when (seq recall-bits)
-                          (goals/where-apical-bits reg level max-levels
-                                                   recall-bits w))]
+                          (goals/recall-apical-bits reg max-levels recall-bits w))]
         (vec (sort (distinct (concat goal-bits where-bits recall-bits)))))
       [])))
 
@@ -425,22 +424,18 @@
 
 (defn attach-inference
   "Run the hierarchical-inference observation update before the decision and
-  attach the updated state/decision overrides to ctx. An eligible context rerun
-  is capped at one and skips permanent learning."
+  attach the updated state/decision overrides to ctx."
   [ctx runtime]
   (let [inf (:inference runtime)
         res (when inf (hinf/step inf ctx))
-        rerun? (and res (get-in ctx [:working-context :rerun?]))
-        res (if rerun?
-              (hinf/step (:state res) (assoc ctx :skip-learning? true))
-              res)
-        passes (if res (if rerun? 2 1) 0)
+        passes (if res 1 0)
         inf' (or (:state res) inf)
         action-model (:action-model inf')]
     (cond-> (assoc ctx :inference inf')
       res (assoc :inference-decision (:decision res))
       action-model (assoc-in [:beliefs :action-model] action-model)
       action-model (assoc-in [:regions :action-model] action-model)
+      (:alias-proposal inf') (assoc :alias-proposal (:alias-proposal inf'))
       (get-in ctx [:working-context :rerun?])
       (assoc-in [:working-context :passes] passes))))
 
@@ -461,6 +456,18 @@
                        (:rng-state combine-cfg) (:seed combine-cfg) 42)))
       combine-cfg)))
 
+(defn- add-action-costs [base extra]
+  (cond
+    (empty? extra) base
+    (nil? base) extra
+    (number? base)
+    (reduce-kv (fn [m a c] (assoc m a (+ (double base) (double c)))) {} extra)
+    (map? base) (merge-with + base extra)
+    (sequential? base)
+    (reduce-kv (fn [m a c] (update m a (fnil + 0.0) (double c)))
+               (into {} (map-indexed vector base)) extra)
+    :else base))
+
 (defn decision-efe-opts [config ctx base-opts]
   (let [d (:inference-decision ctx)
         sp (:state-prior d)
@@ -470,8 +477,10 @@
       (assoc :state-prior sp
              :state-prior-precision
              (double (or (:state-prior-precision d) 0.0)))
+      (seq (:costs d))
+      (assoc :costs (add-action-costs (:costs base-opts) (:costs d)))
       (seq (:action-durations d))
-      (assoc :action-durations (:action-durations d))
+      (assoc :root-action-durations (:action-durations d))
       (seq (:intrinsic-bonus d))
       (assoc :intrinsic-bonus (:intrinsic-bonus d)))))
 

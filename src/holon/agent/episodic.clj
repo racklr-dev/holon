@@ -511,6 +511,40 @@
 (defn- all-sql-rows [conn]
   (mapv sql-row->episode (jdbc/fetch conn ["select * from episodes"])))
 
+(defn- sql-episodes-by-ids [conn ids]
+  (let [ids (vec (distinct ids))]
+    (if (empty? ids)
+      []
+      (let [marks (str/join "," (repeat (count ids) "?"))]
+        (mapv sql-row->episode
+              (jdbc/fetch conn
+                          (into [(str "select * from episodes where ep_id in (" marks ")")]
+                                ids)))))))
+
+(defn- sql-fold-candidates [conn row]
+  (let [sql (str "select * from episodes where level = ? and cell_id is ? "
+                 "and cell_p2 is ? and cell_p1 is ? and layout_epoch = ? "
+                 "and regime_epoch = ? and episode_number = ? and time_bucket = ? "
+                 "and state_id is ? and action_or_option is ? and outcome is ? "
+                 "and need_deltas = ? and failure_p = ? and payload = ? and landmark_p = ?")]
+    (mapv sql-row->episode
+          (jdbc/fetch
+           conn
+           [sql (long (:level row)) (:cell-id row) (:cell-p2 row) (:cell-p1 row)
+            (long (:layout-epoch row)) (long (:regime-epoch row))
+            (long (:episode-number row)) (long (:time-bucket row))
+            (some-> (:state-id row) store/->text)
+            (some-> (:action-or-option row) store/->text)
+            (some-> (:outcome row) store/->text)
+            (store/->text (:need-deltas row)) (if (:failure? row) 1 0)
+            (store/->text (:payload row)) (if (:landmark? row) 1 0)]))))
+
+(defn- append-sql-candidates [conn episodes]
+  (let [rows (mapv normalize-episode episodes)
+        by-id (sql-episodes-by-ids conn (map :ep-id rows))
+        by-fold (mapcat #(sql-fold-candidates conn %) rows)]
+    (vec (vals (into {} (map (juxt :ep-id identity) (concat by-id by-fold)))))))
+
 (defn- sql-filter [query]
   (let [fallback? (and (:epoch-fallback? query)
                        (or (contains? query :state-id)
@@ -565,7 +599,7 @@
   (reify store/EpisodicStore
     (append-episodes! [_ episodes]
       (locking lock
-        (let [result (append-rows (all-sql-rows conn) episodes)
+        (let [result (append-rows (append-sql-candidates conn episodes) episodes)
               stored (vec (vals (:stored result)))]
           (jdbc/atomic conn (write-sql-rows! conn stored))
           stored)))
@@ -575,7 +609,8 @@
     (update-episode-stats! [_ updates]
       (locking lock
         (let [result (update-rows (into (sorted-map)
-                                        (map (juxt :ep-id identity) (all-sql-rows conn)))
+                                        (map (juxt :ep-id identity)
+                                             (sql-episodes-by-ids conn (map :ep-id updates))))
                                   updates)]
           (jdbc/atomic conn (write-sql-rows! conn (:updated result)))
           (:updated result))))

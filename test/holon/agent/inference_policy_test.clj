@@ -89,7 +89,7 @@
                            :log-extra-weights {:tm-motor 0.25}))]
     (is (= :log-linear (:combination-mode sel)))
     (is (= :precision-weighted (:planning-mode sel)))
-    (is (= 0 (long (:action sel))))
+    (is (= 1 (long (:action sel))))
     (is (approx? 1.0 (reduce + 0.0 (vals (:scores sel))) 1e-9))
     (is (= (set [:efe :habitual :arbiter :skill :tm-motor])
            (set (keys (:proposal-scores sel)))))
@@ -165,9 +165,8 @@
         s0 (policy/policy-posterior
             (assoc base :skill (policy/skill-term-proposal
                                 {:scores {0 0.0 1 1.0} :spread 0.0})))
-        s2 (policy/policy-posterior
-            (assoc base :skill (policy/skill-term-proposal
-                                {:scores {0 0.0 1 1.0} :spread 2.0})))
+        skill (policy/skill-term-proposal {:scores {0 0.0 1 1.0} :spread 2.0})
+        s2 (policy/policy-posterior (assoc base :skill skill))
         hab (habit)
         warm0 (policy/policy-posterior
                {:efe {:scores {0 0.0 1 1.0} :uncertainty 0.0}
@@ -194,10 +193,12 @@
                {:efe strong-efe :habitual hab :phi [0]
                 :combine {:log-habitual-weight 0.0
                           :log-efe-precision 5.0}})]
+    (is (= {0 0.0 1 1.0} (:scores skill))
+        "skill scores are not multiplied by their own spread")
     (is (= 1 (long (:action s2))))
-    (is (< (double (get-in s0 [:scores 1]))
+    (is (= (double (get-in s0 [:scores 1]))
            (double (get-in s2 [:scores 1])))
-        "skill spread scales skill posterior influence")
+        "spread does not square centered skill logits")
     (is (= 1 (long (:action warm0)))
         "habit weight starts at zero during warmup")
     (is (= 0 (long (:action warm100)))

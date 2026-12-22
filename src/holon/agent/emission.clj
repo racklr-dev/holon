@@ -391,7 +391,7 @@
   (let [a (get-in model [:states survivor])
         b (get-in model [:states retired])]
     (cond
-      (and a b (= (long survivor) (long retired))) model
+      (= (long survivor) (long retired)) model
       (and a b)
       (let [n (+ (double (:n a)) (double (:n b)))
             counts (merge-with + (:counts a) (:counts b))]
@@ -400,4 +400,9 @@
                    (dissoc retired)
                    (assoc survivor
                           {:n n :counts counts :Z (baseline-Z model n counts)}))))
+      b
+      (assoc model :states
+             (-> (:states model) (dissoc retired) (assoc survivor b)))
+      a
+      (assoc model :states (dissoc (:states model) retired))
       :else model)))

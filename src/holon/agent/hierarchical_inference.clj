@@ -9,7 +9,8 @@
   (:require [holon.agent.hierarchical-inference-control :as hcontrol]
             [holon.agent.hierarchical-inference-model :as hmodel]
             [holon.agent.inference :as inf]
-            [holon.agent.inference-learning :as learn]))
+            [holon.agent.inference-learning :as learn]
+            [holon.agent.state-discovery :as state-discovery]))
 
 (set! *unchecked-math* true)
 
@@ -115,6 +116,8 @@
          :pending-signals nil :last-metrics metrics
          :last-decision decision))
 
+(declare discover-alias)
+
 (defn- complete-step
   [{:keys [synced cfg bits active learner1 result metrics0 ctx]}]
   (let [nov (hmodel/novelty-mass synced cfg bits)
@@ -130,8 +133,23 @@
                                 :emission emission :metrics metrics
                                 :decision decision :ctx ctx})
         attn (hcontrol/attention-maps state0 ctx)
-        state (assoc state0 :last-attention attn)]
+        state (discover-alias (assoc state0 :last-attention attn) ctx)]
     {:state state :decision decision :metrics metrics :attention attn}))
+
+(defn- discover-alias [inf-state ctx]
+  (let [packet (:observation-packet ctx)
+        parent-id (hmodel/observation-state-id ctx)
+        discovery (or (:state-discovery inf-state) (state-discovery/make-state))]
+    (if (and parent-id (seq (:context-bits packet))
+             (number? (:burst-rate packet)))
+      (let [{discovery-state :state proposal :proposal}
+            (state-discovery/consider-alias
+             discovery {:parent-id parent-id
+                        :context-bits (:context-bits packet)
+                        :burst-rate (:burst-rate packet)})]
+        (cond-> (assoc inf-state :state-discovery discovery-state)
+          proposal (assoc :alias-proposal proposal)))
+      inf-state)))
 
 (defn step
   "Run one hierarchical-inference observation/update step before the runtime

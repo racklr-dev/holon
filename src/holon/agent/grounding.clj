@@ -229,7 +229,7 @@
                :emission (emission/merge-states emission si ri)
                :inference-model (inference-model/merge-state-evidence
                                  inference-model si ri
-                                 (:parent-map current {0 {ri si}}))
+                                 (:parent-map current))
                :state-discovery (state-discovery/merge-states
                                  state-discovery survivor-id retired-id)
                :cache-invalidated true

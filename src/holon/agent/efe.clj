@@ -240,7 +240,7 @@
        :steps (conj (:steps path) step)})))
 
 (defn- step-options [ctx depth]
-  (assoc (dissoc (:opts ctx) :intrinsic-bonus)
+  (assoc (dissoc (:opts ctx) :intrinsic-bonus :root-action-durations)
          :depth (long depth) :horizon (:horizon ctx) :gamma (:gamma ctx)))
 
 (defn- continuation-step [ctx action state depth]
@@ -264,8 +264,8 @@
 (defn- beam-best-continuation
   "Beam search for the minimum cumulative total-EFE continuation sequence
   over `remaining` option steps. Continuation options strip the root
-  :intrinsic-bonus; duration-aware mode discounts each step by the accumulated
-  per-action duration-discount product."
+  :intrinsic-bonus and :root-action-durations; duration-aware mode discounts
+  each step by the accumulated per-action duration-discount product."
   [ctx b remaining]
   (if (<= (long remaining) 0)
     {:total 0.0 :sequence [] :steps [] :evaluated 0}
@@ -349,11 +349,14 @@
                :duration? (ext/duration-opts? opts)))
 
 (defn- root-step [ctx a]
-  (math/step-efe-prepared
-   (:prep ctx)
-   {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
-    :opts (assoc (:opts ctx) :depth 0
-                 :horizon (:horizon ctx) :gamma (:gamma ctx))}))
+  (let [opts (cond-> (assoc (:opts ctx) :depth 0
+                            :horizon (:horizon ctx) :gamma (:gamma ctx))
+               (contains? (:opts ctx) :root-action-durations)
+               (assoc :action-durations (:root-action-durations (:opts ctx))))]
+    (math/step-efe-prepared
+     (:prep ctx)
+     {:action a :state-belief (:b ctx) :preferences (:prefs ctx)
+      :opts opts})))
 
 (defn- rollout-candidate [ctx a]
   (let [step (root-step ctx a)

@@ -81,6 +81,7 @@
         [a1 p1] (habitual/arbiter-proposal a0 {0 [0 1] 1 [2 3]})
         a2 (arb/observe a1 1 [2 3] 1.0)
         [_ p2] (habitual/arbiter-proposal a2 {0 [0 1] 1 [2 3]})]
+    (is (= 0.04 (:prior-var p1)) "arbiter proposal preserves its custom prior variance")
     (is (= 0 (:action p1)))
     (is (= 1 (:action p2)))
     (is (number? (get-in p1 [:means 0])))

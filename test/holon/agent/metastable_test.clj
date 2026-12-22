@@ -159,6 +159,8 @@
         (is (= :pending (:status (:last-result c3))))
         (is (= p-new (:partition c4)))
         (is (= 2 (count (:basin->micros p-new))))
+        (is (= reg2 (:registry-before c4))
+            "pre-merge registry remains available to downstream evidence transfers")
         (is (= :merge (:kind tr)))
         (is (seq (:retired-ids tr)))
         (is (some? (:survivor-id tr)))

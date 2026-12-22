@@ -86,6 +86,26 @@
 (defn- pair-compute [model active-columns basal apical learn?]
   (tm/compute-pair model active-columns basal apical nil nil learn?))
 
+(deftest apical-modulation-primes-during-online-learning
+  (is (< (long (:reduced-basal-threshold tm/default-params))
+         (long (:activation-threshold tm/default-params))))
+  (let [model0 (tm/pair-memory
+                {:column-count 1 :cells-per-column 1
+                 :basal-input-size 2 :apical-input-size 1
+                 :activation-threshold 2 :reduced-basal-threshold 1
+                 :apical-activation-threshold 1
+                 :min-threshold 1 :apical-min-threshold 1
+                 :initial-permanence 0.6 :connected-permanence 0.5
+                 :use-apical-modulation-basal-threshold true})
+        [basal _] (conn/create-and-grow-segments
+                   (:basal model0) (:rng model0) [0] [0] 1 0.6)
+        [apical _] (conn/create-and-grow-segments
+                    (:apical model0) (:rng model0) [0] [0] 1 0.6)
+        model (assoc model0 :basal basal :apical apical)
+        out (tm/depolarize-cells model [0] [0] true)]
+    (is (= [0] (vec (tm/get-next-predicted-cells out)))
+        "active apical input lowers the basal threshold while learning")))
+
 (deftest apical-basal-input-required-for-predictions
   (let [r (rng/make-rng 101)
         model (pair-tm {})

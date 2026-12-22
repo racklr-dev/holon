@@ -55,6 +55,21 @@
     (let [db (sqlite/open ":memory:")]
       (close-after db #(exercise-roundtrip (episodic/sqlite-episodic-store db))))))
 
+(deftest sqlite-append-and-stat-updates-avoid-full-table-scans
+  (let [db (sqlite/open ":memory:")]
+    (close-after
+     db
+     (fn []
+       (let [s (episodic/sqlite-episodic-store db)]
+         (store/append-episodes! s [(sample {})])
+         (with-redefs [holon.agent.episodic/all-sql-rows
+                       (fn [& _]
+                         (throw (ex-info "full table scan" {})))]
+           (store/append-episodes! s [(sample {:ep-id "ep-b" :outcome 2})])
+           (store/update-episode-stats! s [{:ep-id "ep-a" :recall-delta 1}]))
+         (is (= 2 (count (store/query-episodes s {}))))
+         (is (= 1 (:recall-count (first (store/query-episodes s {:ep-id "ep-a"}))))))))))
+
 (deftest near-identical-events-fold-without-losing-evidence
   (let [s (episodic/memory-episodic-store)]
     (store/append-episodes! s [(sample {})])

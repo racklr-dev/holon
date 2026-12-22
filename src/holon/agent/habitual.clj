@@ -432,7 +432,8 @@
            :vars (convert-id-map (:vars info) double)
            :sds (convert-id-map (:sds info) double)
            :precisions (convert-id-map (:precisions info) double)
-           :feature-counts (convert-id-map (:feature-counts info) long)}]))
+           :feature-counts (convert-id-map (:feature-counts info) long)
+           :prior-var (double (:prior-var arb 0.01))}]))
 
 
 (defn- distill-options [opts]
