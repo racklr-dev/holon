@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
             [holon.agent.efe :as efe]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.goals :as goals]
             [holon.sensorimotor :as sm]))
 
@@ -28,6 +29,73 @@
     [[0.9 0.1] [0.1 0.9]]]
    [[[1.0 0.0] [0.0 1.0]]
     [[1.0 0.0] [0.0 1.0]]]))
+
+(defn- beta-entropy [[a b]]
+  (let [n 20000
+        dx (/ 1.0 (double n))
+        pdf (fn [x]
+              (* (Math/pow x (dec (double a)))
+                 (Math/pow (- 1.0 x) (dec (double b)))))
+        samples (map (fn [i] (pdf (* dx (+ 0.5 (double i))))) (range n))
+        z (* dx (reduce + 0.0 samples))
+        moment (* dx (reduce + 0.0 (map (fn [f]
+                                         (if (pos? f) (* f (Math/log f)) 0.0))
+                                       samples)))]
+    (- (Math/log z) (/ moment z))))
+
+(defn- brute-transition-novelty [alphas]
+  (let [total (reduce + 0.0 alphas)
+        before (beta-entropy alphas)
+        after (reduce + 0.0
+                      (for [i (range (count alphas))]
+                        (* (/ (double (nth alphas i)) total)
+                           (beta-entropy (update (vec alphas) i inc)))))]
+    (- before after)))
+
+(deftest transition-dirichlet-novelty-matches-brute-force
+  (let [m (assoc (b/make-action-model {:actions 1 :states 2 :outcomes 2
+                                       :prior 1.0 :forget 1.0})
+                 :transition-counts [2.0 1.0 0.0 0.0])
+        alphas (b/transition-row-alphas m 0 0)
+        actual (efe-math/transition-dirichlet-row-novelty m 0 0)]
+    (is (< (Math/abs (- actual (brute-transition-novelty alphas))) 1e-4))))
+
+(deftest transition-novelty-drives-cold-start-learning-and-decays
+  (let [m0 (assoc (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                        :prior 1.0 :forget 1.0})
+                  :transition-counts [10.0 10.0 10.0 10.0 0.0 0.0 0.0 0.0]
+                  :outcome-counts (vec (repeat 8 10.0))
+                  :observations 100)
+        d0 (efe/step-efe m0 0 [1.0 0.0] [0.0 0.0] {})
+        d1 (efe/step-efe m0 1 [1.0 0.0] [0.0 0.0] {})
+        selected (efe/select-action m0 {:state 0 :preferences [0.0 0.0]
+                                       :horizon 2})
+        after (reduce (fn [m _] (b/action-model-update m 1 0 0 0)) m0 (range 10))
+        learned (efe/step-efe after 1 [1.0 0.0] [0.0 0.0] {})
+        without (efe/step-efe m0 1 [1.0 0.0] [0.0 0.0]
+                              {:transition-novelty-weight 0.0})
+        deterministic (efe-math/transition-dirichlet-row-novelty
+                       (assoc m0 :transition-counts
+                              [1000.0 0.0 1000.0 0.0 1000.0 0.0 1000.0 0.0]) 1 0)]
+    (is (> (double (get-in d1 [:terms :transition-novelty]))
+           (double (get-in d0 [:terms :transition-novelty]))))
+    (is (= 1 (:chosen selected)))
+    (is (< (double (get-in learned [:terms :transition-novelty]))
+           (double (get-in d1 [:terms :transition-novelty]))))
+    (is (> (double (get-in d1 [:terms :transition-novelty])) 0.0))
+    (is (< (double (get-in d1 [:terms :total-efe]))
+           (double (get-in without [:terms :total-efe]))))
+    (is (every? (fn [step]
+                  (let [terms (:terms step)
+                        outcome (double (:outcome-novelty terms))
+                        transition (double (:transition-novelty terms))]
+                    (and (>= outcome 0.0) (>= transition 0.0)
+                         (approx= (+ outcome transition)
+                                  (double (:parameter-novelty terms))))))
+                [d0 d1 learned without]))
+    (is (number? deterministic))
+    (is (not (Double/isNaN deterministic)))
+    (is (>= deterministic 0.0))))
 
 (deftest efe-decomposition-and-informative-preference
   (let [m (informative-model)

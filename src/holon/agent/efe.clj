@@ -28,6 +28,7 @@
 (def default-planning-temperature math/default-planning-temperature)
 (def default-beam-width math/default-beam-width)
 (def default-parameter-novelty-weight math/default-parameter-novelty-weight)
+(def default-transition-novelty-weight math/default-transition-novelty-weight)
 
 (def preference-distribution math/preference-distribution)
 (def dirichlet-parameter-novelty math/dirichlet-parameter-novelty)
@@ -69,7 +70,11 @@
                 :observations (long (:observations model 0))
                 :transition-matrices
                 (vec (for [a (range A)]
-                       (belief/action-transition-matrix model a)))}]
+                       (belief/action-transition-matrix model a)))
+                :transition-novelty
+                (vec (for [a (range A)]
+                       (vec (for [s (range S)]
+                              (math/transition-dirichlet-row-novelty model a s)))))}]
     (if (belief/factored-action-model? model)
       (merge common (prepared-factored-extras model A S))
       (merge common (prepared-legacy-extras model A S)))))
@@ -92,6 +97,8 @@
   (-> prep
       (assoc-in [:transition-matrices a s]
                 (vec (belief/transition-probs model a s)))
+      (assoc-in [:transition-novelty a s]
+                (math/transition-dirichlet-row-novelty model a s))
       (assoc :observations (long (:observations model 0)))))
 
 (defn- update-legacy-rows [prep model a s]
@@ -281,7 +288,8 @@
 (defn- step-terms-projection [st]
   (select-keys (:terms st)
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
-                :parameter-novelty :cost :efe :total-efe
+                :parameter-novelty :outcome-novelty :transition-novelty
+                :cost :efe :total-efe
                 :expected-duration :duration-discount :duration-cost
                 :top-down :state-prior-scalar :anti-dwell]))
 

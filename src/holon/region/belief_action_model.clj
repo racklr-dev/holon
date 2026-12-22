@@ -549,6 +549,16 @@
       (vec override)
       (transition-row-probs model (* (+ (* a S) s) S)))))
 
+(defn transition-row-alphas [model action state]
+  (check-action-model model)
+  (let [[a s] (check-action-state model action state)
+        S (long (:states model))
+        prior (double (:prior model))
+        base (* (+ (* a S) s) S)
+        counts (:transition-counts model)]
+    (vec (for [next-state (range S)]
+           (+ prior (double (nth counts (+ base next-state))))))))
+
 (defn- legacy-outcome-probs [model action state]
   (let [[a s] (check-outcome-index model action state 0)
         S (long (:states model)) O (long (:outcomes model))]

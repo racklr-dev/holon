@@ -60,9 +60,15 @@
 (defn- make-option-row [sm-model index-map ctx]
   (let [{:keys [basin idx oid outcomes]} ctx
         opt (get-in sm-model [:options oid])
+        transitions (transition-counts sm-model index-map basin oid)
+        dense-transitions (vec (for [i (range (count index-map))]
+                                 (double (get transitions i 0.0))))
         base {:option oid :local-index (long idx) :source basin
               :target (:target opt) :kind (:kind opt)
-              :transition-counts (transition-counts sm-model index-map basin oid)
+              :transition-counts transitions
+              :transition-novelty
+              (efe-math/dirichlet-novelty-from-counts
+               dense-transitions (double (:prior sm-model 1.0)))
               :risk-stats (risk/row-stats sm-model basin oid)
               :duration (sm/duration-node sm-model basin oid)}]
     (if (sm/factored? sm-model)
@@ -179,7 +185,10 @@
                      :beam-width (long (:level-beam-width cfg 4))
                      :duration-discount-mode (:duration-discount-mode cfg)
                      :duration-cost-mode (:duration-cost-mode cfg)
-                     :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)}
+                     :duration-cost-weight (or (:duration-cost-weight cfg) 1.0)
+                     :transition-novelty-weight
+                     (double (or (:transition-novelty-weight ctx)
+                                 (:transition-novelty-weight cfg) 1.0))}
                     (preference-providers ctx cfg))
         drive (or (:anti-dwell-drive ctx)
                   (:anti-dwell-drive cfg)
@@ -212,6 +221,7 @@
         base {:states (long (:states pm))
               :state-index (long state-index)
               :next-state-belief (transition-belief pm row)
+              :transition-novelty (double (:transition-novelty row 0.0))
               :risk (risk/scored-risk (:risk-stats row) (:cfg rctx))
               :observations (long (:observations pm 0))}]
     (swap! (:eval-count rctx) inc)
@@ -237,7 +247,8 @@
 (defn- step-terms-projection [terms]
   (select-keys terms
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
-                :parameter-novelty :cost :efe :total-efe :expected-duration
+                :parameter-novelty :outcome-novelty :transition-novelty
+                :cost :efe :total-efe :expected-duration
                 :duration-discount :duration-cost :top-down
                 :state-prior-scalar :anti-dwell :failure-risk :expected-damage
                 :risk-penalty :modality-terms]))

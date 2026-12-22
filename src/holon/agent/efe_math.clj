@@ -17,6 +17,7 @@
 (def default-planning-temperature 1.0)
 (def default-beam-width 4)
 (def default-parameter-novelty-weight 1.0)
+(def default-transition-novelty-weight 1.0)
 
 (defn finite-number? [x]
   (and (number? x)
@@ -110,6 +111,11 @@
   ^double [model action state]
   (dirichlet-novelty-value (dirichlet-row-alphas model action state)))
 
+(defn transition-dirichlet-row-novelty
+  "Expected parameter information gain for one transition Dirichlet row."
+  ^double [model action state]
+  (dirichlet-novelty-value (belief/transition-row-alphas model action state)))
+
 (defn modality-dirichlet-row-novelty
   "Expected parameter information gain for one modality Dirichlet row."
   ^double [model modality action state]
@@ -162,12 +168,14 @@
         cw (double (or (:cost-weight opts) 1.0))
         intw (double (or (:intrinsic-weight opts) 1.0))
         pw (double (or (:parameter-novelty-weight opts)
-                       default-parameter-novelty-weight))]
+                       default-parameter-novelty-weight))
+        tw (double (or (:transition-novelty-weight opts)
+                       default-transition-novelty-weight))]
     (when-not (every? #(and (finite-number? %) (>= (double %) 0.0))
-                      [rw iw cw intw pw])
+                      [rw iw cw intw pw tw])
       (throw (ex-info "EFE term weights must be finite non-negative"
                       {:error :invalid-efe-input})))
-    {:rw rw :iw iw :cw cw :intw intw :pw pw}))
+    {:rw rw :iw iw :cw cw :intw intw :pw pw :tw tw}))
 
 (defn- action-intrinsic [opts a]
   (let [ib (:intrinsic-bonus opts)
@@ -232,22 +240,25 @@
      :dp dp
      :term (if dp (double (:duration-cost dp)) cost)}))
 
-(defn- step-total [{:keys [latent w cost-term pn intrinsic td risk ad]}]
+(defn- step-total [{:keys [latent w cost-term pn tn intrinsic td risk ad]}]
   (let [base (+ latent (* (double (:cw w)) (double cost-term))
                 (- (* (double (:pw w)) pn))
+                (- (* (double (:tw w)) tn))
                 (- (* (double (:intw w)) intrinsic))
                 (double (or (:risk-penalty risk) 0.0)))
         with-td (if td (+ base (double (:top-down td))) base)]
     (if ad (+ with-td (double (:term ad))) with-td)))
 
 (defn- base-terms
-  [{:keys [pv info pn cost intrinsic latent-efe total-efe fallback? method]}]
+  [{:keys [pv info pn tn cost intrinsic latent-efe total-efe fallback? method]}]
   {:expected-utility (double (:exp-util pv))
    :pragmatic-cost (double (:pragmatic pv))
    :risk (double (:risk pv))
    :ambiguity (double (:ambiguity pv))
    :info-gain info
-   :parameter-novelty pn
+   :parameter-novelty (+ (double pn) (double tn))
+   :outcome-novelty (double pn)
+   :transition-novelty (double tn)
    :kl (double (:risk pv))
    :entropy (double (:entropy-q pv))
    :cost cost
@@ -284,30 +295,31 @@
               :duration-discount (:duration-discount dp))))
 
 (defn- step-assembly
-  [{:keys [action b b-next pv info pn-raw observations opts]}]
+  [{:keys [action b b-next pv info pn-raw observations opts] :as ctx}]
   (let [w (term-weights opts)
         fb? (fallback-step? observations opts)
         latent (latent-efe pv info w fb?)
         pn (double pn-raw)
+        tn (double (:tn-raw ctx 0.0))
         cd (step-cost-duration opts action)
         td (ext/top-down-term (ext/state-prior-plan opts (count b)) b-next)
         ad (ext/anti-dwell-plan opts b b-next)
         intrinsic (action-intrinsic opts action)]
-    {:w w :fb? fb? :latent latent :pn pn :cd cd :td td :ad ad
+    {:w w :fb? fb? :latent latent :pn pn :tn tn :cd cd :td td :ad ad
      :intrinsic intrinsic}))
 
 (defn assemble-step
   "Assemble a step result/terms map from precomputed predictive quantities."
   [{:keys [action b b-next rows q-o pv info pn-raw observations opts]
     :as ctx}]
-  (let [{:keys [w fb? latent pn cd td ad intrinsic]} (step-assembly ctx)
+  (let [{:keys [w fb? latent pn tn cd td ad intrinsic]} (step-assembly ctx)
         risk (:risk ctx)
         total (step-total {:latent latent :w w :cost-term (:term cd)
-                           :pn pn :intrinsic intrinsic :td td :risk risk
+                           :pn pn :tn tn :intrinsic intrinsic :td td :risk risk
                            :ad ad})
         method (if fb? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
-        terms (step-terms {:pv pv :info info :pn pn :cost (:cost cd)
+        terms (step-terms {:pv pv :info info :pn pn :tn tn :cost (:cost cd)
                            :intrinsic intrinsic :latent-efe latent
                            :total-efe total :fallback? fb? :method method
                            :dp (:dp cd) :td td :risk risk :ad ad
@@ -526,6 +538,12 @@
         :rows (get-in prep [:outcome-likelihoods a])
         :novs (get-in prep [:parameter-novelty a])}))))
 
+(defn- expected-transition-novelty [prep action b]
+  (let [novs (get-in prep [:transition-novelty action] [])]
+    (reduce + 0.0
+            (for [s (range (count b))]
+              (* (double (nth b s)) (double (get novs s 0.0)))))))
+
 (defn step-efe-prepared
   [prep {:keys [action state-belief preferences opts]}]
   (let [a (check-index! "action" action (:actions prep))
@@ -534,7 +552,9 @@
                         (assoc opts :state-belief state-belief
                                :preferences preferences))]
     (assemble-step (merge r {:q-o (:q-o (:pv r)) :info (:info r)
-                             :pn-raw (:pn-raw r) :action a
+                             :pn-raw (:pn-raw r)
+                             :tn-raw (expected-transition-novelty prep a (:b r))
+                             :action a
                              :observations (long (:observations prep 0))
                              :modality-terms (:modality-terms r)
                              :opts opts}))))
@@ -592,6 +612,7 @@
                     :rows [q-o] :q-o q-o :pv pv :info 0.0
                     :risk (:risk predictive)
                     :pn-raw (double (:parameter-novelty predictive 0.0))
+                    :tn-raw (double (:transition-novelty predictive 0.0))
                     :observations (long (or (:observations predictive) 0))
                     :opts opts0})))
 
@@ -636,6 +657,7 @@
                     :rows probs
                     :q-o (:q-o (:pv agg)) :pv (:pv agg)
                     :info (:info agg) :pn-raw (:pn-raw agg)
+                    :tn-raw (double (:transition-novelty predictive 0.0))
                     :modality-terms terms
                     :risk (:risk predictive)
                     :observations (long (or (:observations predictive) 0))
