@@ -1491,6 +1491,27 @@
     (is (zero? (double (get before 0))))
     (is (> (double (get intended 0)) (double (get other 0))))))
 
+(deftest action-sdrs-use-f1-overlap
+  (let [state ((var-get (resolve 'holon.agent.inference-policy-test/motor-tm)))]
+    (let [calls (atom 0)]
+      (with-redefs [tm/basal-predicted-for-action
+                    (fn [_ _ _]
+                      (let [n @calls]
+                        (swap! calls inc)
+                        (case n
+                          0 (long-array [0])
+                          1 (long-array [0 1])
+                          2 (long-array [0 1 2 3])
+                          (long-array 0))))
+                    tm/apical-goal-cells (fn [& _] (long-array [0 1 2 3]))]
+        (let [scores (tm/score-action-sdrs state {0 [0] 1 [1] 2 [0 1] 3 []})]
+          (is (= 0.4 (get scores 0)))
+          (is (= (/ 2.0 3.0) (get scores 1)))
+          (is (= 1.0 (get scores 2)))
+          (is (zero? (get scores 3))))))
+    (with-redefs [tm/apical-goal-cells (fn [& _] (long-array 0))]
+      (is (every? zero? (vals (tm/score-action-sdrs state {0 [0] 1 [1]})))))))
+
 (deftest replay-options-preserve-ordinary-activation-defaults
   (let [params {:column-count 2 :cells-per-column 1
                 :min-threshold 1 :activation-threshold 1
