@@ -708,6 +708,22 @@
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
+(deftest runtime-default-decision-uses-reactive-policy
+  (let [runtime (rt/make-runtime (integration-opts))
+        snapshot (rt/snapshot runtime)
+        direct (rt/step runtime)
+        restored (rt/step (rt/restore snapshot))
+        efe (get-in direct [:decision :efe])
+        candidate (get-in efe [:candidate-scores (:chosen efe)])
+        terms (get-in candidate [:trace 0 :terms])]
+    (is (= :reactive-efe-rollout (:method efe)))
+    (is (seq (get-in candidate [:policy :branches])))
+    (is (number? (:outcome-novelty terms)))
+    (is (number? (:transition-novelty terms)))
+    (is (>= (double (:outcome-novelty terms)) 0.0))
+    (is (>= (double (:transition-novelty terms)) 0.0))
+    (is (= (runtime-key direct) (runtime-key restored)))))
+
 (defn- capacity-integration-opts [{:keys [deferred? terminal-step rooms]}]
   (let [base (integration-opts)
         rooms (vec (or rooms [:scope/b :scope/c]))

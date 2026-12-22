@@ -56,7 +56,7 @@ Reactive planning is the default. `:reactive? false` retains the existing open-l
 
 ### Bounds and determinism
 
-- `:beam-width` retains its current action-path bound.
+- `:beam-width` bounds retained action nodes across the whole path set at each depth. Forward pruning uses immediate scores; backward evaluation computes exact values within that retained tree and drops observation paths with no retained continuation instead of treating them as zero-cost.
 - `:observation-beam-width` is a positive integer defaulting to 32. Retain highest-probability joint observations with deterministic observation-value tie-breaking and renormalize retained probabilities. Record retained mass so approximation is visible. Models with at most 32 positive branches are exact.
 - Enumeration and ties are deterministic. No RNG is introduced.
 
@@ -76,6 +76,7 @@ Expose the new novelty fields in per-step terms, trace projections, and existing
 - A horizon-two-or-longer canary whose optimal continuation differs after different observations.
 - Branch-value weighting, zero-probability exclusion, deterministic rows, observation-beam renormalization, open-loop compatibility, and deterministic repeated rollout.
 - End-to-end runtime use of reactive selection and the new trace terms.
+- Legacy benchmark arms explicitly use `:reactive? false` and zero transition-novelty weight where required to preserve their prior algorithm; new inference uses the new defaults.
 - `jolt test` and `jolt bench-test` pass.
 
 ## Builder check

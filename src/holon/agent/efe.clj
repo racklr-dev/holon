@@ -286,6 +286,14 @@
                  (* gamma-pow (double (:gamma ctx)))
                  (+ (long evaluated) (count nodes))))))))
 
+(defn- renormalize-branches [branches]
+  (let [total (reduce + 0.0 (map :probability branches))]
+    (if (pos? total)
+      (mapv (fn [branch]
+              (update branch :probability #(/ (double %) total)))
+            branches)
+      [])))
+
 (defn- reactive-step-discount [ctx step]
   (if (:duration? ctx)
     (double (:duration-discount step))
@@ -325,19 +333,23 @@
                         (assoc node :branches children :observation-mass mass)))
                     selected))
         by-parent (group-by :id expanded)]
-    (mapv (fn [path]
-            (assoc path :options (vec (get by-parent (:id path) []))))
-          paths)))
+    (vec
+     (keep (fn [path]
+             (let [options (vec (get by-parent (:id path) []))]
+               (when (seq options)
+                 (assoc path :options options))))
+           paths))))
 
 (defn- reactive-option-evaluation [ctx node child-values]
   (let [step (:step node)
         action (:action node)
         immediate (double (get-in step [:terms :total-efe]))
-        branches (mapv (fn [branch]
-                         (assoc branch :policy
-                                (get child-values (:id branch)
-                                     {:action nil :value 0.0 :sequence [] :steps []})))
-                       (:branches node))
+        branches (renormalize-branches
+                  (mapv (fn [branch]
+                          (assoc branch :policy
+                                 (get child-values (:id branch)
+                                      {:action nil :value 0.0 :sequence [] :steps []})))
+                        (:branches node)))
         expected (reduce + 0.0
                          (map (fn [branch]
                                 (* (double (:probability branch))
@@ -394,12 +406,13 @@
                                            parents))
                               (dec (long level)) (inc (long node-depth)) result))))
           values (reactive-tree-evaluation ctx levels)
-          results (mapv (fn [path]
-                          (let [policy (get values (:id path))]
-                            (assoc path :action (:action policy)
-                                   :value (:value policy) :policy policy
-                                   :sequence (:sequence policy) :steps (:steps policy))))
-                        (first levels))
+          results (renormalize-branches
+                   (mapv (fn [path]
+                           (let [policy (get values (:id path))]
+                             (assoc path :action (:action policy)
+                                    :value (:value policy) :policy policy
+                                    :sequence (:sequence policy) :steps (:steps policy))))
+                         (first levels)))
           primary (first results)
           expected (reduce + 0.0
                            (map (fn [branch]
