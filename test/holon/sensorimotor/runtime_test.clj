@@ -302,6 +302,22 @@
     (is (= 1 @calls))
     (is (some #{:cam/tile-mean} (get-in result [:attention :prev-focus])))))
 
+(deftest prediction-error-reaches-curiosity
+  (let [opts (assoc-in (synthetic-opts) [:config :curiosity] {})
+        r (rt/advance (rt/make-runtime opts) 3)
+        errors (vals (get-in r [:curiosity :errors]))]
+    (is (seq errors))
+    (is (some pos? errors) "an untrained HTM is surprised by its input")))
+
+(deftest thompson-sampling-advances-between-steps
+  (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
+                       {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
+                        :explore :thompson :tau 1.0 :seed 7})
+        states (take 4 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                (rt/make-runtime opts)))
+        rng-states (map #(vec (get-in % [:arbiter :rng])) states)]
+    (is (apply distinct? rng-states))))
+
 (deftest enabled-auxiliary-stack-integrates-end-to-end
   (let [trained (reduce (fn [sk [action reward]]
                           (skill/observe! sk [0] action reward))
@@ -450,6 +466,97 @@
     (is (= (get-in result [:beliefs :action-model])
            (get-in result [:regions :action-model])))
     (is (= :terminal (get-in result [:consolidation :quiet-reason])))))
+
+(defn- terminal-at [opts terminal-step]
+  (update-in opts [:env :step]
+             (fn [step-fn]
+               (fn [env action]
+                 (let [t (inc (long (:t env 0)))
+                       result (step-fn env action)]
+                   (-> result
+                       (assoc-in [:env :t] t)
+                       (assoc :terminal? (= t terminal-step))))))))
+
+(defn- terminal-opts [{:keys [deferred? capacity]}]
+  (let [base ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+        schema (grounding/make-outcome-schema (get-in base [:config :needs]) []
+                                              {:factored? true :threshold 0.05})
+        capacity (long (or capacity 4))
+        opts (-> base
+                 (assoc-in [:initial :regions :action-model]
+                           (belief/make-action-model
+                            {:actions 2 :states capacity :outcome-schema schema
+                             :prior 1.0 :forget 1.0}))
+                 (assoc-in [:config :grounding :max-active] capacity)
+                 (update-in [:config :grounding] dissoc :next-state-fn)
+                 (terminal-at 3))]
+    (if deferred?
+      (update opts :env update :step
+              (fn [step-fn]
+                (fn [env action]
+                  (update (step-fn env action) :transition dissoc :next-state-id))))
+      opts)))
+
+(defn- total-transitions [model]
+  (reduce + 0.0 (:transition-counts model)))
+
+(deftest deferred-terminal-commits-the-closing-and-the-terminal-transition
+  (let [r (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
+        model (get-in r [:beliefs :action-model])
+        registry (get-in r [:grounding :registry])
+        terminal (grounding/state-index registry grounding/terminal-state-id)
+        {:keys [action state next-state]} (:pending-transition r)
+        S (long (:states model))
+        at (fn [a s s'] (get-in model [:transition-counts
+                                       (+ (* (+ (* (long a) S) (long s)) S) (long s'))]))]
+    (is (:terminal? r))
+    (is (some? terminal) "episode end is its own latent state")
+    (is (= terminal next-state) "ending an episode is not staying put")
+    (is (= 1.0 (at action state terminal)))
+    (testing "the terminal state is absorbing under every action"
+      (is (= [1.0 1.0] (mapv #(at % terminal terminal) [0 1]))))
+    (is (= 5.0 (total-transitions model))
+        "three realized transitions plus one absorbing row per action")
+    (is (= model (get-in r [:regions :action-model])))))
+
+(deftest a-full-registry-makes-room-for-the-terminal-state
+  (let [rooms [:r1 :r2 :r3 :r4 :r5 :r6 :r7]
+        opts (-> (terminal-opts {:deferred? true :capacity 3})
+                 (update-in [:env :step]
+                            (fn [step-fn]
+                              (fn [env action]
+                                (let [t (long (:t env 0))]
+                                  (assoc-in (step-fn env action) [:env :room]
+                                            (nth rooms (mod t 7))))))))
+        states (vec (take 8 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                     (rt/make-runtime opts))))
+        ended (nth states 3)]
+    (is (:terminal? ended))
+    (is (some? (grounding/state-index (get-in ended [:grounding :registry])
+                                      grounding/terminal-state-id)))
+    (is (every? #(<= (count (get-in % [:grounding :registry :active])) 3) states))
+    (is (some? (grounding/state-index (get-in (peek states) [:grounding :registry])
+                                      grounding/terminal-state-id))
+        "ordinary states never displace the terminal state")))
+
+(deftest terminal-state-does-not-leak-into-the-next-episode
+  (let [r3 (rt/advance (rt/make-runtime (terminal-opts {:deferred? true})) 3)
+        snapshot (rt/snapshot r3)
+        r4 (rt/step r3)
+        terminal (grounding/state-index (get-in r4 [:grounding :registry])
+                                        grounding/terminal-state-id)
+        belief (get-in r4 [:inference :last-decision :state-belief])]
+    (is (not= grounding/terminal-state-id (get-in r4 [:grounding :current-id])))
+    (is (zero? (double (nth belief terminal)))
+        "a live observation is never evidence for the terminal state")
+    (is (= (get-in (rt/advance r4 2) [:beliefs :action-model])
+           (get-in (rt/advance (rt/restore snapshot) 3)
+                   [:beliefs :action-model])))))
+
+(deftest explicit-terminal-destination-is-respected
+  (let [r (rt/advance (rt/make-runtime (terminal-opts {})) 3)]
+    (is (nil? (grounding/state-index (get-in r [:grounding :registry])
+                                     grounding/terminal-state-id)))))
 
 (deftest runtime-step-advance-telemetry-and-domain-generic-loop
   (let [opts (synthetic-opts)
@@ -708,8 +815,14 @@
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
-(deftest runtime-default-decision-uses-reactive-policy
-  (let [runtime (rt/make-runtime (integration-opts))
+(deftest runtime-plans-open-loop-unless-asked
+  (is (= :recursive-efe-rollout
+         (get-in (rt/step (rt/make-runtime (integration-opts)))
+                 [:decision :efe :method]))))
+
+(deftest runtime-decision-can-use-reactive-policy
+  (let [runtime (rt/make-runtime (assoc-in (integration-opts)
+                                           [:config :efe-opts :reactive?] true))
         snapshot (rt/snapshot runtime)
         direct (rt/step runtime)
         restored (rt/step (rt/restore snapshot))
@@ -826,6 +939,32 @@
                (get-in restored [:inference :emission])))
         (is (= (get-in direct [:inference :learner :model])
                (get-in restored [:inference :learner :model])))))))
+
+(deftest new-episode-in-an-unseen-state-fits-a-full-registry
+  (doseq [deferred? [false true]]
+    (let [r (rt/advance (rt/make-runtime
+                         (capacity-integration-opts
+                          {:deferred? deferred? :terminal-step 2
+                           :rooms [:scope/b :scope/a]})) 2)
+          r' (rt/step (assoc-in r [:env :room] :scope/new))]
+      (is (:terminal? r))
+      (is (some? (grounding/state-index (get-in r' [:grounding :registry])
+                                        :scope/new)))
+      (assert-capacity-model-consistency r'))))
+
+(deftest a-folded-state-answers-to-its-survivor
+  (let [rooms (vec (take 30 (cycle [:scope/b :scope/c :scope/a])))
+        states (vec (take 30 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                      (rt/make-runtime
+                                       (capacity-integration-opts {:rooms rooms})))))
+        bindings (map #(get-in % [:grounding :registry :id->state]) states)
+        registry (get-in (peek states) [:grounding :registry])]
+    (is (= 1 (count (distinct (drop 6 bindings))))
+        "returning states do not keep displacing one another")
+    (doseq [room [:scope/a :scope/b :scope/c]]
+      (is (some? (grounding/state-index
+                  registry (grounding/canonical-id registry room)))))
+    (assert-capacity-model-consistency (peek states))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)

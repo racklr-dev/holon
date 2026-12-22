@@ -265,8 +265,10 @@
         [:context-alias parent-id (vec context-bits)]))))
 
 (defn- grounding-state-ids
-  [{:keys [env-result grounding state-fn next-fn ctx]}]
-  (let [sid (or (alias-state-id ctx)
+  [{:keys [env-result grounding state-fn next-fn ctx terminal?]}]
+  (let [model-states (or (get-in ctx [:regions :action-model :states])
+                         (get-in ctx [:beliefs :action-model :states]))
+        sid (or (alias-state-id ctx)
                 (get-in env-result [:transition :state-id])
                 (when state-fn (state-fn ctx))
                 (obs-state-id ctx)
@@ -274,8 +276,28 @@
                 (:current-id grounding))
         nsid (or (get-in env-result [:transition :next-state-id])
                  (when next-fn (next-fn ctx))
-                 sid)]
-    [sid nsid]))
+                 (when (and terminal?
+                            (or (grounding/allocatable?
+                                 (:registry grounding) grounding/terminal-state-id
+                                 model-states)
+                                (grounding/can-make-room?
+                                 (:registry grounding) model-states)))
+                   grounding/terminal-state-id)
+                 sid)
+        canonical (partial grounding/canonical-id (:registry grounding))]
+    [(canonical sid) (canonical nsid)]))
+
+(defn- grounding-default-id [ctx state-fn]
+  (or (when state-fn (state-fn ctx))
+      (when-not state-fn (get (:env-observation ctx) :state-id))
+      (when-not state-fn (get (:env-observation ctx) :decision-state))
+      (when-not state-fn (:scope-fine-id ctx))))
+
+(defn- observed-ground-id [config ctx]
+  (let [g (:grounding ctx)
+        id (or (grounding-default-id ctx (get-in config [:grounding :state-fn]))
+               (:current-id g))]
+    (when (some? id) (grounding/canonical-id (:registry g) id))))
 
 (defn- grounding-record [{:keys [si nsii sid nsid outcome deltas]}]
   {:state si :next-state nsii :state-id sid
@@ -328,6 +350,7 @@
                              :needs (:needs opts))
         [sid nsid] (grounding-state-ids
                     {:env-result (:env-result opts) :grounding grounding
+                     :terminal? terminal?
                      :state-fn (:state-fn config)
                      :next-fn (:next-state-fn config)
                      :ctx ctx-for-state})
@@ -367,6 +390,7 @@
         grounding-cfg (get-in ctx [:config :grounding])
         state-id (:state-id pending)
         next-id (or (pre-step-grounding-id grounding-cfg ctx) state-id)
+        state-id (grounding/canonical-id (:registry grounding) state-id)
         [updated si nsii] (ensure-ground-registry
                            (grounding-model-state grounding ctx) state-id next-id)
         closed (assoc pending :next-state-id next-id
@@ -387,6 +411,22 @@
                  (or (:inference ctx) (get-in ctx [:runtime :inference])) g)
      :transition (closed-transition-map closed si nsii)
      :pending closed}))
+
+(defn- ground-observation
+  "Bind the observed state before anything reads the models. Making room may
+  fold two states together, so every model that indexes states moves with it."
+  [ctx config]
+  (when-let [g (:grounding ctx)]
+    (when-let [id (observed-ground-id config ctx)]
+      (when-not (grounding/state-index (:registry g) id)
+        (let [[updated] (ensure-ground-registry (grounding-model-state g ctx) id nil)
+              model (:action-model updated)]
+          {:grounding (assoc g :registry (:registry updated) :current-id id)
+           :regions (cond-> (:regions ctx) model (assoc :action-model model))
+           :beliefs (cond-> (:beliefs ctx) model (assoc :action-model model))
+           :inference (merged-inference-state
+                       (or (:inference ctx) (get-in ctx [:runtime :inference]))
+                       updated)})))))
 
 (defn- region-shock? [regs]
   (goals/region-shock? {:regions regs}))
@@ -497,12 +537,6 @@
       (fail! "focus-gated features out of range" {:space-n n}))
     (sm/sorted-sdr xs)))
 
-(defn- grounding-default-id [ctx state-fn]
-  (or (when state-fn (state-fn ctx))
-      (when-not state-fn (get (:env-observation ctx) :state-id))
-      (when-not state-fn (get (:env-observation ctx) :decision-state))
-      (when-not state-fn (:scope-fine-id ctx))))
-
 (defn- resolve-current-ground-state
   "Resolve the current grounded state index before planning from the current
   observation/ctx via grounding :state-fn (with env-observation :state-id and
@@ -510,10 +544,7 @@
   nil when grounding is disabled."
   [config ctx]
   (when-let [g (:grounding ctx)]
-    (let [gcfg (:grounding config)
-          state-fn (:state-fn gcfg)
-          ext-id (or (grounding-default-id ctx state-fn)
-                     (:current-id g))
+    (let [ext-id (observed-ground-id config ctx)
           [reg idx] (if (some? ext-id)
                       (grounding/ensure-state (:registry g) ext-id)
                       [(:registry g) nil])]
@@ -688,8 +719,9 @@
             :drive-reduction (double (or (:drive-reduction (:env-result ctx))
                                          (:drive-reduction ctx) 0.0))
             :drive (double (or (:total-drive ctx) 0.0))
-            :uncertainty (double (or (:uncertainty ctx) 0.0))
-            :prediction-error (double (or (:uncertainty ctx) 0.0))})
+            :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
+                                     (get-in ctx [:efe :uncertainty]) 0.0))
+            :prediction-error (double (or (:prediction-error ctx) 0.0))})
           [(select-keys ctx [:attention :arbiter :skill])
            (double (or (:reward ctx) 0.0))])
         aux-state (if (or (:arbiter ctx) (:skill ctx))
@@ -1188,7 +1220,7 @@
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
                                   (:htm ctx) ctx)
                                  []))
-     :surprise (double (or (:uncertainty ctx) 0.0))
+     :surprise (double (or (:prediction-error ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
@@ -1259,7 +1291,7 @@
    :active-option (get-in ctx [:hierarchy :active :option])
    :cue-bits (or (:spatial-columns ctx) (:features ctx) [])
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
-   :surprise (double (or (:uncertainty ctx) 0.0))
+   :surprise (double (or (:prediction-error ctx) 0.0))
    :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
 
 (defn- p99 [xs]
@@ -1267,6 +1299,20 @@
     (if (seq xs)
       (double (nth xs (max 0 (dec (long (Math/ceil (* 0.99 (count xs))))))))
       0.0)))
+
+(defn- canonical-entries
+  "Recalled entries renamed to the states that now hold their evidence."
+  [registry entries]
+  (if-not registry
+    entries
+    (let [rename #(when (some? %) (grounding/canonical-id registry %))
+          rename-in (fn [m k] (if (contains? m k) (update m k rename) m))]
+      (mapv (fn [entry]
+              (cond-> (rename-in entry :state-id)
+                (map? (:payload entry))
+                (update :payload #(-> % (rename-in :to-micro)
+                                      (rename-in :next-state-id)))))
+            entries))))
 
 (defn- attach-working-context [runtime ecfg ctx step-no]
   (if-let [episodic-store (:episodic-store ecfg)]
@@ -1276,7 +1322,8 @@
                   episodic-store previous (retrieval-request ctx step-no))
           elapsed (/ (double (- (System/nanoTime) started)) 1.0e6)
           context (working-context/rebuild-overlay
-                   (:entries result)
+                   (canonical-entries (get-in ctx [:grounding :registry])
+                                      (:entries result))
                    {:blend-log-weights (:blend-log-weights previous [0.0 0.0])})
           state (merge (select-keys previous [:rerun? :passes])
                        (:state result)
@@ -1367,6 +1414,22 @@
                :weight-scale (working-context/blend-context-scale (:log-weights scored))
                :rerun? (neg? (double gain))
                :context-gain gain :prequential-scores (:expert-log-scores scored))))))
+
+(defn- commit-transition [regions transition]
+  (cond-> regions
+    (:action-model regions)
+    (update :action-model belief/update-action-model
+            (select-keys transition [:action :state :next-state :outcome]))))
+
+(defn- terminal-destination? [grounding]
+  (= grounding/terminal-state-id
+     (get-in grounding [:last-grounded :next-state-id])))
+
+(defn- absorb-terminal-transition [regions transition]
+  (cond-> regions
+    (and (:action-model regions) transition)
+    (update :action-model grounding/absorb-terminal
+            (:next-state transition) (:outcome transition))))
 
 (defn step
   "Advance the runtime by one closed-loop step, invoking every configured
@@ -1471,7 +1534,10 @@
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
         activation-burst (double (tm-burst-fraction tm'))
-        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst)
+        ;; the share of the input the HTM failed to anticipate is the engine's
+        ;; own surprise signal
+        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst
+                    :prediction-error activation-burst)
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
@@ -1499,11 +1565,14 @@
                 (assoc ctx3a :last-transition (:transition close)
                        :grounding (:grounding close))
                 ctx3a)
+        bound (when-not close (ground-observation ctx3b ecfg))
+        ctx3b (cond-> ctx3b bound (assoc :grounding (:grounding bound)))
         regions-fn (require-collab collab :regions)
-        regions' (or (:regions close) (:regions runtime))
-        beliefs' (or (:beliefs close) (:beliefs runtime))
-        inference-runtime (if (:inference close)
-                            (assoc runtime :inference (:inference close))
+        settled (or close bound)
+        regions' (or (:regions settled) (:regions runtime))
+        beliefs' (or (:beliefs settled) (:beliefs runtime))
+        inference-runtime (if (:inference settled)
+                            (assoc runtime :inference (:inference settled))
                             runtime)
         layout0 (:spatial-layout runtime)
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
@@ -1545,7 +1614,9 @@
         beliefs1 (if (some? dec-model)
                    (assoc dec-beliefs :action-model dec-model)
                    dec-beliefs)
-        ctx4b (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+        ;; proposal sampling advances module state, which learning must continue
+        ctx4b (merge (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+                     (select-keys dec-res [:arbiter :skill]))
         raw-actions (or (:action-vector dec-res)
                         (if (map? action) action
                             (if (sequential? action) action [action])))
@@ -1670,12 +1741,18 @@
                     :realized-transition pending-tr
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
-        commit-tr (or (:transition close)
-                      (when (and (not defer-active?)
-                                 (complete-transition? pending-tr))
-                        pending-tr))
+        current-tr (when (and (not defer-active?)
+                              (complete-transition? pending-tr))
+                     pending-tr)
+        commit-tr (or (:transition close) current-tr)
         ctx5-commit (assoc ctx5 :last-transition commit-tr)
-        regions2 (result-state (regions-fn regions2 ctx5-commit))
+        regions2 (cond-> (result-state (regions-fn regions2 ctx5-commit))
+                   ;; an ending episode closes the deferred transition and
+                   ;; realizes its own final one in the same step
+                   (and (:transition close) current-tr)
+                   (commit-transition current-tr)
+                   (terminal-destination? grounding')
+                   (absorb-terminal-transition current-tr))
         beliefs2 (if-let [am (:action-model regions2)]
                    (assoc beliefs2 :action-model am)
                    beliefs2)
