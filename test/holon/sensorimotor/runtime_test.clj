@@ -300,6 +300,22 @@
     (is (= 1 @calls))
     (is (some #{:cam/tile-mean} (get-in result [:attention :prev-focus])))))
 
+(deftest prediction-error-reaches-curiosity
+  (let [opts (assoc-in (synthetic-opts) [:config :curiosity] {})
+        r (rt/advance (rt/make-runtime opts) 3)
+        errors (vals (get-in r [:curiosity :errors]))]
+    (is (seq errors))
+    (is (some pos? errors) "an untrained HTM is surprised by its input")))
+
+(deftest thompson-sampling-advances-between-steps
+  (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
+                       {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
+                        :explore :thompson :tau 1.0 :seed 7})
+        states (take 4 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                (rt/make-runtime opts)))
+        rng-states (map #(vec (get-in % [:arbiter :rng])) states)]
+    (is (apply distinct? rng-states))))
+
 (deftest enabled-auxiliary-stack-integrates-end-to-end
   (let [trained (reduce (fn [sk [action reward]]
                           (skill/observe! sk [0] action reward))

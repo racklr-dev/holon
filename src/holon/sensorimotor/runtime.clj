@@ -659,8 +659,9 @@
             :drive-reduction (double (or (:drive-reduction (:env-result ctx))
                                          (:drive-reduction ctx) 0.0))
             :drive (double (or (:total-drive ctx) 0.0))
-            :uncertainty (double (or (:uncertainty ctx) 0.0))
-            :prediction-error (double (or (:uncertainty ctx) 0.0))})
+            :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
+                                     (get-in ctx [:efe :uncertainty]) 0.0))
+            :prediction-error (double (or (:prediction-error ctx) 0.0))})
           [(select-keys ctx [:attention :arbiter :skill])
            (double (or (:reward ctx) 0.0))])
         aux-state (if (or (:arbiter ctx) (:skill ctx))
@@ -1159,7 +1160,7 @@
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
                                   (:htm ctx) ctx)
                                  []))
-     :surprise (double (or (:uncertainty ctx) 0.0))
+     :surprise (double (or (:prediction-error ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
@@ -1230,7 +1231,7 @@
    :active-option (get-in ctx [:hierarchy :active :option])
    :cue-bits (or (:spatial-columns ctx) (:features ctx) [])
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
-   :surprise (double (or (:uncertainty ctx) 0.0))
+   :surprise (double (or (:prediction-error ctx) 0.0))
    :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
 
 (defn- p99 [xs]
@@ -1458,7 +1459,10 @@
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
         activation-burst (double (tm-burst-fraction tm'))
-        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst)
+        ;; the share of the input the HTM failed to anticipate is the engine's
+        ;; own surprise signal
+        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst
+                    :prediction-error activation-burst)
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
@@ -1529,7 +1533,9 @@
         beliefs1 (if (some? dec-model)
                    (assoc dec-beliefs :action-model dec-model)
                    dec-beliefs)
-        ctx4b (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+        ;; proposal sampling advances module state, which learning must continue
+        ctx4b (merge (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+                     (select-keys dec-res [:arbiter :skill]))
         raw-actions (or (:action-vector dec-res)
                         (if (map? action) action
                             (if (sequential? action) action [action])))
