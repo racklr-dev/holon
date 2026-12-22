@@ -115,13 +115,10 @@
 
 (defn- partition-evidence-reasons [cfg cand]
   (let [m (:metrics cand)
-        gain (double (get m :log-evidence-gain 0.0))
-        posterior (double (get m :model-posterior 0.0))]
+        score (double (get m :partition-score 0.0))]
     (cond-> []
-      (<= gain 0.0)
-      (conj :no-model-evidence)
-      (<= posterior 0.5)
-      (conj :weak-model-evidence))))
+      (<= score 0.0)
+      (conj :no-partition-gain))))
 
 (defn- partition-reasons [cfg cand]
   (vec (concat (partition-shape-reasons cfg cand)

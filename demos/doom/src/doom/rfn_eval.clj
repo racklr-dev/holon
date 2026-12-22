@@ -109,7 +109,7 @@
         max-steps (long (or (:max-steps scenario) 200))
         fs (long (or (:frame-skip scenario) 4))
         outcome (loop [r r0 n 0 acc (empty-step-acc)]
-                  (if (or (>= n max-steps) (:terminal? r))
+                  (if (or (>= n max-steps) (rt/episode-end? r))
                     {:final r :acc acc :steps n}
                     (let [r' (rt/step r)]
                       (recur r' (inc n) (accumulate-step acc r')))))
@@ -127,7 +127,7 @@
      :shaped-reward (double (:shaped-reward acc))
      :steps (long (:steps outcome))
      :frames (* (long (:steps outcome)) fs)
-     :done? (boolean (:terminal? final-r))
+     :done? (boolean (rt/episode-end? final-r))
      :reached? (threshold-hit? scenario raw)
      :block (* (long block-size) (quot (long episode) (long block-size)))
      :diagnostics diag}))
@@ -425,7 +425,7 @@
                 reset-ms (/ (double (- (System/nanoTime) t-reset0)) 1.0e6)
                 max-steps (long (or (:max-steps scenario) 200))
                 collected' (loop [r r0 n 0 out collected]
-                             (if (or (>= n max-steps) (:terminal? r)
+                             (if (or (>= n max-steps) (rt/episode-end? r)
                                      (>= (count out) target))
                                out
                                (let [t0 (System/nanoTime)

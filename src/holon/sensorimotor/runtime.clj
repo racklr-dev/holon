@@ -208,6 +208,11 @@
       (and (map? tr) (contains? tr :action))
       (assoc :actions {:option (:action tr) :reward (:reward tr 0.0)}))))
 
+(defn- learning?
+  "False only when the configuration freezes the agent."
+  [config]
+  (boolean (get config :learn? true)))
+
 (defn- standard-regions [regions ctx]
   (let [ev (default-region-event (:config ctx) ctx)]
     (if (empty? ev)
@@ -372,6 +377,7 @@
 (defn- deferred-grounding-step? [config env-result]
   (and (some? config)
        (not (boolean (:terminal? env-result)))
+       (not (boolean (:truncated? env-result)))
        (nil? (get-in env-result [:transition :next-state-id]))
        (nil? (:next-state-fn config))))
 
@@ -706,9 +712,35 @@
       (decision-result {:res res :phi phi :ground-res ground-res
                         :model model :aux-state (:state aux-res)}))))
 
+(defn- learn-habit
+  "Value learning needs the state an action led to, which is only seen one step
+  later: finish the previous step's update with the current features and keep
+  this one waiting. An ending settles at once, because nothing follows it. A
+  time limit says nothing about what would have followed, so that update is
+  dropped."
+  [habit ctx {:keys [phi] :as current}]
+  (let [update-with (fn [h item next-phi done?]
+                      (habitual/learn h (:phi item) (:action item) (:reward item)
+                                      next-phi done?
+                                      (select-keys item [:greedy-action :eta-scale])))
+        habit (if-let [waiting (:habitual-pending ctx)]
+                (update-with habit waiting phi false)
+                habit)
+        next-phi (get-in ctx [:env-result :next-phi])]
+    (cond
+      (:terminal? ctx)
+      {:habitual (update-with habit current [] true) :habitual-pending nil}
+      next-phi
+      {:habitual (cond-> (update-with habit current (vec next-phi) false)
+                   (:truncated? ctx) (assoc :traces {}))
+       :habitual-pending nil}
+      (:truncated? ctx)
+      {:habitual (assoc habit :traces {}) :habitual-pending nil}
+      :else
+      {:habitual habit :habitual-pending current})))
+
 (defn- standard-learn [config ctx]
-  (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
-        hab0 (:habitual ctx)
+  (let [hab0 (:habitual ctx)
         action (:action ctx)
         [aux-state learning-reward]
         (if (or (:credit ctx) (:curiosity ctx))
@@ -741,28 +773,24 @@
                       :precision (get-in ctx [:inference :last-attention :precision])
                       :surprise (get-in ctx [:inference :last-attention :surprise])})
                     aux-state)]
-    (if-not learn?
-      {:habitual hab0}
-      (if-not (and hab0 (integer? action))
-        {:habitual (update hab0 :step (fnil inc 0))}
-        (let [phi (vec (or (:phi ctx) []))
-              next-phi (or (get-in ctx [:env-result :next-phi]) phi)
-              greedy (or (get-in ctx [:efe :chosen])
-                         (get-in ctx [:selection :chosen]) action)]
-          (merge aux-state
-                 {:habitual
-                  (habitual/learn
-                   hab0 phi action learning-reward next-phi
-                   (boolean (:terminal? ctx))
-                   {:greedy-action greedy
-                    :eta-scale (hierarchy-runtime/learning-gain config ctx)})}))))))
+    (if-not (and hab0 (integer? action))
+      {:habitual (update hab0 :step (fnil inc 0))}
+      (merge aux-state
+             (learn-habit hab0 ctx
+                          {:phi (vec (or (:phi ctx) []))
+                           :action action :reward learning-reward
+                           :greedy-action
+                           (or (get-in ctx [:efe :chosen])
+                               (get-in ctx [:selection :chosen]) action)
+                           :eta-scale
+                           (hierarchy-runtime/learning-gain config ctx)})))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
   Every stage is invoked on each step; config hooks may override behavior
   without duplicating loop mechanics in adapters."
   [{:keys [action-space descriptor config include?]}]
-  (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
+  (let [learn? (learning? config)
         active? (fn [k] (if (fn? include?) (include? k) true))]
     (cond-> {}
       (active? :spatial-pooler)
@@ -802,7 +830,12 @@
              (fn [ctx]
                (standard-decision action-space descriptor config ctx)))
       (active? :learn)
-      (assoc :learn (fn [ctx] (standard-learn config ctx)))
+      (assoc :learn (fn [ctx]
+                      (if learn?
+                        (standard-learn config ctx)
+                        ;; sampling state still advances; nothing is learned
+                        (merge (select-keys ctx [:arbiter :skill])
+                               {:habitual (:habitual ctx)}))))
       (active? :efference-copy)
       (assoc :efference-copy
              (fn [tm-state ctx]
@@ -909,7 +942,10 @@
   :env {:initial env :observe (fn [env] {:inputs :needs :drives :attention
          :channels :decision-state :entity-id}) :step (fn [env action-ctx]
          {:env :reward :terminal? :outcome :transition :signals
-          :drive-reduction :needs :drives :next-phi})}
+          :drive-reduction :needs :drives :next-phi
+          :truncated? true when a time limit, not the world, ended the episode
+          :final-observation what :observe would have returned for the last
+          frame of an ended episode, so the HTM can learn how it ends})}
   :action-space shared descriptor from holon.sensorimotor/action-space
   :feature-space features/make-space space for sensory observations
   :descriptor shared feature-space descriptor (HTM/region-modality/drive blocks)
@@ -1368,12 +1404,12 @@
                                    (+ base next-state) 0.0)))))
     0.0))
 
-(defn- score-working-context [ecfg ctx _env0 action-id env-result step-no]
+(defn- score-working-context
+  "Score what was recalled for the current state and action against the outcome
+  they just produced."
+  [ecfg ctx action-id outcome step-no]
   (let [working (:working-context ctx)
-        outcome (or (:outcome env-result)
-                    (get-in ctx [:grounding :last-grounded :outcome]))
-        external-state (or (get-in ctx [:grounding :last-grounded :state-id])
-                           (hierarchy-runtime/observation-state-id ctx))
+        external-state (hierarchy-runtime/observation-state-id ctx)
         registry (get-in ctx [:grounding :registry])
         state-index (if (integer? external-state)
                       external-state
@@ -1431,12 +1467,100 @@
     (update :action-model grounding/absorb-terminal
             (:next-state transition) (:outcome transition))))
 
-(defn step
-  "Advance the runtime by one closed-loop step, invoking every configured
-  stage in contract order and returning the validated next runtime state."
+(defn- encode-frame
+  "Features of one raw sensory frame, gated by the current focus and merged
+  with any configured feature providers."
+  [runtime {:keys [raw env env-observation prev-action focus needs drives
+                   drive-features step]}]
+  (let [cfg (::config runtime)
+        ecfg (:config cfg)
+        space (:feature-space cfg)
+        gate-focus (if-let [f (:sensory-focus-fn ecfg)]
+                     (vec (f {:focus focus :env-observation env-observation
+                              :runtime runtime}))
+                     (vec (distinct
+                           (concat focus
+                                   (get-in env-observation [:attention :focus] [])))))
+        sm-obs (encode-observation raw (:action-space cfg) prev-action
+                                   needs drives {:focus focus} drive-features)
+        features (gate-features space
+                                (sensory/observation->features
+                                 (:sensory sm-obs) space {:validated? true})
+                                gate-focus ecfg)
+        prov-res (when-let [providers (seq (:feature-providers ecfg))]
+                   ((requiring-resolve 'holon.features.providers/collect-features)
+                    (vec providers)
+                    {:step step :runtime runtime :env env
+                     :env-observation env-observation :observation sm-obs
+                     :sensory-observation (:sensory sm-obs)
+                     :features features :needs needs :drives drives
+                     :drive-features drive-features}
+                    (long (:n space))))]
+    {:gate-focus gate-focus :sm-obs sm-obs :prov-res prov-res
+     :features (if prov-res
+                 ((requiring-resolve 'holon.features.providers/merge-bits)
+                  features (:bits prov-res))
+                 features)}))
+
+(defn- observe-final-frame
+  "Let the HTM see the frame an episode ended on. No decision follows it."
+  [runtime sp-state tm-state {:keys [pipeline env-observation action-vector]
+                              :as frame}]
+  (when-not (and (map? env-observation) (contains? env-observation :inputs))
+    (fail! "env :final-observation must be a map with :inputs"
+           {:spec env-observation}))
+  (let [collab (::collaborators runtime)
+        [_ raw] (sensory/pipeline-observe pipeline (:inputs env-observation))
+        {:keys [sm-obs features]}
+        (encode-frame runtime (assoc frame :raw raw :prev-action action-vector))
+        ctx (merge (select-keys frame [:step :env :env-observation :needs
+                                       :drives :drive-features])
+                   {:config (:config (::config runtime)) :runtime runtime
+                    :observation sm-obs :sensory-observation (:sensory sm-obs)
+                    :features features :prev-action action-vector})
+        [sp' info] (stage-result ((require-collab collab :spatial-pooler)
+                                  sp-state ctx))
+        ctx (assoc ctx :spatial-pooler sp'
+                   :spatial-columns (or (:active-columns info) features))]
+    [sp' (result-state ((require-collab collab :temporal-memory) tm-state ctx))]))
+
+(def ^:private learned-slots
+  "Runtime state that only experience may change."
+  [:spatial-pooler :scope :regions :beliefs :habitual :habitual-pending
+   :credit :curiosity :spatial-layout :consolidation])
+
+(def ^:private learned-paths
+  "Learned parts of slots that also carry moment-to-moment state."
+  [[:grounding :registry]
+   [:inference :learner :model] [:inference :emission]
+   [:inference :state-discovery]])
+
+(defn- without-learning
+  "The state after a step with everything learned put back as it was. The
+  stages still update their own working copies, so perception within the step
+  behaves normally. The HTM is told not to learn instead, because its activity
+  must carry over."
+  [before after]
+  (let [restored (reduce (fn [s k] (if (contains? before k)
+                                     (assoc s k (get before k))
+                                     (dissoc s k)))
+                         after learned-slots)
+        restored (reduce (fn [s path]
+                           (if (some? (get-in s (pop path)))
+                             (assoc-in s path (get-in before path))
+                             s))
+                         restored learned-paths)]
+    (cond-> restored
+      (:hierarchy before)
+      (update :hierarchy hierarchy-runtime/restore-learned (:hierarchy before)))))
+
+(defn- learned-working-copy
+  "Independent copies of the learned state that stages update in place."
   [runtime]
-  (when-not (map? runtime)
-    (fail! "step expects a runtime map" {:runtime runtime}))
+  (reduce (fn [r k] (if (contains? r k) (update r k arrays/clone-value) r))
+          runtime [:spatial-pooler :scope :regions]))
+
+(defn- step* [runtime]
   (sm/validate-observation (:observation runtime))
   (maybe-validate-state! runtime)
   (let [cfg (::config runtime)
@@ -1471,31 +1595,12 @@
         focus (if (seq agenda-focus)
                 (vec (distinct (concat agenda-focus prev-focus)))
                 prev-focus)
-        gate-focus (if-let [f (:sensory-focus-fn ecfg)]
-                     (vec (f {:focus focus :env-observation env-obs
-                              :runtime runtime}))
-                     (vec (distinct (concat focus
-                                            (get-in env-obs [:attention :focus] [])))))
-        sm-obs (encode-observation raw aspace (:prev-action runtime)
-                                   needs drives {:focus focus} drive-features)
-        features (gate-features space
-                                (sensory/observation->features
-                                 (:sensory sm-obs) space {:validated? true})
-                                gate-focus ecfg)
-        feature-providers (:feature-providers ecfg)
-        prov-res (when (seq feature-providers)
-                   ((requiring-resolve 'holon.features.providers/collect-features)
-                    feature-providers
-                    {:step step-no :runtime runtime :env env0
-                     :env-observation env-obs :observation sm-obs
-                     :sensory-observation (:sensory sm-obs)
-                     :features features :needs needs :drives drives
-                     :drive-features drive-features}
-                    (long (:n space))))
-        features (if prov-res
-                   ((requiring-resolve 'holon.features.providers/merge-bits)
-                    features (:bits prov-res))
-                   features)
+        {:keys [gate-focus sm-obs features prov-res]}
+        (encode-frame runtime
+                      {:raw raw :env env0 :env-observation env-obs
+                       :prev-action (:prev-action runtime) :focus focus
+                       :needs needs :drives drives
+                       :drive-features drive-features :step step-no})
         ctx0-base {:step step-no :config ecfg :runtime runtime :env env0
                    :env-observation env-obs :observation sm-obs
                    :sensory-observation (:sensory sm-obs)
@@ -1645,6 +1750,8 @@
             (fail! "env :step must return a map with :env" {:result env-result}))
         reward (double (or (:reward env-result) 0.0))
         terminal? (boolean (:terminal? env-result))
+        truncated? (and (not terminal?) (boolean (:truncated? env-result)))
+        ended? (or terminal? truncated?)
         env' (clone-state (:env env-result))
         next-values (or (:need-values env-result) need-values)
         deltas (or (:need-deltas env-result)
@@ -1680,6 +1787,13 @@
                        :ctx ctx4b :env-result env-result
                        :action-id action-id :terminal? terminal?
                        :observation sm-obs}))
+        ;; nothing was observed after a time limit, so unless the environment
+        ;; names the next state there is no transition to learn
+        unseen-next? (and truncated? (some? grounding-cfg)
+                          (nil? (get-in env-result [:transition :next-state-id]))
+                          (nil? (:next-state-fn grounding-cfg)))
+        grounding' (cond-> grounding'
+                     (and truncated? grounding') (assoc :current-id nil))
         pending-grounding' (when defer-active?
                              {:state-id sid-deferred :state-index si-d
                               :action action-id :outcome deferred-outcome
@@ -1705,6 +1819,7 @@
                               (sync-grounding-models regions1 beliefs1 grounding')
                               [regions1 beliefs1])
         pending-tr (cond
+                     unseen-next? nil
                      defer-active?
                      {:action action-id :state si-d :next-state nil
                       :outcome deferred-outcome :reward reward
@@ -1717,8 +1832,12 @@
                              :outcome (get-in grounding' [:last-grounded :outcome])
                              :reward reward})
                      :else (:transition env-result))
-        working-after-outcome (score-working-context
-                               ecfg ctx4b env0 action-id env-result step-no)
+        working-after-outcome
+        (if (learning? ecfg)
+          (score-working-context
+           ecfg ctx4b action-id
+           (or (:outcome pending-tr) (:outcome env-result)) step-no)
+          (:working-context ctx4b))
         ctx5 (assoc ctx4b
                     :working-context working-after-outcome
                     :regions regions2
@@ -1736,6 +1855,8 @@
                     :reward reward
                     :outcome (:outcome env-result)
                     :terminal? terminal?
+                    :truncated? truncated?
+                    :habitual-pending (:habitual-pending runtime)
                     :next-env env' :pipeline pipe'
                     :grounding grounding' :need-deltas deltas
                     :realized-transition pending-tr
@@ -1771,7 +1892,9 @@
                                     (assoc ctx5 :drive-features df)
                                     closed-pending)
                                    collab)
-                                  base)]
+                                  base)
+                           ;; the hierarchy resets its episode either way
+                           ctx5 (assoc ctx5 :terminal? ended?)]
                        (if defer-active?
                          base
                          (hierarchy-runtime/run-stage
@@ -1779,25 +1902,35 @@
                           (assoc ctx5 :drive-features df) collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
         consolidation' (update-consolidation (:consolidation runtime)
-                                            ctx5' terminal? step-no)
+                                            ctx5' ended? step-no)
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
+        [sp' htm''] (if (and ended? (some? (:final-observation env-result)))
+                      (observe-final-frame
+                       runtime sp' htm''
+                       {:pipeline pipe' :env env' :step step-no
+                        :env-observation (:final-observation env-result)
+                        :action-vector action-vector :focus focus
+                        :needs (if drive-features' next-values needs)
+                        :drives (if drive-features' (:drives drive-features') drives)
+                        :drive-features drive-features'})
+                      [sp' htm''])
         habitual' (if (contains? learn-res :habitual)
                     (:habitual learn-res)
                     habitual-pre-learn)
         inference' (hierarchy-runtime/finalize-inference
-                     (:inference ctx5) env-result terminal?)
+                     (:inference ctx5) env-result ended?)
         current-shock? (boolean (or (:shock? env-result)
                                     (get-in ctx5 [:inference :last-metrics :shock?])))
         quiet-consolidate?
         (and consolidation'
-             (if (contains? ecfg :learn?) (boolean (:learn? ecfg)) true)
+             (learning? ecfg)
              (or (:quiet-reason consolidation') current-shock?))
         consolidated
         (if quiet-consolidate?
           (consolidation/consolidate!
            {:tm htm'' :state consolidation' :habitual habitual'
-            :replay? (boolean terminal?)
+            :replay? ended?
             :action-model (:action-model beliefs2)
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
             :inference-model (get-in inference' [:learner :model])
@@ -1820,7 +1953,7 @@
                               (:quiet-reason consolidation'))
                        (online/consolidate layout')
                        layout')
-        htm-final (if terminal? (tm/reset (:tm consolidated)) (:tm consolidated))
+        htm-final (if ended? (tm/reset (:tm consolidated)) (:tm consolidated))
         consolidation'' (:state consolidated)
         habitual-final (:habitual consolidated)
         credit-final (when (contains? learn-res :credit) (:credit learn-res))
@@ -1846,7 +1979,7 @@
         state1 (assoc runtime
                       :step (inc step-no)
                       :need-values next-values
-                      :prev-need-values (if terminal? {} need-values)
+                      :prev-need-values (if ended? {} need-values)
                       :drive-features drive-features'
                       :agenda agenda0
                       :grounding grounding'
@@ -1862,12 +1995,14 @@
                       :env env'
                       :needs needs'
                       :drives drives'
-                      :prev-action (when-not terminal? action-vector)
+                      :prev-action (when-not ended? action-vector)
                       :last-reward reward
                       :last-outcome (:outcome env-result)
                       :pending-transition pending-tr
                       :grounding-pending pending-grounding'
                       :terminal? terminal?
+                      :truncated? truncated?
+                      :habitual-pending (:habitual-pending learn-res)
                       :stage-info (cond-> (assoc (:stage-info ctx3)
                                                  :decision (select-keys dec-res [:phi])
                                                  :learn {}
@@ -1889,13 +2024,34 @@
                  curiosity-final (assoc :curiosity curiosity-final)
                  arbiter-final (assoc :arbiter arbiter-final)
                  skill-final (assoc :skill skill-final)
-                 attention-final (assoc :attention attention-final))]
+                 attention-final (assoc :attention attention-final))
+        state1 (if (learning? ecfg)
+                 state1
+                 (without-learning (::frozen runtime) state1))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)
           state2 (assoc state1 :telemetry tel)]
       (maybe-validate-state! state2)
       state2)))
+
+(defn episode-end?
+  "True when the last step ended an episode, whether the world or a time limit
+  ended it."
+  [runtime]
+  (boolean (or (:terminal? runtime) (:truncated? runtime))))
+
+(defn step
+  "Advance the runtime by one closed-loop step, invoking every configured
+  stage in contract order and returning the validated next runtime state. With
+  :learn? false in the configuration, nothing learned changes."
+  [runtime]
+  (when-not (map? runtime)
+    (fail! "step expects a runtime map" {:runtime runtime}))
+  (if (learning? (get-in runtime [::config :config]))
+    (step* runtime)
+    (dissoc (step* (assoc (learned-working-copy runtime) ::frozen runtime))
+            ::frozen)))
 
 (defn advance
   "Advance the runtime by `n` closed-loop steps."

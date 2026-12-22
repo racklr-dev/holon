@@ -778,12 +778,14 @@
                  (assoc :observation-packet
                         {:emission-bits [1] :predicted-columns []
                          :context-bits [4 5] :burst-rate 1.0}))
-        result (reduce (fn [inf i]
-                         (let [burst (if (< i 4) 1.0 0.0)]
-                           (:state (hinf/step
-                                    inf (assoc-in base [:observation-packet :burst-rate]
-                                                  burst)))))
-                       inf0 (range 9))
+        results (vec (reductions
+                      (fn [inf i]
+                        (let [burst (if (< i 4) 1.0 0.0)]
+                          (:state (hinf/step
+                                   inf (assoc-in base [:observation-packet :burst-rate]
+                                                 burst)))))
+                      inf0 (range 9)))
+        result (nth results 8)
         proposal (:alias-proposal result)
         ids ((var-get #'holon.sensorimotor.runtime/grounding-state-ids)
              {:env-result {} :grounding {:registry (assoc (:registry base) :max-active 3)}
@@ -792,7 +794,9 @@
                     :beliefs {:action-model am}}})]
     (is (= :context-alias (:kind proposal)))
     (is (= [4 5] (:context-bits proposal)))
-    (is (= [[:context-alias :a [4 5]] [:context-alias :a [4 5]]] ids))))
+    (is (= [[:context-alias :a [4 5]] [:context-alias :a [4 5]]] ids))
+    (is (nil? (:alias-proposal (peek results)))
+        "a proposal does not outlive the observation that raised it")))
 
 (deftest context-likelihood-hydrates-cold-rows-without-changing-hot-counts
   (let [ctx0 (two-state-context)

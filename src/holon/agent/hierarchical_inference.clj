@@ -139,7 +139,9 @@
 (defn- discover-alias [inf-state ctx]
   (let [packet (:observation-packet ctx)
         parent-id (hmodel/observation-state-id ctx)
-        discovery (or (:state-discovery inf-state) (state-discovery/make-state))]
+        discovery (or (:state-discovery inf-state) (state-discovery/make-state))
+        ;; a proposal concerns only the observation that raised it
+        inf-state (dissoc inf-state :alias-proposal)]
     (if (and parent-id (seq (:context-bits packet))
              (number? (:burst-rate packet)))
       (let [{discovery-state :state proposal :proposal}
