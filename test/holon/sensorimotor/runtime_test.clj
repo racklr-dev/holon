@@ -815,8 +815,14 @@
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
 
-(deftest runtime-default-decision-uses-reactive-policy
-  (let [runtime (rt/make-runtime (integration-opts))
+(deftest runtime-plans-open-loop-unless-asked
+  (is (= :recursive-efe-rollout
+         (get-in (rt/step (rt/make-runtime (integration-opts)))
+                 [:decision :efe :method]))))
+
+(deftest runtime-decision-can-use-reactive-policy
+  (let [runtime (rt/make-runtime (assoc-in (integration-opts)
+                                           [:config :efe-opts :reactive?] true))
         snapshot (rt/snapshot runtime)
         direct (rt/step runtime)
         restored (rt/step (rt/restore snapshot))

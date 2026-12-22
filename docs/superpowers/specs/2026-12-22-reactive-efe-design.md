@@ -10,7 +10,7 @@ Issue #6 makes transition learning valuable in its own right and lets multi-step
 - Keep outcome novelty, transition novelty, their aggregate, weights, and auxiliary linear terms explicit in traces.
 - Condition every continuation belief on the predicted flat or joint-factored observation with exact Bayes updates.
 - Select continuation actions independently in observation branches and weight their values by predicted observation probability.
-- Make reactive planning the default, with legacy open-loop behavior available as `:reactive? false`.
+- Make reactive planning available with `:reactive? true`; open-loop stays the default until issue #24 is fixed.
 - Preserve deterministic behavior, exact one-step EFE identities, bounded planning, EDN-safe values, and snapshot parity.
 
 ## Non-goals
@@ -52,7 +52,7 @@ Its branch probability is the matching entry in the existing predictive outcome 
 
 At each depth, evaluate each legal action's immediate EFE, then recursively choose the best legal continuation separately in every retained observation branch. The action's continuation value is the sum of branch probability times branch value, discounted with the existing gamma/duration rules. This is expectimax over an observation-conditioned policy tree.
 
-Reactive planning is the default. `:reactive? false` retains the existing open-loop rollout for compatibility and comparisons.
+Reactive planning was designed as the default. It ships opt-in with `:reactive? true`, because it disagrees with exact enumeration and is much slower on factored models (issue #24). Open-loop remains the default until then.
 
 ### Bounds and determinism
 
