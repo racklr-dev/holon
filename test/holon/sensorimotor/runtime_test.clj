@@ -1052,7 +1052,7 @@
      :htm (ck/encode-tm (tm/reset (:htm snapshot)))}))
 
 (defn- readable [x]
-  (walk/postwalk #(cond (and (some? %) (.isArray (class %))) (vec %)
+  (walk/prewalk #(cond (and (some? %) (.isArray (class %))) (vec %)
                         (instance? clojure.lang.IDeref %) nil
                         :else %)
                  x))
@@ -1070,6 +1070,15 @@
             (str k " unchanged")))
       (is (not= before (readable (learned-state (rt/advance (rt/make-runtime (make)) 9))))
           "the same run does learn when allowed to"))))
+
+(deftest a-trained-agent-can-be-frozen
+  (let [trained (rt/advance (rt/make-runtime (integration-opts)) 5)
+        frozen (rt/freeze (rt/restore (rt/snapshot trained)))
+        before (readable (learned-state frozen))
+        after (rt/advance frozen 6)]
+    (is (= 11 (:step after)))
+    (is (= before (readable (learned-state after))))
+    (is (not= before (readable (learned-state (rt/advance trained 6)))))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)

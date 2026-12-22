@@ -790,13 +790,13 @@
   Every stage is invoked on each step; config hooks may override behavior
   without duplicating loop mechanics in adapters."
   [{:keys [action-space descriptor config include?]}]
-  (let [learn? (learning? config)
+  (let [learn? (fn [ctx] (learning? (merge config (:config ctx))))
         active? (fn [k] (if (fn? include?) (include? k) true))]
     (cond-> {}
       (active? :spatial-pooler)
       (assoc :spatial-pooler
              (fn [sp-state ctx]
-               (sp/step! sp-state (:features ctx) learn?)))
+               (sp/step! sp-state (:features ctx) (learn? ctx))))
       (active? :temporal-memory)
       (assoc :temporal-memory
              (fn [tm-state ctx]
@@ -805,7 +805,7 @@
                 {:active-columns (or (:spatial-columns ctx) (:features ctx))
                  :action-sdr (when-let [pa (:prev-action ctx)]
                                (sm/encode-action-sdr action-space pa))
-                 :learn? learn?})))
+                 :learn? (learn? ctx)})))
       (active? :scope)
       (assoc :scope
              (fn [rt ctx]
@@ -831,7 +831,7 @@
                (standard-decision action-space descriptor config ctx)))
       (active? :learn)
       (assoc :learn (fn [ctx]
-                      (if learn?
+                      (if (learn? ctx)
                         (standard-learn config ctx)
                         ;; sampling state still advances; nothing is learned
                         (merge (select-keys ctx [:arbiter :skill])
@@ -844,7 +844,7 @@
                 {:action-sdr (when-let [av (:action-vector ctx)]
                                (sm/encode-action-sdr action-space av))
                  :apical-input (hierarchy-runtime/efference-apical-input tm-state ctx)
-                 :learn? learn?}))))))
+                 :learn? (learn? ctx)}))))))
 
 ;; --- telemetry --------------------------------------------------------------
 
@@ -1180,6 +1180,17 @@
   (when-not (map? snapshot)
     (fail! "restore expects a snapshot map" {:snapshot snapshot}))
   (clone-runtime-state snapshot false))
+
+(defn freeze
+  "The same agent with learning switched off, for measuring what it has
+  already learned."
+  [runtime]
+  (cond-> (update-in runtime [::config :config]
+                     #(-> %
+                          (assoc :learn? false)
+                          (assoc-in [:hierarchical-inference :learn?] false)))
+    (get-in runtime [:inference :config])
+    (assoc-in [:inference :config :learn?] false)))
 
 (defn attach-episodic-store
   "Attach a host-owned episodic store to a restored runtime. Snapshot config
