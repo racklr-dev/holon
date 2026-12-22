@@ -133,6 +133,26 @@
                              lat-opts)]
      (assoc rt :model model))))
 
+(defn regime-alarms
+  "Return active node regime flags as {:id :strength} maps, sorted by strength."
+  [runtime]
+  (let [nodes (if (map? (:nodes runtime))
+                (vals (:nodes runtime))
+                (or (:nodes runtime) []))]
+    (vec
+     (sort-by (fn [alarm] [(- (double (:strength alarm))) (str (:id alarm))])
+              (keep (fn [node]
+                      (let [flag (if (seq (:regime-flag node))
+                                   (aget ^longs (:regime-flag node) 0)
+                                   0)
+                            strength (if (seq (:regime-strength node))
+                                       (aget ^doubles (:regime-strength node) 0)
+                                       0.0)]
+                        (when (or (pos? (long flag)) (pos? (double strength)))
+                          {:id (:id node)
+                           :strength (Math/abs (double strength))})))
+                    nodes)))))
+
 (defn observe!
   "Observe one SDR and its channel observation (a double-array). Updates scope
   clusters, creates any new coarse/fine lattice nodes, and feeds the

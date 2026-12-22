@@ -13,6 +13,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
@@ -571,7 +572,7 @@
       (seq extra-proposals)
       (assoc :extra-proposals extra-proposals))))
 
-(defn- decision-result [{:keys [res phi ground-res model]}]
+(defn- decision-result [{:keys [res phi ground-res model aux-state]}]
   (cond-> {:head (:head res)
            :selection (:selection res)
            :efe (:efe res)
@@ -586,7 +587,9 @@
     (assoc :action-rng-state (long (get-in res [:selection :rng-state])))
     (:grounding ground-res) (assoc :grounding (:grounding ground-res))
     (get-in res [:extra-proposals :tm-motor])
-    (assoc :tm-motor-proposal (get-in res [:extra-proposals :tm-motor]))))
+    (assoc :tm-motor-proposal (get-in res [:extra-proposals :tm-motor]))
+    (:arbiter aux-state) (assoc :arbiter (:arbiter aux-state))
+    (:skill aux-state) (assoc :skill (:skill aux-state))))
 
 (defn- sync-grounding-models [regions beliefs grounding]
   (let [model (or (:action-model regions) (:action-model beliefs))]
@@ -631,17 +634,53 @@
           opts (hierarchy-runtime/decision-efe-opts config ctx base-opts)
           tm-prop (tm-motor-proposal config ctx action-space A)
           extra-proposals (when tm-prop {:tm-motor tm-prop})
-          res (decision/decide
-               (decision-call-opts {:ctx ctx :config config :model model
-                                    :opts opts :phi phi
-                                    :extra-proposals extra-proposals}))]
+          aux-res (when (or (:arbiter ctx) (:skill ctx))
+                    (auxiliary/decision-proposals
+                     (select-keys ctx [:arbiter :skill])
+                     (assoc ctx :phi phi :actions A)))
+          call-opts (merge (decision-call-opts
+                            {:ctx ctx :config config :model model
+                             :opts opts :phi phi :extra-proposals extra-proposals})
+                           (:options aux-res))
+          res (decision/decide call-opts)]
       (decision-result {:res res :phi phi :ground-res ground-res
-                        :model model}))))
+                        :model model :aux-state (:state aux-res)}))))
 
 (defn- standard-learn [config ctx]
   (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
         hab0 (:habitual ctx)
-        action (:action ctx)]
+        action (:action ctx)
+        [aux-state learning-reward]
+        (if (or (:credit ctx) (:curiosity ctx))
+          (auxiliary/compose-credit
+           (select-keys ctx [:credit :curiosity :attention])
+           {:observation-key (hierarchy-runtime/observation-state-id ctx)
+            :env-reward (double (or (:reward ctx) 0.0))
+            :drive-reduction (double (or (:drive-reduction (:env-result ctx))
+                                         (:drive-reduction ctx) 0.0))
+            :drive (double (or (:total-drive ctx) 0.0))
+            :uncertainty (double (or (get-in ctx [:env-observation :uncertainty])
+                                     (get-in ctx [:efe :uncertainty]) 0.0))
+            :prediction-error (double (or (:prediction-error ctx) 0.0))})
+          [(select-keys ctx [:attention :arbiter :skill])
+           (double (or (:reward ctx) 0.0))])
+        aux-state (if (or (:arbiter ctx) (:skill ctx))
+                    (merge aux-state
+                           (auxiliary/observe-outcome
+                            (select-keys ctx [:arbiter :skill])
+                            {:action action :reward learning-reward
+                             :cues (vec (or (:phi ctx) []))
+                             :terminal? (boolean (:terminal? ctx))}))
+                    aux-state)
+        aux-state (if (:attention ctx)
+                    (auxiliary/attend
+                     aux-state
+                     {:reward learning-reward
+                      :drives (:drives ctx)
+                      :outcome-goals (:need-deltas ctx)
+                      :precision (get-in ctx [:inference :last-attention :precision])
+                      :surprise (get-in ctx [:inference :last-attention :surprise])})
+                    aux-state)]
     (if-not learn?
       {:habitual hab0}
       (if-not (and hab0 (integer? action))
@@ -650,12 +689,13 @@
               next-phi (or (get-in ctx [:env-result :next-phi]) phi)
               greedy (or (get-in ctx [:efe :chosen])
                          (get-in ctx [:selection :chosen]) action)]
-          {:habitual
-           (habitual/learn
-            hab0 phi action (double (or (:reward ctx) 0.0)) next-phi
-            (boolean (:terminal? ctx))
-            {:greedy-action greedy
-             :eta-scale (hierarchy-runtime/learning-gain config ctx)})})))))
+          (merge aux-state
+                 {:habitual
+                  (habitual/learn
+                   hab0 phi action learning-reward next-phi
+                   (boolean (:terminal? ctx))
+                   {:greedy-action greedy
+                    :eta-scale (hierarchy-runtime/learning-gain config ctx)})}))))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -684,7 +724,11 @@
                (let [bits (sm/sorted-sdr (or (:spatial-columns ctx) (:features ctx)))
                      y (if-let [f (:scope-observation-fn config)]
                          (f ctx)
-                         (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
+                         (let [r (double (or (:last-reward ctx) 0.0))
+                               channels (long (get-in rt [:model :config :channels] 1))]
+                           (if (= 2 channels)
+                             (double-array [(max 0.0 r) (max 0.0 (- r))])
+                             (double-array [(Math/abs r)]))))
                      opts (when-let [pa (:prev-action ctx)]
                             (let [a (if-let [f (:scope-action-fn config)]
                                       (f pa ctx)
@@ -999,7 +1043,11 @@
                         (or (:spatial-layout initial) (:spatial-layout opts)))
                  (get-in ecfg [:consolidation :enabled?])
                  (assoc :consolidation
-                        (consolidation/make-state (:consolidation ecfg))))
+                        (consolidation/make-state (:consolidation ecfg)))
+                 (or (contains? ecfg :credit) (contains? ecfg :curiosity)
+                     (contains? ecfg :arbiter) (contains? ecfg :skill)
+                     (contains? ecfg :attention))
+                 (merge (auxiliary/initial-state ecfg)))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
                                        :descriptor descriptor
@@ -1068,7 +1116,10 @@
     [x nil]))
 
 (defn- inference-attention-focus [runtime]
-  (ranked-attention-blocks (get-in runtime [:inference :last-attention]) 4))
+  (vec (distinct
+        (concat (:prev-focus (:attention runtime))
+                (ranked-attention-blocks
+                 (get-in runtime [:inference :last-attention]) 4)))))
 
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
@@ -1109,7 +1160,7 @@
      :macro-apical-bits (vec (or (hierarchy-runtime/efference-apical-input
                                   (:htm ctx) ctx)
                                  []))
-     :surprise (double (or (:uncertainty ctx) 0.0))
+     :surprise (double (or (:prediction-error ctx) 0.0))
      :log-score-lift (double (get-in ctx [:working-context :context-gain] 0.0))
      :drive-reduction (double (or (:drive-reduction (:env-result ctx)) 0.0))
      :damage (double (or (:damage (:env-result ctx)) 0.0))
@@ -1180,7 +1231,7 @@
    :active-option (get-in ctx [:hierarchy :active :option])
    :cue-bits (or (:spatial-columns ctx) (:features ctx) [])
    :hot-evidence (long (get-in ctx [:beliefs :action-model :observations] 0))
-   :surprise (double (or (:uncertainty ctx) 0.0))
+   :surprise (double (or (:prediction-error ctx) 0.0))
    :regime-epoch (get-in ctx [:hierarchy :shock :shock-count] 0)})
 
 (defn- p99 [xs]
@@ -1387,6 +1438,11 @@
                    :htm (:htm runtime)
                    :decision (:decision runtime)
                    :habitual (:habitual runtime)
+                   :credit (:credit runtime)
+                   :curiosity (:curiosity runtime)
+                   :arbiter (:arbiter runtime)
+                   :skill (:skill runtime)
+                   :attention (:attention runtime)
                    :grounding (:grounding runtime)
                    :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
@@ -1403,7 +1459,10 @@
         tm-fn (require-collab collab :temporal-memory)
         tm' (result-state (tm-fn (:htm runtime) ctx1))
         activation-burst (double (tm-burst-fraction tm'))
-        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst)
+        ;; the share of the input the HTM failed to anticipate is the engine's
+        ;; own surprise signal
+        ctx2 (assoc ctx1 :htm tm' :activation-burst activation-burst
+                    :prediction-error activation-burst)
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
@@ -1418,7 +1477,10 @@
                     :scope-coarse-node (:coarse-node scope-info)
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
-                    :stage-info (assoc (:stage-info ctx2) :scope scope-info))
+                    :scope-alarms (srt/regime-alarms scope')
+                    :stage-info (assoc (:stage-info ctx2) :scope
+                                       (assoc scope-info :signed-reward
+                                              (double (or (:last-reward ctx2) 0.0)))))
         ctx3a (assoc ctx3 :agenda agenda0)
         pending-prev (:grounding-pending runtime)
         close (when (and pending-prev (:grounding ctx3a))
@@ -1446,7 +1508,10 @@
                               rt-hierarchy ctx4-work))
         ctx4 (cond-> ctx4-work
                rt-hierarchy (assoc :hierarchy
-                                   (or prepared-hierarchy rt-hierarchy)))
+                                   (or prepared-hierarchy rt-hierarchy))
+               (seq (:scope-alarms ctx3))
+               (assoc :shock-residual
+                      (double (apply max 0.0 (map :strength (:scope-alarms ctx3))))))
         ctx4-inf (hierarchy-runtime/attach-inference
                   (assoc ctx4 :observation-packet
                          (hobs/observation-packet (:inference runtime) ctx4))
@@ -1468,7 +1533,9 @@
         beliefs1 (if (some? dec-model)
                    (assoc dec-beliefs :action-model dec-model)
                    dec-beliefs)
-        ctx4b (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+        ;; proposal sampling advances module state, which learning must continue
+        ctx4b (merge (assoc ctx4-inf :regions regions1 :beliefs beliefs1)
+                     (select-keys dec-res [:arbiter :skill]))
         raw-actions (or (:action-vector dec-res)
                         (if (map? action) action
                             (if (sequential? action) action [action])))
@@ -1672,6 +1739,11 @@
         htm-final (if terminal? (tm/reset (:tm consolidated)) (:tm consolidated))
         consolidation'' (:state consolidated)
         habitual-final (:habitual consolidated)
+        credit-final (when (contains? learn-res :credit) (:credit learn-res))
+        curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))
+        arbiter-final (when (contains? learn-res :arbiter) (:arbiter learn-res))
+        skill-final (when (contains? learn-res :skill) (:skill learn-res))
+        attention-final (when (contains? learn-res :attention) (:attention learn-res))
         beliefs-final (cond-> beliefs2
                         (:action-model consolidated)
                         (assoc :action-model (:action-model consolidated)))
@@ -1728,7 +1800,12 @@
                  inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)
                  retrieval-final (assoc :retrieval retrieval-final)
-                 consolidation'' (assoc :consolidation consolidation''))]
+                 consolidation'' (assoc :consolidation consolidation'')
+                 credit-final (assoc :credit credit-final)
+                 curiosity-final (assoc :curiosity curiosity-final)
+                 arbiter-final (assoc :arbiter arbiter-final)
+                 skill-final (assoc :skill skill-final)
+                 attention-final (assoc :attention attention-final))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

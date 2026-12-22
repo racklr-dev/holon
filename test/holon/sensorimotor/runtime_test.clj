@@ -10,6 +10,7 @@
             [holon.agent.grounding :as grounding]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
+            [holon.agent.skill :as skill]
             [holon.agent.hierarchy :as h]
             [holon.agent.hierarchy-runtime :as hierarchy-runtime]
             [holon.agent.state :as agent-state]
@@ -200,6 +201,178 @@
      :skill (:skill rt-state)
      :credit-channels (:credit-channels rt-state)
      :credit-reward (:credit-reward rt-state)}))
+
+(deftest scope-preserves-negative-reward
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action) :reward -0.7))))
+        opts (update opts :config dissoc :scope-observation-fn)
+        opts (assoc-in opts [:initial :scope]
+                       (srt/make-runtime
+                        {:n 16 :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+                        {:channels 2 :decays [0.5 0.93] :forget 0.98
+                         :level-discount 0.95 :prior-weight 1.0 :action-count 2
+                         :action-forget 0.9 :action-prior-weight 1.0}))
+        seen (atom nil)
+        original srt/observe!]
+    (with-redefs [srt/observe!
+                  (fn [runtime bits observation opts]
+                    (reset! seen (aget ^doubles observation 1))
+                    (original runtime bits observation opts))]
+      (rt/advance (rt/make-runtime opts) 2))
+    (is (= 0.7 @seen))))
+
+(deftest single-channel-scope-retains-signed-reward-metadata
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action) :reward -0.7))))
+        opts (update opts :config dissoc :scope-observation-fn)
+        result (rt/advance (rt/make-runtime opts) 2)]
+    (is (= -0.7 (get-in result [:stage-info :scope :signed-reward])))))
+
+(deftest configured-credit-scales-online-habitual-learning
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action)
+                                   :reward -1.0 :drive-reduction 0.0))))
+        opts (assoc opts :config
+                    (merge (:config opts)
+                           {:credit {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0}
+                            :curiosity {}}))
+        result (rt/step (rt/make-runtime opts))]
+    (is (some? (:credit result)))
+    (is (some? (:curiosity result)))
+    (is (< (Math/abs (double (:last-td (:habitual result)))) 1.0))))
+
+(deftest optional-arbiter-and-skill-close-fusion-and-learning-loops
+  (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
+        opts (assoc opts :config
+                    (merge (:config opts)
+                           {:credit {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0}
+                            :curiosity {}
+                            :arbiter {:feature-width 64 :prior-var 0.04
+                                      :sigma2 0.01 :explore :greedy :tau 1.0}
+                            :skill {:width 64 :actions 2 :mode :lags :horizon 1}}))
+        trained (reduce (fn [sk [action reward]]
+                          (skill/observe! sk [0] action reward))
+                        (skill/make-skill 64 2 {:mode :lags :horizon 1})
+                        [[0 1.0] [1 0.0]])
+        opts (assoc-in opts [:config :skill-state] {:default trained})
+        seen (atom nil)
+        original decision/decide
+        result (with-redefs [decision/decide
+                             (fn [call-opts]
+                               (reset! seen call-opts)
+                               (original call-opts))]
+                 (rt/step (rt/make-runtime opts)))]
+    (is (true? (get-in @seen [:arbiter-proposal :normalized?])))
+    (is (= 0.04 (get-in @seen [:arbiter-proposal :prior-var])))
+    (is (map? (:skill-proposal @seen)))
+    (is (some? (:arbiter result)))
+    (is (some? (:skill result)))
+    (is (pos? (long (get-in result [:skill :default :counts 0]))))))
+
+(deftest scope-alarms-reach-inference-shock-channel
+  (let [opts (synthetic-opts)
+        seen (atom nil)
+        original hierarchy-runtime/attach-inference]
+    (with-redefs [srt/regime-alarms (fn [_] [{:id "scope/f0" :strength 0.75}])
+                  hierarchy-runtime/attach-inference
+                  (fn [ctx runtime]
+                    (reset! seen (:shock-residual ctx))
+                    (original ctx runtime))]
+      (rt/step (rt/make-runtime opts)))
+    (is (= 0.75 @seen))))
+
+(deftest optional-attention-cycles-and-focus-close-loop
+  (let [opts (assoc-in (synthetic-opts) [:config :attention]
+                       {:items [:cam/tile-mean]})
+        calls (atom 0)
+        original attention/cycle
+        result (with-redefs [attention/cycle
+                             (fn [state inputs]
+                               (swap! calls inc)
+                               (original state inputs))]
+                 (rt/step (rt/make-runtime opts)))]
+    (is (= 1 @calls))
+    (is (some #{:cam/tile-mean} (get-in result [:attention :prev-focus])))))
+
+(deftest prediction-error-reaches-curiosity
+  (let [opts (assoc-in (synthetic-opts) [:config :curiosity] {})
+        r (rt/advance (rt/make-runtime opts) 3)
+        errors (vals (get-in r [:curiosity :errors]))]
+    (is (seq errors))
+    (is (some pos? errors) "an untrained HTM is surprised by its input")))
+
+(deftest thompson-sampling-advances-between-steps
+  (let [opts (assoc-in (synthetic-opts) [:config :arbiter]
+                       {:actions 2 :feature-width 64 :prior-var 0.04 :sigma2 0.02
+                        :explore :thompson :tau 1.0 :seed 7})
+        states (take 4 (iterate #(rt/step (rt/restore (rt/snapshot %)))
+                                (rt/make-runtime opts)))
+        rng-states (map #(vec (get-in % [:arbiter :rng])) states)]
+    (is (apply distinct? rng-states))))
+
+(deftest enabled-auxiliary-stack-integrates-end-to-end
+  (let [trained (reduce (fn [sk [action reward]]
+                          (skill/observe! sk [0] action reward))
+                        (skill/make-skill 64 2 {:mode :lags :horizon 1})
+                        [[0 1.0] [1 0.0]])
+        opts (-> ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+                 (update :env update :step
+                         (var-get (resolve 'holon.sensorimotor.runtime-test/drop-next-state-id)))
+                 (update-in [:config :grounding] dissoc :next-state-fn)
+                 (assoc-in [:config :credit]
+                           {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0})
+                 (assoc-in [:config :curiosity] {})
+                 (assoc-in [:config :arbiter]
+                           {:feature-width 64 :prior-var 0.04
+                            :sigma2 0.01 :explore :greedy :tau 1.0})
+                 (assoc-in [:config :skill]
+                           {:width 64 :actions 2 :mode :lags :horizon 1})
+                 (assoc-in [:config :skill-state] {:default trained})
+                 (assoc-in [:config :attention] {:items [:cam/tile-mean]})
+                 (assoc-in [:config :consolidation :enabled?] true))
+        opts (update opts :env
+                     (fn [env]
+                       (update env :step
+                               (fn [step-fn]
+                                 (fn [e action]
+                                   (assoc (step-fn e action)
+                                          :reward -1.0 :terminal? true))))))
+        calls (atom 0)
+        original decision/decide
+        step (fn [runtime]
+               (with-redefs [decision/decide
+                             (fn [call-opts]
+                               (swap! calls inc)
+                               (original call-opts))
+                             srt/regime-alarms
+                             (fn [_] [{:id "scope/f0" :strength 0.75}])]
+                 (rt/step runtime)))
+        r1 (step (rt/make-runtime opts))
+        snapshot (rt/snapshot r1)
+        direct (step r1)
+        restored (step (rt/restore snapshot))]
+    (is (= (runtime-key direct) (runtime-key restored)))
+    (is (= (get-in direct [:credit :last-raw])
+           (get-in restored [:credit :last-raw])))
+    (is (= (get-in direct [:curiosity :visits])
+           (get-in restored [:curiosity :visits])))
+    (is (= (get-in direct [:arbiter :clock])
+           (get-in restored [:arbiter :clock])))
+    (is (= (get-in direct [:skill :default :counts])
+           (get-in restored [:skill :default :counts])))
+    (is (= (get-in direct [:attention :prev-focus])
+           (get-in restored [:attention :prev-focus])))
+    (is (= 3 @calls) "one policy decision per enabled runtime step")
+    (is (neg? (get-in direct [:credit :last-raw])))
+    (is (some? (get-in direct [:attention :prev-focus])))
+    (is (empty? (get-in direct [:skill :default :pending]))
+        "terminal step flushes short-term skill state")))
 
 (deftest inference-uses-pre-transition-model
   (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)

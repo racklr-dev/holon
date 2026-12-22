@@ -78,6 +78,7 @@
             [holon.agent.habitual-test]
             [holon.agent.agenda-test]
             [holon.agent.curiosity-test]
+            [holon.agent.auxiliary-test]
             [holon.agent.grounding-test]
             [holon.agent.factored-modalities-test]
             [holon.agent.unified-factored-core-test]
@@ -197,6 +198,7 @@
     holon.agent.habitual-test
     holon.agent.agenda-test
     holon.agent.curiosity-test
+    holon.agent.auxiliary-test
     holon.agent.grounding-test
     holon.agent.factored-modalities-test
     holon.agent.unified-factored-core-test

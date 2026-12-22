@@ -361,12 +361,13 @@
   over `:arbiter-features`, and optional generic `:extra-proposals` slots,
   then combines real scored candidates through the log-linear policy
   posterior (`:combine` merged with EFE :uncertainty; habitual-step is
-  forwarded for warmup). Returns
+  forwarded for warmup). A precomputed normalized :arbiter-proposal is used
+  directly and :arbiter-state is forwarded without reselection. Returns
   {:head head' :efe selection :habitual proposal-or-nil :arbiter arb'
   :arbiter-proposal proposal-or-nil :selection combined :action chosen};
   the updated decision head stores the EFE rollout and updated option values."
   [{:keys [head action-model efe-opts habitual phi arbiter
-           skill skill-proposal combine t] :as opts}]
+           arbiter-state arbiter-proposal skill skill-proposal combine t] :as opts}]
   (when-not (map? opts)
     (throw (ex-info "decision/decide requires a map" {:error :invalid-decision})))
   (when-not action-model
@@ -378,9 +379,10 @@
                        (habitual/propose habitual phi
                                          (habitual-propose-opts opts)))
         hab-state (advance-habitual-state habitual hab-proposal)
-        arb-result (decide-arbiter opts)
-        arb' (when arb-result (first arb-result))
-        arb-proposal (when arb-result (second arb-result))
+        arb-result (when (and (nil? arbiter-proposal) arbiter)
+                     (decide-arbiter opts))
+        arb' (or arbiter-state (when arb-result (first arb-result)))
+        arb-proposal (or arbiter-proposal (when arb-result (second arb-result)))
         sk-proposal (or skill-proposal skill)
         combine-opts (combine-decide-opts
                       {:opts opts :sel sel :hab-state hab-state
