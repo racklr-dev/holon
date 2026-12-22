@@ -180,6 +180,11 @@
         (keyword "scope" (str "entity-" fid)))
       :scope))
 
+(defn- complete-transition? [tr]
+  (and (map? tr)
+       (every? #(some? (get tr %))
+               [:action :state :next-state :outcome])))
+
 (defn- default-region-event [config ctx]
   (let [event (or (:regions-event-fn config)
                   (fn [ctx]
@@ -194,9 +199,7 @@
         _ (when-not (map? base)
             (fail! "region-event-fn must return a map" {:event base}))
         tr (:last-transition ctx)
-        valid-transition? (and (map? tr)
-                               (every? #(contains? tr %)
-                                       [:action :state :next-state :outcome]))]
+        valid-transition? (complete-transition? tr)]
     (cond-> base
       valid-transition?
       (assoc :action-transition
@@ -1563,7 +1566,10 @@
                     :realized-transition pending-tr
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
-        commit-tr (or (:transition close) (when-not defer-active? pending-tr))
+        commit-tr (or (:transition close)
+                      (when (and (not defer-active?)
+                                 (complete-transition? pending-tr))
+                        pending-tr))
         ctx5-commit (assoc ctx5 :last-transition commit-tr)
         regions2 (result-state (regions-fn regions2 ctx5-commit))
         beliefs2 (if-let [am (:action-model regions2)]

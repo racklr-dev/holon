@@ -238,6 +238,60 @@
     (is (= (mapv inc before-current) after)
         "the completed step commits the newly realized transition exactly once")))
 
+(defn- drop-next-state-id [step-fn]
+  (fn [env action]
+    (update (step-fn env action) :transition dissoc :next-state-id)))
+
+(deftest deferred-commits-match-explicit-destination
+  (let [ordinary ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+        deferred (-> ordinary
+                     (update :env update :step drop-next-state-id)
+                     (update-in [:config :grounding] dissoc :next-state-fn))
+        expected (rt/advance (rt/make-runtime ordinary) 2)
+        actual (rt/advance (rt/make-runtime deferred) 3)]
+    (is (= (select-keys (get-in expected [:beliefs :action-model])
+                        [:transition-counts :outcome-counts])
+           (select-keys (get-in actual [:beliefs :action-model])
+                        [:transition-counts :outcome-counts])))))
+
+(deftest deferred-snapshot-continues-bit-exactly
+  (let [opts (-> ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+                 (update :env update :step drop-next-state-id)
+                 (update-in [:config :grounding] dissoc :next-state-fn))
+        r1 (rt/step (rt/make-runtime opts))
+        snapshot (rt/snapshot r1)
+        direct (rt/step r1)
+        restored (rt/step (rt/restore snapshot))]
+    (is (= (runtime-key direct) (runtime-key restored)))))
+
+(deftest terminal-transition-commits-once-for-every-owner
+  (let [opts (update (synthetic-opts) :env
+                     (fn [env]
+                       (update env :step
+                               (fn [step-fn]
+                                 (fn [e action]
+                                   (assoc (step-fn e action) :terminal? true))))))
+        opts (assoc-in opts [:config :consolidation :enabled?] true)
+        opts (assoc-in opts [:initial :regions :action-model :forget] 1.0)
+        before-runtime (rt/make-runtime opts)
+        before-model (get-in before-runtime [:beliefs :action-model])
+        result (rt/step before-runtime)
+        {:keys [action state next-state outcome]} (:pending-transition result)
+        S (long (:states before-model))
+        O (long (:outcomes before-model))
+        ti (+ (* (+ (* (long action) S) (long state)) S) (long next-state))
+        oi (+ (* (+ (* (long action) S) (long state)) O) (long outcome))
+        before [(get-in before-model [:transition-counts ti])
+                (get-in before-model [:outcome-counts oi])]
+        after-model (get-in result [:beliefs :action-model])
+        after [(get-in after-model [:transition-counts ti])
+               (get-in after-model [:outcome-counts oi])]]
+    (is (:terminal? result))
+    (is (= (mapv inc before) after))
+    (is (= (get-in result [:beliefs :action-model])
+           (get-in result [:regions :action-model])))
+    (is (= :terminal (get-in result [:consolidation :quiet-reason])))))
+
 (deftest runtime-step-advance-telemetry-and-domain-generic-loop
   (let [opts (synthetic-opts)
         r0 (rt/make-runtime opts)
@@ -253,8 +307,8 @@
     (is (pos? (long (get-in r1 [:htm :lru-step]))))
     (is (= 1 (long (get-in r1 [:scope :scope :observations])))
         "scope/lattice stage invoked")
-    (is (= 4 (long (:observations (:action-model (:regions r1)))))
-        "first step commits observations/channels before any env transition")
+    (is (= 5 (long (:observations (:action-model (:regions r1)))))
+        "first step commits observation channels and the realized transition after inference")
     (is (= 1 (long (get-in r1 [:decision :head :visits]))))
     (is (= #{0 1} (set (keys (get-in r1 [:decision :selection :scores])))))
     (is (= 2 (count (get-in r1 [:decision :efe :candidate-scores]))))
@@ -418,8 +472,8 @@
         reset0 (rt/reset r3a)
         reset1 (rt/step reset0)]
     (is (= 2 (:step r2)))
-    (is (= 5 (long (:observations (:action-model (:regions r2)))))
-        "pending env transition commits into action-conditioned belief on step 2")
+    (is (= 6 (long (:observations (:action-model (:regions r2)))))
+        "each realized transition commits once after its inference step")
     (is (= 3 (:step r3a)))
     (is (= (runtime-key r3a) (runtime-key r3b))
         "snapshot/restore continues all stages bit-exactly")
