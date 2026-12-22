@@ -235,6 +235,90 @@
                :cache-invalidated true
                :freed-index (long ri))))))
 
+(defn ensure-state-with-capacity
+  "Ensure id by merging a low-evidence active state when allocation is full.
+  Returns the complete model map with :index, or the ordinary ensure-state shape
+  augmented with :index. Merge selection is deterministic and never uses basins."
+  [current id]
+  (letfn [(evidence-score [registry id]
+            (let [idx (state-index registry id)
+                  S (long (:states (:action-model current) 0))
+                  A (long (:actions (:action-model current) 0))
+                  counts (:transition-counts (:action-model current))]
+              (if (and idx counts (pos? S) (pos? A))
+                (reduce + 0.0
+                        (for [a (range A) next-state (range S)]
+                          (double
+                           (get counts
+                                (+ (* (+ (* (long a) S) (long idx)) S)
+                                   (long next-state))
+                                0.0))))
+                0.0)))
+          (connectivity-score [registry left right]
+            (let [left-idx (state-index registry left)
+                  right-idx (state-index registry right)
+                  S (long (:states (:action-model current) 0))
+                  A (long (:actions (:action-model current) 0))
+                  counts (:transition-counts (:action-model current))]
+              (if (and left-idx right-idx counts (pos? S) (pos? A))
+                (reduce (fn [total a]
+                          (+ total
+                             (double (get counts (+ (* (+ (* (long a) S) left-idx) S)
+                                                    right-idx) 0.0))
+                             (double (get counts (+ (* (+ (* (long a) S) right-idx) S)
+                                                    left-idx) 0.0))))
+                        0.0 (range A))
+                0.0)))
+          (distance [a b]
+            (reduce + 0.0
+                    (map (fn [x y]
+                           (let [d (- (double x) (double y))]
+                             (* d d)))
+                         a b)))
+          (survivor-for [registry retired]
+            (let [candidates (remove #{retired} (:active registry))
+                  embeddings (:embeddings registry)
+                  retired-embedding (get embeddings retired)]
+              (when (seq candidates)
+                (if (and retired-embedding (seq embeddings))
+                  (first
+                   (sort-by (fn [candidate]
+                              [(distance retired-embedding
+                                         (get embeddings candidate))
+                               (str candidate)])
+                            candidates))
+                  (first
+                   (sort-by (fn [candidate]
+                              [(- (connectivity-score registry retired candidate))
+                               (- (evidence-score registry candidate))
+                               (str candidate)])
+                            candidates))))))]
+    (let [registry (:registry current)]
+      (if-let [idx (state-index registry id)]
+        (assoc current :index (long idx))
+        (let [free (vec (:free-indices registry))
+              next-index (long (:next-index registry))
+              max-active (long (:max-active registry))]
+          (if (or (seq free) (< next-index max-active))
+            (let [[registry' idx] (ensure-state registry id)]
+              (assoc current :registry registry' :index (long idx)))
+            (let [candidates (sort-by str (:active registry))
+                  retired (first
+                           (sort-by (fn [candidate]
+                                      [(evidence-score registry candidate)
+                                       (str candidate)])
+                                    candidates))
+                  survivor (survivor-for registry retired)]
+              (when-not survivor
+                (throw (ex-info "state registry active state capacity exhausted"
+                                {:max-active max-active :next-index next-index
+                                 :active (count (:active registry)) :id id})))
+              (let [merged (merge-and-recycle
+                            (assoc current :survivor-id survivor
+                                   :retired-id retired))
+                    [registry' idx] (ensure-state (:registry merged) id)]
+                (assoc merged :registry registry' :index (long idx))))))))))
+
 (def factored-schema-version 2)
 
 (defn factored-schema? [schema]
