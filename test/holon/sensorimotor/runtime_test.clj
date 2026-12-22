@@ -266,6 +266,31 @@
     (is (some? (:skill result)))
     (is (pos? (long (get-in result [:skill :default :counts 0]))))))
 
+(deftest scope-alarms-reach-inference-shock-channel
+  (let [opts (synthetic-opts)
+        seen (atom nil)
+        original hierarchy-runtime/attach-inference]
+    (with-redefs [srt/regime-alarms (fn [_] [{:id "scope/f0" :strength 0.75}])
+                  hierarchy-runtime/attach-inference
+                  (fn [ctx runtime]
+                    (reset! seen (:shock-residual ctx))
+                    (original ctx runtime))]
+      (rt/step (rt/make-runtime opts)))
+    (is (= 0.75 @seen))))
+
+(deftest optional-attention-cycles-and-focus-close-loop
+  (let [opts (assoc-in (synthetic-opts) [:config :attention]
+                       {:items [:cam/tile-mean]})
+        calls (atom 0)
+        original attention/cycle
+        result (with-redefs [attention/cycle
+                             (fn [state inputs]
+                               (swap! calls inc)
+                               (original state inputs))]
+                 (rt/step (rt/make-runtime opts)))]
+    (is (= 1 @calls))
+    (is (some #{:cam/tile-mean} (get-in result [:attention :prev-focus])))))
+
 (deftest inference-uses-pre-transition-model
   (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
         r1 (rt/step (rt/make-runtime opts))

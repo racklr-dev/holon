@@ -1,7 +1,18 @@
 (ns holon.agent.auxiliary-test
   (:require [clojure.test :refer [deftest is testing]]
             [holon.agent.auxiliary :as aux]
-            [holon.agent.skill :as skill]))
+            [holon.agent.skill :as skill]
+            [holon.scope.runtime :as scope]))
+
+(deftest scope-regime-alarms-are-exposed
+  (let [runtime {:nodes [{:id "scope/f0"
+                          :regime-flag (long-array [1])
+                          :regime-strength (double-array [0.75])}
+                         {:id "scope/f1"
+                          :regime-flag (long-array [0])
+                          :regime-strength (double-array [0.0])}]}]
+    (is (= [{:id "scope/f0" :strength 0.75}]
+           (scope/regime-alarms runtime)))))
 
 (deftest optional-proposals-are-normalized-before-fusion
   (let [state (aux/initial-state

@@ -1,6 +1,7 @@
 (ns holon.agent.auxiliary
   "Optional auxiliary-module lifecycle adapters for the canonical runtime."
   (:require [holon.agent.arbiter :as arbiter]
+            [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
             [holon.agent.curiosity :as curiosity]
             [holon.agent.habitual :as habitual]
@@ -20,6 +21,11 @@
              (reduce arbiter/add-candidate
                      (arbiter/make-arbiter (dissoc opts :actions))
                      (range actions))))
+    (contains? config :attention)
+    (assoc :attention
+           (attention/make-attention
+            (get-in config [:attention :items] [])
+            (dissoc (:attention config) :items)))
     (contains? config :skill)
     (assoc :skill
            (if (some? (:skill-state config))
@@ -81,6 +87,20 @@
      :options (cond-> {}
                 normalized (assoc :arbiter-proposal normalized)
                 skill-proposal (assoc :skill-proposal skill-proposal))}))
+
+(defn attend [state {:keys [reward drives outcome-goals precision surprise]}]
+  (if-let [attn (:attention state)]
+    (let [[attn' _]
+          (attention/cycle
+           attn {:reward (double reward)
+                 :reward-focus-mode :current
+                 :drives (or drives {})
+                 :outcome-goals outcome-goals
+                 :precision-salience? true
+                 :precision (or precision {})
+                 :surprise (or surprise {})})]
+      (assoc state :attention attn'))
+    state))
 
 (defn observe-outcome [state {:keys [action reward cues terminal?]}]
   (let [reward (double reward)

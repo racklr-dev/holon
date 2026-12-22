@@ -645,7 +645,7 @@
         [aux-state learning-reward]
         (if (or (:credit ctx) (:curiosity ctx))
           (auxiliary/compose-credit
-           (select-keys ctx [:credit :curiosity])
+           (select-keys ctx [:credit :curiosity :attention])
            {:observation-key (hierarchy-runtime/observation-state-id ctx)
             :env-reward (double (or (:reward ctx) 0.0))
             :drive-reduction (double (or (:drive-reduction (:env-result ctx))
@@ -653,7 +653,8 @@
             :drive (double (or (:total-drive ctx) 0.0))
             :uncertainty (double (or (:uncertainty ctx) 0.0))
             :prediction-error (double (or (:uncertainty ctx) 0.0))})
-          [nil (double (or (:reward ctx) 0.0))])
+          [(select-keys ctx [:attention :arbiter :skill])
+           (double (or (:reward ctx) 0.0))])
         aux-state (if (or (:arbiter ctx) (:skill ctx))
                     (merge aux-state
                            (auxiliary/observe-outcome
@@ -661,6 +662,15 @@
                             {:action action :reward learning-reward
                              :cues (vec (or (:phi ctx) []))
                              :terminal? (boolean (:terminal? ctx))}))
+                    aux-state)
+        aux-state (if (:attention ctx)
+                    (auxiliary/attend
+                     aux-state
+                     {:reward learning-reward
+                      :drives (:drives ctx)
+                      :outcome-goals (:need-deltas ctx)
+                      :precision (get-in ctx [:inference :last-attention :precision])
+                      :surprise (get-in ctx [:inference :last-attention :surprise])})
                     aux-state)]
     (if-not learn?
       {:habitual hab0}
@@ -1025,7 +1035,9 @@
                  (get-in ecfg [:consolidation :enabled?])
                  (assoc :consolidation
                         (consolidation/make-state (:consolidation ecfg)))
-                 (or (contains? ecfg :credit) (contains? ecfg :curiosity))
+                 (or (contains? ecfg :credit) (contains? ecfg :curiosity)
+                     (contains? ecfg :arbiter) (contains? ecfg :skill)
+                     (contains? ecfg :attention))
                  (merge (auxiliary/initial-state ecfg)))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
@@ -1095,7 +1107,10 @@
     [x nil]))
 
 (defn- inference-attention-focus [runtime]
-  (ranked-attention-blocks (get-in runtime [:inference :last-attention]) 4))
+  (vec (distinct
+        (concat (:prev-focus (:attention runtime))
+                (ranked-attention-blocks
+                 (get-in runtime [:inference :last-attention]) 4)))))
 
 (defn- realized-trajectory [ctx step-no]
   (let [action (:action ctx)
@@ -1402,6 +1417,7 @@
                    :curiosity (:curiosity runtime)
                    :arbiter (:arbiter runtime)
                    :skill (:skill runtime)
+                   :attention (:attention runtime)
                    :grounding (:grounding runtime)
                    :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
@@ -1433,6 +1449,7 @@
                     :scope-coarse-node (:coarse-node scope-info)
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
+                    :scope-alarms (srt/regime-alarms scope')
                     :stage-info (assoc (:stage-info ctx2) :scope scope-info))
         ctx3a (assoc ctx3 :agenda agenda0)
         pending-prev (:grounding-pending runtime)
@@ -1461,7 +1478,10 @@
                               rt-hierarchy ctx4-work))
         ctx4 (cond-> ctx4-work
                rt-hierarchy (assoc :hierarchy
-                                   (or prepared-hierarchy rt-hierarchy)))
+                                   (or prepared-hierarchy rt-hierarchy))
+               (seq (:scope-alarms ctx3))
+               (assoc :shock-residual
+                      (double (apply max 0.0 (map :strength (:scope-alarms ctx3))))))
         ctx4-inf (hierarchy-runtime/attach-inference
                   (assoc ctx4 :observation-packet
                          (hobs/observation-packet (:inference runtime) ctx4))
@@ -1685,6 +1705,7 @@
         curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))
         arbiter-final (when (contains? learn-res :arbiter) (:arbiter learn-res))
         skill-final (when (contains? learn-res :skill) (:skill learn-res))
+        attention-final (when (contains? learn-res :attention) (:attention learn-res))
         beliefs-final (cond-> beliefs2
                         (:action-model consolidated)
                         (assoc :action-model (:action-model consolidated)))
@@ -1745,7 +1766,8 @@
                  credit-final (assoc :credit credit-final)
                  curiosity-final (assoc :curiosity curiosity-final)
                  arbiter-final (assoc :arbiter arbiter-final)
-                 skill-final (assoc :skill skill-final))]
+                 skill-final (assoc :skill skill-final)
+                 attention-final (assoc :attention attention-final))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)
