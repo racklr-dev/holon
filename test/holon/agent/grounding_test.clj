@@ -235,7 +235,7 @@
 
 (deftest ensure-state-with-capacity-prefers-nearest-embedding
   (let [reg0 (gr/make-state-registry
-              {:max-active 3 :embeddings {:a [0.0 0.0] :b [1.0 0.0] :c [0.0 3.0]}})
+              {:max-active 3 :embeddings {:a [0.0 0.0] :b [1.0 0.0]}})
         registry (reduce (fn [reg id] (first (gr/ensure-state reg id)))
                          reg0 [:a :b :c])
         action (gr/grounded-action-model registry {:actions 1 :outcomes 2})
@@ -264,6 +264,30 @@
     (is (= :b (:survivor-id result))
         "learned connectivity takes precedence over unrelated high evidence")
     (is (= 0 (:index result)))))
+
+(deftest capacity-level0-merges-recompute-parent-remapping
+  (let [registry (first (gr/ensure-state
+                         (first (gr/ensure-state
+                                 (gr/make-state-registry {:max-active 2}) :a)) :b))
+        action (assoc (gr/grounded-action-model registry {:actions 1 :outcomes 2})
+                      :transition-counts [1.0 2.0 3.0 4.0])
+        inference (im/make-model
+                   {:sizes [2 2] :log-G [[[0.0 0.0] [0.0 0.0]]]
+                    :coupling-counts [{[0 0] 1.0 [0 1] 2.0
+                                       [1 0] 3.0 [1 1] 4.0}]})
+        initial {:registry registry :action-model action :inference-model inference}
+        first-merge (gr/ensure-state-with-capacity
+                     (assoc initial :merge-level 0 :protected-ids #{:b}) :c)
+        second-merge (gr/ensure-state-with-capacity
+                      (assoc first-merge :merge-level 0 :protected-ids #{:c}) :d)
+        counts (get-in second-merge [:inference-model :coupling-counts 0])]
+    (is (= :a (:retired-id first-merge)))
+    (is (= :b (:retired-id second-merge)))
+    (is (= :c (:survivor-id second-merge)))
+    (is (= 3.0 (get counts [0 0])))
+    (is (= 7.0 (get counts [1 0])))
+    (is (nil? (get counts [0 1])))
+    (is (nil? (get counts [1 1])))))
 
 (deftest ensure-state-with-capacity-rejects-a-merge-without-a-survivor
   (let [registry (first (gr/ensure-state (gr/make-state-registry {:max-active 1}) :only))]

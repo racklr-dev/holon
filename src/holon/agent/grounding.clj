@@ -278,15 +278,16 @@
           (survivor-for [registry retired]
             (let [candidates (remove #{retired} (:active registry))
                   embeddings (:embeddings registry)
-                  retired-embedding (get embeddings retired)]
+                  retired-embedding (get embeddings retired)
+                  embedding-candidates (filter #(sequential? (get embeddings %)) candidates)]
               (when (seq candidates)
-                (if (and retired-embedding (seq embeddings))
+                (if (and (sequential? retired-embedding) (seq embedding-candidates))
                   (first
                    (sort-by (fn [candidate]
                               [(distance retired-embedding
                                          (get embeddings candidate))
                                (str candidate)])
-                            candidates))
+                            embedding-candidates))
                   (first
                    (sort-by (fn [candidate]
                               [(- (connectivity-score registry retired candidate))
@@ -318,12 +319,12 @@
                                  :active (count (:active registry)) :id id})))
               (let [si (state-index registry survivor)
                     ri (state-index registry retired)
-                    parent-map (or (:parent-map current)
-                                   (when (= 0 merge-level)
-                                     (into {0 {ri si}}
-                                           (for [level (range 1 (count (get-in current
-                                                                              [:inference-model :sizes])))]
-                                             [level {}]))))
+                    parent-map (if (= 0 merge-level)
+                                 (into {0 {ri si}}
+                                       (for [level (range 1 (count (get-in current
+                                                                          [:inference-model :sizes])))]
+                                         [level {}]))
+                                 (:parent-map current))
                     merged (merge-and-recycle
                             (cond-> (assoc current :survivor-id survivor
                                            :retired-id retired)
