@@ -220,6 +220,20 @@
     :else (throw (ex-info "hierarchy collaborator returned invalid state"
                           {:error :invalid-runtime :result x}))))
 
+(defn restore-learned
+  "The hierarchy after a step, with what it learned put back as it was."
+  [after before]
+  (if (or (nil? after) (not= (count (:levels after)) (count (:levels before))))
+    before
+    (-> after
+        (assoc :spawn (:spawn before))
+        (assoc :levels
+               (mapv (fn [level level0]
+                       (merge level
+                              (select-keys level0 [:registry :basin-map :semimarkov
+                                                   :options :consolidation])))
+                     (:levels after) (:levels before))))))
+
 (defn run-stage [runtime ctx collab]
   (when-let [state (:hierarchy runtime)]
     (let [h-fn (:hierarchy collab)]
@@ -453,7 +467,8 @@
     (if (sample-combine-mode? combine-cfg)
       (assoc combine-cfg :rng-state
              (long (or (get-in ctx [:decision :action-rng-state])
-                       (:rng-state combine-cfg) (:seed combine-cfg) 42)))
+                       (:rng-state combine-cfg) (:seed combine-cfg)
+                       (:seed config) 42)))
       combine-cfg)))
 
 (defn- add-action-costs [base extra]

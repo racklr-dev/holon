@@ -49,9 +49,9 @@
                     (assoc env-map :step 0 :episode-raw-reward 0.0)
                     env-map)
            res ((:step env-spec) env-in action-ctx)
-           terminal? (boolean (:terminal? res))]
+           ended? (boolean (or (:terminal? res) (:truncated? res)))]
        (cond-> res
-         terminal? (assoc-in [:env :episode-start?] true))))})
+         ended? (assoc-in [:env :episode-start?] true))))})
 
 (defn runtime-opts
   "Build runtime options for one Doom scenario/session, applying the opt-in

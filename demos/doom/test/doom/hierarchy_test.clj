@@ -103,7 +103,8 @@
         resets3 (get @counter :resets 0)]
     (is (= 1 resets0) "runtime construction observes and resets once")
     (is (= 2 resets1) "first step observes the retained initial episode flag")
-    (is (true? (:terminal? r2)))
+    (is (rt/episode-end? r2))
+    (is (not (:terminal? r2)) "a step cap is a time limit, not an ending")
     (is (= 2 (long (get-in r2 [:env :step])))
         "step cap ends episode at step 2")
     (is (true? (get-in r2 [:env :episode-start?]))

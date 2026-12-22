@@ -1,6 +1,7 @@
 (ns holon.sensorimotor.runtime-test
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]
             [holon.agent.arbiter :as arbiter]
             [holon.agent.attention :as attention]
             [holon.agent.credit :as credit]
@@ -244,7 +245,7 @@
                     (merge (:config opts)
                            {:credit {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0}
                             :curiosity {}}))
-        result (rt/step (rt/make-runtime opts))]
+        result (rt/advance (rt/make-runtime opts) 2)]
     (is (some? (:credit result)))
     (is (some? (:curiosity result)))
     (is (< (Math/abs (double (:last-td (:habitual result)))) 1.0))))
@@ -583,13 +584,14 @@
     (is (= [0] (get-in r1 [:decision :action-vector])))
     (is (= 1 (get-in r1 [:env :state])))
     (is (= 1.0 (:last-reward r1)))
-    (is (= 1 (long (:step (:habitual r1))))
-        "habitual prior step advances each tick")
-    (is (seq (:weights (:habitual r1)))
-        "online habitual TD learning writes weights from the realized reward")
-    (is (number? (:last-td (:habitual r1))))
-    (is (not (contains? r1 :habitual-pending))
-        "no deferred TD pending state remains")
+    (is (= 0 (long (:step (:habitual r1))))
+        "the first value update waits for the state it leads to")
+    (is (= 1.0 (:reward (:habitual-pending r1))))
+    (let [habit (:habitual (rt/step (rt/restore (rt/snapshot r1))))]
+      (is (= 1 (long (:step habit))))
+      (is (seq (:weights habit))
+          "online habitual TD learning writes weights from the realized reward")
+      (is (number? (:last-td habit))))
     (is (not (contains? r1 :attention)))
     (is (not (contains? r1 :credit)))
     (is (not (contains? r1 :arbiter)))
@@ -662,7 +664,7 @@
                           :env-observation {:state-id :room}
                           :grounding {:registry registry}
                           :beliefs {:action-model model}}
-                      {} 0 {:outcome 0} 0)]
+                      0 0 0)]
     (is (contains? result :prequential-scores))
     (is (number? (:context-gain result)))))
 
@@ -965,6 +967,109 @@
       (is (some? (grounding/state-index
                   registry (grounding/canonical-id registry room)))))
     (assert-capacity-model-consistency (peek states))))
+
+(deftest habitual-value-bootstraps-from-the-next-state
+  (let [seen (atom [])
+        original habitual/learn
+        states (with-redefs [habitual/learn
+                             (fn [h phi action reward next-phi done? opts]
+                               (swap! seen conj {:phi phi :next next-phi :done? done?
+                                                 :action action :reward reward})
+                               (original h phi action reward next-phi done? opts))]
+                 (vec (take 6 (iterate rt/step (rt/make-runtime
+                                                (terminal-opts {:deferred? false}))))))
+        phis (mapv #(vec (get-in % [:decision :phi])) (rest states))
+        first-ending (inc (count (take-while (complement :terminal?) (rest states))))]
+    (is (nil? (:habitual-pending (nth states first-ending))))
+    (is (= (take (dec first-ending) (map vector phis (rest phis)))
+           (->> @seen (remove :done?) (take (dec first-ending))
+                (map (juxt :phi :next))))
+        "each update looks at the features that actually followed")
+    (is (= 1 (count (filter :done? (take first-ending @seen))))
+        "the final step settles without waiting")))
+
+(defn- with-env-step [opts f]
+  (update-in opts [:env :step]
+             (fn [step-fn] (fn [env action] (f (step-fn env action))))))
+
+(deftest a-time-limit-is-not-an-ending
+  (let [truncate #(if (:terminal? %) (assoc % :terminal? false :truncated? true) %)
+        run (fn [opts] (->> (rt/make-runtime opts) (iterate rt/step)
+                            (drop 1) (drop-while (complement rt/episode-end?))
+                            first))
+        ended (run (terminal-opts {:deferred? true}))
+        cut (run (with-env-step (terminal-opts {:deferred? true}) truncate))
+        terminal-index #(grounding/state-index (get-in % [:grounding :registry])
+                                               grounding/terminal-state-id)]
+    (is (:terminal? ended))
+    (is (some? (terminal-index ended)))
+    (is (:truncated? cut))
+    (is (not (:terminal? cut)))
+    (is (nil? (terminal-index cut)) "running out of time is not a place")
+    (is (nil? (:grounding-pending cut)) "nothing leaks into the next episode")
+    (is (nil? (:habitual-pending cut)))
+    (is (nil? (:prev-action cut)))
+    (is (= 2.0 (total-transitions (get-in cut [:beliefs :action-model])))
+        "the unseen last transition is not invented")
+    (is (rt/step (rt/restore (rt/snapshot cut))))))
+
+(deftest the-htm-learns-the-final-frame
+  (let [final (atom nil)
+        with-final (with-env-step
+                     (terminal-opts {:deferred? false})
+                     #(cond-> %
+                        (:terminal? %)
+                        (assoc :final-observation {:inputs {:cam (slice-frame :b)}})))
+        calls (atom 0)
+        original tm/activate-step
+        run (fn [opts]
+              (reset! calls 0)
+              (with-redefs [tm/activate-step
+                            (fn [& args] (swap! calls inc)
+                              (reset! final (second args))
+                              (apply original args))]
+                (->> (rt/make-runtime opts) (iterate rt/step) (drop 1)
+                     (drop-while (complement :terminal?)) first)))
+        plain (run (terminal-opts {:deferred? false}))
+        plain-calls @calls
+        seen (run with-final)]
+    (is (= (inc plain-calls) @calls))
+    (is (:learn? @final))
+    (is (some? (:action-sdr @final)) "the frame is seen as the action's result")
+    (is (= (:step plain) (:step seen)))
+    (is (empty? (vec (:active-cells (:htm seen)))) "activity is still reset")))
+
+(defn- learned-state [runtime]
+  (let [snapshot (rt/snapshot runtime)]
+    {:models (select-keys snapshot [:spatial-pooler :scope :regions :beliefs
+                                    :habitual :curiosity :credit
+                                    :spatial-layout :consolidation])
+     :registry (get-in snapshot [:grounding :registry])
+     :inference (mapv #(get-in snapshot (into [:inference] %))
+                      [[:learner :model] [:emission] [:state-discovery]])
+     :hierarchy (mapv #(select-keys % [:registry :basin-map :semimarkov])
+                      (get-in snapshot [:hierarchy :levels]))
+     :htm (ck/encode-tm (tm/reset (:htm snapshot)))}))
+
+(defn- readable [x]
+  (walk/postwalk #(cond (and (some? %) (.isArray (class %))) (vec %)
+                        (instance? clojure.lang.IDeref %) nil
+                        :else %)
+                 x))
+
+(deftest a-frozen-agent-learns-nothing
+  (doseq [make [#(synthetic-opts) #(integration-opts)
+                #(terminal-opts {:deferred? true})
+                #(terminal-opts {:deferred? false})]]
+    (let [frozen (rt/make-runtime (assoc-in (make) [:config :learn?] false))
+          before (readable (learned-state frozen))
+          after (rt/advance frozen 9)]
+      (is (= 9 (:step after)))
+      (doseq [k (keys before)]
+        (is (= (get before k) (get (readable (learned-state after)) k))
+            (str k " unchanged")))
+      (is (not= before (readable (learned-state (rt/advance (rt/make-runtime (make)) 9))))
+          "the same run does learn when allowed to"))))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)

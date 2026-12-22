@@ -305,10 +305,10 @@
 (defn- episode-outcome [scenario r0 opts]
   (let [max-steps (long (or (:max-steps scenario) 200))]
     (loop [r r0 n 0 acc (base-acc r0) track empty-track]
-      (if (or (>= n max-steps) (and (pos? n) (:terminal? r)))
+      (if (or (>= n max-steps) (and (pos? n) (rt/episode-end? r)))
         {:final r :acc acc :steps n :track track}
         (let [r' (rt/step r)
-              track' (if (and (:track-activity? opts) (not (:terminal? r')))
+              track' (if (and (:track-activity? opts) (not (rt/episode-end? r')))
                        (track-step track r') track)]
           (recur r' (inc n) (step-acc acc r') track'))))))
 
@@ -370,7 +370,7 @@
      :seed seed :episode episode :config-hash (:config-hash scenario)
      :reward raw :shaped-reward (double (:shaped-reward acc))
      :steps (long steps) :frames (* (long steps) fs)
-     :done? (boolean (:terminal? final))
+     :done? (boolean (rt/episode-end? final))
      :reached? (threshold-hit? scenario raw)
      :block (* (long block-size) (quot (long episode) (long block-size)))
      :diagnostics diag}))
@@ -425,7 +425,7 @@
   (loop [r r0 n-ep 0 times [] bnd []]
     (if (>= (count times) target)
       {:times times :bnd bnd}
-      (if (or (>= n-ep max-steps) (and (pos? n-ep) (:terminal? r)))
+      (if (or (>= n-ep max-steps) (and (pos? n-ep) (rt/episode-end? r)))
         (recur r 0 times bnd)
         (let [boundary? (boolean (get-in r [:env :episode-start?]))
               t (System/nanoTime)

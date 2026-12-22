@@ -267,7 +267,14 @@
   [scenario session]
   (let [needs (vec (:needs scenario))
         max-steps (long (or (:max-steps scenario) 200))
-        latest (atom nil)]
+        latest (atom nil)
+        observation-of (fn [obs]
+                         {:inputs {:frame (frame-for obs)}
+                          :needs (:need-values obs {})
+                          :need-values (:need-values obs {})
+                          :curiosity-key (state-id-for obs)
+                          :entity (entity-id-for obs)
+                          :attention {:focus []}})]
     {:initial {:episode-start? true :step 0 :state-id :explore
                :entity :col:0 :raw-reward 0.0 :episode-raw-reward 0.0}
      :observe
@@ -279,12 +286,7 @@
                    @latest)]
          (when-not obs
            (throw (ex-info "doom sensorimotor observe before session reset" {})))
-         {:inputs {:frame (frame-for obs)}
-          :needs (:need-values obs {})
-          :need-values (:need-values obs {})
-          :curiosity-key (state-id-for obs)
-          :entity (entity-id-for obs)
-          :attention {:focus []}}))
+         (observation-of obs)))
      :step
      (fn [env-map {:keys [action action-vector]}]
        (let [before-obs @latest
@@ -298,7 +300,8 @@
              raw-reward (double (:raw-reward res reward))
              feedback (double (:feedback res 0.0))
              step' (inc (long (:step env-map 0)))
-             terminal? (or (boolean (:done? res)) (>= step' max-steps))
+             terminal? (boolean (:done? res))
+             truncated? (and (not terminal?) (>= step' max-steps))
              drive-red (double (goals/goal-reward needs before-values after-values))
              outcome-sigs (outcome-signals needs before-values after-values)
              deltas (into {} (for [n needs
@@ -317,6 +320,9 @@
                       :episode-raw-reward episode-raw)
           :reward reward
           :terminal? terminal?
+          :truncated? truncated?
+          :final-observation (when (and obs2 (or terminal? truncated?))
+                               (observation-of obs2))
           :need-values after-values
           :need-deltas deltas
           :drive-reduction drive-red
