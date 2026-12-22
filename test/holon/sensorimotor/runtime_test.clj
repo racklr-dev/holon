@@ -291,6 +291,64 @@
     (is (= 1 @calls))
     (is (some #{:cam/tile-mean} (get-in result [:attention :prev-focus])))))
 
+(deftest enabled-auxiliary-stack-integrates-end-to-end
+  (let [trained (reduce (fn [sk [action reward]]
+                          (skill/observe! sk [0] action reward))
+                        (skill/make-skill 64 2 {:mode :lags :horizon 1})
+                        [[0 1.0] [1 0.0]])
+        opts (-> ((var-get (resolve 'holon.sensorimotor.runtime-test/integration-opts)))
+                 (update :env update :step
+                         (var-get (resolve 'holon.sensorimotor.runtime-test/drop-next-state-id)))
+                 (update-in [:config :grounding] dissoc :next-state-fn)
+                 (assoc-in [:config :credit]
+                           {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0})
+                 (assoc-in [:config :curiosity] {})
+                 (assoc-in [:config :arbiter]
+                           {:feature-width 64 :prior-var 0.04
+                            :sigma2 0.01 :explore :greedy :tau 1.0})
+                 (assoc-in [:config :skill]
+                           {:width 64 :actions 2 :mode :lags :horizon 1})
+                 (assoc-in [:config :skill-state] {:default trained})
+                 (assoc-in [:config :attention] {:items [:cam/tile-mean]})
+                 (assoc-in [:config :consolidation :enabled?] true))
+        opts (update opts :env
+                     (fn [env]
+                       (update env :step
+                               (fn [step-fn]
+                                 (fn [e action]
+                                   (assoc (step-fn e action)
+                                          :reward -1.0 :terminal? true))))))
+        calls (atom 0)
+        original decision/decide
+        step (fn [runtime]
+               (with-redefs [decision/decide
+                             (fn [call-opts]
+                               (swap! calls inc)
+                               (original call-opts))
+                             srt/regime-alarms
+                             (fn [_] [{:id "scope/f0" :strength 0.75}])]
+                 (rt/step runtime)))
+        r1 (step (rt/make-runtime opts))
+        snapshot (rt/snapshot r1)
+        direct (step r1)
+        restored (step (rt/restore snapshot))]
+    (is (= (runtime-key direct) (runtime-key restored)))
+    (is (= (get-in direct [:credit :last-raw])
+           (get-in restored [:credit :last-raw])))
+    (is (= (get-in direct [:curiosity :visits])
+           (get-in restored [:curiosity :visits])))
+    (is (= (get-in direct [:arbiter :clock])
+           (get-in restored [:arbiter :clock])))
+    (is (= (get-in direct [:skill :default :counts])
+           (get-in restored [:skill :default :counts])))
+    (is (= (get-in direct [:attention :prev-focus])
+           (get-in restored [:attention :prev-focus])))
+    (is (= 3 @calls) "one policy decision per enabled runtime step")
+    (is (neg? (get-in direct [:credit :last-raw])))
+    (is (some? (get-in direct [:attention :prev-focus])))
+    (is (empty? (get-in direct [:skill :default :pending]))
+        "terminal step flushes short-term skill state")))
+
 (deftest inference-uses-pre-transition-model
   (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
         r1 (rt/step (rt/make-runtime opts))
