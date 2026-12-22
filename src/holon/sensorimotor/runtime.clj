@@ -13,6 +13,7 @@
   are pure state transforms over the runtime map so snapshot/restore/reset are
   deterministic and whole-loop; telemetry is derived from the state snapshot."
   (:require [holon.agent.agenda :as agenda]
+            [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
@@ -633,7 +634,19 @@
 (defn- standard-learn [config ctx]
   (let [learn? (if (contains? config :learn?) (boolean (:learn? config)) true)
         hab0 (:habitual ctx)
-        action (:action ctx)]
+        action (:action ctx)
+        [aux-state learning-reward]
+        (if (or (:credit ctx) (:curiosity ctx))
+          (auxiliary/compose-credit
+           (select-keys ctx [:credit :curiosity])
+           {:observation-key (hierarchy-runtime/observation-state-id ctx)
+            :env-reward (double (or (:reward ctx) 0.0))
+            :drive-reduction (double (or (:drive-reduction (:env-result ctx))
+                                         (:drive-reduction ctx) 0.0))
+            :drive (double (or (:total-drive ctx) 0.0))
+            :uncertainty (double (or (:uncertainty ctx) 0.0))
+            :prediction-error (double (or (:uncertainty ctx) 0.0))})
+          [nil (double (or (:reward ctx) 0.0))])]
     (if-not learn?
       {:habitual hab0}
       (if-not (and hab0 (integer? action))
@@ -642,12 +655,13 @@
               next-phi (or (get-in ctx [:env-result :next-phi]) phi)
               greedy (or (get-in ctx [:efe :chosen])
                          (get-in ctx [:selection :chosen]) action)]
-          {:habitual
-           (habitual/learn
-            hab0 phi action (double (or (:reward ctx) 0.0)) next-phi
-            (boolean (:terminal? ctx))
-            {:greedy-action greedy
-             :eta-scale (hierarchy-runtime/learning-gain config ctx)})})))))
+          (merge aux-state
+                 {:habitual
+                  (habitual/learn
+                   hab0 phi action learning-reward next-phi
+                   (boolean (:terminal? ctx))
+                   {:greedy-action greedy
+                    :eta-scale (hierarchy-runtime/learning-gain config ctx)})}))))))
 
 (defn standard-collaborators
   "Default reusable engine stage collaborators for the standard Holon stack.
@@ -676,7 +690,11 @@
                (let [bits (sm/sorted-sdr (or (:spatial-columns ctx) (:features ctx)))
                      y (if-let [f (:scope-observation-fn config)]
                          (f ctx)
-                         (double-array [(max 0.0 (double (or (:last-reward ctx) 0.0)))]))
+                         (let [r (double (or (:last-reward ctx) 0.0))
+                               channels (long (get-in rt [:model :config :channels] 1))]
+                           (if (= 2 channels)
+                             (double-array [(max 0.0 r) (max 0.0 (- r))])
+                             (double-array [(max 0.0 r)]))))
                      opts (when-let [pa (:prev-action ctx)]
                             (let [a (if-let [f (:scope-action-fn config)]
                                       (f pa ctx)
@@ -991,7 +1009,9 @@
                         (or (:spatial-layout initial) (:spatial-layout opts)))
                  (get-in ecfg [:consolidation :enabled?])
                  (assoc :consolidation
-                        (consolidation/make-state (:consolidation ecfg))))
+                        (consolidation/make-state (:consolidation ecfg)))
+                 (or (contains? ecfg :credit) (contains? ecfg :curiosity))
+                 (merge (auxiliary/initial-state ecfg)))
         s0 (assoc state0 :telemetry (derive-telemetry state0))
         rt (attach-internals s0 (assoc opts :config cfg
                                        :descriptor descriptor
@@ -1363,6 +1383,8 @@
                    :htm (:htm runtime)
                    :decision (:decision runtime)
                    :habitual (:habitual runtime)
+                   :credit (:credit runtime)
+                   :curiosity (:curiosity runtime)
                    :grounding (:grounding runtime)
                    :outcome-schema (get-in runtime [:grounding :outcome-schema])}
         rt-hierarchy (:hierarchy runtime)
@@ -1642,6 +1664,8 @@
         htm-final (if terminal? (tm/reset (:tm consolidated)) (:tm consolidated))
         consolidation'' (:state consolidated)
         habitual-final (:habitual consolidated)
+        credit-final (when (contains? learn-res :credit) (:credit learn-res))
+        curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))
         beliefs-final (cond-> beliefs2
                         (:action-model consolidated)
                         (assoc :action-model (:action-model consolidated)))
@@ -1698,7 +1722,9 @@
                  inference-final (assoc :inference inference-final)
                  working-after-outcome (assoc :working-context working-after-outcome)
                  retrieval-final (assoc :retrieval retrieval-final)
-                 consolidation'' (assoc :consolidation consolidation''))]
+                 consolidation'' (assoc :consolidation consolidation'')
+                 credit-final (assoc :credit credit-final)
+                 curiosity-final (assoc :curiosity curiosity-final))]
     (maybe-validate-state! state1)
     (let [state1 (assoc state1 :telemetry {})
           tel (telemetry state1)

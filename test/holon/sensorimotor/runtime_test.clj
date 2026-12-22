@@ -201,6 +201,42 @@
      :credit-channels (:credit-channels rt-state)
      :credit-reward (:credit-reward rt-state)}))
 
+(deftest scope-preserves-negative-reward
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action) :reward -0.7))))
+        opts (update opts :config dissoc :scope-observation-fn)
+        opts (assoc-in opts [:initial :scope]
+                       (srt/make-runtime
+                        {:n 16 :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+                        {:channels 2 :decays [0.5 0.93] :forget 0.98
+                         :level-discount 0.95 :prior-weight 1.0 :action-count 2
+                         :action-forget 0.9 :action-prior-weight 1.0}))
+        seen (atom nil)
+        original srt/observe!]
+    (with-redefs [srt/observe!
+                  (fn [runtime bits observation opts]
+                    (reset! seen (aget ^doubles observation 1))
+                    (original runtime bits observation opts))]
+      (rt/advance (rt/make-runtime opts) 2))
+    (is (= 0.7 @seen))))
+
+(deftest configured-credit-scales-online-habitual-learning
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action)
+                                   :reward -1.0 :drive-reduction 0.0))))
+        opts (assoc opts :config
+                    (merge (:config opts)
+                           {:credit {:w-env 0.5 :w-drive 0.0 :w-curiosity 0.0}
+                            :curiosity {}}))
+        result (rt/step (rt/make-runtime opts))]
+    (is (some? (:credit result)))
+    (is (some? (:curiosity result)))
+    (is (< (Math/abs (double (:last-td (:habitual result)))) 1.0))))
+
 (deftest inference-uses-pre-transition-model
   (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
         r1 (rt/step (rt/make-runtime opts))
