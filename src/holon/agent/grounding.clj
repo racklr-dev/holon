@@ -293,7 +293,10 @@
                                (- (evidence-score registry candidate))
                                (str candidate)])
                             candidates))))))]
-    (let [registry (:registry current)]
+    (let [protected-ids (:protected-ids current)
+          merge-level (:merge-level current)
+          current (dissoc current :protected-ids :merge-level)
+          registry (:registry current)]
       (if-let [idx (state-index registry id)]
         (assoc current :index (long idx))
         (let [free (vec (:free-indices registry))
@@ -302,7 +305,7 @@
           (if (or (seq free) (< next-index max-active))
             (let [[registry' idx] (ensure-state registry id)]
               (assoc current :registry registry' :index (long idx)))
-            (let [candidates (sort-by str (:active registry))
+            (let [candidates (sort-by str (remove (or protected-ids #{}) (:active registry)))
                   retired (first
                            (sort-by (fn [candidate]
                                       [(evidence-score registry candidate)
@@ -313,9 +316,18 @@
                 (throw (ex-info "state registry active state capacity exhausted"
                                 {:max-active max-active :next-index next-index
                                  :active (count (:active registry)) :id id})))
-              (let [merged (merge-and-recycle
-                            (assoc current :survivor-id survivor
-                                   :retired-id retired))
+              (let [si (state-index registry survivor)
+                    ri (state-index registry retired)
+                    parent-map (or (:parent-map current)
+                                   (when (= 0 merge-level)
+                                     (into {0 {ri si}}
+                                           (for [level (range 1 (count (get-in current
+                                                                              [:inference-model :sizes])))]
+                                             [level {}]))))
+                    merged (merge-and-recycle
+                            (cond-> (assoc current :survivor-id survivor
+                                           :retired-id retired)
+                              parent-map (assoc :parent-map parent-map)))
                     [registry' idx] (ensure-state (:registry merged) id)]
                 (assoc merged :registry registry' :index (long idx))))))))))
 

@@ -281,11 +281,40 @@
   {:state si :next-state nsii :state-id sid
    :next-state-id nsid :outcome outcome :need-deltas deltas})
 
+(defn- grounding-model-state [grounding ctx]
+  (let [inference (or (:inference ctx) (get-in ctx [:runtime :inference]))
+        action-model (or (get-in ctx [:regions :action-model])
+                         (get-in ctx [:beliefs :action-model]))]
+    (cond-> (assoc grounding :merge-level 0)
+      action-model (assoc :action-model action-model)
+      inference (assoc :emission (:emission inference)
+                       :inference-model (get-in inference [:learner :model])
+                       :state-discovery (:state-discovery inference)))))
+
 (defn- ensure-ground-registry [grounding sid nsid]
-  (let [reg (:registry grounding)
-        [reg1 si] (if (some? sid) (grounding/ensure-state reg sid) [reg nil])
-        [reg2 nsii] (if (some? nsid) (grounding/ensure-state reg1 nsid) [reg1 nil])]
-    [reg2 si nsii]))
+  (let [protected-ids (set (remove nil? [sid nsid]))
+        current (assoc grounding :protected-ids protected-ids)
+        with-sid (if (some? sid)
+                   (grounding/ensure-state-with-capacity current sid)
+                   current)
+        with-nsid (if (some? nsid)
+                    (grounding/ensure-state-with-capacity
+                     (assoc with-sid :protected-ids protected-ids) nsid)
+                    with-sid)
+        registry (:registry with-nsid)]
+    [(dissoc with-nsid :index :protected-ids)
+     (when (some? sid) (grounding/state-index registry sid))
+     (when (some? nsid) (grounding/state-index registry nsid))]))
+
+(defn- merged-inference-state [inference grounding]
+  (if (and inference grounding)
+    (cond-> inference
+      (contains? grounding :emission) (assoc :emission (:emission grounding))
+      (contains? grounding :inference-model)
+      (assoc-in [:learner :model] (:inference-model grounding))
+      (contains? grounding :state-discovery)
+      (assoc :state-discovery (:state-discovery grounding)))
+    inference))
 
 (defn- grounding-update-state [opts]
   (let [{:keys [grounding config deltas events ctx terminal?]} opts
@@ -302,12 +331,13 @@
                      :state-fn (:state-fn config)
                      :next-fn (:next-state-fn config)
                      :ctx ctx-for-state})
-        [reg2 si nsii] (ensure-ground-registry grounding sid nsid)]
-    {:registry reg2
-     :current-id (when-not terminal? nsid)
-     :last-grounded (grounding-record
-                     {:si si :nsii nsii :sid sid :nsid nsid
-                      :outcome outcome :deltas deltas})}))
+        [updated si nsii] (ensure-ground-registry
+                           (grounding-model-state grounding ctx-for-state) sid nsid)]
+    (assoc updated
+           :current-id (when-not terminal? nsid)
+           :last-grounded (grounding-record
+                           {:si si :nsii nsii :sid sid :nsid nsid
+                            :outcome outcome :deltas deltas}))))
 
 (defn- update-grounding [opts]
   (when (and (:grounding opts) (:config opts))
@@ -337,18 +367,24 @@
         grounding-cfg (get-in ctx [:config :grounding])
         state-id (:state-id pending)
         next-id (or (pre-step-grounding-id grounding-cfg ctx) state-id)
-        [reg1 si] (grounding/ensure-state (:registry grounding) state-id)
-        [reg2 nsii] (grounding/ensure-state reg1 next-id)
+        [updated si nsii] (ensure-ground-registry
+                           (grounding-model-state grounding ctx) state-id next-id)
         closed (assoc pending :next-state-id next-id
                       :next-state-index (long nsii))
-        g (assoc grounding
-                 :registry reg2 :current-id next-id
+        g (assoc updated
+                 :current-id next-id
                  :last-grounded {:state si :next-state nsii
                                  :state-id state-id
                                  :next-state-id next-id
                                  :outcome (:outcome pending)
                                  :need-deltas (:deltas pending)})]
     {:grounding g
+     :regions (cond-> (:regions ctx)
+                (:action-model g) (assoc :action-model (:action-model g)))
+     :beliefs (cond-> (:beliefs ctx)
+                (:action-model g) (assoc :action-model (:action-model g)))
+     :inference (merged-inference-state
+                 (or (:inference ctx) (get-in ctx [:runtime :inference])) g)
      :transition (closed-transition-map closed si nsii)
      :pending closed}))
 
@@ -584,7 +620,8 @@
     (:skill aux-state) (assoc :skill (:skill aux-state))))
 
 (defn- sync-grounding-models [regions beliefs grounding]
-  (let [model (or (:action-model regions) (:action-model beliefs))]
+  (let [model (or (:action-model grounding)
+                  (:action-model regions) (:action-model beliefs))]
     (if (and model grounding)
       (let [synced (grounding/sync-action-model-indices
                     model (:registry grounding))]
@@ -1463,8 +1500,11 @@
                        :grounding (:grounding close))
                 ctx3a)
         regions-fn (require-collab collab :regions)
-        regions' (:regions runtime)
-        beliefs' (:beliefs runtime)
+        regions' (or (:regions close) (:regions runtime))
+        beliefs' (or (:beliefs close) (:beliefs runtime))
+        inference-runtime (if (:inference close)
+                            (assoc runtime :inference (:inference close))
+                            runtime)
         layout0 (:spatial-layout runtime)
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
         layout' (if (and layout0 layout-state-id)
@@ -1486,8 +1526,8 @@
                       (double (apply max 0.0 (map :strength (:scope-alarms ctx3))))))
         ctx4-inf (hierarchy-runtime/attach-inference
                   (assoc ctx4 :observation-packet
-                         (hobs/observation-packet (:inference runtime) ctx4))
-                  runtime)
+                         (hobs/observation-packet (:inference inference-runtime) ctx4))
+                  inference-runtime)
         dec-fn (require-collab collab :decision)
         dec-res (dec-fn ctx4-inf)
         _ (when-not (map? dec-res)
@@ -1544,22 +1584,24 @@
                                        (double (get need-values id 0.0)))]))))
         drive-features' (when needs-spec
                            (goals/drive-features needs-spec next-values need-values))
-        grounding0 (or (:grounding dec-res) (:grounding runtime))
+        grounding0 (or (:grounding dec-res) (:grounding ctx4b) (:grounding runtime))
         grounding-cfg (or (:grounding ecfg) (:grounding cfg))
         defer? (deferred-grounding-step? grounding-cfg env-result)
         sid-deferred (when (and defer? grounding0)
                        (pre-step-grounding-id grounding-cfg ctx4b))
         defer-active? (and defer? (some? grounding0) (some? sid-deferred))
-        [reg-d si-d] (if defer-active?
-                       (grounding/ensure-state (:registry grounding0) sid-deferred)
-                       [nil nil])
+        deferred-allocation (when defer-active?
+                              (ensure-ground-registry
+                               (grounding-model-state grounding0 ctx4b) sid-deferred nil))
+        si-d (when deferred-allocation (second deferred-allocation))
         deferred-outcome (when defer-active?
                            (grounding/encode-observation-outcome
                             (:outcome-schema grounding0)
                             {:need-deltas deltas :events (:events env-result)
                              :reward reward}))
         grounding' (if defer-active?
-                     (assoc grounding0 :registry reg-d :current-id sid-deferred)
+                     (assoc (merge grounding0 (first deferred-allocation))
+                            :current-id sid-deferred)
                      (update-grounding
                       {:grounding grounding0
                        :config grounding-cfg :deltas deltas
@@ -1610,6 +1652,7 @@
                     :working-context working-after-outcome
                     :regions regions2
                     :beliefs beliefs2
+                    :inference (merged-inference-state (:inference ctx4b) grounding')
                     :action action-id
                     :action-vector action-vector
                     :action-sdr action-sdr

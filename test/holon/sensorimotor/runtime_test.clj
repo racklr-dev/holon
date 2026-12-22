@@ -8,6 +8,8 @@
             [holon.agent.episodic :as episodic]
             [holon.agent.goals :as goals]
             [holon.agent.grounding :as grounding]
+            [holon.agent.emission :as emission]
+            [holon.agent.inference-model :as inference-model]
             [holon.region.belief :as belief]
             [holon.agent.habitual :as habitual]
             [holon.agent.skill :as skill]
@@ -705,6 +707,83 @@
                               :selection-mode :argmax}})]
     (assoc base :env env :initial (assoc (:initial base) :regions rs)
            :config cfg)))
+
+(defn- capacity-integration-opts [{:keys [deferred? terminal-step]}]
+  (let [base (integration-opts)
+        original-step (get-in base [:env :step])
+        step-fn (fn [env action]
+                  (let [result (original-step env action)
+                        t (inc (long (:step env 0)))
+                        next-room (if (= 1 t) :scope/b :scope/c)
+                        terminal? (= t terminal-step)
+                        result (-> result
+                                   (assoc :env (assoc (:env result) :room next-room :step t)
+                                          :terminal? terminal?)
+                                   (assoc-in [:transition :next-state-id] next-room))]
+                    (if deferred?
+                      (update result :transition dissoc :next-state-id)
+                      result)))
+        env (assoc (:env base)
+                   :initial (assoc (get-in base [:env :initial]) :step 0)
+                   :step step-fn)
+        opts (assoc base :env env)]
+    (if deferred?
+      (update-in opts [:config :grounding] dissoc :next-state-fn)
+      opts)))
+
+(defn- assert-capacity-model-consistency [result]
+  (let [registry (get-in result [:grounding :registry])
+        slots (set (vals (:id->state registry)))
+        action (get-in result [:regions :action-model])]
+    (is (= 2 (count (:active registry))))
+    (is (= slots (set (keys (:state->id registry)))))
+    (is (= action (get-in result [:beliefs :action-model])))
+    (is (= slots (set (:active-state-indices action))))
+    (is (every? slots (keys (get-in result [:inference :emission :states]))))
+    (is (some? (get-in result [:decision :action])))))
+
+(deftest runtime-capacity-merge-propagates-complete-models
+  (let [captured (atom nil)
+        original hierarchy-runtime/attach-inference
+        result (with-redefs [hierarchy-runtime/attach-inference
+                             (fn [ctx runtime]
+                               (let [res (original ctx runtime)]
+                                 (when (= 1 (long (get-in ctx [:runtime :step] 0)))
+                                   (reset! captured (:inference res)))
+                                 res))]
+                 (rt/advance (rt/make-runtime (capacity-integration-opts {})) 2))
+        expected-emission (emission/merge-states (:emission @captured) 1 0)
+        expected-model (inference-model/merge-state-evidence
+                        (get-in @captured [:learner :model]) 1 0
+                        {0 {0 1} 1 {}})]
+    (is (some? @captured))
+    (is (= #{:scope/b :scope/c}
+           (set (get-in result [:grounding :registry :active]))))
+    (is (= expected-emission (get-in result [:inference :emission])))
+    (is (= (:coupling-counts expected-model)
+           (get-in result [:inference :learner :model :coupling-counts])))
+    (is (= (:log-G expected-model)
+           (get-in result [:inference :learner :model :log-G])))
+    (assert-capacity-model-consistency result)))
+
+(deftest runtime-capacity-merge-propagates-through-deferred-closure
+  (let [result (rt/advance
+                (rt/make-runtime (capacity-integration-opts {:deferred? true})) 3)]
+    (is (= #{:scope/b :scope/c}
+           (set (get-in result [:grounding :registry :active]))))
+    (is (= :scope/c (get-in result [:grounding :current-id])))
+    (is (= :scope/c (get-in result [:grounding-pending :state-id])))
+    (assert-capacity-model-consistency result)))
+
+(deftest runtime-capacity-merge-propagates-through-terminal-commit
+  (let [result (rt/advance
+                (rt/make-runtime (capacity-integration-opts {:terminal-step 2})) 2)]
+    (is (:terminal? result))
+    (is (= #{:scope/b :scope/c}
+           (set (get-in result [:grounding :registry :active]))))
+    (is (nil? (get-in result [:grounding :current-id])))
+    (is (= :scope/c (get-in result [:grounding :last-grounded :next-state-id])))
+    (assert-capacity-model-consistency result)))
 
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
