@@ -223,6 +223,15 @@
       (rt/advance (rt/make-runtime opts) 2))
     (is (= 0.7 @seen))))
 
+(deftest single-channel-scope-retains-signed-reward-metadata
+  (let [opts (update-in (synthetic-opts) [:env :step]
+                        (fn [step-fn]
+                          (fn [e action]
+                            (assoc (step-fn e action) :reward -0.7))))
+        opts (update opts :config dissoc :scope-observation-fn)
+        result (rt/advance (rt/make-runtime opts) 2)]
+    (is (= -0.7 (get-in result [:stage-info :scope :signed-reward])))))
+
 (deftest configured-credit-scales-online-habitual-learning
   (let [opts (update-in (synthetic-opts) [:env :step]
                         (fn [step-fn]

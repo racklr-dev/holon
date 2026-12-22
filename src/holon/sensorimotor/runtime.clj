@@ -719,7 +719,7 @@
                                channels (long (get-in rt [:model :config :channels] 1))]
                            (if (= 2 channels)
                              (double-array [(max 0.0 r) (max 0.0 (- r))])
-                             (double-array [(max 0.0 r)]))))
+                             (double-array [(Math/abs r)]))))
                      opts (when-let [pa (:prev-action ctx)]
                             (let [a (if-let [f (:scope-action-fn config)]
                                       (f pa ctx)
@@ -1450,7 +1450,9 @@
                     :scope-fine-similarity (:fine-similarity scope-info)
                     :scope-coarse-similarity (:coarse-similarity scope-info)
                     :scope-alarms (srt/regime-alarms scope')
-                    :stage-info (assoc (:stage-info ctx2) :scope scope-info))
+                    :stage-info (assoc (:stage-info ctx2) :scope
+                                       (assoc scope-info :signed-reward
+                                              (double (or (:last-reward ctx2) 0.0)))))
         ctx3a (assoc ctx3 :agenda agenda0)
         pending-prev (:grounding-pending runtime)
         close (when (and pending-prev (:grounding ctx3a))

@@ -361,7 +361,8 @@
   over `:arbiter-features`, and optional generic `:extra-proposals` slots,
   then combines real scored candidates through the log-linear policy
   posterior (`:combine` merged with EFE :uncertainty; habitual-step is
-  forwarded for warmup). Returns
+  forwarded for warmup). A precomputed normalized :arbiter-proposal is used
+  directly and :arbiter-state is forwarded without reselection. Returns
   {:head head' :efe selection :habitual proposal-or-nil :arbiter arb'
   :arbiter-proposal proposal-or-nil :selection combined :action chosen};
   the updated decision head stores the EFE rollout and updated option values."
