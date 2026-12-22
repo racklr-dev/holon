@@ -1,11 +1,11 @@
 (ns holon.agent.metastable-discovery
   "Deterministic generic metastable-basin partitioner.
 
-  Candidate partitions are selected by Bayesian/BIC model comparison against a
-  degree-corrected block-model null: the configuration-null log-likelihood gain
-  M*Q (modularity, excluding diagonal self-transitions so visit-frequency skew
-  does not split off high-mass states) minus a BIC complexity penalty
-  0.5*K*(K-1)*log(1+M). Deterministic greedy agglomeration over valid
+  Candidate partitions are ranked by a heuristic score: total flow times
+  modularity (excluding diagonal self-transitions so visit-frequency skew does
+  not split off high-mass states) minus a complexity penalty that grows with
+  the number of basins. The score is not log evidence and must not be turned
+  into a Bayes factor or posterior; issue #7 tracks a calibrated replacement. Deterministic greedy agglomeration over valid
   partitions (min-basin-size/max-basins/min-clusters) replaces spectral
   eigendecomposition/k-means and fixed timescale-gap thresholds; dwell/flux
   remain explicit sojourn-quality controls."
@@ -282,9 +282,7 @@
      :metrics {:modularity (double (:modularity evidence 0.0))
                :block-null-gain (double (:gain evidence 0.0))
                :complexity-penalty (double (:penalty evidence 0.0))
-               :log-evidence-gain gain
-               :bayes-factor (Math/exp (max -700.0 (min 700.0 gain)))
-               :model-posterior (/ 1.0 (+ 1.0 (Math/exp (- gain))))
+               :partition-score gain
                :internal-dwell-ratio (double dwell)
                :boundary-flux (double flux)
                :micro-diameter (graph/shortest-path-diameter (:adjacency ctx))
@@ -299,7 +297,7 @@
    :micro->basin {} :basin->micros {} :basins {} :adjacency {}
    :portals {}
    :metrics {:modularity 0.0 :block-null-gain 0.0 :complexity-penalty 0.0
-             :log-evidence-gain 0.0 :bayes-factor 1.0 :model-posterior 0.5
+             :partition-score 0.0
              :internal-dwell-ratio 0.0 :boundary-flux 0.0
              :micro-diameter 0 :basin-diameter 0
              :n-micro (count states) :n-basins 0}
@@ -319,8 +317,8 @@
 
 (defn discover-partition
   "Discover a deterministic metastable partition from transition-model
-  evidence using Bayesian/BIC comparison of degree-corrected block partitions
-  against the configuration null. Returns a validated partition map."
+  evidence by scoring candidate block partitions
+  against the flat null. Returns a validated partition map."
   [evidence opts]
   (let [cfg (merge-config opts)
         _ (check-config cfg)
