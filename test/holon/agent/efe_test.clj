@@ -85,6 +85,9 @@
     (is (> (double (get-in d1 [:terms :transition-novelty])) 0.0))
     (is (< (double (get-in d1 [:terms :total-efe]))
            (double (get-in without [:terms :total-efe]))))
+    (is (= 1.0 (get-in d1 [:terms :outcome-novelty-weight])))
+    (is (= 1.0 (get-in d1 [:terms :transition-novelty-weight])))
+    (is (= 0.0 (get-in without [:terms :transition-novelty-weight])))
     (is (every? (fn [step]
                   (let [terms (:terms step)
                         outcome (double (:outcome-novelty terms))

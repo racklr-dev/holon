@@ -250,7 +250,7 @@
     (if ad (+ with-td (double (:term ad))) with-td)))
 
 (defn- base-terms
-  [{:keys [pv info pn tn cost intrinsic latent-efe total-efe fallback? method]}]
+  [{:keys [pv info pn tn w cost intrinsic latent-efe total-efe fallback? method]}]
   {:expected-utility (double (:exp-util pv))
    :pragmatic-cost (double (:pragmatic pv))
    :risk (double (:risk pv))
@@ -259,6 +259,8 @@
    :parameter-novelty (+ (double pn) (double tn))
    :outcome-novelty (double pn)
    :transition-novelty (double tn)
+   :outcome-novelty-weight (double (:pw w))
+   :transition-novelty-weight (double (:tw w))
    :kl (double (:risk pv))
    :entropy (double (:entropy-q pv))
    :cost cost
@@ -319,7 +321,7 @@
                            :ad ad})
         method (if fb? :posterior-payoff
                    :latent-state-risk-ambiguity-info-gain)
-        terms (step-terms {:pv pv :info info :pn pn :tn tn :cost (:cost cd)
+        terms (step-terms {:pv pv :info info :pn pn :tn tn :w w :cost (:cost cd)
                            :intrinsic intrinsic :latent-efe latent
                            :total-efe total :fallback? fb? :method method
                            :dp (:dp cd) :td td :risk risk :ad ad

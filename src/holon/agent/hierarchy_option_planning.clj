@@ -248,7 +248,7 @@
   (select-keys terms
                [:expected-utility :pragmatic-cost :risk :ambiguity :info-gain
                 :parameter-novelty :outcome-novelty :transition-novelty
-                :cost :efe :total-efe :expected-duration
+                :outcome-novelty-weight :transition-novelty-weight :cost :efe :total-efe :expected-duration
                 :duration-discount :duration-cost :top-down
                 :state-prior-scalar :anti-dwell :failure-risk :expected-damage
                 :risk-penalty :modality-terms]))
