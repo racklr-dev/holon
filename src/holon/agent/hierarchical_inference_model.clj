@@ -26,10 +26,13 @@
   "Best current observation state identifier from runtime ctx."
   [ctx]
   (let [state-fn (get-in ctx [:config :grounding :state-fn])
-        eo (:env-observation ctx)]
-    (or (when state-fn (state-fn ctx))
-        (:state-id eo) (:decision-state eo)
-        (:scope-fine-id ctx) (get-in ctx [:grounding :current-id]))))
+        eo (:env-observation ctx)
+        id (or (when state-fn (state-fn ctx))
+               (:state-id eo) (:decision-state eo)
+               (:scope-fine-id ctx) (get-in ctx [:grounding :current-id]))]
+    (if-let [registry (get-in ctx [:grounding :registry])]
+      (grounding/canonical-id registry id)
+      id)))
 
 (defn index-map [ids]
   (into {} (map-indexed (fn [i id] [id (long i)]) ids)))

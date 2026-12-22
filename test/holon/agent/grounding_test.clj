@@ -186,6 +186,117 @@
     (is (not (contains? (:archived r2) :b)))))
 
 
+(deftest ensure-state-with-capacity-merges-and-reuses-slots
+  (let [reg0 (first (gr/ensure-state
+                     (first (gr/ensure-state
+                             (gr/make-state-registry {:max-active 2}) :s0)) :s1))
+        action (assoc (gr/grounded-action-model reg0 {:actions 1 :outcomes 2})
+                      :transition-counts [3.0 4.0 1.0 2.0]
+                      :outcome-counts [3.0 4.0 1.0 2.0])
+        emission (em/make-model
+                  {:width 2 :states {0 {:n 4.0 :counts {0 4.0}}
+                                     1 {:n 6.0 :counts {1 6.0}}}})
+        inference (im/make-model
+                   {:sizes [2 2] :log-G [[[0.0 0.0] [0.0 0.0]]]
+                    :coupling-counts [{[0 0] 1.0 [0 1] 2.0
+                                       [1 0] 3.0 [1 1] 4.0}]})
+        discovery (sd/make-state)
+        initial {:registry reg0 :action-model action :emission emission
+                 :inference-model inference :state-discovery discovery}
+        result (loop [n 2 current initial]
+                 (if (> n 21)
+                   current
+                   (let [next-id (keyword (str "s" n))
+                         merged (gr/ensure-state-with-capacity current next-id)]
+                     (is (= 1 (:index merged)))
+                     (is (= 2 (get-in merged [:registry :next-index])))
+                     (is (= 2 (count (get-in merged [:registry :active]))))
+                     (is (= 10.0 (reduce + 0.0 (get-in merged [:action-model
+                                                               :transition-counts]))))
+                     (is (= 10.0 (get-in merged [:emission :states 0 :n])))
+                     (is (= 10.0 (get-in merged [:inference-model
+                                                :coupling-counts 0 [0 0]])))
+                     (recur (inc n) merged))))]
+    (is (= #{:s0 :s21} (set (get-in result [:registry :active]))))
+    (is (empty? (get-in result [:registry :free-indices])))))
+
+(deftest ensure-state-with-capacity-preserves-available-slots-and-existing-ids
+  (let [reg0 (gr/make-state-registry {:max-active 2})
+        initial {:registry reg0 :action-model {:transition-counts [4.0]}
+                 :custom-evidence {:keep true}}
+        allocated (gr/ensure-state-with-capacity initial :a)
+        existing (gr/ensure-state-with-capacity allocated :a)]
+    (is (= 0 (:index allocated)))
+    (is (= [:a] (get-in allocated [:registry :active])))
+    (is (= {:keep true} (:custom-evidence allocated)))
+    (is (= 0 (:index existing)))
+    (is (= allocated existing))
+    (is (not (:cache-invalidated existing)))))
+
+(deftest ensure-state-with-capacity-prefers-nearest-embedding
+  (let [reg0 (gr/make-state-registry
+              {:max-active 3 :embeddings {:a [0.0 0.0] :b [1.0 0.0]}})
+        registry (reduce (fn [reg id] (first (gr/ensure-state reg id)))
+                         reg0 [:a :b :c])
+        action (gr/grounded-action-model registry {:actions 1 :outcomes 2})
+        inference (im/make-model {:sizes [3 1] :G [[[1.0 1.0 1.0]]]})
+        result (gr/ensure-state-with-capacity
+                {:registry registry :action-model action :inference-model inference} :new)]
+    (is (= :a (:retired-id result)))
+    (is (= :b (:survivor-id result)))
+    (is (= 0 (:index result)))
+    (is (= #{:b :c :new} (set (get-in result [:registry :active]))))))
+
+(deftest ensure-state-with-capacity-uses-transition-connectivity-without-embeddings
+  (let [registry (reduce (fn [reg id] (first (gr/ensure-state reg id)))
+                         (gr/make-state-registry {:max-active 3})
+                         [:a :b :c])
+        counts (assoc (vec (repeat 27 0.0))
+                      1 1.0
+                      3 2.0 4 2.0 5 2.0
+                      7 10.0 8 10.0)
+        action (assoc (gr/grounded-action-model registry {:actions 1 :outcomes 2})
+                      :transition-counts counts)
+        inference (im/make-model {:sizes [3 1] :G [[[1.0 1.0 1.0]]]})
+        result (gr/ensure-state-with-capacity
+                {:registry registry :action-model action :inference-model inference} :new)]
+    (is (= :a (:retired-id result)))
+    (is (= :b (:survivor-id result))
+        "learned connectivity takes precedence over unrelated high evidence")
+    (is (= 0 (:index result)))))
+
+(deftest capacity-level0-merges-recompute-parent-remapping
+  (let [registry (first (gr/ensure-state
+                         (first (gr/ensure-state
+                                 (gr/make-state-registry {:max-active 2}) :a)) :b))
+        action (assoc (gr/grounded-action-model registry {:actions 1 :outcomes 2})
+                      :transition-counts [1.0 2.0 3.0 4.0])
+        inference (im/make-model
+                   {:sizes [2 2] :log-G [[[0.0 0.0] [0.0 0.0]]]
+                    :coupling-counts [{[0 0] 1.0 [0 1] 2.0
+                                       [1 0] 3.0 [1 1] 4.0}]})
+        initial {:registry registry :action-model action :inference-model inference}
+        first-merge (gr/ensure-state-with-capacity
+                     (assoc initial :merge-level 0 :protected-ids #{:b}) :c)
+        second-merge (gr/ensure-state-with-capacity
+                      (assoc first-merge :merge-level 0 :protected-ids #{:c}) :d)
+        counts (get-in second-merge [:inference-model :coupling-counts 0])]
+    (is (= :a (:retired-id first-merge)))
+    (is (= :b (:retired-id second-merge)))
+    (is (= :c (:survivor-id second-merge)))
+    (is (= 3.0 (get counts [0 0])))
+    (is (= 7.0 (get counts [1 0])))
+    (is (nil? (get counts [0 1])))
+    (is (nil? (get counts [1 1])))))
+
+(deftest ensure-state-with-capacity-rejects-a-merge-without-a-survivor
+  (let [registry (first (gr/ensure-state (gr/make-state-registry {:max-active 1}) :only))]
+    (is (thrown-with-msg?
+         Exception #"active state capacity exhausted"
+         (gr/ensure-state-with-capacity {:registry registry} :new)))
+    (is (= [:only] (:active registry))
+        "a failed allocation leaves the input registry unchanged")))
+
 (deftest merge-and-recycle-is-atomic-beyond-capacity
   (let [reg0 (first (gr/ensure-state
                      (first (gr/ensure-state
@@ -252,3 +363,21 @@
                               {:state 0 :preferences [0.0 0.0]
                                :horizon 2 :selection-mode :argmax})))
     (is (true? (:cache-invalidated result)))))
+
+(deftest redirects-follow-chained-merges-and-stay-bounded
+  (let [model (belief/make-action-model {:actions 1 :states 3 :outcomes 2
+                                         :prior 1.0 :forget 1.0})
+        [r1 _] (gr/ensure-state (gr/make-state-registry {:max-active 3}) :a)
+        [r2 _] (gr/ensure-state r1 :b)
+        [r3 _] (gr/ensure-state r2 :c)
+        [m1 r4] (gr/merge-states model r3 :b :a)
+        [_ r5] (gr/merge-states m1 r4 :c :b)]
+    (is (= :a (gr/canonical-id r3 :a)))
+    (is (= :b (gr/canonical-id r4 :a)))
+    (is (= [:c :c :c] (map #(gr/canonical-id r5 %) [:a :b :c])))
+    (is (= :unknown (gr/canonical-id r5 :unknown)))
+    (let [[_ reg] (reduce (fn [[m reg] n]
+                            (let [[reg _] (gr/ensure-state reg n)]
+                              (gr/merge-states m reg :c n)))
+                          [m1 r5] (range 500))]
+      (is (= (* 64 3) (count (:redirects reg)) (count (:redirect-order reg)))))))
