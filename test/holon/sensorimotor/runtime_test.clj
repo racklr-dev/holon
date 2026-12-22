@@ -201,6 +201,43 @@
      :credit-channels (:credit-channels rt-state)
      :credit-reward (:credit-reward rt-state)}))
 
+(deftest inference-uses-pre-transition-model
+  (let [opts (assoc-in (synthetic-opts) [:initial :regions :action-model :forget] 1.0)
+        r1 (rt/step (rt/make-runtime opts))
+        model (get-in r1 [:beliefs :action-model])
+        {:keys [action state next-state outcome]} (:pending-transition r1)
+        S (long (:states model))
+        O (long (:outcomes model))
+        transition-index (+ (* (+ (* (long action) S) (long state)) S) (long next-state))
+        outcome-index (+ (* (+ (* (long action) S) (long state)) O) (long outcome))
+        before [(get-in model [:transition-counts transition-index])
+                (get-in model [:outcome-counts outcome-index])]
+        seen (atom nil)
+        original hierarchy-runtime/attach-inference
+        r2 (with-redefs [hierarchy-runtime/attach-inference
+                         (fn [ctx runtime]
+                           (let [m (get-in ctx [:beliefs :action-model])]
+                             (reset! seen [(get-in m [:transition-counts transition-index])
+                                           (get-in m [:outcome-counts outcome-index])]))
+                           (original ctx runtime))]
+             (rt/step r1))
+        after-model (get-in r2 [:beliefs :action-model])
+        after-tr (:pending-transition r2)
+        after-action (long (:action after-tr))
+        after-state (long (:state after-tr))
+        after-next (long (:next-state after-tr))
+        after-outcome (long (:outcome after-tr))
+        after-ti (+ (* (+ (* after-action S) after-state) S) after-next)
+        after-oi (+ (* (+ (* after-action S) after-state) O) after-outcome)
+        before-current [(get-in model [:transition-counts after-ti])
+                        (get-in model [:outcome-counts after-oi])]
+        after [(get-in after-model [:transition-counts after-ti])
+               (get-in after-model [:outcome-counts after-oi])]]
+    (is (= before @seen)
+        "inference sees the model before the current transition is committed")
+    (is (= (mapv inc before-current) after)
+        "the completed step commits the newly realized transition exactly once")))
+
 (deftest runtime-step-advance-telemetry-and-domain-generic-loop
   (let [opts (synthetic-opts)
         r0 (rt/make-runtime opts)

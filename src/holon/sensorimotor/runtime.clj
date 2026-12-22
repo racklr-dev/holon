@@ -1402,10 +1402,8 @@
                        :grounding (:grounding close))
                 ctx3a)
         regions-fn (require-collab collab :regions)
-        regions' (result-state (regions-fn (:regions runtime) ctx3b))
-        beliefs' (if-let [am (:action-model regions')]
-                   (assoc (:beliefs runtime) :action-model am)
-                   (:beliefs runtime))
+        regions' (:regions runtime)
+        beliefs' (:beliefs runtime)
         layout0 (:spatial-layout runtime)
         layout-state-id (hierarchy-runtime/observation-state-id ctx3b)
         layout' (if (and layout0 layout-state-id)
@@ -1565,6 +1563,13 @@
                     :realized-transition pending-tr
                     :observation sm-obs :selection (:selection decision')
                     :efe (:efe decision'))
+        commit-tr (or (:transition close) (when-not defer-active? pending-tr))
+        ctx5-commit (assoc ctx5 :last-transition commit-tr)
+        regions2 (result-state (regions-fn regions2 ctx5-commit))
+        beliefs2 (if-let [am (:action-model regions2)]
+                   (assoc beliefs2 :action-model am)
+                   beliefs2)
+        ctx5 (assoc ctx5-commit :regions regions2 :beliefs beliefs2)
         learn-fn (require-collab collab :learn)
         learn-res (learn-fn ctx5)
         _ (when-not (map? learn-res)
