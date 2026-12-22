@@ -75,6 +75,7 @@
             [holon.agent.robustness-round2-test]
             [holon.agent.loop-test]
             [holon.agent.efe-test]
+            [holon.agent.efe-reactive-test]
             [holon.agent.habitual-test]
             [holon.agent.agenda-test]
             [holon.agent.curiosity-test]
@@ -195,6 +196,7 @@
     holon.agent.robustness-round2-test
     holon.agent.loop-test
     holon.agent.efe-test
+    holon.agent.efe-reactive-test
     holon.agent.habitual-test
     holon.agent.agenda-test
     holon.agent.curiosity-test
