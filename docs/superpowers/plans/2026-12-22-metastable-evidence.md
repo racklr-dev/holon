@@ -1,5 +1,7 @@
 # Calibrated Metastable Evidence Implementation Plan
 
+**Status: superseded after validation failure. Do not implement.** Published directed ICL and alternative models did not pass generic validation without tuning. The experimental implementation was reverted and the working baseline retained.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace modularity-derived pseudo-Bayesian partition scores with directed Dirichlet-block BIC evidence and normalized candidate posteriors while preserving isolated valid basins.
@@ -40,7 +42,7 @@
 
 - [ ] **Step 1: Write failing hand-computed evidence tests**
 
-Add `partition-evidence-matches-hand-computed-dirichlet-bic`: two singleton basins with one directed edge in each direction have log marginal likelihood `-4*ln(2)` at `alpha=beta=1`; with four ordered pairs, BIC is `2*ln(4)` and the log prior penalty is zero when `:structure-penalty` is zero. Assert exact approximate log evidence. Add zero-row/zero-edge, invalid-prior, empty-candidate, deterministic-tie, and posterior-normalization cases; the planted posterior fixture has strong internal edges and absent cross-basin edges.
+Add `partition-evidence-matches-hand-computed-dirichlet-bic`: two singleton basins with one directed edge in each direction have fitted planted-partition log likelihood `-4` at `alpha=beta=1`; with four ordered pairs, BIC is `2*ln(4)` and the log prior penalty is zero when `:structure-penalty` is zero. Assert exact approximate log evidence. Add zero-row/zero-edge, invalid-prior, empty-candidate, deterministic-tie, and posterior-normalization cases; the planted posterior fixture has strong internal edges and absent cross-basin edges.
 
 - [ ] **Step 2: Run tests to verify the evidence APIs are absent**
 
@@ -49,7 +51,7 @@ Expected: missing `partition-evidence` or `compare-partition-candidates`.
 
 - [ ] **Step 3: Implement the pure evidence model**
 
-Aggregate edge presence by source/target basin over all ordered node pairs. Use `augur.math/log-beta` for the beta-Bernoulli block marginal likelihood, subtract `0.5*K^2*log(max(1,N^2))` for BIC, and expose `:structure-penalty` as an explicit log-prior penalty. Validate positive finite alpha/beta and deterministic cluster inputs. Normalize candidates with a max-shifted log-sum-exp, returning an empty vector unchanged and equal log posteriors for exact ties.
+Aggregate weighted transition counts by source/target basin. Compute fitted degree-corrected planted-partition likelihood `n_in*log(n_in/P_in)-P_in + n_out*log(n_out/P_out)-P_out`, subtract `2*log(max(1,M))` for the two-rate BIC where `M` is total transition mass, and expose `:structure-penalty` as an explicit log-prior penalty. Validate positive finite alpha/beta and deterministic cluster inputs. Normalize candidates with a max-shifted log-sum-exp, returning an empty vector unchanged and equal log posteriors for exact ties.
 
 - [ ] **Step 4: Run the metastable tests**
 

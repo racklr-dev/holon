@@ -1,5 +1,7 @@
 # Calibrated Metastable Partition Evidence
 
+**Status: validation failed; experimental implementation reverted.** The directed ICL and alternative models described below were evaluated against published equations but did not recover the engine's generic fixtures without model-specific tuning. No Bayesian evidence model is approved for implementation. The working modularity baseline is retained.
+
 ## Intent
 
 Issue #7 replaces the modularity-derived pseudo-Bayesian score with a directed generative transition model whose likelihood, complexity penalty, Bayes factor, and posterior have explicit units and normalization. It also prevents one isolated microstate from resetting an otherwise valid partition.
@@ -21,23 +23,25 @@ Issue #7 replaces the modularity-derived pseudo-Bayesian score with a directed g
 
 ## Approaches considered
 
-1. **Directed beta-Bernoulli adjacency block model with BIC (selected after falsifying the categorical alternative).** Model each ordered node pair's edge presence by its source/target basin, integrate each block probability with a beta prior, and penalize the block parameter count with BIC. This is a directed generative graph model with tractable marginal likelihood and clear units. A source-basin categorical model was evaluated first, but its flat `K=1` likelihood is always one, so it cannot select planted structure; the user approved this correction.
+1. **Directed degree-corrected planted-partition model with BIC (selected after likelihood review).** Fit one within-basin and one between-basin Poisson transition rate and apply BIC to the resulting likelihood. This follows Newman's [modularity/planted-partition equivalence](https://arxiv.org/abs/1606.02319), matches the metastable assumption of statistically similar basins, and avoids a `K²` parameter-count artifact. Integrated categorical, beta-Bernoulli, full-block, and Gamma-Poisson variants were evaluated and rejected because their null behavior failed planted and runtime canaries.
 2. Full degree-corrected SBM. This more closely matches the old configuration null but requires substantially more estimation and numerical validation; rejected for this PR.
 3. Keep modularity as an explicitly non-Bayesian heuristic. This would remove misleading names but would not provide the requested calibrated model comparison; rejected.
 
-The user selected the directed Dirichlet-block BIC model.
+The user selected the directed Dirichlet-block BIC model. After the integrated alternatives failed, a literature and implementation review established the fitted-Poisson formulation as the appropriate correction.
 
 ## Evidence model
 
-For a partition with `K` basins and `N` total microstates, aggregate edge presence into a `K x K` matrix. Every ordered node pair is a Bernoulli trial. Positive transition weight marks presence; zero weight or a missing entry marks absence. Self-transitions are excluded from the discovery input's off-diagonal graph, preserving the existing interpretation while all ordered pairs remain explicit in the likelihood.
+For a partition with `K` basins and `N` total microstates, aggregate weighted transition counts into a `K x K` matrix. Self-transitions are excluded from the partition likelihood so high-mass self-loops cannot create singleton basins; dwell remains a separate acceptance diagnostic.
 
-For block `(r,s)`, let `P_rs = |r| |s|` be possible ordered pairs and `x_rs` be observed edges. With beta prior parameters `alpha = beta = 1.0` (configurable positive finite values):
+Let `P_in = Σ_r out_r * in_r / M` and `P_out = Σ_{r≠s} out_r * in_s / M` be directed degree-corrected internal and external exposures. Let `n_in` and `n_out` be the corresponding observed transition masses. The fitted planted-partition likelihood is the sum of the nonzero terms
 
-`log p(x_rs | partition) = logBeta(x_rs + alpha, P_rs - x_rs + beta) - logBeta(alpha, beta)`
+`n_in log(n_in / P_in) - P_in` and `n_out log(n_out / P_out) - P_out`
 
-Use the existing `augur.math/log-beta` dependency. Zero-edge blocks and empty graphs remain finite; an empty partition has zero log likelihood.
+with zero-exposure and zero-count terms contributing zero. BIC uses two fitted rate parameters, `2 * log(max(1, M))`, independent of basin count. The optional `:structure-penalty` remains an explicit partition-prior penalty, separate from this likelihood.
 
-The BIC approximation subtracts `0.5 * K^2 * log(max(1, N^2))`, with one independent edge probability per ordered basin pair. The optional `:structure-penalty` remains as an explicitly named log-prior penalty with the same `0.5 * K^2 * log(1 + N^2)` form, not as an unnamed likelihood correction. Its default remains compatible with current configuration. A uniform prior is obtained by setting it to zero.
+with zero-exposure and zero-count blocks contributing zero. This is the unnormalized fitted block likelihood used for SBM model selection; constants shared by every candidate cancel in log-evidence differences and posteriors. It requires no special-function library.
+
+The optional `:structure-penalty` remains as an explicitly named log-prior penalty with the `0.5 * K^2 * log(1 + M)` form, not as an unnamed likelihood correction. Its default remains compatible with current configuration. A uniform prior is obtained by setting it to zero.
 
 Expose pure `partition-evidence` and candidate-normalization helpers so small models can be checked independently of discovery. Evidence maps include log marginal likelihood, BIC penalty, log prior penalty, approximate log evidence, and the existing modularity value as `:modularity` only.
 

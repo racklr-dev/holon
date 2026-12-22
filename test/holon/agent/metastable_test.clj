@@ -22,11 +22,6 @@
                   [from to weak])]
     (vec (concat within between))))
 
-(defn- edge-counts [edges]
-  (reduce (fn [counts [from to weight]]
-            (update counts from (fn [row] (update (or row {}) to (fnil + 0.0) weight))))
-          {} edges))
-
 (defn- two-room-evidence []
   {:edges (group-edges [[:a1 :a2] [:b1 :b2]] 20.0 20.0 1.0)})
 
@@ -36,47 +31,12 @@
 (defn- merged-cluster-evidence []
   {:edges (group-edges [[:a1 :a2] [:b1 :b2 :c1 :c2]] 20.0 20.0 1.0)})
 
-(defn- approx= [a b]
-  (< (Math/abs (- (double a) (double b))) 1.0e-9))
-
 (defn- basin-of [partition micro]
   (get-in partition [:micro->basin micro]))
 
 (defn- members-by-basin [partition]
   (into {} (for [[bid members] (:basin->micros partition)]
              [bid (set members)])))
-
-(deftest partition-evidence-matches-hand-computed-dirichlet-bic
-  (let [counts {:a {:b 2.0} :b {:a 2.0}}
-        evidence (m/partition-evidence counts [#{:a} #{:b}]
-                                       {:alpha 1.0 :beta 1.0 :structure-penalty 0.0})]
-    (is (approx= (* -4.0 (Math/log 2.0))
-                 (:log-marginal-likelihood evidence)))
-    (is (approx= (* 2.0 (Math/log 4.0)) (:bic-penalty evidence)))
-    (is (zero? (double (:log-prior-penalty evidence))))
-    (is (approx= (+ (* -4.0 (Math/log 2.0)) (* -2.0 (Math/log 4.0)))
-                 (:log-evidence evidence))))
-  (let [zero (m/partition-evidence {} [#{:a}] {:structure-penalty 0.0})]
-    (is (approx= (- (Math/log 2.0)) (:log-marginal-likelihood zero)))
-    (is (zero? (double (:bic-penalty zero))))
-    (is (approx= (- (Math/log 2.0)) (:log-evidence zero))))
-  (is (thrown? Exception (m/partition-evidence {} [#{:a}] {:alpha 0.0}))))
-
-(deftest candidate-posteriors-normalize-and-handle-empty-and-tied-inputs
-  (let [counts (edge-counts (group-edges [[:a1 :a2] [:b1 :b2]] 20.0 20.0 0.0))
-        compared (m/compare-partition-candidates
-                  counts [[#{:a1 :a2 :b1 :b2}] [#{:a1 :a2} #{:b1 :b2}]]
-                  {:alpha 1.0 :beta 1.0 :structure-penalty 0.0})]
-    (is (= 2 (count compared)))
-    (is (approx= 1.0 (reduce + 0.0 (map #(Math/exp (double (:log-posterior %)))
-                                        compared))))
-    (is (> (double (:log-posterior (second compared)))
-           (double (:log-posterior (first compared))))))
-  (is (= [] (m/compare-partition-candidates {} [] {})))
-  (let [tied (m/compare-partition-candidates {} [[#{:a}] [#{:b}]] {})]
-    (is (approx= (:log-posterior (first tied))
-                 (:log-posterior (second tied))))
-    (is (approx= (Math/log 0.5) (:log-posterior (first tied))))))
 
 (deftest metastable-two-room-bottleneck-and-portals
   (let [opts {:min-edge-count 1.0 :min-clusters 2 :max-clusters 4
