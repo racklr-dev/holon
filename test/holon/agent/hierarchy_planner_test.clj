@@ -176,7 +176,13 @@
         "continuation reaches the preferred outcome basin")
     (is (contains? cand :terms))
     (is (contains? cand :step-terms))
-    (is (= 3 (count (:step-terms cand))))))
+    (is (= 3 (count (:step-terms cand))))
+    (doseq [step trace]
+      (is (number? (get-in step [:terms :transition-novelty])))
+      (is (number? (get-in step [:terms :outcome-novelty])))
+      (is (approx= (+ (double (get-in step [:terms :transition-novelty]))
+                      (double (get-in step [:terms :outcome-novelty])))
+                   (double (get-in step [:terms :parameter-novelty])))))))
 
 (deftest planner-multihop-prefers-shorter-horizon-blindness-fixed
   (testing "horizon 2 cannot see three-step reward, horizon 3 can"

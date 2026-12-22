@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [holon.region.belief :as b]
             [holon.agent.efe :as efe]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.goals :as goals]
             [holon.sensorimotor :as sm]))
 
@@ -28,6 +29,76 @@
     [[0.9 0.1] [0.1 0.9]]]
    [[[1.0 0.0] [0.0 1.0]]
     [[1.0 0.0] [0.0 1.0]]]))
+
+(defn- beta-entropy [[a b]]
+  (let [n 20000
+        dx (/ 1.0 (double n))
+        pdf (fn [x]
+              (* (Math/pow x (dec (double a)))
+                 (Math/pow (- 1.0 x) (dec (double b)))))
+        samples (map (fn [i] (pdf (* dx (+ 0.5 (double i))))) (range n))
+        z (* dx (reduce + 0.0 samples))
+        moment (* dx (reduce + 0.0 (map (fn [f]
+                                         (if (pos? f) (* f (Math/log f)) 0.0))
+                                       samples)))]
+    (- (Math/log z) (/ moment z))))
+
+(defn- brute-transition-novelty [alphas]
+  (let [total (reduce + 0.0 alphas)
+        before (beta-entropy alphas)
+        after (reduce + 0.0
+                      (for [i (range (count alphas))]
+                        (* (/ (double (nth alphas i)) total)
+                           (beta-entropy (update (vec alphas) i inc)))))]
+    (- before after)))
+
+(deftest transition-dirichlet-novelty-matches-brute-force
+  (let [m (assoc (b/make-action-model {:actions 1 :states 2 :outcomes 2
+                                       :prior 1.0 :forget 1.0})
+                 :transition-counts [2.0 1.0 0.0 0.0])
+        alphas (b/transition-row-alphas m 0 0)
+        actual (efe-math/transition-dirichlet-row-novelty m 0 0)]
+    (is (< (Math/abs (- actual (brute-transition-novelty alphas))) 1e-4))))
+
+(deftest transition-novelty-drives-cold-start-learning-and-decays
+  (let [m0 (assoc (b/make-action-model {:actions 2 :states 2 :outcomes 2
+                                        :prior 1.0 :forget 1.0})
+                  :transition-counts [10.0 10.0 10.0 10.0 0.0 0.0 0.0 0.0]
+                  :outcome-counts (vec (repeat 8 10.0))
+                  :observations 100)
+        d0 (efe/step-efe m0 0 [1.0 0.0] [0.0 0.0] {})
+        d1 (efe/step-efe m0 1 [1.0 0.0] [0.0 0.0] {})
+        selected (efe/select-action m0 {:state 0 :preferences [0.0 0.0]
+                                       :horizon 2})
+        after (reduce (fn [m _] (b/action-model-update m 1 0 0 0)) m0 (range 10))
+        learned (efe/step-efe after 1 [1.0 0.0] [0.0 0.0] {})
+        without (efe/step-efe m0 1 [1.0 0.0] [0.0 0.0]
+                              {:transition-novelty-weight 0.0})
+        deterministic (efe-math/transition-dirichlet-row-novelty
+                       (assoc m0 :transition-counts
+                              [1000.0 0.0 1000.0 0.0 1000.0 0.0 1000.0 0.0]) 1 0)]
+    (is (> (double (get-in d1 [:terms :transition-novelty]))
+           (double (get-in d0 [:terms :transition-novelty]))))
+    (is (= 1 (:chosen selected)))
+    (is (< (double (get-in learned [:terms :transition-novelty]))
+           (double (get-in d1 [:terms :transition-novelty]))))
+    (is (> (double (get-in d1 [:terms :transition-novelty])) 0.0))
+    (is (< (double (get-in d1 [:terms :total-efe]))
+           (double (get-in without [:terms :total-efe]))))
+    (is (= 1.0 (get-in d1 [:terms :outcome-novelty-weight])))
+    (is (= 1.0 (get-in d1 [:terms :transition-novelty-weight])))
+    (is (= 0.0 (get-in without [:terms :transition-novelty-weight])))
+    (is (every? (fn [step]
+                  (let [terms (:terms step)
+                        outcome (double (:outcome-novelty terms))
+                        transition (double (:transition-novelty terms))]
+                    (and (>= outcome 0.0) (>= transition 0.0)
+                         (approx= (+ outcome transition)
+                                  (double (:parameter-novelty terms))))))
+                [d0 d1 learned without]))
+    (is (number? deterministic))
+    (is (not (Double/isNaN deterministic)))
+    (is (>= deterministic 0.0))))
 
 (deftest efe-decomposition-and-informative-preference
   (let [m (informative-model)
@@ -62,6 +133,44 @@
         (is (= [1] (:action-vector sel2)))
         (is (= [1] (sm/decode-action-sdr as (:action-sdr sel2))))
         (is (= (vec (:action-sdr sel2)) (vec (sm/encode-action-sdr as [1]))))))))
+
+(defn- reactive-test-model []
+  (assoc
+   (model-from
+    [[[0.5 0.5] [0.9 0.1] [0.1 0.9]]
+     [[0.5 0.5] [0.1 0.9] [0.9 0.1]]]
+    [[[0.0 0.5 0.5] [0.0 1.0 0.0] [0.0 0.0 1.0]]
+     [[1.0 0.0 0.0] [0.0 1.0 0.0] [0.0 0.0 1.0]]])
+   :prior 1e-9))
+
+(deftest efe-reactive-policy-selects-different-continuations-after-different-observations
+  (let [m (reactive-test-model)
+        opts {:state 0 :preferences [2.0 0.0] :horizon 2 :gamma 1.0
+              :parameter-novelty-weight 0.0 :transition-novelty-weight 0.0
+              :beam-width 2 :reactive? true}
+        result (efe/rollout m opts)
+        candidate (get-in result [:candidate-scores 0])
+        policy (:policy candidate)
+        branches (:branches policy)
+        branch0 (first (filter #(= 0 (:observation %)) branches))
+        branch1 (first (filter #(= 1 (:observation %)) branches))]
+    (is (= :reactive-efe-rollout (:method result)))
+    (is (= 2 (count branches)))
+    (is (= 0 (:action branch0)))
+    (is (= 1 (:action branch1)))
+    (is (approx= 0.9 (nth (:state-belief branch0) 1)))
+    (is (approx= 0.1 (nth (:state-belief branch0) 2)))
+    (is (approx= 0.1 (nth (:state-belief branch1) 1)))
+    (is (approx= 0.9 (nth (:state-belief branch1) 2)))
+    (is (approx= (+ (* 0.5 (double (:value branch0)))
+                    (* 0.5 (double (:value branch1))))
+                 (double (:total policy))))
+    (is (= result (efe/rollout m opts)))
+    (is (= [0 0] (:continuation candidate))
+        "the maximum-probability primary path remains a flat action sequence")
+    (let [open-loop (efe/rollout m (dissoc opts :reactive?))]
+      (is (= :recursive-efe-rollout (:method open-loop)))
+      (is (nil? (get-in open-loop [:candidate-scores 0 :policy]))))))
 
 (deftest efe-preferences-costs-and-horizon-rollout
   (let [m (model-from

@@ -245,6 +245,7 @@
 (def compatible-action-models? am/compatible?)
 (def combine-action-models am/combine-action-models)
 (def transition-probs am/transition-probs)
+(def transition-row-alphas am/transition-row-alphas)
 (def outcome-probs am/outcome-probs)
 (def modality-outcome-probs am/modality-outcome-probs)
 (def action-outcome-likelihood am/action-outcome-likelihood)

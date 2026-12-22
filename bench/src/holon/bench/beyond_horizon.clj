@@ -178,7 +178,8 @@
 (defn- primitive-step [model state]
   (let [result (efe/rollout
                 model {:state state :preferences [-2.0 0.0 2.0]
-                       :horizon primitive-horizon :gamma 1.0 :beam-width 4})]
+                       :horizon primitive-horizon :gamma 1.0 :beam-width 4
+                       :reactive? false})]
     (:chosen result)))
 
 (defn- primitive-trajectory []
