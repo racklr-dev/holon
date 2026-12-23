@@ -1417,6 +1417,16 @@
     (fresh-gen res)))
 
 
+(defn with-activity-of
+  "`tm` with the cell activity and predictions of `live`, an earlier value of
+  the same memory. For going on where `live` was after a replay that created
+  no segments."
+  [tm live]
+  (merge tm (select-keys live (concat (keys (empty-activity))
+                                      [:prev-predicted-cells :prev-action-input
+                                       :prev-apical-input
+                                       :prev-apical-growth-candidates]))))
+
 (defn replay-trajectory
   "Replay one realized trajectory with gentle permanence scaling and macro/goal
   apical context. Resets activity before and after replay, preserving learned

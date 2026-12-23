@@ -2,6 +2,7 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is testing]]
             [holon.agent.consolidation :as consolidation]
+            [holon.agent.habitual :as habitual]
             [holon.agent.inference :as inf]
             [holon.agent.semimarkov :as sm]
             [holon.region.belief :as belief]))
@@ -47,7 +48,13 @@
       (is (empty? (:pending done)))
       (is (= 1 (get-in done [:counters :consolidations])))
       (is (false? (:priors-consolidated? done)))
-      (is (nil? (consolidation/quiet-boundary? capped {:terminal? true :tick 502})))
+      (testing "the cap limits options, never the end of a context"
+        (let [more (consolidation/enqueue-realized! capped (realized 501))]
+          (is (nil? (consolidation/quiet-boundary?
+                     more {:kind :option-terminated :tick 502})))
+          (is (= :terminal (consolidation/quiet-boundary? more {:terminal? true :tick 502})))
+          (is (= :frame-change
+                 (consolidation/quiet-boundary? more {:frame-changed? true :tick 502})))))
       (is (= 3 (get-in capped [:counters :consolidations])))))
   (testing "opt-in leaves quiet scheduling disabled"
     (let [state (consolidation/enqueue-realized!
@@ -285,6 +292,25 @@
                               :priors :wing-a :stay])))
     (is (= 1.0 (double (:shape (sm/duration-node (:semimarkov result) :a stay)))))))
 
+
+(deftest failures-are-remembered-but-do-not-become-habits
+  (let [bad (assoc (wing-trajectory 0) :damage 1.0 :failure? true :reward -1.0
+                   :realized-utility -1.0 :drive-reduction 0.0 :log-score-lift 0.0
+                   :outcome 2)
+        model (belief/make-action-model
+               {:actions 1 :states 1 :outcomes 3 :prior 1.0 :forget 1.0})
+        habits (atom 0) replayed (atom [])
+        result (with-redefs [habitual/distill (fn [h & _] (swap! habits inc) h)]
+                 (consolidation/consolidate!
+                  {:state (consolidation/enqueue-realized!
+                           (consolidation/make-state {:enabled? true}) bad)
+                   :action-model model :habitual {:some :habits}
+                   :replay-fn (fn [tm t _] (swap! replayed conj t) tm)}))
+        outcomes (get-in result [:action-model :prior-table :outcomes :wing-a 0])]
+    (is (= 2 (first (apply max-key second (map-indexed vector outcomes))))
+        "the bad outcome is what to expect there")
+    (is (= [true] (map :failure? @replayed)))
+    (is (zero? @habits))))
 
 (deftest prior-attachment-preserves-flat-hot-evidence
   (let [model (belief/action-model-update
