@@ -111,7 +111,7 @@
     (is (seq a0-cells) "action A branch learned action synapses")
     (is (seq a0-segs-before))
     (is (every? #(and (pos? (:a0 %)) (pos? (:sensory %))
-                      (<= (:a0 %) 12) (<= (:sensory %) 12))
+                      (<= (:a0 %) 12) (<= (:sensory %) 20))
                 rows-a)
         "action-conditioned segments reserve action and sensory synapses")
     (is (empty? wrong-match)
@@ -136,12 +136,12 @@
     (is (not= pred-after-a0 pred-after-a1)
         "different action branches predict different cells")
     (is (every? #(and (pos? (:a1 %)) (pos? (:sensory %))
-                      (<= (:a1 %) 12) (<= (:sensory %) 12))
+                      (<= (:a1 %) 12) (<= (:sensory %) 20))
                 (action-counts (vec a1-rows) sensory-size 12)))
-    (testing "negative action-min threshold rejected"
+    (testing "a negative threshold is rejected"
       (is (thrown? Exception
                    (tm/sequence-memory
-                    (assoc params :action-min-threshold -1)))))))
+                    (assoc params :apical-min-threshold -1)))))))
 
 (defn- pair-step [m cols basal apical learn?]
   (tm/compute-pair m cols basal apical nil nil learn?))
@@ -220,21 +220,19 @@
                 :permanence-increment 0.1 :permanence-decrement 0.02
                 :basal-predicted-segment-decrement 0.0
                 :apical-predicted-segment-decrement 0.0
-                :action-input-size 4 :action-min-threshold 2
+                :action-input-size 4
                 :apical-min-threshold 2 :apical-activation-threshold 3
                 :seed 7}
         m (tm/sequence-memory params)
         block (ck/encode-tm m)
         back (ck/decode-tm (:meta block) (:data block))
-        legacy (update m :params dissoc :action-min-threshold
+        legacy (update m :params dissoc
                        :apical-min-threshold :apical-activation-threshold)
         legacy-block (ck/encode-tm legacy)
         legacy-back (ck/decode-tm (:meta legacy-block)
                                   (:data legacy-block))]
-    (is (= 2 (long (get-in back [:params :action-min-threshold]))))
     (is (= 2 (long (get-in back [:params :apical-min-threshold]))))
     (is (= 3 (long (get-in back [:params :apical-activation-threshold]))))
-    (is (nil? (get-in legacy-back [:params :action-min-threshold])))
     (is (nil? (get-in legacy-back [:params :apical-min-threshold])))
     (is (nil? (get-in legacy-back [:params :apical-activation-threshold])))
     (is (= (vec (:basal-potential-overlaps legacy))

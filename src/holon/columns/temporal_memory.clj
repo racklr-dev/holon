@@ -49,7 +49,6 @@
    :connected-permanence 0.50
    :min-threshold 10
    :apical-min-threshold 2
-   :action-min-threshold 1
    :sample-size 20
    :permanence-increment 0.1
    :permanence-decrement 0.1
@@ -74,11 +73,11 @@
    :matching-basal-segments (long-array 0)
    :matching-apical-segments (long-array 0)
    :basal-potential-overlaps (long-array 0)
+   :basal-action-overlaps (long-array 0)
    :apical-potential-overlaps (long-array 0)})
 
 (defn- validate-threshold-params! [p]
-  (doseq [k [:action-min-threshold :apical-activation-threshold
-             :apical-min-threshold]]
+  (doseq [k [:apical-activation-threshold :apical-min-threshold]]
     (let [v (get p k)]
       (when-not (and (integer? v) (not (neg? (long v))))
         (throw (ex-info (str "TM " k " must be a non-negative integer")
@@ -646,27 +645,53 @@
                 (recur (inc i) fi fci k)))
             (java.util.Arrays/copyOf out (int k))))))))
 
-(defn- action-input-slice ^longs [tm input]
+;; With an action input, a basal segment has two parts, one for the context and
+;; one for the action, as the delta segments of htmresearch's
+;; SingleLayerLocationMemory (single_layer_location_memory.py): "For the segment
+;; to be active, both parts must be active." Each part is counted, sampled and
+;; grown on its own. The original keeps the parts in two aligned connection
+;; stores; here they share one store and are told apart by input range.
+
+(defn- split-basal-input
+  "[action-bits context-bits] of basal input bits."
+  [tm input]
   (let [offset (long (param tm :sensory-basal-input-size))
         ^longs arr (as-arr input)
         n (alength arr)
-        out (long-array n)
-        k (loop [i 0 j 0]
-            (if (< i n)
-              (let [v (aget arr i)]
-                (if (>= v offset)
-                  (do (aset out j v) (recur (inc i) (inc j)))
-                  (recur (inc i) j)))
-              j))]
-    (if (= k n) out (java.util.Arrays/copyOf out (int k)))))
+        act (long-array n)
+        ctx (long-array n)
+        na (loop [i 0 a 0 c 0]
+             (if (< i n)
+               (let [v (aget arr i)]
+                 (if (>= v offset)
+                   (do (aset act a v) (recur (inc i) (inc a) c))
+                   (do (aset ctx c v) (recur (inc i) a (inc c)))))
+               a))]
+    [(java.util.Arrays/copyOf act (int na))
+     (java.util.Arrays/copyOf ctx (int (- n na)))]))
 
-(defn- action-overlap-result [tm basal-in cp]
-  (let [amin (long (param tm :action-min-threshold 1))
-        asz (long (param tm :action-input-size 0))]
-    (when (and (pos? asz) (pos? amin))
-      (let [slice (action-input-slice tm basal-in)]
-        (when (pos? (alength slice))
-          {:min amin :activity (conn/activity (:basal tm) slice cp)})))))
+(defn- basal-parts
+  "Activity of basal segments against `basal-in`: :context, and :action with
+  the number of active :action-bits when an action is given. Without an action
+  there is no second part to satisfy. The action part is only counted where at
+  least `floor` context synapses are active: no other segment can pass."
+  [tm basal-in cp ^long floor]
+  (if (pos? (long (param tm :action-input-size 0)))
+    (let [[^longs act ctx] (split-basal-input tm basal-in)
+          context (conn/activity (:basal tm) ctx cp)]
+      (cond-> {:context context}
+        (pos? (alength act))
+        (assoc :action (conn/segment-overlaps
+                        (:basal tm)
+                        (conn/indices-where (:potential context) (max 1 floor))
+                        act cp)
+               :action-bits (alength act))))
+    {:context (conn/activity (:basal tm) basal-in cp)}))
+
+(defn- add-overlaps ^longs [^longs a ^longs b]
+  (let [n (alength a) out (long-array n)]
+    (dotimes [i n] (aset out i (+ (aget a i) (aget b i))))
+    out))
 
 (defn- filter-by-overlap ^longs [seg-ids ^longs overlaps ^long threshold]
   (let [n (alength seg-ids)
@@ -680,10 +705,13 @@
               k))]
     (if (= k n) seg-ids (java.util.Arrays/copyOf out (int k)))))
 
-(defn- apply-action-min ^longs [seg-ids action-res kind]
-  (if action-res
-    (filter-by-overlap seg-ids (get-in action-res [:activity kind])
-                       (:min action-res))
+(defn- require-action ^longs
+  [seg-ids {:keys [action action-bits]} kind ^long threshold]
+  ;; The original uses one threshold for both parts. An action code can have
+  ;; fewer bits than that, and then all of them are needed.
+  (if action
+    (filter-by-overlap seg-ids (get action kind)
+                       (min threshold (long action-bits)))
     seg-ids))
 
 (defn depolarize-cells
@@ -702,10 +730,11 @@
         ap-mt (long (or (param tm :apical-min-threshold) mt))
         use-tiebreak (boolean (param tm :use-apical-tiebreak))
         use-mod (boolean (param tm :use-apical-modulation-basal-threshold))
-        bas-act (conn/activity (:basal tm) basal-in cp)
-        bas-con ^longs (:connected bas-act)
-        bas-pot ^longs (:potential bas-act)
-        action-res (action-overlap-result tm basal-in cp)
+        parts (basal-parts tm basal-in cp (min at rbt mt))
+        bas-con ^longs (get-in parts [:context :connected])
+        ctx-pot ^longs (get-in parts [:context :potential])
+        act-pot ^longs (get-in parts [:action :potential] empty-longs)
+        bas-pot (if (:action parts) (add-overlaps ctx-pot act-pot) ctx-pot)
         ap-act (conn/activity (:apical tm) apical-in cp)
         ap-pot ^longs (:potential ap-act)
         active-ap (conn/indices-where ^longs (:connected ap-act) ap-at)
@@ -732,9 +761,9 @@
                       k))]
             (merge-sorted-unique outright (java.util.Arrays/copyOf cond-ids (int k))))
           outright)
-        active-bas (apply-action-min active-bas action-res :connected)
-        matching-bas (apply-action-min (conn/indices-where bas-pot mt)
-                                       action-res :potential)
+        active-bas (require-action active-bas parts :connected at)
+        matching-bas (require-action (conn/indices-where ctx-pot mt)
+                                     parts :potential mt)
         cells-for-basal (conn/map-segments-to-cells (:basal tm) active-bas)
         cells-for-apical (conn/map-segments-to-cells (:apical tm) active-ap)
         dead ^longs (if-let [d (:dead-sorted tm)] d (long-array 0))
@@ -747,6 +776,7 @@
            :matching-basal-segments matching-bas
            :matching-apical-segments matching-ap
            :basal-potential-overlaps bas-pot
+           :basal-action-overlaps act-pot
            :apical-potential-overlaps ap-pot)))
 
 (defn- apical-goal-cells [tm apical-in cp ap-at]
@@ -756,11 +786,10 @@
 
 (defn- basal-predicted-for-action [tm basal-in cp]
   (let [at (long (param tm :activation-threshold))
-        bas-act (conn/activity (:basal tm) basal-in cp)
-        action-res (action-overlap-result tm basal-in cp)
-        active-bas (apply-action-min
-                    (conn/indices-where (:connected bas-act) at)
-                    action-res :connected)]
+        parts (basal-parts tm basal-in cp at)
+        active-bas (require-action
+                    (conn/indices-where (get-in parts [:context :connected]) at)
+                    parts :connected at)]
     (conn/map-segments-to-cells (:basal tm) active-bas)))
 
 (defn- code-size
@@ -817,13 +846,9 @@
       conn0)))
 
 (defn- split-growth-candidates [tm conn-key growth-input]
-  (let [growth (as-arr growth-input)
-        action-size (long (param tm :action-input-size))
-        offset (long (param tm :sensory-basal-input-size))]
-    (if (and (= conn-key :basal) (pos? action-size))
-      [(long-array (filter #(>= (long %) offset) growth))
-       (long-array (filter #(< (long %) offset) growth))]
-      [empty-longs growth])))
+  (if (and (= conn-key :basal) (pos? (long (param tm :action-input-size))))
+    (split-basal-input tm growth-input)
+    [empty-longs (as-arr growth-input)]))
 
 (defn- split-synapse-budgets [num-new n-act n-ctx]
   (let [budget (max 0 (long num-new))
@@ -845,37 +870,42 @@
         [final-a final-c]))))
 
 (defn- existing-growth-budgets
-  [{:keys [seg-ids overlaps seg-syn-count sample-size max-syn n-growth]}]
-  (into {}
-        (for [id (vec seg-ids)]
-          (let [id (long id)
-                pot (agetl overlaps id)
-                base (if (= sample-size -1) n-growth (- sample-size pot))
-                cnt (aget seg-syn-count id)
-                reach (if (= max-syn -1) base (min base (- max-syn cnt)))]
-            [id (max 0 (long reach))]))))
-
-(defn- split-existing-budgets [budgets n-act n-ctx]
-  (reduce-kv (fn [[am cm] id budget]
-               (let [[a c] (split-synapse-budgets budget n-act n-ctx)]
-                 [(assoc am id a) (assoc cm id c)]))
-             [{} {}] budgets))
+  "[action-budgets context-budgets] by segment id: each part grows to
+  sample-size on its own, within the room left on the segment."
+  [{:keys [seg-ids overlaps action-overlaps seg-syn-count sample-size max-syn
+           n-act n-ctx]}]
+  (let [sample-size (long sample-size) max-syn (long max-syn)
+        n-act (long n-act) n-ctx (long n-ctx)
+        ^longs action-overlaps action-overlaps
+        need (fn [^long n ^long pot]
+               (max 0 (- (if (= sample-size -1) n (min n sample-size)) pot)))]
+    (reduce (fn [[am cm] id]
+              (let [id (long id)
+                    pot-a (if (< id (alength action-overlaps))
+                            (aget action-overlaps id) 0)
+                    pot-c (- (agetl overlaps id) pot-a)
+                    a (long (need n-act pot-a))
+                    c (long (if (= sample-size -1) n-ctx
+                                (max 0 (- sample-size pot-c))))
+                    room (if (= max-syn -1) (+ a c)
+                             (max 0 (- max-syn (agetl seg-syn-count id))))
+                    a (min a room)]
+                [(assoc am id a) (assoc cm id (min c (- room a)))]))
+            [{} {}] (vec seg-ids))))
 
 (defn- grow-existing-split
-  [{:keys [tm conn-key conn seg-ids growth-input budgets initial]}]
+  [{:keys [tm conn seg-ids act ctx budgets initial]}]
   (if-not *grow?*
     conn
-    (if (and (= conn-key :basal) (pos? (long (param tm :action-input-size))))
-      (let [[act ctx] (split-growth-candidates tm conn-key growth-input)
-            [ab cb] (split-existing-budgets budgets (alength ^longs act)
-                                            (alength ^longs ctx))
-            conn (conn/grow-synapses-to-sample conn (:rng tm) seg-ids act ab initial)]
-        (conn/grow-synapses-to-sample conn (:rng tm) seg-ids ctx cb initial))
-      (conn/grow-synapses-to-sample conn (:rng tm) seg-ids growth-input budgets initial))))
+    (let [[ab cb] budgets
+          conn (if (pos? (alength ^longs act))
+                 (conn/grow-synapses-to-sample conn (:rng tm) seg-ids act ab initial)
+                 conn)]
+      (conn/grow-synapses-to-sample conn (:rng tm) seg-ids ctx cb initial))))
 
 (defn- learn-existing-segments
-  "Adjust permanences and grow existing learning segments while preserving the
-  basal action/sensory synapse budget split."
+  "Adjust permanences and grow existing learning segments, each part of a
+  segment to its own sample."
   [tm conn-key seg-ids reinforce-input growth-input overlaps learn?]
   (if (or (not learn?) (zero? (asize seg-ids)))
     tm
@@ -886,61 +916,57 @@
                                         (double (param tm :permanence-increment)))
                                      (- (* (double *perm-scale*)
                                            (double (param tm :permanence-decrement)))))
+          [act ctx] (split-growth-candidates tm conn-key (or growth-input []))
           budgets (existing-growth-budgets
                    {:seg-ids seg-ids :overlaps overlaps
+                    :action-overlaps (if (= conn-key :basal)
+                                       (or (:basal-action-overlaps tm) empty-longs)
+                                       empty-longs)
                     :seg-syn-count (:seg-syn-count conn)
                     :sample-size (long (param tm :sample-size))
                     :max-syn (long (param tm :max-synapses-per-segment))
-                    :n-growth (if (nil? growth-input) 0
-                                  (alength ^longs growth-input))})
+                    :n-act (alength ^longs act) :n-ctx (alength ^longs ctx)})
           conn (grow-existing-split
-                {:tm tm :conn-key conn-key :conn conn :seg-ids seg-ids
-                 :growth-input growth-input :budgets budgets :initial initial})]
+                {:tm tm :conn conn :seg-ids seg-ids :act act :ctx ctx
+                 :budgets budgets :initial initial})]
       (assoc tm conn-key conn))))
 
-(defn- create-split-segments [tm conn-key {:keys [conn new-cells act ctx num-new initial]}]
-  (let [[action-n ctx-n] (split-synapse-budgets num-new
-                                                (alength ^longs act)
-                                                (alength ^longs ctx))
-        [conn ids] (cond
-                     (and (pos? action-n) (pos? ctx-n))
-                     (conn/create-and-grow-segments
-                      conn (:rng tm) new-cells act action-n initial)
-                     (pos? action-n)
-                     (conn/create-and-grow-segments
-                      conn (:rng tm) new-cells act action-n initial)
-                     :else
-                     (conn/create-and-grow-segments
-                      conn (:rng tm) new-cells ctx (max 0 (long ctx-n)) initial))
-        conn (if (and (pos? action-n) (pos? ctx-n))
-               (conn/grow-synapses-to-sample conn (:rng tm) ids ctx
-                                             (long ctx-n) initial)
-               conn)]
-    [conn ids]))
+(defn- new-segment-budgets
+  "[action context] synapses for a new segment: a full sample of each part,
+  shared out when the segment cannot hold both."
+  [^long n-act ^long n-ctx ^long sample-size ^long max-syn]
+  (let [take-n (fn [^long n] (if (= sample-size -1) n (min n sample-size)))
+        a (long (take-n n-act))
+        c (long (take-n n-ctx))]
+    (if (or (= max-syn -1) (<= (+ a c) max-syn))
+      [a c]
+      (split-synapse-budgets max-syn a c))))
 
 (defn- learn-on-new-segments
   "ApicalTiebreakTemporalMemory._learnOnNewSegments: create a segment on each
-  cell and grow up to sample-size synapses to growth candidates. Action bits
-  are connected preferentially so efference-copy context conditions new
-  sensorimotor segments."
+  cell and grow up to sample-size synapses to growth candidates. With an
+  action the segment gets a sample of the context and a sample of the action,
+  and as in ApicalDependentTemporalMemory it only grows if there is both."
   [tm conn-key new-cells growth-input learn?]
-  (if (or (not learn?) (not *create-new-segments?*)
-          (zero? (asize growth-input)) (zero? (asize new-cells)))
-    tm
-    (let [sample-size (long (param tm :sample-size))
-          max-syn (long (param tm :max-synapses-per-segment))
-          cap (long (param tm :max-segments-per-cell))
-          initial (double (param tm :initial-permanence))
-          conn1 (prune-before-new tm conn-key new-cells cap)
-          num-new (alength ^longs growth-input)
-          num-new (if (= sample-size -1) num-new (min num-new sample-size))
-          num-new (if (= max-syn -1) num-new (min num-new max-syn))
-          [act ctx] (split-growth-candidates tm conn-key growth-input)
-          [conn ids] (create-split-segments
-                      tm conn-key {:conn conn1 :new-cells new-cells :act act :ctx ctx
-                                   :num-new (max 0 num-new) :initial initial})
-          conn (conn/touch-segments! conn ids (long (:lru-step tm 0)))]
-      (assoc tm conn-key conn))))
+  (let [[^longs act ^longs ctx] (split-growth-candidates tm conn-key growth-input)]
+    (if (or (not learn?) (not *create-new-segments?*)
+            (zero? (alength ctx)) (zero? (asize new-cells)))
+      tm
+      (let [initial (double (param tm :initial-permanence))
+            conn (prune-before-new tm conn-key new-cells
+                                   (long (param tm :max-segments-per-cell)))
+            [action-n ctx-n] (new-segment-budgets
+                              (alength act) (alength ctx)
+                              (long (param tm :sample-size))
+                              (long (param tm :max-synapses-per-segment)))
+            [conn ids] (conn/create-and-grow-segments
+                        conn (:rng tm) new-cells ctx (long ctx-n) initial)
+            conn (if (pos? (long action-n))
+                   (conn/grow-synapses-to-sample conn (:rng tm) ids act
+                                                 (long action-n) initial)
+                   conn)]
+        (assoc tm conn-key
+               (conn/touch-segments! conn ids (long (:lru-step tm 0))))))))
 
 ;; --- activate -------------------------------------------------------------------------------
 

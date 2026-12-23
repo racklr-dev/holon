@@ -438,13 +438,12 @@ offsets from cumulative block widths so multi-block flat SDRs are disjoint.
 Basal TM defaults remain unchanged.
 
 `holon-eow.5` fixes action-conditioned basal learning and apical goals:
-`learn-existing-segments` now applies the same action-vs-sensory synapse
-budget split as `learn-on-new-segments` (so existing segments cannot fill with
-sensory-only synapses), and matching/active basal segments require an
-action-bit minimum overlap (`:action-min-threshold`, default 1; set 0 to
-disable) when action bits are present, so taking Action B in the same sensory
-room allocates a separate cell/prediction instead of mutating Action A's
-segment. TM adds dedicated `:apical-activation-threshold` (default 3) and
+a basal segment has a context part and an action part, as in htmresearch's
+`SingleLayerLocationMemory`. Each part has its own sample and must reach the
+threshold on its own (the action part's threshold is capped at the size of the
+action code), so neither a shared action nor a shared context is enough. Taking
+Action B in the same sensory room allocates a separate cell/prediction instead
+of mutating Action A's segment. TM adds dedicated `:apical-activation-threshold` (default 3) and
 `:apical-min-threshold` (default 2) separate from basal defaults so sparse
 4-bit hierarchy option encodings can match and activate apical segments;
 legacy params/checkpoints missing those keys fall back to the basal

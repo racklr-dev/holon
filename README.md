@@ -119,7 +119,7 @@ policy importance increments, cooldown pruning and active-only perceptual
 lattice loss. Verified default changes are documented in
 `SENSORIMOTOR-ARCHITECTURE.md`, `HIERARCHICAL-PLANNING.md`, and the agent/
 hierarchy sections, including visual `:change-threshold 0.01`, SP initial
-synapse caps, TM `:action-min-threshold 1` and apical thresholds 3/2, habitual
+synapse caps, apical thresholds 3/2, habitual
 soft trace-cut/replacing traces, arbiter TD bootstrapping, skill/decision
 confidence semantics, grounding outcome utilities, need-move
 scaling (scope-soft belief later removed in Stage 5b), attention current-focus runtime mode, spawned priors/outcome
