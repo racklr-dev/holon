@@ -612,10 +612,16 @@
 
 ;; --- recall: overlaps of the matching segments only ---------------------------
 
-(defn make-recall-scratch
-  "Reusable working space for `recall`. It holds nothing between calls."
-  []
-  {:counts (volatile! (long-array 0)) :touched (volatile! (long-array 0))})
+(defn recall-scratch
+  "Working space for `recall` on `conn`: `old` if it is still large enough.
+  Ask again after adding segments. It holds nothing between calls, but must
+  not be used by two threads at once."
+  ([conn] (recall-scratch conn nil))
+  ([conn old]
+   (let [cap (alength ^longs (:seg-cell conn))]
+     (if (and old (>= (alength ^longs (:counts old)) cap))
+       old
+       {:counts (long-array cap) :touched (long-array cap)}))))
 
 (defn- count-touched-kernel
   "Add up overlaps like `activity-kernel`, listing each segment the first time
@@ -651,12 +657,35 @@
             (recur (+ i 1)))
           nil)))))
 
+(defn- keep-matches-kernel
+  "Move the listed segments with enough overlap to the front of `touched`.
+  Returns how many there are."
+  ^long [^longs counts ^longs touched ^long n ^long threshold]
+  (native [^longs counts ^longs touched ^long n ^long threshold]
+    (loop [i 0 k 0]
+      (if (< i n)
+        (let [s (aget touched i)]
+          (if (>= (aget counts s) threshold)
+            (do (aset touched i (aget touched k))
+                (aset touched k s)
+                (recur (+ i 1) (+ k 1)))
+            (recur (+ i 1) k)))
+        k))))
+
+(defn- take-counts-kernel
+  "Copy the overlaps of `segments`, then clear all counts that were used."
+  [^longs counts ^longs touched ^longs segments ^longs overlaps ^long n]
+  (native [^longs counts ^longs touched ^longs segments ^longs overlaps ^long n]
+    (let [k (alength segments)]
+      (dotimes [i k] (aset overlaps i (aget counts (aget segments i))))
+      (dotimes [i n] (aset counts (aget touched i) 0)))))
+
 (defn recall
   "The segments that at least `threshold` active inputs reach through synapses
   of permanence `connected-perm` or more, found from the active bits alone.
   Same overlaps as `activity`, but the work follows the number of synapses on
   the active bits, not the number of segments stored. `scratch` comes from
-  `make-recall-scratch` and is not for sharing between threads.
+  `recall-scratch`.
 
   Returns {:segments sorted ids, :overlaps in the same order, :walked synapses
   walked, :touched segments reached}."
@@ -668,33 +697,21 @@
         ^longs syn-spn (:syn-pre-next conn)
         ^doubles syn-perm (:syn-perm conn)
         sn (long (min (long (:syn-count conn)) (alength syn-spn) (alength syn-perm)))
-        _ (when (< (alength ^longs @(:counts scratch)) seg-n)
-            (let [cap (max seg-n (* 2 (alength ^longs @(:counts scratch))))]
-              (vreset! (:counts scratch) (long-array cap))
-              (vreset! (:touched scratch) (long-array cap))))
-        ^longs counts @(:counts scratch)
-        ^longs touched @(:touched scratch)
+        ^longs counts (:counts scratch)
+        ^longs touched (:touched scratch)
+        _ (when (< (alength counts) seg-n)
+            (throw (ex-info "recall scratch is too small for this memory"
+                            {:segments seg-n :scratch (alength counts)})))
         out (long-array 2)]
     (when (and (pos? seg-n) (pos? (alength active-input)))
       (count-touched-kernel (:pre-head conn) syn-spn (:syn-seg conn) (:seg-cell conn)
                             syn-perm active-input counts touched out
                             (f32 connected-perm) sn seg-n))
     (let [n (aget out 0)
-          ;; the matches move to the front of `touched`
-          k (loop [i 0 k 0]
-              (if (< i n)
-                (let [s (aget touched i)]
-                  (if (>= (aget counts s) threshold)
-                    (do (when-not (= i k)
-                          (aset touched i (aget touched k))
-                          (aset touched k s))
-                        (recur (inc i) (inc k)))
-                    (recur (inc i) k)))
-                k))
+          k (keep-matches-kernel counts touched n threshold)
           segments (sorted-longs touched k)
           overlaps (long-array k)]
-      (dotimes [i k] (aset overlaps i (aget counts (aget segments i))))
-      (dotimes [i n] (aset counts (aget touched i) 0))
+      (take-counts-kernel counts touched segments overlaps n)
       {:segments segments :overlaps overlaps :touched n :walked (aget out 1)})))
 
 (defn- map-cells-region

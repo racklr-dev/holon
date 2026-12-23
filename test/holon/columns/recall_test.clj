@@ -21,7 +21,8 @@
           patterns)))
 
 (defn- recalled [c scratch cue perm threshold]
-  (let [{:keys [segments overlaps]} (conn/recall c scratch (long-array cue) perm threshold)]
+  (let [{:keys [segments overlaps]}
+        (conn/recall c (vswap! scratch #(conn/recall-scratch c %)) (long-array cue) perm threshold)]
     (is (= (vec segments) (vec (sort (vec segments)))))
     (zipmap (vec segments) (vec overlaps))))
 
@@ -39,7 +40,7 @@
 (deftest recall-finds-exactly-what-comparing-with-every-pattern-finds
   (doseq [seed (range 5)]
     (let [r (rng/make-rng seed)
-          scratch (conn/make-recall-scratch)
+          scratch (volatile! nil)
           check (fn [what c patterns]
                   (testing what
                     (dotimes [_ 20]
@@ -74,7 +75,7 @@
         cue (sample r bits 60)
         dense ^longs (:connected (conn/activity c (long-array cue) 0.5))]
     (is (= (into {} (filter (fn [[_ n]] (>= n 3))) (map-indexed vector (vec dense)))
-           (recalled c (conn/make-recall-scratch) cue 0.5 3)))))
+           (recalled c (volatile! nil) cue 0.5 3)))))
 
 (deftest work-follows-the-matches-not-the-memory-size
   (let [work (fn [stored]
@@ -88,13 +89,18 @@
                                     (if (zero? i) (range 20) (map #(+ 20 %) (sample r (- width 20) 20)))
                                     (repeat 20 0.75))))
                                (conn/empty-connections 1 width) (range stored))]
-                 (select-keys (conn/recall c (conn/make-recall-scratch)
+                 (select-keys (conn/recall c (conn/recall-scratch c)
                                            (long-array (range 20)) 0.5 10)
                               [:touched :walked])))]
     (is (= {:touched 1 :walked 20} (work 100) (work 1000) (work 10000)))))
 
 (deftest nothing-matches-an-empty-memory-or-cue
-  (let [c (conn/empty-connections 50 bits) s (conn/make-recall-scratch)]
+  (let [c (conn/empty-connections 50 bits) s (volatile! nil)]
     (is (= {} (recalled c s [1 2 3] 0.5 1)))
     (is (= {} (recalled (first (store (rng/make-rng 1) c {} 5)) s [] 0.5 1)))
-    (is (thrown? Exception (conn/recall c s (long-array [1]) 0.5 0)))))
+    (is (thrown? Exception (conn/recall c (conn/recall-scratch c) (long-array [1]) 0.5 0)))
+    (is (thrown? Exception
+                 (conn/recall (first (conn/create-segments c [0]))
+                              {:counts (long-array 0) :touched (long-array 0)}
+                              (long-array [1]) 0.5 1))
+        "working space made for a smaller memory")))
