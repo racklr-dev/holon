@@ -1,0 +1,136 @@
+(ns holon.columns.location-column
+  "Features and locations in one reference frame, each predicting the other.
+
+  A direct port of PIUNCorticalColumn from htmresearch
+  (htmresearch/frameworks/location/path_integration_union_narrowing.py,
+  Numenta, AGPL-3.0). A feature layer and a set of grid cell modules are
+  connected both ways. A sensed feature activates every location it was
+  learned at. A move shifts all those locations, and each shifted location
+  predicts its feature, so the next sensation keeps only the locations that
+  predicted it. After a few moves one is left, which tells what is being
+  sensed and where on it.
+
+  A location is specific to its thing: each starts at a random position in
+  every module, so the same spot in two frames has different cells.
+
+  Limit: a feature found at too many places activates most cells of every
+  module, and then nothing can be told apart. With 100 cells per module that
+  starts at around 20 places per feature; larger modules raise it.
+
+  Learning changes connection arrays in place: use the returned column."
+  (:require [holon.columns.location-module :as lm]
+            [holon.columns.temporal-memory :as tm]
+            [holon.rng :as rng]))
+
+(set! *unchecked-math* true)
+
+(defn module-params-from-cell-count
+  "computeRatModuleParametersFromCellCount: the bump keeps its size in cells,
+  so a module with more cells covers its scale more precisely."
+  ([cells-per-axis] (module-params-from-cell-count cells-per-axis 6))
+  ([cells-per-axis baseline-cells-per-axis]
+   (let [sigma (* lm/rat-bump-sigma (/ (double baseline-cells-per-axis)
+                                       (double cells-per-axis)))]
+     {:cells-per-axis cells-per-axis :bump-sigma sigma
+      :active-firing-rate (lm/reliable-active-firing-rate cells-per-axis sigma)})))
+
+(defn grid-configs
+  "Modules of one scale with evenly spread orientations. A hexagonal pattern
+  repeats every 60 degrees, so they share that range."
+  [{:keys [modules cells-per-axis scale]}]
+  (let [step (/ 60.0 (double modules))]
+    (mapv #(merge (module-params-from-cell-count cells-per-axis)
+                  {:scale scale
+                   :orientation (Math/toRadians (+ (* step (double %)) (/ step 2.0)))})
+          (range modules))))
+
+(def module-defaults
+  {:activation-threshold 8 :learning-threshold 8 :sample-size 10
+   :initial-permanence 1.0 :connected-permanence 0.5
+   :permanence-increment 0.1 :permanence-decrement 0.0})
+
+(defn make-column
+  "`:modules` holds a config per grid module (see `grid-configs`).
+  `:feature-params` overrides the feature layer, a pair memory whose basal
+  input is the location. `:location-share` is the share of modules that must
+  agree on a location before it predicts a feature."
+  [{:keys [modules feature-params location-share seed]
+    :or {location-share 0.8 seed 42}}]
+  (when (empty? modules)
+    (throw (ex-info "a location column needs grid modules" {})))
+  (let [n (count modules)
+        threshold (long (Math/ceil (* (double location-share) n)))
+        params (merge {:column-count 150 :cells-per-column 16
+                       :initial-permanence 1.0
+                       :activation-threshold threshold
+                       :reduced-basal-threshold threshold
+                       :min-threshold n :sample-size n
+                       :seed seed}
+                      feature-params)
+        r (rng/make-rng seed)
+        modules (mapv #(lm/make-module
+                        (merge module-defaults
+                               {:anchor-input-size (* (long (:column-count params))
+                                                      (long (:cells-per-column params)))
+                                :seed (bit-and (rng/next-long! r) 0x7fffffff)}
+                               %))
+                      modules)]
+    {:modules modules
+     :features (tm/pair-memory
+                (assoc params :basal-input-size
+                       (reduce + (map lm/number-of-cells modules))))}))
+
+(defn reset
+  "Forget what is sensed and where; what was learned stays."
+  [column]
+  (-> column (update :features tm/reset) (update :modules #(mapv lm/reset %))))
+
+(defn start-frame
+  "Pick a random location, as the first position in a new frame."
+  [column]
+  (update (reset column) :modules #(mapv lm/activate-random-location %)))
+
+(defn move
+  "Shift every possible location by a displacement [di dj]."
+  [column displacement]
+  (update column :modules (fn [ms] (mapv #(lm/movement-compute % displacement) ms))))
+
+(defn- all-cells
+  "Cells of all modules in one numbering."
+  ^longs [column k]
+  (loop [ms (seq (:modules column)) offset 0 out []]
+    (if ms
+      (let [m (first ms)]
+        (recur (next ms) (+ offset (lm/number-of-cells m))
+               (into out (map #(+ offset (long %))) (get m k))))
+      (long-array out))))
+
+(defn location-cells
+  "Active cells of all the locations that are still possible."
+  ^longs [column] (all-cells column :active-cells))
+
+(defn sensed-location-cells
+  "Location cells that the last sensation itself points to."
+  ^longs [column] (all-cells column :sensory-associated-cells))
+
+(defn feature-cells
+  "Active cells of the feature layer: the feature at the possible locations."
+  ^longs [column] (:active-cells (:features column)))
+
+(defn predicted?
+  "Whether a possible location predicted the last sensation. A column that
+  has no location yet, or was wrong about it, bursts instead."
+  [column]
+  (pos? (count (:predicted-active-cells (:features column)))))
+
+(defn sense
+  "Sense a feature, given as active minicolumns, at the current location."
+  [column minicolumns learn?]
+  (let [features (tm/compute-pair (:features column) (long-array minicolumns)
+                                  (location-cells column) (long-array 0)
+                                  (all-cells column :learning-cells) nil learn?)
+        active (:active-cells features)
+        winners (:winner-cells features)]
+    (assoc column :features features
+           :modules (mapv #(lm/sensory-compute % active winners learn?)
+                          (:modules column)))))
