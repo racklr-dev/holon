@@ -29,7 +29,6 @@
           :log-habitual-warmup 0.0
           :log-efe-precision 1.0
           :log-efe-temperature 1.0
-          :log-precision-floor 0.0
           :log-arbiter-precision 1.0
           :log-skill-weight 1.0
           :log-prob-floor 1.0e-12
@@ -86,34 +85,26 @@
       (is (= 0 (:action res)))
       (is (> (get-in res [:scores 0]) 0.85))
       (is (> (get-in res [:scores 0]) (get-in res [:scores 1])))))
-  (testing "continuous planning precision removes threshold cliff"
-    (let [base {:scores {0 -1.0 1 1.0} :uncertainty 0.0}
-          hab-only (ll-props {:habitual {:scores {0 1.0 1 -1.0}}
-                              :log-habitual-weight 1.0
-                              :log-efe-precision 2.0})
-          prob1 (fn [pu extra]
-                  (get-in (decision/combine-proposals
-                           (assoc base :uncertainty pu)
-                           (merge hab-only extra))
-                          [:scores 1]))
-          p01 (prob1 0.1 {})
-          p05 (prob1 0.5 {})
-          p09 (prob1 0.9 {})
-          p49 (prob1 0.49 {})
-          p51 (prob1 0.51 {})
-          no-floor (prob1 1.0 {:log-precision-floor 0.0})
-          with-floor (prob1 1.0 {:log-precision-floor 0.3})]
-      (is (> p01 p05 p09))
-      (is (< (Math/abs (- p49 p51)) 0.02)
-          "uncertainty threshold does not create a mixture cliff")
-      (is (> with-floor no-floor)
-          "precision floor keeps a bounded EFE likelihood at max uncertainty")
+  (testing "the policy posterior is softmax(ln E - gamma G)"
+    (let [G {0 1.0 1 2.0 2 3.0 3 3.0}
+          post (fn [gamma pu]
+                 (:scores (decision/combine-proposals
+                           {:scores (update-vals G -) :uncertainty pu}
+                           {:habitual {:scores {0 0.0 1 0.0 2 0.0 3 0.0}}
+                            :log-efe-precision gamma})))
+          exact (fn [gamma]
+                  (let [w (update-vals G #(Math/exp (- (* gamma (double %)))))
+                        z (reduce + (vals w))]
+                    (update-vals w #(/ % z))))]
+      (doseq [gamma [0.5 1.0 2.0] pu [0.0 0.5 1.0] a (range 4)]
+        (is (approx= (get (exact gamma) a) (get (post gamma pu) a))
+            "the planner's own entropy does not discount it again"))
       (is (thrown? Exception
                    (decision/combine-proposals
-                    base (assoc hab-only :log-efe-temperature 0.0))))
+                    {:scores {0 -1.0 1 1.0}} (ll-props {:log-efe-temperature 0.0}))))
       (is (thrown? Exception
                    (decision/combine-proposals
-                    base (assoc hab-only :log-habitual-weight -1.0))))))
+                    {:scores {0 -1.0 1 1.0}} (ll-props {:log-habitual-weight -1.0}))))))
   (testing "habitual ramp warms prior weight with step"
     (let [base {:scores {0 -1.0 1 1.0} :uncertainty 0.0}
           props (ll-props {:habitual {:scores {0 1.0 1 -1.0}}
@@ -249,7 +240,6 @@
                           :log-habitual-weight 4.0
                           :log-habitual-warmup 10.0
                           :log-efe-precision 1.0
-                          :log-precision-floor 0.0
                           :log-prob-floor 1.0e-12
                           :selection-mode :argmax}}
           r0 (decision/decide base)

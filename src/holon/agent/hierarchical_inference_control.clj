@@ -285,7 +285,7 @@
 
 (def ^:private runtime-combine-keys
   [:log-habitual-weight :log-habitual-warmup :log-efe-precision
-   :log-efe-temperature :log-precision-floor :log-arbiter-precision
+   :log-efe-temperature :log-arbiter-precision
    :log-skill-weight :log-prob-floor :log-extra-weights
    :proposal-temperature :selection-mode :action-selection-mode
    :sample-action? :rng-state :seed])

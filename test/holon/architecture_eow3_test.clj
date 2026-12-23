@@ -36,23 +36,12 @@
                             :planning-uncertainty 0.1})
         uncertain (decision/combine-proposals
                    prefs-0 {:habitual hab :arbiter arb
-                            :planning-uncertainty 0.9})
-        floor-0 (decision/combine-proposals
-                 {:scores {0 0.0 1 0.0} :uncertainty 1.0}
-                 {:log-precision-floor 0.0})
-        floor-2 (decision/combine-proposals
-                 {:scores {0 0.0 1 0.0} :uncertainty 1.0}
-                 {:log-precision-floor 0.2})]
+                            :planning-uncertainty 0.9})]
     (is (= :precision-weighted (:planning-mode confident)))
     (is (= :precision-weighted (:planning-mode uncertain)))
-    (is (approx= 0.9 (get-in confident [:weights :efe])))
-    (is (approx= 0.1 (get-in uncertain [:weights :efe])))
-    (is (> (Math/abs (- 0.9 (get-in uncertain [:weights :efe])))
-           1.0e-3)
-        "planning uncertainty scales EFE precision continuously")
-    (is (< (get-in floor-0 [:weights :efe])
-           (get-in floor-2 [:weights :efe]))
-        "precision floor bounds EFE influence at maximal uncertainty")
+    (is (approx= 1.0 (get-in confident [:weights :efe])))
+    (is (= (:scores confident) (:scores uncertain))
+        "uncertainty is already in the score differences")
     (is (= 0 (:action confident)))
     (is (contains? confident :policy-complexity))
     (let [lo (decision/combine-proposals

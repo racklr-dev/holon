@@ -38,16 +38,11 @@
         warmup (checked-number "log-habitual-warmup" (get props :log-habitual-warmup 0.0) 0.0 (partial <= 0.0))
         pi-efe (checked-number "log-efe-precision" (get props :log-efe-precision 1.0) 1.0 (partial <= 0.0))
         temp (checked-number "log-efe-temperature" (get props :log-efe-temperature 1.0) 1.0 pos?)
-        floor (checked-number "log-precision-floor" (get props :log-precision-floor 0.0) 0.0 (partial <= 0.0))
         pi-arb (checked-number "log-arbiter-precision" (get props :log-arbiter-precision 1.0) 1.0 (partial <= 0.0))
         w-skill (checked-number "log-skill-weight" (get props :log-skill-weight 1.0) 1.0 (partial <= 0.0))
         pfloor (checked-number "log-prob-floor" (get props :log-prob-floor 1.0e-12) 1.0e-12 pos?)]
-    (when (> floor 1.0)
-      (throw (ex-info "log-precision-floor must be in [0,1]"
-                      {:error :invalid-decision-proposal
-                       :log-precision-floor floor})))
     {:w-hab w-hab :warmup warmup :pi-efe pi-efe :temp temp
-     :floor floor :pi-arb pi-arb :w-skill w-skill :pfloor pfloor}))
+     :pi-arb pi-arb :w-skill w-skill :pfloor pfloor}))
 
 (defn habitual-ramp [warmup step]
   (let [s (max 0.0 (double step))]
@@ -55,10 +50,12 @@
       (/ s (+ s (double warmup)))
       1.0)))
 
-(defn efe-precision [settings pu]
-  (let [floor (:floor settings)]
-    (* (:pi-efe settings)
-       (+ floor (* (- 1.0 floor) (- 1.0 (double pu)))))))
+(defn efe-precision
+  "Precision gamma of expected free energy in Q(pi) = softmax(ln E - gamma G).
+  How sure the planner is already shows in the differences between its G
+  values, so its entropy must not discount them a second time."
+  [settings]
+  (:pi-efe settings))
 
 (defn habitual-log-term [settings props actions dist-hab]
   (let [ramp (habitual-ramp (:warmup settings)
@@ -71,8 +68,8 @@
                                         (double (get dist-hab a 0.0)))))]))
       (zipmap actions (repeat 0.0)))))
 
-(defn efe-log-term [settings pu actions scores-efe]
-  (let [coef (efe-precision settings pu)
+(defn efe-log-term [settings actions scores-efe]
+  (let [coef (efe-precision settings)
         temp (:temp settings)]
     (if scores-efe
       (into {} (for [a actions]
@@ -139,11 +136,11 @@
 (defn- sum-term-maps [terms]
   (reduce (fn [acc m] (merge-with + acc m)) {} terms))
 
-(defn log-linear-weights [settings props pu scores]
+(defn log-linear-weights [settings props scores]
   (let [ramp (habitual-ramp (:warmup settings)
                             (or (:habitual-step props) 0))
         base (cond-> {:habitual (* (:w-hab settings) ramp)
-                      :efe (efe-precision settings pu)}
+                      :efe (efe-precision settings)}
                (contains? scores :arbiter) (assoc :arbiter (:pi-arb settings))
                (contains? scores :skill) (assoc :skill (:w-skill settings)))
         wmap (checked-nonneg-map "log-extra-weights"
@@ -159,10 +156,10 @@
                         p (max pfloor (double (get dist-hab a 0.0)))]]
               (* q (- (Math/log q) (Math/log p)))))))
 
-(defn log-linear-logits [{:keys [settings props actions scores dists pu]}]
+(defn log-linear-logits [{:keys [settings props actions scores dists]}]
   (let [skill-scores (:skill scores)
         terms [(habitual-log-term settings props actions (:habitual dists))
-               (efe-log-term settings pu actions (:efe scores))
+               (efe-log-term settings actions (:efe scores))
                (arbiter-precision-term settings actions
                                        (:arbiter scores) (:arbiter props))
                (if skill-scores

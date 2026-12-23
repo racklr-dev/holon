@@ -256,12 +256,12 @@
         mode (selection-mode props)
         [chosen rng] (choose-combined actions combined mode props)
         extra {:combination-mode :log-linear
-               :planning-precision (fusion/efe-precision settings pu)
+               :planning-precision (fusion/efe-precision settings)
                :policy-complexity (fusion/policy-complexity
                                   combined (:habitual dists) (:pfloor settings))}
         base (base-selection {:mode mode :scores combined :source-scores scores
                               :dists dists
-                              :weights (fusion/log-linear-weights settings props pu scores)
+                              :weights (fusion/log-linear-weights settings props scores)
                               :pu pu :planning-mode :precision-weighted
                               :temps temps :actions actions :chosen chosen
                               :rng-state rng :extra extra})]
@@ -287,10 +287,10 @@
   arbiter, skill and generic :extra-proposals slots over candidate action ids
   through the unified log-linear precision-weighted policy posterior. Uses
   explicit log-space keys: :log-habitual-weight, :log-habitual-warmup,
-  :log-efe-precision, :log-efe-temperature, :log-precision-floor,
+  :log-efe-precision, :log-efe-temperature,
   :log-arbiter-precision, :log-skill-weight, :log-prob-floor and
   :log-extra-weights; EFE :scores (-total-efe, higher better) update the
-  habitual prior scaled by continuous planning precision, with resulting
+  habitual prior scaled by the EFE precision, with resulting
   KL(combined||habit) reported as :policy-complexity. All proposals are
   normalized first (bare maps/vectors, :scores/:means/:values/:probs);
   arbiter and skill terms read those normalized maps, preferring arbiter
