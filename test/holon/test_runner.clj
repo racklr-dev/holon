@@ -14,6 +14,7 @@
             [holon.columns.two-part-segments-test]
             [holon.columns.connections-test]
             [holon.columns.column-pooler-test]
+            [holon.columns.frame-column-test]
             [holon.columns.location-column-test]
             [holon.columns.recall-test]
             [holon.columns.spatial-pooler-test]
@@ -141,6 +142,7 @@
     holon.columns.two-part-segments-test
     holon.columns.connections-test
     holon.columns.column-pooler-test
+    holon.columns.frame-column-test
     holon.columns.location-column-test
     holon.columns.recall-test
     holon.columns.spatial-pooler-test

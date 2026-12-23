@@ -211,6 +211,15 @@
   [pooler]
   (:active-cells pooler))
 
+(defn expected
+  "The cells that lateral inputs alone point to: what can be expected before
+  anything is sensed."
+  [pooler lateral]
+  (let [distal (get-in pooler [:params :distal])]
+    (vec (into (sorted-set)
+               (mapcat #(supported-cells %1 %2 distal)
+                       (:lateral pooler) (lateral-inputs pooler lateral))))))
+
 (defn recognized?
   "Whether enough cells are active for at least one known thing. An unknown
   input can still reach a few cells, because things share cells."

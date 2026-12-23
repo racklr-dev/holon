@@ -33,6 +33,11 @@
    :permanence-increment 0.1
    :permanence-decrement 0.0
    :max-synapses-per-segment -1
+   ;; Optional second part of every segment: what thing the place belongs to.
+   ;; Both parts must match when a context is given.
+   :context-input-size 0
+   :context-threshold 8
+   :context-sample-size 10
    :seed 42})
 
 (defn gaussian ^double [^double sigma ^double d]
@@ -96,7 +101,9 @@
                       {:cells-per-axis cells-per-axis :scale scale})))
     (reset (assoc params
                   :matrix (displacement-matrix (double scale) (double orientation))
-                  :connections (conn/empty-connections (* n n) (long anchor-input-size))
+                  :connections (conn/empty-connections
+                                (* n n) (+ (long anchor-input-size)
+                                           (long (:context-input-size params))))
                   :rng (rng/make-rng (long seed))))))
 
 (defn- cell-phase [^long n ^long cell]
@@ -186,15 +193,36 @@
     (with-bumps module (mapv (fn [[i j]] [(shift i pi) (shift j pj)])
                              (:bump-phases module)))))
 
+(defn- context-bits
+  "The context numbered after the anchor input, or nil without one."
+  [module context]
+  (when (and (seq context) (pos? (long (:context-input-size module))))
+    (let [offset (long (:anchor-input-size module))]
+      (long-array (map #(+ offset (long %)) context)))))
+
+(defn- in-context
+  "Those of `segments` whose context part matches as well."
+  ^longs [module ^longs segments context k]
+  (if (or (nil? context) (zero? (alength segments)))
+    segments
+    (let [^longs overlaps (k (conn/segment-overlaps
+                              (:connections module) segments context
+                              (double (:connected-permanence module))))
+          threshold (long (:context-threshold module))]
+      (long-array (filter #(>= (aget overlaps (long %)) threshold) segments)))))
+
 (defn- infer
-  "Activate the positions this input was learned at, and no others."
-  [module anchor-input]
+  "Activate the positions this input was learned at, and no others. With a
+  context, only the positions that belong to it."
+  [module anchor-input context]
   (if (empty? anchor-input)
     module
     (let [connections (:connections module)
           overlaps (:connected (conn/activity connections (long-array anchor-input)
                                               (double (:connected-permanence module))))
-          active (conn/indices-where overlaps (long (:activation-threshold module)))
+          active (in-context module
+                             (conn/indices-where overlaps (long (:activation-threshold module)))
+                             (context-bits module context) :connected)
           cells (conn/map-segments-to-cells connections active)
           n (long (:cells-per-axis module))]
       (assoc (with-bumps module (mapv #(cell-phase n (long %)) cells))
@@ -214,28 +242,47 @@
                       wanted (if (= sample -1) n-input (- sample (aget potential s)))]]
             [s (max 0 (if (= cap -1) wanted (min wanted (- cap (aget held s)))))]))))
 
-(defn- learn-segments [module connections segments ^longs input potential]
+(defn- grow-context
+  "Connect segments to a sample of the context they do not have yet."
+  [module connections ^longs segments context]
+  (if (or (nil? context) (zero? (alength segments)))
+    connections
+    (let [^longs present (:potential (conn/segment-overlaps connections segments context 0.0))
+          sample (long (:context-sample-size module))]
+      (conn/grow-synapses-to-sample
+       connections (:rng module) segments context
+       (into {} (map (fn [s] [s (max 0 (- sample (aget present (long s))))])) segments)
+       (double (:initial-permanence module))))))
+
+(defn- learn-segments [module connections segments ^longs input potential context]
   (if (zero? (alength ^longs segments))
     connections
-    (let [connections (conn/adjust-synapses
-                       connections segments input
+    (let [active (if context (long-array (concat input context)) input)
+          connections (conn/adjust-synapses
+                       connections segments active
                        (double (:permanence-increment module))
-                       (- (double (:permanence-decrement module))))]
-      (conn/grow-synapses-to-sample
-       connections (:rng module) segments input
-       (max-new-synapses module connections segments potential (alength input))
-       (double (:initial-permanence module))))))
+                       (- (double (:permanence-decrement module))))
+          connections (conn/grow-synapses-to-sample
+                       connections (:rng module) segments input
+                       (max-new-synapses module connections segments potential (alength input))
+                       (double (:initial-permanence module)))]
+      (grow-context module connections segments context))))
 
 (defn- associate
   "Learn that this input is found at the current position."
-  [module anchor-input]
+  [module anchor-input context]
   (let [input (long-array anchor-input)
+        context (context-bits module context)
         connections (:connections module)
         {:keys [connected potential]} (conn/activity
                                        connections input
                                        (double (:connected-permanence module)))
-        active (conn/indices-where connected (long (:activation-threshold module)))
-        matching (conn/indices-where potential (long (:learning-threshold module)))
+        active (in-context module
+                           (conn/indices-where connected (long (:activation-threshold module)))
+                           context :connected)
+        matching (in-context module
+                             (conn/indices-where potential (long (:learning-threshold module)))
+                             context :potential)
         learning (:learning-cells module)
         with-active (set (conn/map-segments-to-cells connections active))
         remaining (long-array (remove with-active learning))
@@ -250,20 +297,25 @@
                 (not= sample -1) (min sample)
                 (not= cap -1) (min cap))
         reinforced (conn/filter-segments-by-cell connections active learning)
-        connections (learn-segments module connections reinforced input potential)
-        connections (learn-segments module connections best input potential)
+        connections (learn-segments module connections reinforced input potential context)
+        connections (learn-segments module connections best input potential context)
         connections (if (and (pos? (alength new-cells)) (pos? (long n-new)))
-                      (first (conn/create-and-grow-segments
-                              connections (:rng module) new-cells input
-                              (long n-new) (double (:initial-permanence module))))
+                      (let [[connections ids]
+                            (conn/create-and-grow-segments
+                             connections (:rng module) new-cells input
+                             (long n-new) (double (:initial-permanence module)))]
+                        (grow-context module connections (long-array ids) context))
                       connections)]
     (assoc module :connections connections :active-segments active
            :sensory-associated-cells learning)))
 
 (defn sensory-compute
   "Sense at the current position. When learning, `growth-candidates` become
-  associated with it. Otherwise `anchor-input` decides where we can be."
-  [module anchor-input growth-candidates learn?]
-  (if learn?
-    (associate module growth-candidates)
-    (infer module anchor-input)))
+  associated with it. Otherwise `anchor-input` decides where we can be.
+  `context` holds the cells of the things this may be, if that is known."
+  ([module anchor-input growth-candidates learn?]
+   (sensory-compute module anchor-input growth-candidates learn? nil))
+  ([module anchor-input growth-candidates learn? context]
+   (if learn?
+     (associate module growth-candidates context)
+     (infer module anchor-input context))))

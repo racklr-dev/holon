@@ -53,9 +53,10 @@
   "`:modules` holds a config per grid module (see `grid-configs`).
   `:feature-params` overrides the feature layer, a pair memory whose basal
   input is the location. `:location-share` is the share of modules that must
-  agree on a location before it predicts a feature."
-  [{:keys [modules feature-params location-share seed]
-    :or {location-share 0.8 seed 42}}]
+  agree on a location before it predicts a feature. `:thing-cells` is the size
+  of the layer that names things, if places are to be learned per thing."
+  [{:keys [modules feature-params location-share thing-cells seed]
+    :or {location-share 0.8 thing-cells 0 seed 42}}]
   (when (empty? modules)
     (throw (ex-info "a location column needs grid modules" {})))
   (let [n (count modules)
@@ -72,10 +73,12 @@
                         (merge module-defaults
                                {:anchor-input-size (* (long (:column-count params))
                                                       (long (:cells-per-column params)))
+                                :context-input-size thing-cells
                                 :seed (bit-and (rng/next-long! r) 0x7fffffff)}
                                %))
                       modules)]
     {:modules modules
+     :quorum threshold
      :features (tm/pair-memory
                 (assoc params :basal-input-size
                        (reduce + (map lm/number-of-cells modules))))}))
@@ -123,14 +126,34 @@
   [column]
   (pos? (count (:predicted-active-cells (:features column)))))
 
+(defn- anchor [column learn? things]
+  (let [{:keys [active-cells winner-cells]} (:features column)]
+    (update column :modules
+            (fn [ms] (mapv #(lm/sensory-compute % active-cells winner-cells learn? things)
+                           ms)))))
+
+(defn- located?
+  "Whether enough modules agree that the sensed feature has a known place."
+  [column]
+  (<= (long (:quorum column))
+      (count (filter #(pos? (count (:sensory-associated-cells %))) (:modules column)))))
+
 (defn sense
-  "Sense a feature, given as active minicolumns, at the current location."
-  [column minicolumns learn?]
-  (let [features (tm/compute-pair (:features column) (long-array minicolumns)
-                                  (location-cells column) (long-array 0)
-                                  (all-cells column :learning-cells) nil learn?)
-        active (:active-cells features)
-        winners (:winner-cells features)]
-    (assoc column :features features
-           :modules (mapv #(lm/sensory-compute % active winners learn?)
-                          (:modules column)))))
+  "Sense a feature, given as active minicolumns, at the current location.
+  `things` are the cells of what this may be. When learning, the place is
+  stored as part of it. Otherwise only its places are considered, unless that
+  does not fit what is sensed: then any known place will do, and :misfit? is
+  set."
+  ([column minicolumns learn?] (sense column minicolumns learn? nil))
+  ([column minicolumns learn? things]
+   (let [lost? (zero? (alength (location-cells column)))
+         column (assoc column :features
+                       (tm/compute-pair (:features column) (long-array minicolumns)
+                                        (location-cells column) (long-array 0)
+                                        (all-cells column :learning-cells) nil learn?))
+         expected? (or lost? (predicted? column))
+         narrowed (when (or learn? (and (seq things) expected?))
+                    (anchor column learn? things))]
+     (if (and narrowed (or learn? (located? narrowed)))
+       (assoc narrowed :misfit? false)
+       (assoc (anchor column learn? nil) :misfit? (boolean (seq things)))))))
