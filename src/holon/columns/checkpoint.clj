@@ -16,7 +16,7 @@
   [:active-cells :winner-cells :predicted-cells :predicted-active-cells
    :active-basal-segments :active-apical-segments
    :matching-basal-segments :matching-apical-segments
-   :basal-potential-overlaps :apical-potential-overlaps
+   :basal-potential-overlaps :basal-action-overlaps :apical-potential-overlaps
    :prev-predicted-cells :prev-action-input :prev-apical-input
    :prev-apical-growth-candidates :zombie-permutation])
 
@@ -224,6 +224,10 @@
     (when-let [d (get arrays :tm-basal-potential-overlaps)]
       (when (> (alength d) basal-segs)
         (bad! "checkpoint basal overlap array too long"
+              {:length (alength d) :max basal-segs})))
+    (when-let [d (get arrays :tm-basal-action-overlaps)]
+      (when (> (alength d) basal-segs)
+        (bad! "checkpoint basal action overlap array too long"
               {:length (alength d) :max basal-segs})))
     (when-let [d (get arrays :tm-apical-potential-overlaps)]
       (when (> (alength d) apical-segs)
