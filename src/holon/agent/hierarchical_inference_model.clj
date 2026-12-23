@@ -484,6 +484,28 @@
                (state-context-delta inf ctx state-ids i state-id bits)))
           state-ids))))
 
+(defn- grounded-id-log-psi
+  "Evidence from the grounded state identity. It is an observation like any
+  other: it names the right state with probability :state-id-reliability and
+  any other active state otherwise. Without it, labels learned from the
+  posterior alone can drift away from the states the action model indexes.
+  Evidence is relative to a uniform guess, so having more states is not in
+  itself surprising."
+  [inf cfg ctx]
+  (let [states (:state-ids inf)
+        active (set (state-active-indices inf))
+        observed (observation-state-id ctx)
+        idx (when (some? observed)
+              (first (keep-indexed (fn [i s] (when (= s observed) i)) states)))
+        r (double (:state-id-reliability cfg))
+        n (count active)
+        others (dec n)]
+    (if (and idx (contains? active idx) (pos? others))
+      (let [hit (Math/log (* r (double n)))
+            miss (Math/log (/ (* (- 1.0 r) (double n)) (double others)))]
+        (mapv #(if (= (long %) (long idx)) hit miss) (range (count states))))
+      (vec (repeat (count states) 0.0)))))
+
 (defn- level0-psi [inf cfg ctx bits]
   (let [em-used (if (get-in cfg [:ablate :emission?] true)
                   (:emission inf) (uniform-emission (:width inf)))
@@ -503,8 +525,8 @@
                 (assoc base :action-model am :action action
                        :prev-q (prev-q-map inf 0)))
                (ip/level0-log-psi base))
-        psi (mapv #(+ (double %1) (double %2)) psi0
-                  (context-log-psi inf ctx bits))]
+        psi (mapv + psi0 (context-log-psi inf ctx bits)
+                  (grounded-id-log-psi inf cfg ctx))]
     (mask-inactive-psi inf psi)))
 
 (defn- higher-psi [inf cfg ctx]

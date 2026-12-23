@@ -20,12 +20,13 @@
    :learn? true
    :max-coupling-entries 256 :max-observe-bits 64
    :novelty-prior 0.05 :channel-weights {}
+   :state-id-reliability 0.95
    :diffusion-steps 8 :diffusion-decay 0.85
    :control {:target-weight 1.0 :portal-weight 0.5
              :shock-gate 0.05 :negative-recovery-weight 1.0}
    :combine {:log-habitual-weight 1.0 :log-habitual-warmup 0.0
              :log-efe-precision 1.0 :log-efe-temperature 1.0
-             :log-precision-floor 0.0 :log-prob-floor 1.0e-12
+             :log-prob-floor 1.0e-12
              :selection-mode :sample}
    :ablate {:emission? true :coupling? true :precision? true
             :goal? true :shuffle-goal? false :control? true
@@ -108,6 +109,8 @@
                               (:diffusion-decay cfg) #(<= 0.0 % 1.0))
     (im/validate-hyper-number :novelty-prior
                               (:novelty-prior cfg) #(<= 0.0 % 1.0))
+    (im/validate-hyper-number :state-id-reliability
+                              (:state-id-reliability cfg) #(< 0.0 % 1.0))
     cfg))
 
 (defn- check-ablate [cfg]

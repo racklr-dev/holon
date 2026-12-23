@@ -64,6 +64,7 @@
       (let [opts (assoc (select-keys gcfg
                                      [:event-utilities :event-preferences
                                       :sojourn-cost-weight])
+                        :outcome-sizes (get-in ctx [:grounding :outcome-sizes])
                         :beta (double (:beta gcfg 1.0)))
             p (grounding/preferences-from-needs
                schema (vec needs) nv opts)]

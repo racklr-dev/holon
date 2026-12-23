@@ -648,9 +648,34 @@
   (let [[lo hi] (goals/need-range need)]
     (and (>= (double h) (double lo)) (<= (double h) (double hi)))))
 
-(defn- need-move-utility [need h d]
+(defn observe-outcome-sizes
+  "Keep the mean size of the changes seen for each need and outcome bin.
+  `sizes` is {need-id {bin {:n count :mean delta}}}. A bin only says that a
+  need rose or fell; what that is worth depends on how far it moved."
+  [sizes schema deltas]
+  (let [th (double (:threshold schema 0.05))]
+    (reduce-kv
+     (fn [m need-id delta]
+       (let [d (double delta)
+             bin (cond (> d th) 1 (< d (- th)) -1 :else 0)
+             {:keys [n mean] :or {n 0 mean 0.0}} (get-in m [need-id bin])
+             n' (inc (long n))]
+         (assoc-in m [need-id bin]
+                   {:n n' :mean (+ (double mean)
+                                   (/ (- d (double mean)) (double n')))})))
+     (or sizes {}) (or deltas {}))))
+
+(defn- need-after
+  "Expected need value after outcome `bin`: the mean change seen so far, or
+  one threshold step when that outcome was never seen."
+  [need bin {:keys [h th sizes]}]
+  (+ (double h)
+     (double (or (get-in sizes [(:id need) (long bin) :mean])
+                 (* (double bin) (double th) (double (need-span need)))))))
+
+(defn- need-move-utility [need h h2]
   (let [span (need-span need)
-        h2 (+ (double h) (* (double d) span))
+        h2 (double h2)
         base (- (double (goals/drive need h))
                 (double (goals/drive need h2)))
         sp (double (:setpoint need 0.0))
@@ -671,13 +696,11 @@
                 (get eus (name event))
                 0.0))))
 
-(defn- need-outcome-utility [need bin {:keys [h th w needs values]}]
-  (let [d (* (double bin) th)
-        base (need-move-utility need h d)]
+(defn- need-outcome-utility [need bin {:keys [h w needs values] :as opts}]
+  (let [h2 (need-after need bin opts)
+        base (need-move-utility need h h2)]
     (if (pos? (double w))
-      (let [span (need-span need)
-            h2 (+ (double h) (* d span))
-            post-values (assoc (or values {}) (:id need) h2)
+      (let [post-values (assoc (or values {}) (:id need) h2)
             total (goals/total-drive-at (vec needs) post-values)]
         (- (double base) (* (double w) (double total))))
       base)))
@@ -697,6 +720,7 @@
                       (need-outcome-utility
                        need (:bin e)
                        {:h (double (get values (:need e) 0.0))
+                        :sizes (:outcome-sizes opts)
                         :th th :w sw :needs needs :values values})
                       0.0)
           :else 0.0))))))
@@ -717,6 +741,7 @@
               (double (need-outcome-utility
                        need (:bin outcome)
                        {:h (double (get values need-id 0.0))
+                        :sizes (:outcome-sizes opts)
                         :th th :w sw :needs needs :values values})))
             (:outcomes modality))
       (vec (repeat (long (:K modality)) 0.0)))))
@@ -797,7 +822,7 @@
   returns {modality-id probability-vector} with each modality owning its own
   preference distribution. Fourth argument may be beta or an opts map with
   :beta and outcome-utilities options (:event-utilities/:event-preferences,
-  :sojourn-cost-weight)."
+  :sojourn-cost-weight, :outcome-sizes from observe-outcome-sizes)."
   ([schema needs values] (preferences-from-needs schema needs values 1.0))
   ([schema needs values beta-or-opts]
    (let [opts (if (map? beta-or-opts) beta-or-opts {})

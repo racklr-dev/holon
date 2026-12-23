@@ -215,21 +215,19 @@
                                                 :planning-uncertainty 0.9})]
     (is (= 1 (:action low))
         "low uncertainty gives EFE enough precision to select its action")
-    (is (= 0 (:action high))
-        "high uncertainty shifts the log-linear posterior to habitual action")
+    (is (= (:scores low) (:scores high))
+        "the planner's entropy does not discount its scores a second time")
     (is (= :precision-weighted (:planning-mode low)))
     (is (= :precision-weighted (:planning-mode high)))
     (is (= 1 (:action defaults-low)))
-    (is (= 0 (:action defaults-high)))
+    (is (= 1 (:action defaults-high)))
     (is (= :log-linear (:combination-mode low)))
     (is (= #{0 1} (set (keys (:scores low)))))
-    (is (approx= 0.9 (get-in low [:weights :efe])))
-    (is (approx= 0.1 (get-in high [:weights :efe])))
+    (is (approx= 1.0 (get-in low [:weights :efe])))
     (is (approx= 1.0 (get-in low [:weights :habitual])))
     (is (approx= 1.0 (get-in low [:weights :arbiter])))
     (is (= [1] (:action-vector low)))
     (is (= [1] (sm/decode-action-sdr as (:action-sdr low))))
-    (is (= [0] (sm/decode-action-sdr as (:action-sdr high))))
     (testing "no proposals or bad proposal errors"
       (is (thrown? Exception (dec/combine-proposals nil {})))
       (is (thrown? Exception (dec/combine-proposals nil {:habitual {:scores {:a 1.0}}})))
@@ -275,9 +273,8 @@
                            :efe-opts {:state 0 :preferences [0.0 2.0]
                                       :horizon 2 :action-space as}
                            :habitual hab :phi [1 3]
-                           :combine {:planning-uncertainty 0.9
-                                     :log-habitual-weight 1.0
-                                     :log-efe-precision 1.0
+                           :combine {:log-habitual-weight 1.0
+                                     :log-efe-precision 0.0
                                      :selection-mode :argmax}})]
     (is (= 1 (:action res)))
     (is (= 1 (:action (:selection res))))

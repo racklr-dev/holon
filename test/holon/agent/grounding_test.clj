@@ -381,3 +381,20 @@
                               (gr/merge-states m reg :c n)))
                           [m1 r5] (range 500))]
       (is (= (* 64 3) (count (:redirects reg)) (count (:redirect-order reg)))))))
+
+(deftest outcomes-are-worth-what-they-really-change
+  (let [needs [{:id :energy :setpoint 1.0 :range [0.9 1.0] :weight 1.0 :exponent 2.0}]
+        schema (gr/make-outcome-schema needs [] {:factored? true :threshold 0.05})
+        sizes (reduce #(gr/observe-outcome-sizes %1 schema %2) nil
+                      [{:energy 0.5} {:energy 0.3} {:energy -0.4} {:energy 0.0}])
+        gap (fn [opts]
+              (let [[loss _ gain] (:need/energy
+                                   (gr/log-preferences
+                                    (gr/preferences-from-needs
+                                     schema needs {:energy 0.5} opts)))]
+                (- gain loss)))]
+    (is (= 2 (get-in sizes [:energy 1 :n])))
+    (is (< (Math/abs (- 0.4 (get-in sizes [:energy 1 :mean]))) 1e-9))
+    ;; drive falls from 0.4^2 to 0 on a gain, rises to 0.8^2 on a loss
+    (is (< (Math/abs (- 0.64 (gap {:outcome-sizes sizes}))) 1e-9))
+    (is (< (gap {}) 0.02) "unseen sizes fall back to one threshold step")))

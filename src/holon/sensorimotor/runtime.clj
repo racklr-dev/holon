@@ -493,6 +493,7 @@
         (let [opts (assoc (select-keys ground-cfg
                                       [:event-utilities :event-preferences
                                        :sojourn-cost-weight])
+                          :outcome-sizes (get-in ctx [:grounding :outcome-sizes])
                           :beta (double (or (:beta ground-cfg) 1.0)))
               p (grounding/preferences-from-needs
                  schema (vec needs) need-values opts)]
@@ -1804,7 +1805,10 @@
                           (nil? (get-in env-result [:transition :next-state-id]))
                           (nil? (:next-state-fn grounding-cfg)))
         grounding' (cond-> grounding'
-                     (and truncated? grounding') (assoc :current-id nil))
+                     (and truncated? grounding') (assoc :current-id nil)
+                     (and grounding' (learning? ecfg))
+                     (update :outcome-sizes grounding/observe-outcome-sizes
+                             (:outcome-schema grounding') deltas))
         pending-grounding' (when defer-active?
                              {:state-id sid-deferred :state-index si-d
                               :action action-id :outcome deferred-outcome

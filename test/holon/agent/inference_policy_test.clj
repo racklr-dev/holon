@@ -69,7 +69,6 @@
                         :log-habitual-warmup 0.0
                         :log-efe-precision 1.0
                         :log-efe-temperature 1.0
-                        :log-precision-floor 0.0
                         :log-arbiter-precision 1.0
                         :log-skill-weight 1.0
                         :log-prob-floor 1.0e-12
