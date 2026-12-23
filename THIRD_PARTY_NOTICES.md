@@ -10,6 +10,7 @@ Holon ports algorithms, data layouts and tests from existing projects. Their lic
 - `bench/src/holon/bench/sequences.clj` ports the high-order sequence generator from `htmresearch/projects/sequence_learning/sequence_simulations.py`, and `test/holon/sequence_bench_test.clj` follows the experiments in Cui, Ahmad and Hawkins (2016), *Neural Computation* 28(11):2474-2504.
 - `src/holon/columns/location_module.clj` ports `ThresholdedGaussian2DLocationModule` from `htmresearch/algorithms/location_modules.py`, with parameters from `htmresearch/frameworks/location/path_integration_union_narrowing.py`; `test/holon/columns/location_module_test.clj` ports the movement test from `tests/regions/location_region_test.py`.
 - `src/holon/columns/displacement.clj` ports `bind` and `unbind` from `projects/relational_memory/relational_memory_experiment.py`.
+- `src/holon/columns/column_pooler.clj` ports `ColumnPooler` from `htmresearch/algorithms/column_pooler.py`, and `test/holon/columns/column_pooler_test.clj` ports cases from its two test files in `tests/algorithms`.
 
 ## SpikingBrain-7B (BICLab)
 
