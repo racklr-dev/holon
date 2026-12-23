@@ -65,6 +65,7 @@
      :parameter-novelty (factored-novelty model A S mods)}))
 
 (defn- build-prepared-model [model]
+  (belief/validate-action-model model)
   (let [A (long (:actions model))
         S (long (:states model))
         common {:actions A :states S
