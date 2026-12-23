@@ -1080,6 +1080,23 @@
              :winner-cells winner-arr
              :predicted-active-cells correct-arr))))
 
+(defn context-cells
+  "One cell per recognized active column: the predicted cells, and in bursting
+  columns the cell whose learned context fits best. Same choice as learning
+  makes, without learning. Columns with no matching segment give nothing.
+  Call on a memory that has just been activated without learning."
+  ^longs [tm]
+  (let [cpc (long (param tm :cells-per-column))
+        ^longs correct (as-arr (:predicted-active-cells tm))
+        ^longs active-cols (long-array (sort (distinct (map #(quot (long %) cpc) (:active-cells tm)))))
+        ^longs bursting (active-columns-without-prediction active-cols correct cpc)
+        matching (:matching-basal-segments tm)
+        cells (conn/map-segments-to-cells (:basal tm) matching)
+        candidates (filter-cells-in-columns cells bursting cpc)
+        best (conn/choose-best-segment-per-column
+              (:basal tm) candidates matching (:basal-potential-overlaps tm) cpc)]
+    (merge-sorted-unique correct (conn/map-segments-to-cells (:basal tm) best))))
+
 (defn activate-cells
   "Activate cells in `active-columns` from the predictions in `tm` (set by
   the last depolarize) and update the active/winner cells.

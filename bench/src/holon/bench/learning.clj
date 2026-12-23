@@ -39,7 +39,12 @@
 (def fed 1.0)
 (def starved 0.1)
 (def model-states 32)
-(def columns 64)
+(def columns 1024)
+(def active-columns 40)
+(def context-threshold
+  "Cells that must match for the sequence memory to recognize a context. Close
+  to all of them, because similar pictures share most of their columns."
+  36)
 
 ;; --- worlds ------------------------------------------------------------------
 
@@ -119,8 +124,9 @@
   [{:id :frame :adapter (visual/adapter {:width 4 :height 4 :grid [2 2] :buckets 4
                                          :active-bits 2 :event-threshold 1.0})}])
 
-(defn- agent-opts [world seed]
-  (let [actions (long (:actions world))
+(defn- agent-opts [world seed {:keys [predictions?] :or {predictions? true}}]
+  (let [threshold (if predictions? context-threshold (inc (* columns 8)))
+        actions (long (:actions world))
         aspace (sm/action-space [{:id :act :actions actions}])
         probe (second (sensory/pipeline-observe
                        (sensory/make-pipeline (adapters)) {:frame (picture 0)}))
@@ -143,19 +149,23 @@
      :initial
      {:htm (tm/sequence-memory
             {:column-count columns :cells-per-column 8
-             :min-threshold 4 :activation-threshold 4 :reduced-basal-threshold 4
-             :sample-size 8 :initial-permanence 0.5 :connected-permanence 0.6
+             :min-threshold threshold :activation-threshold threshold
+             :reduced-basal-threshold threshold
+             :sample-size active-columns :initial-permanence 0.5 :connected-permanence 0.6
              :permanence-increment 0.1 :permanence-decrement 0.02
              :basal-predicted-segment-decrement 0.05
              :apical-input-size 0 :action-input-size (:n aspace)
              :seed (+ 42 (long seed))})
       :spatial-pooler (sp/make-sp
                        {:column-dimensions [columns] :input-size (:n space)
-                        :activation-level 0.125 :ff-potential-radius 1.0
+                        :activation-level (/ (double active-columns) columns) :ff-potential-radius 1.0
                         :ff-init-frac 0.5
-                        :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+                        :proximal {:stimulus-threshold 2 :learn-threshold 2
+                                   ;; slow, so the sequence memory can rely
+                                   ;; on the codes from the first episodes
+                                   :perm-inc 0.004 :perm-dec 0.001}})
       :scope (srt/make-runtime
-              {:n columns :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
+              {:n (:n space) :fine-threshold 0.9 :coarse-threshold 0.0 :alpha 0.05}
               {:channels 1 :decays [0.5 0.93] :forget 0.98
                :level-discount 0.95 :prior-weight 1.0
                :share {:mu 0.8 :self-same 0.6 :self-cross 0.01
@@ -179,7 +189,7 @@
       :habitual (habitual/make-habitual
                  {:actions actions :n-inputs (:n descriptor) :alpha 0.2 :eta 0.2
                   :gamma 0.9 :lambda 0.9 :epsilon 0.0})}
-     :config {:learn? true :needs needs
+     :config {:context-split? true :learn? true :needs needs
               :grounding {:max-active model-states :threshold 0.05 :beta 1.0}
               :efe-opts {:horizon 3 :gamma 0.95 :beam-width 8
                          :costs (vec (repeat actions 0.0))}
@@ -218,10 +228,10 @@
 
 (defn run-seed
   "Success rates of the trained, untrained and random agents in one world."
-  [id seed {:keys [train test]}]
+  [id seed {:keys [train test] :as opts}]
   (let [world (make-world id seed)
         unseen (env-spec world seed 1000000)
-        start (rt/make-runtime (assoc (agent-opts world seed)
+        start (rt/make-runtime (assoc (agent-opts world seed opts)
                                       :env (env-spec world seed 0)))
         untrained (score-on start unseen test)
         [trained history] (play start train)]
@@ -248,15 +258,16 @@
                    (pos? (double (:lower over-random))))}))
 
 (defn run
-  "Results per world for :seeds, with :train and :test episodes each."
-  [{:keys [seeds train test only]}]
+  "Results per world for :seeds, with :train and :test episodes each.
+  :predictions? false disables the sequence memory, to show what it adds."
+  [{:keys [seeds train test only] :as opts}]
   (into (sorted-map)
         (for [id (or (seq only) (keys worlds))]
-          (let [rows (mapv #(run-seed id % {:train train :test test}) seeds)]
+          (let [rows (mapv #(run-seed id % opts) seeds)]
             [id (assoc (summarize rows) :rows rows)]))))
 
 (defn -main [& [seeds train test world]]
   (let [parse #(if %1 (Long/parseLong %1) %2)]
     (prn (run {:seeds (range (parse seeds 10))
-               :train (parse train 60) :test (parse test 20)
+               :train (parse train 120) :test (parse test 20)
                :only (when world [(keyword world)])}))))

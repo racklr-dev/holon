@@ -1552,3 +1552,27 @@
     (is (= (state-map ordinary) (state-map with-nil))))
 
 )
+
+(deftest a-frozen-memory-still-names-the-closest-known-context
+  (let [params {:column-count 64 :cells-per-column 4 :min-threshold 5
+                :activation-threshold 8 :reduced-basal-threshold 8 :sample-size 10
+                :initial-permanence 0.7 :connected-permanence 0.5 :seed 3}
+        a (vec (range 0 10)) b (vec (range 20 30)) x (vec (range 40 50))
+        play (fn [m learn? & inputs]
+               (reduce #(tm/compute %1 %2 (long-array 0) nil learn?) (tm/reset m) inputs))
+        trained (reduce (fn [m _] (-> m (play true a x) (play true b x)))
+                        (tm/sequence-memory params) (range 6))
+        ;; activate only: predicting the next input would replace the matches
+        see (fn [before input]
+              (tm/activate-step (play trained false before)
+                                {:active-columns input :learn? false}))
+        after (fn [before input] (vec (tm/context-cells (see before input))))
+        after-a (after a x) after-b (after b x)]
+    (is (= 10 (count after-a) (count after-b)))
+    (is (empty? (filter (set after-a) after-b)) "the same input in two contexts")
+    (testing "too different to predict, close enough to recognize"
+      (let [worn (vec (concat (range 0 6) (range 56 60)))
+            seen (see worn x)]
+        (is (empty? (vec (tm/get-predicted-active-cells seen))))
+        (is (= after-a (vec (tm/context-cells seen))))))
+    (is (empty? (after (vec (range 50 60)) x)) "an unknown context names nothing")))
