@@ -27,7 +27,7 @@
    :combine {:log-habitual-weight 1.0 :log-habitual-warmup 0.0
              :log-efe-precision 1.0 :log-efe-temperature 1.0
              :log-prob-floor 1.0e-12
-             :selection-mode :sample}
+             :selection-mode :argmax}
    :ablate {:emission? true :coupling? true :precision? true
             :goal? true :shuffle-goal? false :control? true
             :learn-coupling? true :tree-bp? true

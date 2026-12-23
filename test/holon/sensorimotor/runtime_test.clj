@@ -2468,7 +2468,7 @@
         make-opts (var-get (resolve 'holon.sensorimotor.runtime-test/synthetic-opts))
         opts (-> (make-opts)
                  (assoc-in [:config :scope-observation-fn] clamp-scope)
-                 (update :config #(update % :combine dissoc :selection-mode)))
+                 (assoc-in [:config :combine :selection-mode] :sample))
         runtime (rt/make-runtime opts)
         first-step (rt/step runtime)
         snapshot (rt/snapshot first-step)

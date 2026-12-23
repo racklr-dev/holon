@@ -183,7 +183,7 @@
               :grounding {:max-active model-states :threshold 0.05 :beta 1.0}
               :efe-opts {:horizon 3 :gamma 0.95 :beam-width 8
                          :costs (vec (repeat actions 0.0))}
-              :combine {:selection-mode :sample :seed (+ 1 (long seed))}}}))
+              :combine {:selection-mode :argmax}}}))
 
 (defn- play
   "Run whole episodes. Returns the runtime and whether each one succeeded."
