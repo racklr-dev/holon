@@ -556,3 +556,24 @@
     (is (thrown? Exception
                  (efe/step-efe m 0 [1.0 0.0] [0.0 0.0]
                                (merge base {:state-prior {1 1.0}}))))))
+
+(deftest unused-capacity-is-not-novel
+  (let [model (fn [capacity]
+                (reduce (fn [m _] (b/action-model-update m 0 0 1 0))
+                        (b/make-action-model
+                         {:actions 1 :states capacity :outcomes 2
+                          :active-state-indices [0 1 2]})
+                        (range 10)))
+        small (model 8)
+        large (model 64)
+        novelty #(efe-math/transition-dirichlet-row-novelty % 0 0)]
+    (is (= (novelty small) (novelty large))
+        "what is left to learn does not depend on the size of the table")
+    (testing "novelty and prediction describe the same row"
+      (let [alphas (b/transition-row-alphas large 0 0)
+            total (reduce + alphas)
+            probs (b/transition-probs large 0 0)]
+        (is (every? #(< (Math/abs (double %)) 1.0e-9)
+                    (map #(- (/ %1 total) %2) (butlast alphas) probs)))
+        (is (< (Math/abs (- (/ (last alphas) total)
+                            (reduce + (drop 3 probs)))) 1.0e-9))))))
