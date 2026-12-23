@@ -99,14 +99,13 @@
         m2 (tm/depolarize-step m1 {:action-sdr [0] :apical-input g1 :learn? true})
         m3 (tm/activate-step m2 {:active-columns [1] :action-sdr [0] :learn? true})
         m4 (tm/depolarize-step m3 {:action-sdr [1] :apical-input g1 :learn? true})
-        mf (loop [m m4 i 2]
-             (if (< i n)
-               (let [m (tm/activate-step m {:active-columns [i] :action-sdr [1]
-                                            :learn? true})
-                     m (tm/depolarize-step m {:action-sdr [1] :apical-input g1
-                                              :learn? true})]
-                 (recur m (inc i)))
-               m))]
+        ;; from the same state, action 1 leads to a pattern of many columns
+        mf (-> (tm/reset m4)
+               (tm/activate-step {:active-columns [0] :action-sdr nil :learn? true})
+               (tm/depolarize-step {:action-sdr [1] :apical-input g1 :learn? true})
+               (tm/activate-step {:active-columns (vec (range 2 n))
+                                  :action-sdr [1] :learn? true})
+               (tm/depolarize-step {:action-sdr [1] :apical-input g1 :learn? true}))]
     (tm/reset mf)))
 
 (deftest tm-action-score-is-not-diluted-by-large-apical-goal-set
