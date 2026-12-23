@@ -968,6 +968,9 @@
      :context-split? (states are what is sensed, split by sequence context
      only where the context changes what follows; the scope then takes the
      feature space's width, not the column count),
+     :reference-frame-fn (ctx -> id of the frame we are in, or nil if
+     unknown; when it changes, what was learned in the old frame is
+     consolidated before the new one takes over),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
      top-level. Debug flag :validate? (default false; alias
@@ -1261,6 +1264,7 @@
      :state-index (:state grounded) :next-state-index (:next-state grounded)
      :state-id (:state-id grounded) :next-state-id (:next-state-id grounded)
      :wing (or (:wing ctx) (get-in ctx [:spacetime-frame :cell-p1]))
+     :reference-frame (:reference-frame ctx)
      :regime-epoch (long (or (get-in ctx [:spacetime-frame :regime-epoch])
                              (get-in ctx [:hierarchy :shock :shock-count]) 0))
      :kind option-kind
@@ -1286,6 +1290,8 @@
 
 (defn- enqueue-realized-step [state item]
   (let [previous (last (:pending state))
+        ;; steps in different frames belong to different contexts
+        previous (when (= (:reference-frame previous) (:reference-frame item)) previous)
         max-steps (long (get-in state [:config :max-replay-steps] 64))
         state (if previous (update state :pending #(vec (butlast %))) state)
         item (if previous
@@ -1298,19 +1304,53 @@
                item)]
     (consolidation/enqueue-realized! state item)))
 
+(defn- frame-changed?
+  "Whether this step was sensed in another reference frame than the ones
+  waiting to be saved."
+  [state ctx]
+  (let [previous (last (:pending state))]
+    (boolean (and previous (some? (:reference-frame ctx))
+                  (some? (:reference-frame previous))
+                  (not= (:reference-frame previous) (:reference-frame ctx))))))
+
+(defn- resume-frame
+  "Take up the first step of the new frame, after the old one was saved."
+  [state]
+  (if-let [item (:first-of-frame state)]
+    (enqueue-realized-step (dissoc state :first-of-frame) item)
+    state))
+
+(defn- consolidate
+  "Save the old frame before anything else, also when the new one comes as a
+  surprise. The surprise is about the new frame and is handled after that."
+  [{:keys [state shock?] :as components}]
+  (if (= :frame-change (:quiet-reason state))
+    (let [saved (update (consolidation/consolidate! (assoc components :shock? false))
+                        :state resume-frame)]
+      (if shock?
+        (assoc-in (consolidation/consolidate! (assoc saved :shock? true))
+                  [:state :quiet-reason] :frame-change)
+        saved))
+    (consolidation/consolidate! components)))
+
 (defn- update-consolidation [state ctx terminal? step-no]
   (if-not state
     nil
-    (let [state (if (and (not terminal?) (= :terminal (:quiet-reason state)))
+    (let [state (if (contains? consolidation/context-boundaries (:quiet-reason state))
                   (-> state
                       (assoc :quiet-reason nil)
                       (assoc-in [:counters :consolidations] 0))
                   state)
-          state (enqueue-realized-step state (realized-trajectory ctx step-no))
+          changed? (and (not terminal?) (frame-changed? state ctx))
+          item (realized-trajectory ctx step-no)
+          state (if changed?
+                  (assoc state :first-of-frame item)
+                  (enqueue-realized-step state item))
           last-event (last (get-in ctx [:hierarchy :events]))
           kind (if terminal? :terminal (:kind last-event))
           quiet (consolidation/quiet-boundary?
-                 state {:terminal? terminal? :kind kind :tick step-no})
+                 state {:terminal? terminal? :frame-changed? changed?
+                        :kind kind :tick step-no})
           precisions (get-in ctx [:inference :learner :model :precisions])
           state (if (and quiet (seq precisions)
                          (get-in ctx [:inference :learner :metrics :converged?])
@@ -1956,8 +1996,12 @@
                           (assoc runtime :hierarchy base)
                           (assoc ctx5 :drive-features df) collab))))
         ctx5' (cond-> ctx5 hierarchy' (assoc :hierarchy hierarchy'))
-        consolidation' (update-consolidation (:consolidation runtime)
-                                            ctx5' ended? step-no)
+        consolidation' (update-consolidation
+                        (:consolidation runtime)
+                        (cond-> ctx5'
+                          (:reference-frame-fn ecfg)
+                          (assoc :reference-frame ((:reference-frame-fn ecfg) ctx5')))
+                        ended? step-no)
         eff-fn (require-collab collab :efference-copy)
         [htm'' eff-info] (stage-result (eff-fn tm' ctx5'))
         [sp' htm''] (if (and ended? (some? (:final-observation env-result)))
@@ -1983,9 +2027,10 @@
              (or (:quiet-reason consolidation') current-shock?))
         consolidated
         (if quiet-consolidate?
-          (consolidation/consolidate!
+          (consolidate
            {:tm htm'' :state consolidation' :habitual habitual'
-            :replay? ended?
+            :replay? (or ended? (= :frame-change (:quiet-reason consolidation')))
+            :keep-activity? (not ended?)
             :action-model (:action-model beliefs2)
             :semimarkov (get-in hierarchy' [:levels 1 :semimarkov])
             :inference-model (get-in inference' [:learner :model])
@@ -2009,7 +2054,7 @@
                        (online/consolidate layout')
                        layout')
         htm-final (if ended? (tm/reset (:tm consolidated)) (:tm consolidated))
-        consolidation'' (:state consolidated)
+        consolidation'' (some-> (:state consolidated) resume-frame)
         habitual-final (:habitual consolidated)
         credit-final (when (contains? learn-res :credit) (:credit learn-res))
         curiosity-final (when (contains? learn-res :curiosity) (:curiosity learn-res))

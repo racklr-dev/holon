@@ -2696,3 +2696,52 @@
         item ((var-get #'holon.sensorimotor.runtime/realized-trajectory) ctx 0)]
     (is (= outcome (:outcome item)))
     (is (= :reach (:kind item)))))
+
+(defn- two-room-opts
+  "Four steps in room A, then three in room B, without an end."
+  [consolidation]
+  (-> (soft-reset-opts)
+      (assoc-in [:env :step]
+                (fn [env {:keys [action]}]
+                  {:env (update env :step (fnil inc 0)) :reward 0.0
+                   :need-values {:health 0.1 :ammo 1.0}
+                   :transition {:action action :state 0 :next-state 0 :outcome 0}}))
+      (assoc-in [:config :consolidation] (merge {:enabled? true} consolidation))
+      (assoc-in [:config :reference-frame-fn]
+                (fn [ctx] (if (<= (get-in ctx [:env-result :env :step]) 4) :room-a :room-b)))))
+
+(deftest leaving-a-reference-frame-saves-what-was-learned-there
+  (let [replayed (atom [])
+        original tm/replay-trajectory]
+    (with-redefs [tm/replay-trajectory
+                  (fn [tm trajectory opts]
+                    (swap! replayed conj (map :reference-frame (:steps trajectory)))
+                    (original tm trajectory opts))]
+      (let [steps (vec (take 8 (iterate rt/step (rt/make-runtime (two-room-opts {})))))
+            state (fn [i] (:consolidation (steps i)))]
+        (is (= 4 (count (get-in (state 4) [:pending 0 :steps]))))
+        (is (= :frame-change (:quiet-reason (state 5))))
+        (is (= [(repeat 4 :room-a)] @replayed) "all of room A, nothing of room B")
+        (is (= 1 (get-in (state 5) [:counters :consolidations])))
+        (is (= [:room-b] (map :reference-frame (:pending (state 5))))
+            "the first step in room B starts the new context")
+        (is (nil? (:quiet-reason (state 6))))
+        (is (= 3 (count (get-in (state 7) [:pending 0 :steps]))))))))
+
+(deftest saving-a-frame-does-not-disturb-the-running-sequence
+  (let [run (fn [consolidation]
+              (nth (iterate rt/step (rt/make-runtime (two-room-opts consolidation))) 5))
+        saved (run {}) unsaved (run {:max-consolidations-per-ep 0})
+        activity (fn [r] (mapv #(vec (get-in r [:htm %])) [:active-cells :winner-cells]))]
+    (is (= 1 (get-in saved [:consolidation :counters :consolidations])))
+    (is (= 0 (get-in unsaved [:consolidation :counters :consolidations])))
+    (is (seq (first (activity saved))))
+    (is (= (activity unsaved) (activity saved)))
+    (is (map? (rt/step saved)) "and it goes on from there")))
+
+(deftest consolidation-keeps-working-over-many-frames
+  (let [opts (assoc-in (two-room-opts {}) [:config :reference-frame-fn]
+                       (fn [ctx] (quot (get-in ctx [:env-result :env :step]) 3)))
+        reasons (map #(get-in % [:consolidation :quiet-reason])
+                     (take 31 (iterate rt/step (rt/make-runtime opts))))]
+    (is (= 10 (count (filter #{:frame-change} reasons))))))

@@ -56,19 +56,28 @@
         (update-wing-statistics! [(or (:wing item) :global) (:kind item :stay)]
                                  (double (:duration item)))))))
 
+(def context-boundaries
+  "Boundaries after which the current context is gone. What was learned in it
+  has to be saved then, however many runs there were before."
+  #{:terminal :frame-change})
+
 (defn quiet-boundary?
-  "Return :terminal, :macro-option, :idle, or nil when no quiet consolidation
-  is allowed. Idle boundaries occur only on 500-tick cadence."
-  [state {:keys [terminal? kind tick]}]
+  "Return :terminal, :frame-change, :macro-option, :idle, or nil when no quiet
+  consolidation is allowed. :max-consolidations-per-ep limits only the last
+  two, between context boundaries; 0 turns all of them off. Idle boundaries
+  occur only on 500-tick cadence."
+  [state {:keys [terminal? frame-changed? kind tick]}]
   (let [cfg (:config state)
         count (get-in state [:counters :consolidations] 0)
         tick (long (or tick 0))
         last-idle (:last-quiet-tick state)]
     (when (and (:enabled? cfg)
                (seq (:pending state))
-               (< count (long (:max-consolidations-per-ep cfg))))
+               (pos? (long (:max-consolidations-per-ep cfg))))
       (cond
         terminal? :terminal
+        frame-changed? :frame-change
+        (>= (long count) (long (:max-consolidations-per-ep cfg))) nil
         (= :option-terminated kind) :macro-option
         (and (pos? tick) (zero? (mod tick 500))
              (not= last-idle tick)) :idle))))
@@ -336,9 +345,7 @@
   (if (nil? model)
     [model state]
     (let [new-evidence (reduce (fn [acc trajectory]
-                                 (if (eligible-trajectory? trajectory)
-                                   (reduce prior-evidence-step acc (trajectory-steps trajectory))
-                                   acc))
+                                 (reduce prior-evidence-step acc (trajectory-steps trajectory)))
                                {:flat-K (:outcomes model)
                                 :modality-K (into {}
                                                   (for [m (:modalities model)]
@@ -442,8 +449,9 @@
       (:shock? components)
       (shock-sweep components cfg)
 
-      (>= (long (get-in state [:counters :consolidations] 0))
-          (long (:max-consolidations-per-ep cfg)))
+      (and (not (contains? context-boundaries (:quiet-reason state)))
+           (>= (long (get-in state [:counters :consolidations] 0))
+               (long (:max-consolidations-per-ep cfg))))
       components
 
       :else
@@ -451,20 +459,23 @@
                                   (:action-model components) state)
             semimarkov-model (consolidate-duration-priors
                               (:semimarkov components) state)
-            eligible (vec (filter eligible-trajectory? (:pending state)))
-            work (assoc state :pending eligible)
-            batch (replay-batch work)
+            ;; what happened is replayed whether it went well or not;
+            ;; `distill-trajectory` makes habits only of what went well
+            batch (replay-batch state)
             selected (:trajectories batch)
             habitual-state (when (:habitual components)
                              (reduce (fn [h trajectory]
                                        (distill-trajectory h trajectory cfg))
                                      (:habitual components) selected))
             replay-fn (or (:replay-fn components) tm/replay-trajectory)
-            replayed (if (and (seq eligible) (not= false (:replay? components)))
-                       (replay-consolidation (:tm components) work replay-fn)
+            replayed (if (and (seq (:pending state)) (not= false (:replay? components)))
+                       (update (replay-consolidation (:tm components) state replay-fn)
+                               :tm #(cond-> %
+                                      (:keep-activity? components)
+                                      (tm/with-activity-of (:tm components))))
                        {:tm (:tm components)
                         :state (-> (mark-consolidated!
-                                    work (long (or (:tick (last (:pending state))) 0)))
+                                    state (long (or (:tick (last (:pending state))) 0)))
                                    (assoc :rng-state (:rng-state batch)))})
             inference-model (update-inference-prior
                              (:inference-model components) state)]
