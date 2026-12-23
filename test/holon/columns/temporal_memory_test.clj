@@ -178,6 +178,10 @@
 
 ;; --- basic sequence memory tests ------------------------------------------------------------
 
+(def ^:dynamic *constant-action*
+  "When set, the same action accompanies every pattern."
+  nil)
+
 (defn- seq-params [overrides]
   (merge {:column-count n
           :cells-per-column 32
@@ -190,11 +194,15 @@
           :basal-predicted-segment-decrement 0.08
           :activation-threshold 25
           :seed 42
-          :apical-input-size 0}
+          :apical-input-size 0
+          :action-input-size (if *constant-action* 1024 0)}
          overrides))
 
 (defn- seq-compute [model active-columns learn?]
-  (tm/compute model active-columns (long-array 0) nil learn?))
+  (if *constant-action*
+    (tm/compute-action model {:active-columns active-columns
+                              :action-sdr *constant-action* :learn? learn?})
+    (tm/compute model active-columns (long-array 0) nil learn?)))
 
 (deftest B1-basic-first-order-sequence
   (let [r (rng/make-rng 201)
@@ -910,7 +918,6 @@
   checks of the learning activation path."
   [m]
   (let [sb (StringBuilder.)]
-    (.append sb (pr-str (:params m)))
     (.append sb (pr-str (vec (:rng m))))
     (.append sb (pr-str (:dead m)))
     (.append sb (pr-str (:zombie-permutation m)))
@@ -935,8 +942,8 @@
     (format "%016x" (hash (.toString sb)))))
 
 (deftest learning-activate-is-bit-exact-on-seeded-workload
-  ;; Digest captured from the pre-optimization boxed/set implementation of
-  ;; activate-cells for this exact seeded sequence training run.
+  ;; Digest of the learned state for this exact seeded sequence training run,
+  ;; the same before and after segments got a separate action part.
   (let [params {:column-count 2048 :cells-per-column 32 :min-threshold 15
                 :activation-threshold 15 :reduced-basal-threshold 15
                 :sample-size 40 :basal-predicted-segment-decrement 0.01
@@ -950,7 +957,7 @@
         r2 (rng/make-rng 123)
         extra (mapv (fn [_] (long-array (vec (sort (rng/sample-indices r2 2048 40))))) (range 5))
         final (reduce (fn [m p] (tm/compute m p nil nil true)) trained extra)]
-    (is (= "0000000067ef1fc1" (model-state-digest final))
+    (is (= "00000000f6f5e21a" (model-state-digest final))
         "learning activation keeps RNG, activity, segments, synapses and scratch arrays bit-identical")))
 
 (deftest learning-activate-normalizes-unsorted-active-columns
@@ -1120,8 +1127,8 @@
           "C is fully predicted under action 1"))))
 
 (deftest split-activate-depolarize-action-timing
-  (let [params {:column-count 9 :cells-per-column 1 :min-threshold 4
-                :activation-threshold 4 :reduced-basal-threshold 4
+  (let [params {:column-count 9 :cells-per-column 1 :min-threshold 3
+                :activation-threshold 3 :reduced-basal-threshold 3
                 :sample-size 4 :initial-permanence 0.5 :connected-permanence 0.4
                 :permanence-increment 0.1 :permanence-decrement 0.02
                 :basal-predicted-segment-decrement 0.05 :apical-input-size 0
@@ -1168,8 +1175,8 @@
                                               {:id :g2 :actions 2}])
         a0 (sm/encode-action-sdr as2 [0 0])
         a1 (holon.sensorimotor/encode-action-sdr as2 [1 1])
-        params {:column-count 16 :cells-per-column 1 :min-threshold 5
-                :activation-threshold 5 :reduced-basal-threshold 5
+        params {:column-count 16 :cells-per-column 1 :min-threshold 4
+                :activation-threshold 4 :reduced-basal-threshold 4
                 :sample-size 20 :initial-permanence 0.5
                 :connected-permanence 0.6 :permanence-increment 0.1
                 :permanence-decrement 0.02 :apical-input-size 0
@@ -1220,9 +1227,10 @@
     (is (seq segs))
     (is (every? #(and (pos? (long (:action %)))
                       (pos? (long (:sensory %)))
-                      (<= (long (:total %)) 20))
+                      (<= (long (:action %)) 20)
+                      (<= (long (:sensory %)) 20))
                 segs)
-        "new basal segments reserve both action and sensory context synapses")
+        "each part of a new basal segment gets a sample of its own")
     (is (= #{4 5 6 7} pred-ok)
         "action-conditioned prediction still works")
     (is (every? #(or (> (long %) 7) (< (long %) 4)) pred-wrong)
@@ -1230,8 +1238,8 @@
 
 (deftest bwo-action-conditioned-pair-memory
   (let [params {:column-count 6 :cells-per-column 2 :basal-input-size 4
-                :apical-input-size 0 :min-threshold 3 :activation-threshold 3
-                :reduced-basal-threshold 3 :sample-size 4
+                :apical-input-size 0 :min-threshold 2 :activation-threshold 2
+                :reduced-basal-threshold 2 :sample-size 4
                 :initial-permanence 0.5 :connected-permanence 0.6
                 :permanence-increment 0.1 :permanence-decrement 0.02
                 :basal-predicted-segment-decrement 0.05

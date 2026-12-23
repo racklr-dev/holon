@@ -9,6 +9,7 @@
             [holon.arrays-test]
             [holon.readout-test]
             [holon.columns.temporal-memory-test]
+            [holon.columns.two-part-segments-test]
             [holon.columns.connections-test]
             [holon.columns.spatial-pooler-test]
             [holon.columns.checkpoint-test]
@@ -130,6 +131,7 @@
     holon.arrays-test
     holon.readout-test
     holon.columns.temporal-memory-test
+    holon.columns.two-part-segments-test
     holon.columns.connections-test
     holon.columns.spatial-pooler-test
     holon.columns.checkpoint-test

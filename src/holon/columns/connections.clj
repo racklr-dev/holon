@@ -539,6 +539,47 @@
                        active-input pot con cp n sn seg-n))
     {:potential pot :connected con}))
 
+(defn- segment-overlaps-kernel
+  [^longs seg-ids ^longs seg-head ^longs syn-next ^longs syn-pre
+   ^doubles syn-perm ^longs mask ^long lo ^longs pot ^longs con ^double cp]
+  (native [^longs seg-ids ^longs seg-head ^longs syn-next ^longs syn-pre
+           ^doubles syn-perm ^longs mask ^long lo ^longs pot ^longs con ^double cp]
+    (let [k (alength seg-ids) span (alength mask) cap (alength syn-pre)]
+      (loop [i 0]
+        (if (< i k)
+          (let [id (aget seg-ids i)]
+            (loop [e (aget seg-head id)]
+              (if (and (>= e 0) (< e cap))
+                (let [b (- (aget syn-pre e) lo)]
+                  (if (and (>= b 0) (< b span) (= 1 (aget mask b)))
+                    (do (aset pot id (+ (aget pot id) 1))
+                        (if (>= (aget syn-perm e) cp)
+                          (do (aset con id (+ (aget con id) 1)) nil)
+                          nil))
+                    nil)
+                  (recur (aget syn-next e)))
+                nil))
+            (recur (+ i 1)))
+          nil)))))
+
+(defn segment-overlaps
+  "As `activity`, but only for the live segments `seg-ids`; the other entries
+  stay zero. Cheap when an input reaches many segments and few are of
+  interest."
+  [conn ^longs seg-ids ^longs active-input ^double connected-perm]
+  (let [n (long (:seg-count conn))
+        pot (long-array n)
+        con (long-array n)
+        k (alength active-input)]
+    (when (and (pos? k) (pos? (alength seg-ids)))
+      (let [lo (aget active-input 0)
+            mask (long-array (inc (- (aget active-input (dec k)) lo)))]
+        (dotimes [i k] (aset mask (- (aget active-input i) lo) 1))
+        (segment-overlaps-kernel seg-ids (:seg-head conn) (:syn-next conn)
+                                 (:syn-pre conn) (:syn-perm conn) mask lo
+                                 pot con (f32 connected-perm))))
+    {:potential pot :connected con}))
+
 (defn- indices-where-kernel [^longs arr ^long threshold ^long n]
   (native [^longs arr ^long threshold ^long n]
     (let [cnt (loop [i 0 c 0]
