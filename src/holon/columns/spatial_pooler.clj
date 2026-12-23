@@ -837,10 +837,12 @@
                           conn (if (:grow? prox)
                                  (let [max-syns (long (column-synapse-budget params n-inputs))
                                        new-syns (long (:new-synapse-count prox))
-                                       ;; a grown synapse is a guess: it starts
-                                       ;; just short of connected and has to be
-                                       ;; confirmed by evidence
-                                       pinit (min (double (:perm-init prox))
+                                       ;; a grown synapse starts with one win's worth
+                                       ;; of permanence, like one that had decayed
+                                       ;; to zero and won once. Starting near the
+                                       ;; connected threshold would undo forgetting
+                                       ;; and keep changing the codes of known inputs
+                                       pinit (min (double (:perm-init prox)) pinc
                                                   (max 0.0 (- pcon pinc)))
                                        max-news (loop [i 0 acc []]
                                                   (if (< i (alength active))
