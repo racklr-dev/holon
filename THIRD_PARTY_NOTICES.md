@@ -4,7 +4,12 @@ Holon ports algorithms, data layouts and tests from existing projects. Their lic
 
 ## htmresearch / NuPIC (Numenta, AGPL-3.0)
 
-`src/holon/columns/temporal_memory.clj` and `src/holon/columns/connections.clj` port `htmresearch/algorithms/apical_tiebreak_temporal_memory.py` and the `SparseMatrixConnections` behaviour it relies on. `src/holon/columns/location_module.clj` ports `ThresholdedGaussian2DLocationModule` from `htmresearch/algorithms/location_modules.py`, with parameters from `htmresearch/frameworks/location/path_integration_union_narrowing.py`; `test/holon/columns/location_module_test.clj` ports the movement test from `tests/regions/location_region_test.py`. `src/holon/columns/displacement.clj` ports `bind` and `unbind` from `projects/relational_memory/relational_memory_experiment.py`. `test/holon/columns/temporal_memory_test.clj` ports cases from `htmresearch/support/shared_tests/sequence_memory_test_base.py` and `apical_tiebreak_test_base.py`. `bench/src/holon/bench/sequences.clj` ports the high-order sequence generator from `htmresearch/projects/sequence_learning/sequence_simulations.py`, and `test/holon/sequence_bench_test.clj` follows the experiments in Cui, Ahmad and Hawkins (2016), *Neural Computation* 28(11):2474-2504.
+- `src/holon/columns/temporal_memory.clj` and `src/holon/columns/connections.clj` port `htmresearch/algorithms/apical_tiebreak_temporal_memory.py` and the `SparseMatrixConnections` behaviour it relies on.
+- Its two-part segments (context and action, each with its own threshold and sample) follow `htmresearch/algorithms/single_layer_location_memory.py`, and `test/holon/columns/two_part_segments_test.clj` ports `tests/algorithms/apical_dependent_temporal_memory/adtm_sequence_memory_test.py`.
+- `test/holon/columns/temporal_memory_test.clj` ports cases from `htmresearch/support/shared_tests/sequence_memory_test_base.py` and `apical_tiebreak_test_base.py`.
+- `bench/src/holon/bench/sequences.clj` ports the high-order sequence generator from `htmresearch/projects/sequence_learning/sequence_simulations.py`, and `test/holon/sequence_bench_test.clj` follows the experiments in Cui, Ahmad and Hawkins (2016), *Neural Computation* 28(11):2474-2504.
+- `src/holon/columns/location_module.clj` ports `ThresholdedGaussian2DLocationModule` from `htmresearch/algorithms/location_modules.py`, with parameters from `htmresearch/frameworks/location/path_integration_union_narrowing.py`; `test/holon/columns/location_module_test.clj` ports the movement test from `tests/regions/location_region_test.py`.
+- `src/holon/columns/displacement.clj` ports `bind` and `unbind` from `projects/relational_memory/relational_memory_experiment.py`.
 
 ## SpikingBrain-7B (BICLab)
 
