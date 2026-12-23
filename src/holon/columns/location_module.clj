@@ -15,7 +15,8 @@
   connection arrays, and a module without any bump has no active or learning
   cells (the original would then learn on every cell)."
   (:require [holon.columns.connections :as conn]
-            [holon.rng :as rng]))
+            [holon.rng :as rng]
+            [jolt.native :refer [native]]))
 
 (set! *unchecked-math* true)
 
@@ -104,36 +105,53 @@
 
 (defn- wrap ^double [^double x] (- x (Math/floor x)))
 
-(defn- shortest-distance
-  "Distance from a bump to a cell on the tiled rhombus, with the scale
-  normalized out: the shortest of the four ways round."
-  ^double [^double di ^double dj]
-  (let [height (/ (Math/sqrt 3.0) 2.0)
-        length (fn ^double [^double p ^double q]
-                 (let [x (+ p (* 0.5 q)) y (* height q)]
-                   (Math/sqrt (+ (* x x) (* y y)))))]
-    (min (double (length di dj)) (double (length di (- dj 1.0)))
-         (double (length (- di 1.0) dj))
-         (double (length (- di 1.0) (- dj 1.0))))))
+(defn- excitation-kernel
+  "For every cell, one minus the product over bumps of the chance that the
+  bump is not here. The distance from a bump to a cell on the tiled rhombus,
+  with the scale normalized out, is the shortest of the four ways round."
+  [^doubles bump-i ^doubles bump-j ^doubles out ^long n ^double sigma ^double height]
+  (native [^doubles bump-i ^doubles bump-j ^doubles out ^long n ^double sigma ^double height]
+    (let [bumps (alength bump-i)
+          nd (double n)
+          spread (* 2.0 sigma sigma)]
+      (dotimes [a n]
+        (dotimes [b n]
+          (let [ci (/ (+ 0.5 (double a)) nd)
+                cj (/ (+ 0.5 (double b)) nd)
+                miss (loop [k 0 miss 1.0]
+                       (if (< k bumps)
+                         (let [di0 (- ci (aget bump-i k))
+                               dj0 (- cj (aget bump-j k))
+                               ;; phases lie in [0,1), so this wraps them
+                               di (if (< di0 0.0) (+ di0 1.0) di0)
+                               dj (if (< dj0 0.0) (+ dj0 1.0) dj0)
+                               ei (- di 1.0)
+                               ej (- dj 1.0)
+                               x1 (+ di (* 0.5 dj)) y1 (* height dj)
+                               x2 (+ di (* 0.5 ej)) y2 (* height ej)
+                               x3 (+ ei (* 0.5 dj))
+                               x4 (+ ei (* 0.5 ej))
+                               d1 (+ (* x1 x1) (* y1 y1))
+                               d2 (+ (* x2 x2) (* y2 y2))
+                               d3 (+ (* x3 x3) (* y1 y1))
+                               d4 (+ (* x4 x4) (* y2 y2))
+                               m1 (if (< d1 d2) d1 d2)
+                               m2 (if (< d3 d4) d3 d4)
+                               d (if (< m1 m2) m1 m2)]
+                           (recur (+ k 1)
+                                  (* miss (- 1.0 (Math/exp (- (/ d spread)))))))
+                         miss))]
+            (aset out (+ (* a n) b) (- 1.0 miss))))))))
 
 (defn cell-excitations
   "Firing rate of every cell. Overlapping bumps are independent chances of
   being right, so a cell's rate is one minus the product of the misses."
   ^doubles [module]
   (let [n (long (:cells-per-axis module))
-        sigma (double (:bump-sigma module))
         bumps (:bump-phases module)
         out (double-array (* n n))]
-    (dotimes [cell (* n n)]
-      (let [[ci cj] (cell-phase n cell)]
-        (aset out cell
-              (- 1.0 (double
-                      (reduce (fn [miss [bi bj]]
-                                (* (double miss)
-                                   (- 1.0 (gaussian sigma (shortest-distance
-                                                           (wrap (- (double ci) (double bi)))
-                                                           (wrap (- (double cj) (double bj))))))))
-                              1.0 bumps))))))
+    (excitation-kernel (double-array (map first bumps)) (double-array (map second bumps))
+                       out n (double (:bump-sigma module)) (/ (Math/sqrt 3.0) 2.0))
     out))
 
 (defn- with-bumps [module bumps]
