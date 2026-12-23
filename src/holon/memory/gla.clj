@@ -1577,12 +1577,12 @@
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
    ^long bnorm ^long qkmode ^long T ^double inv-n
    ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
-   ^doubles swa-de]
+   ^doubles swa-de ^boolean dist? ^doubles D]
   (native ^{:specialize [V di dk dv K T] :max-variants 16}
            [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
             ^long bnorm ^long qkmode ^long T ^double inv-n
             ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
-            ^doubles swa-de]
+            ^doubles swa-de ^boolean dist? ^doubles D]
     (let [dkdv (* dk dv)
           bn (bit-and bnorm 1)
           ns (bit-shift-right bnorm 1)
@@ -1701,13 +1701,15 @@
             (dotimes [l dv]
               (aset rgate l (aget B (+ bRgate dvoff l))))
             ;; readout gradients
-            (if (>= target 0)
+            (if (or dist? (>= target 0))
               (do
                 (dotimes [c V]
                   (let [p (aget B (+ bProbs voff c))
-                        dl (if (= c target)
-                             (* inv-n (- p 1.0))
-                             (* inv-n p))]
+                        dl (if dist?
+                             (* inv-n (- p (aget D (+ voff c))))
+                             (if (= c target)
+                               (* inv-n (- p 1.0))
+                               (* inv-n p)))]
                     (aset G (+ oBo c) (+ (aget G (+ oBo c)) dl))
                     (if (not= dl 0.0)
                       (let [off (* c dv)]
@@ -2182,11 +2184,12 @@
 (defn- backward-into!
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
    ^long bnorm ^long qkmode ^long T ^double inv-n
-   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles rms-g ^doubles G]
+   ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles rms-g ^doubles G
+   ^boolean dist? ^doubles D]
   (let [dS-carry (zeros (* dk dv))
         swa-de (zeros (* T di))]
     (backward-region V di dk dv K dff W dswa bnorm qkmode T inv-n
-                     toks tgts P B G rms-g dS-carry swa-de)
+                     toks tgts P B G rms-g dS-carry swa-de dist? D)
     G))
 
 (defn backward
@@ -2220,9 +2223,16 @@
         inv-n (/ 1.0 (double (max 1 (long (:n-pred fwd)))))
         [poffs ptotal P] (packed-params model)
         G (zeros ptotal)
-        rms-g (:rms-g params)]
+        rms-g (:rms-g params)
+        dist? (and (pos? T) (:dist (nth cache 0)))
+        D (when dist?
+            (let [d (zeros (* T V))]
+              (dotimes [t T]
+                (when-let [ds (:dist (nth cache t))]
+                  (System/arraycopy ^doubles ds 0 d (* t V) V)))
+              d))]
     (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                    toks tgts P B rms-g G)
+                    toks tgts P B rms-g G dist? D)
     (let [grads (transient {})]
       (doseq [k (param-keys-for dff W bnorm? ns)]
         (let [sz (param-size k V di dk dv K dff dswa W ns)
@@ -2255,7 +2265,7 @@
               (aset p i (* p1 lrwd))
               (aset p i p1))))))))
 
-(defn- adam-step!
+(defn adam-step!
   [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs
    {:keys [lr beta1 beta2 eps weight-decay]
     :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
@@ -2305,7 +2315,7 @@
          inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
          G (zeros ptotal)
          _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n
-                           toks tgts P B ^doubles (:rms-g params) G)
+                           toks tgts P B ^doubles (:rms-g params) G false nil)
          model (adam-step! model G poffs opts)
          m (flat-metrics flat)]
      {:model model :loss (:loss m) :accuracy (:accuracy m)})))
