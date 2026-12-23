@@ -1080,6 +1080,18 @@
     (is (= before (readable (learned-state after))))
     (is (not= before (readable (learned-state (rt/advance trained 6)))))))
 
+(deftest a-frozen-agent-is-not-curious-about-what-it-cannot-learn
+  (let [trained (rt/advance (rt/make-runtime (integration-opts)) 5)
+        weights (fn [r]
+                  (set (map #(select-keys (:terms %) [:outcome-novelty-weight
+                                                      :transition-novelty-weight])
+                            (vals (get-in (rt/step r)
+                                          [:decision :efe :candidate-scores])))))]
+    (is (= #{{:outcome-novelty-weight 0.0 :transition-novelty-weight 0.0}}
+           (weights (rt/freeze (rt/restore (rt/snapshot trained))))))
+    (is (= #{{:outcome-novelty-weight 1.0 :transition-novelty-weight 1.0}}
+           (weights trained)))))
+
 (deftest runtime-homeostatic-agenda-grounding-integration
   (let [opts (integration-opts)
         r0 (rt/make-runtime opts)

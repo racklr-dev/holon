@@ -15,6 +15,7 @@
   (:require [holon.agent.agenda :as agenda]
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
+            [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
             [holon.agent.goals :as goals]
@@ -698,7 +699,8 @@
                             {:state state :belief belief :prefs prefs
                              :action-space action-space :bonus []}))
           base-opts (merge base-opts (preference-provider-opts config ctx))
-          opts (hierarchy-runtime/decision-efe-opts config ctx base-opts)
+          opts (cond-> (hierarchy-runtime/decision-efe-opts config ctx base-opts)
+                 (not (learning? (:config ctx))) (merge efe-math/no-parameter-learning))
           tm-prop (tm-motor-proposal config ctx action-space A)
           extra-proposals (when tm-prop {:tm-motor tm-prop})
           aux-res (when (or (:arbiter ctx) (:skill ctx))

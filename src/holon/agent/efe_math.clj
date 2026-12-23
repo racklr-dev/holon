@@ -19,6 +19,12 @@
 (def default-parameter-novelty-weight 1.0)
 (def default-transition-novelty-weight 1.0)
 
+(def no-parameter-learning
+  "Weights for an agent that cannot learn. Parameter novelty is the value of
+  what an outcome would teach the model; without learning it teaches nothing,
+  and the bonus would never fade."
+  {:parameter-novelty-weight 0.0 :transition-novelty-weight 0.0})
+
 (defn finite-number? [x]
   (and (number? x)
        (let [d (double x)]
