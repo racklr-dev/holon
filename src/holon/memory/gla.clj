@@ -2190,7 +2190,7 @@
         swa-de (zeros (* T di))]
     (backward-region {:dff dff :W W :dswa dswa :bnorm bnorm :qkmode qkmode}
                      V di dk dv K T inv-n
-                     toks tgts P B G rms-g dS-carry swa-de dist? D)
+                     toks tgts P B G rms-g dS-carry swa-de (boolean dist?) (or D (zeros 0)))
     G))
 
 (defn backward
