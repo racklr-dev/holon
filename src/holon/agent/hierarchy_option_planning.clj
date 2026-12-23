@@ -189,7 +189,9 @@
                      :transition-novelty-weight
                      (double (or (:transition-novelty-weight ctx)
                                  (:transition-novelty-weight cfg) 1.0))}
-                    (preference-providers ctx cfg))
+                    (preference-providers ctx cfg)
+                    (when (false? (get-in ctx [:config :learn?]))
+                      efe-math/no-parameter-learning))
         drive (or (:anti-dwell-drive ctx)
                   (:anti-dwell-drive cfg)
                   (get-in ctx [:drive-features :total-drive])

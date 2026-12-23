@@ -549,15 +549,25 @@
       (vec override)
       (transition-row-probs model (* (+ (* a S) s) S)))))
 
-(defn transition-row-alphas [model action state]
+(defn transition-row-alphas
+  "Dirichlet parameters of a transition row, over the same outcomes as
+  `transition-probs`: every known state, and one entry for all the states not
+  seen yet. Unused capacity is not something left to learn about."
+  [model action state]
   (check-action-model model)
   (let [[a s] (check-action-state model action state)
         S (long (:states model))
         prior (double (:prior model))
         base (* (+ (* a S) s) S)
-        counts (:transition-counts model)]
-    (vec (for [next-state (range S)]
-           (+ prior (double (nth counts (+ base next-state))))))))
+        counts (:transition-counts model)
+        alpha (fn [i] (+ prior (double (nth counts (+ base (long i))))))]
+    (if-let [active (:active-state-indices model)]
+      (let [counted (remove #(zero? (double (nth counts (+ base (long %))))) (range S))
+            known (sort (into (set active) counted))]
+        (cond-> (mapv alpha known)
+          (< (count known) S)
+          (conj (double (or (:novelty-prior model) prior)))))
+      (mapv alpha (range S)))))
 
 (defn- legacy-outcome-probs [model action state]
   (let [[a s] (check-outcome-index model action state 0)
