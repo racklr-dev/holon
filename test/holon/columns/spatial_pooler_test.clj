@@ -714,3 +714,43 @@
     (is (every? zero? (vec (:seg-last-used sg))))
     (is (some? (sp/decode-sp meta data))
         "valid roundtrip still decodes")))
+
+(defn- quarters
+  "One of sixteen inputs: four quarters that are dark or bright, plus eight
+  bits that are always on and sixteen never used. Inputs differing in one quarter are very similar."
+  [i]
+  (vec (concat (mapcat (fn [q] (let [b (+ (* 4 q) (if (bit-test i q) 2 0))] [b (inc b)]))
+                       (range 4))
+               (range 16 24))))
+
+(defn- quarters-pooler [seed]
+  (sp/make-sp {:column-dimensions [64] :input-size 40 :activation-level 0.125
+               :ff-init-frac 0.5 :random-seed seed
+               :proximal {:stimulus-threshold 2 :learn-threshold 2}}))
+
+(deftest codes-of-familiar-inputs-settle-while-learning-stays-on
+  (let [changes (for [seed [42 7 11]]
+                  (let [r (rng/make-rng (+ 9 seed))]
+                    (loop [p (quarters-pooler seed) i 0 codes {} changed 0]
+                      (if (= i 1800)
+                        changed
+                        (let [c (rng/next-int! r 16)
+                              [p info] (sp/step! p (long-array (quarters c)) true)
+                              code (vec (:active-columns info))]
+                          (recur p (inc i) (assoc codes c code)
+                                 (if (and (>= i 1200) (not= code (codes c code)))
+                                   (inc changed) changed)))))))]
+    (is (< (/ (reduce + changes) 1800.0) 0.05) (str "changes per seed " (vec changes)))))
+
+(deftest a-pooler-still-grows-connections-to-new-inputs
+  (let [p (sp/make-sp {:column-dimensions [16] :input-size 40 :activation-level 0.25
+                       :ff-init-frac 0.25 :random-seed 3
+                       :proximal {:stimulus-threshold 1 :learn-threshold 1}})
+        input (long-array (range 20))
+        strength (fn [[_ info]] (reduce + (map #(aget ^longs (:overlaps info) %)
+                                               (:active-columns info))))
+        before (strength (sp/step! p input false))
+        ;; other inputs in between, or the bits would count as always on
+        trained (reduce (fn [p i] (first (sp/step! p (if (even? i) input (long-array (range 20 40))) true)))
+                        p (range 60))]
+    (is (> (strength (sp/step! trained input false)) (* 1.5 before)))))
