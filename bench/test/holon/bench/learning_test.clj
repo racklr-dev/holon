@@ -47,3 +47,10 @@
 (deftest a-run-is-reproducible
   (let [run #(learning/run {:seeds [2] :train 3 :test 3 :only [:memory]})]
     (is (= (run) (run)))))
+
+(deftest remembering-the-first-picture-comes-from-the-sequence-memory
+  (let [score (fn [predictions?]
+                (:trained (learning/run-seed :memory 424 {:train 60 :test 20
+                                                          :predictions? predictions?})))]
+    (is (< 0.9 (score true)))
+    (is (> 0.7 (score false)) "without predictions the choice is a guess")))

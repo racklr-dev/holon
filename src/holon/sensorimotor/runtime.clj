@@ -15,6 +15,7 @@
   (:require [holon.agent.agenda :as agenda]
             [holon.agent.auxiliary :as auxiliary]
             [holon.agent.consolidation :as consolidation]
+            [holon.agent.context-split :as context-split]
             [holon.agent.efe-math :as efe-math]
             [holon.agent.decision :as decision]
             [holon.agent.episodic-retrieval :as episodic-retrieval]
@@ -812,7 +813,9 @@
       (active? :scope)
       (assoc :scope
              (fn [rt ctx]
-               (let [bits (sm/sorted-sdr (or (:spatial-columns ctx) (:features ctx)))
+               (let [bits (sm/sorted-sdr (or (when-not (:context-split? config)
+                                              (:spatial-columns ctx))
+                                            (:features ctx)))
                      y (if-let [f (:scope-observation-fn config)]
                          (f ctx)
                          (let [r (double (or (:last-reward ctx) 0.0))
@@ -962,6 +965,9 @@
      goals/drive-features and outcome schema), :agenda (agenda opts/state),
      :curiosity (curiosity opts/state), :grounding ({:state-fn :next-state-fn
      :beta :threshold :events :max-active :outcome-schema :registry}),
+     :context-split? (states are what is sensed, split by sequence context
+     only where the context changes what follows; the scope then takes the
+     feature space's width, not the column count),
      and :skill ({:width :actions :outcomes ...}; :outcome-weights,
      :skill-cues-fn, :skill-signal-fn, :epsilon). These may also be passed
      top-level. Debug flag :validate? (default false; alias
@@ -1409,6 +1415,36 @@
       [ctx state telemetry])
     [ctx (:working-context runtime) (:retrieval runtime)]))
 
+(defn- resolve-context
+  "The state for what is sensed, given the sequence context. Also counts the
+  previous step, whose result is only known now."
+  [ecfg ctx tm sensed-id]
+  (when (:context-split? ecfg)
+    (let [runtime (:runtime ctx)
+          learn? (learning? (:config ctx))
+          ;; an episode's first input has no context yet
+          cells (when (:prev-action runtime)
+                  (vec (if learn? (tm/get-winner-cells tm) (tm/context-cells tm))))
+          split (or (:context-split runtime) (context-split/make-state))
+          state-id (context-split/resolve split sensed-id cells)
+          pending (when learn? (:context-pending runtime))]
+      {:sensed sensed-id :cells cells :state-id state-id :learn? learn?
+       :split (cond-> split
+                pending (context-split/observe
+                         (assoc pending :result [(:outcome pending) state-id])))})))
+
+(defn- close-context
+  "Runtime keys for the step just taken: counted at once when the episode
+  ended, otherwise kept until the next state is known."
+  [{:keys [split learn?] :as context} action outcome ended?]
+  (when context
+    (let [step (assoc (select-keys context [:sensed :cells])
+                      :action action :outcome outcome)]
+      {:context-split (cond-> split
+                        (and ended? learn?)
+                        (context-split/observe (assoc step :result [outcome :end])))
+       :context-pending (when-not ended? step)})))
+
 (defn- transition-hot-count [model state action]
   (if (and model (integer? state) (integer? action))
     (let [S (long (:states model))
@@ -1660,7 +1696,9 @@
         scope-fn (require-collab collab :scope)
         [scope' scope-info] (stage-result (scope-fn (:scope runtime) ctx2))
         scope-path (:path scope-info)
-        scope-fine-id (second scope-path)
+        context (resolve-context ecfg (assoc ctx2 :runtime runtime) tm'
+                                 (second scope-path))
+        scope-fine-id (if context (:state-id context) (second scope-path))
         scope-coarse-id (first scope-path)
         ctx3 (assoc ctx2 :scope scope'
                     :scope-info scope-info
@@ -2027,6 +2065,11 @@
                                     prov-res
                                     (assoc :feature-providers (:diagnostics prov-res)
                                            :feature-sources (:sources prov-res))))
+        state1 (merge state1
+                      (close-context context action-id
+                                     (or deferred-outcome
+                                         (get-in grounding' [:last-grounded :outcome]))
+                                     ended?))
         retrieval-final (when retrieval-tel
                           (assoc retrieval-tel :context-gain
                                  (double (:context-gain working-after-outcome 0.0))))

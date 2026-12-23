@@ -73,6 +73,7 @@
             [holon.agent.goals-test]
             [holon.agent.preference-test]
             [holon.agent.attention-test]
+            [holon.agent.context-split-test]
             [holon.agent.state-test]
             [holon.agent.robustness-test]
             [holon.agent.robustness-round2-test]
@@ -197,6 +198,7 @@
     holon.agent.goals-test
     holon.agent.preference-test
     holon.agent.attention-test
+    holon.agent.context-split-test
     holon.agent.state-test
     holon.agent.robustness-test
     holon.agent.robustness-round2-test
