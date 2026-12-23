@@ -268,9 +268,9 @@
         [rt2 i2] (srt/observe! rt1 sdr-b y-low {:action 1})
         rt3 (reduce (fn [rt t]
                       (let [a (mod t 2)
-                            sdr (if (zero? a) sdr-a sdr-b)
-                            y (if (zero? a) y-high y-low)]
-                        (first (srt/observe! rt sdr y {:action a}))))
+                            y (if (zero? a) y-high y-low)
+                            rt (first (srt/observe! rt sdr-a y {:action a}))]
+                        (first (srt/observe! rt sdr-b y-low {:action a}))))
                     rt2 (range 30))
         model (:model rt3)
         fa-node (:node i1)
@@ -298,6 +298,8 @@
     (is (seq sdr-a))
     (is (every? #(<= 0 (long %) 15) sdr-a))
     (is (= 1 (count (filter #(= 1 (:level %)) (:nodes model)))))
+    (is (= 2 (count (filter #(zero? (:level %)) (:nodes model))))
+        "two recurring inputs are two scopes, however often they recur")
     (is (seq (filter #(= 0 (:level %)) (:nodes model))))
     (is (not= (vec sdr-a) (vec sdr-b))
         "different fused frames activate distinct SP column SDRs")

@@ -1,8 +1,9 @@
 (ns holon.scope.discover
   "Online scope discovery over sparse distributed codes.
 
-  A symbol/context SDR arrives; a clusterer computes the mean centroid mass
-  on its active bits (a soft overlap), assigns it to the best cluster above
+  A symbol/context SDR arrives; a clusterer computes the centroid mass on its
+  active bits relative to the larger of the two (a soft overlap in which
+  neither side may be a mere part of the other), assigns it to the best cluster above
   the level's threshold, or allocates a new cluster when the input is novel
   (allocate on surprise; nothing is overwritten). The assigned cluster's
   centroid is updated by exponential smoothing.
@@ -55,6 +56,7 @@
   (let [mc (long (or max-centroids 1))]
     {:n n :threshold threshold :alpha alpha :max max-centroids
      :centroids [] :flat (double-array 0) :cap 0 :count 0 :capped 0
+     :mass (double-array (max 1 mc))
      :sims (double-array (max 1 mc)) :out (double-array 1)}))
 
 (defn make-scope
@@ -73,11 +75,11 @@
    :observations 0})
 
 (defn- scan-region
-  "Find the newest centroid with maximal mean active-bit mass over the flat
-  bit-major centroid array; writes best similarity into out[0] and returns
-  its id."
-  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles sims ^doubles out]
-  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles sims ^doubles out]
+  "Find the newest centroid most similar to the input over the flat bit-major
+  centroid array: shared mass over the larger of input size and centroid mass.
+  Writes best similarity into out[0] and returns its id."
+  ^long [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
+  (native [^doubles flat ^long cap ^long count ^long n ^longs bits ^doubles mass ^doubles sims ^doubles out]
     (let [w (alength bits)]
       (dotimes [i count] (aset sims i 0.0))
       (if (zero? w)
@@ -96,7 +98,8 @@
           (let [dw (double w)]
             (loop [i 0 bi -1 bs -1.0]
               (if (< i count)
-                (let [s (/ (aget sims i) dw)]
+                (let [m (aget mass i)
+                      s (/ (aget sims i) (if (> m dw) m dw))]
                   (if (>= s bs)
                     (recur (inc i) i s)
                     (recur (inc i) bi bs)))
@@ -135,12 +138,33 @@
           (aset nflat (+ newbase i) (aget old (+ oldbase i))))
         (aset nflat (+ newbase cnt) (aget c b))))))
 
+(defn- valid-bit-count ^long [^long n ^longs bits]
+  (loop [i 0 k 0]
+    (if (< i (alength bits))
+      (let [b (aget bits i)]
+        (recur (inc i) (if (and (>= b 0) (< b n)) (inc k) k)))
+      k)))
+
+(defn- grown-to
+  "The array itself when it holds `needed` entries, else a larger copy."
+  ^doubles [^doubles a ^long needed]
+  (let [n (alength a)]
+    (if (>= n needed)
+      a
+      (let [b (double-array (loop [c (max 1 n)] (if (< c needed) (recur (* 2 c)) c)))]
+        (System/arraycopy a 0 b 0 n)
+        b))))
+
 (defn- update-centroid! [level ^long id ^longs bits]
   (let [^long n (:n level)
         ^doubles flat (:flat level)
         ^doubles c (nth (:centroids level) id)]
     (update-region flat (long (:cap level)) n (long id) bits
                    (double (:alpha level)) c)
+    (let [^doubles mass (:mass level)
+          alpha (double (:alpha level))]
+      (aset mass id (+ (* (- 1.0 alpha) (aget mass id))
+                       (* alpha (double (valid-bit-count n bits))))))
     level))
 
 (defn- new-centroid-array ^doubles [^long n ^longs bits]
@@ -158,28 +182,23 @@
         next-count (inc cnt)
         ^doubles flat (:flat level)
         cap (long (:cap level))
-        ^doubles sims (:sims level)
-        sims-n (alength sims)
-        sims (if (>= sims-n next-count)
-               sims
-               (let [new-cap (loop [c (max 1 sims-n)]
-                               (if (< c next-count) (recur (* 2 c)) c))
-                     a (double-array new-cap)]
-                 (System/arraycopy sims 0 a 0 sims-n)
-                 a))
+        sims (grown-to (:sims level) next-count)
+        ^doubles mass (grown-to (:mass level) next-count)
+        _ (aset mass cnt (double (valid-bit-count n bits)))
         c (new-centroid-array n bits)]
     (if (< cnt cap)
       (do
         (store-centroid-region flat cap n (long cnt) c)
         (-> level
-            (assoc :sims sims)
+            (assoc :sims sims :mass mass)
             (update :centroids conj c)
             (assoc :count next-count)))
       (let [new-cap (if (zero? cap) 4 (* 2 cap))
             nflat (double-array (* new-cap n))]
         (grow-flat-region flat cap nflat new-cap n cnt c)
         (-> level
-            (assoc :flat nflat :cap new-cap :sims sims :count next-count)
+            (assoc :flat nflat :cap new-cap :sims sims :mass mass
+                   :count next-count)
             (update :centroids conj c))))))
 
 (defn- scan-plan
@@ -191,7 +210,7 @@
         cap (long (:cap level))
         sims (double-array (max 1 nc))
         out (double-array 1)
-        best-id (scan-region flat cap nc (long n) bits sims out)
+        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when-let [m (:max level)] (long m))
         clamped (if (neg? best-sim) 0.0 best-sim)]
@@ -242,6 +261,8 @@
       (let [v (* alpha (aget source b))]
         (aset dst b v)
         (aset flat (+ (* b cap) (long id)) v)))
+    (let [^doubles mass (:mass level)]
+      (aset mass (long id) (* alpha (aget mass (long src)))))
     [level alpha]))
 
 (defn- force-level
@@ -255,7 +276,7 @@
         cap (long (:cap level))
         ^doubles sims (:sims level)
         ^doubles out (:out level)
-        best-id (scan-region flat cap nc (long n) bits sims out)
+        best-id (scan-region flat cap nc (long n) bits (:mass level) sims out)
         best-sim (aget out 0)
         max-n (when max (long max))]
     (cond

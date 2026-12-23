@@ -197,7 +197,7 @@
               p))
         test-inputs (subvec inputs 30 130)
         t0 (System/nanoTime)]
-    (doseq [x test-inputs] (sp/step! p x))
+    (reduce (fn [p x] (first (sp/step! p x))) p test-inputs)
     (let [ms (/ (- (System/nanoTime) t0) 1e6)
           per-step (/ ms (count test-inputs))]
       (println (format "spatial-pooler bench: %.3f ms/step (1000 cols, 635 bits, 105 active)" per-step))
@@ -529,6 +529,8 @@
         p0 (sp/make-sp opts)
         initial (seg-perm-map p0 0)
         input (long-array [0 1])
+        ;; a long history in which these bits were rare
+        p0 (assoc p0 :timestep 1000000)
         [p1 info] (sp/step! p0 input true)
         after1 (seg-perm-map p1 0)]
     (testing "winning column step depresses inactive input synapses"
@@ -539,7 +541,7 @@
               after (get after1 bit)]
           (is (approx-perm? 0.5 before))
           (if (< bit 2)
-            (is (approx-perm? (+ 0.5 0.1) after)
+            (is (< (Math/abs (- 0.6 (double after))) 1e-3)
                 (str "active synapse " bit " should potentiate"))
             (do
               (is (approx-perm? (- 0.5 0.05) after)
@@ -583,13 +585,18 @@
         pat (fn [lo] (sdr/sdr (map #(+ lo %) (rng/sample-indices r 12 32))))
         room-a (vec (repeatedly 80 #(pat 0)))
         room-b (vec (repeatedly 120 #(pat 32)))
+        room-b-bits (fn [p] (count (filter #(>= (long %) 32)
+                                           (mapcat #(keys (seg-perm-map p %))
+                                                   (range ncols)))))
         run (fn [p inputs]
               (reduce (fn [[p acts] in]
                         (let [[p' info] (sp/step! p in)]
                           [p' (into acts (:active-columns info))]))
                       [p #{}] inputs))
         [p-a acts-a] (run (sp/make-sp opt) room-a)
+        room-b-before (room-b-bits p-a)
         [p-b acts-b] (run p-a room-b)
+        room-b-after (room-b-bits p-b)
         boosts (:boosts p-b)
         syn-counts (:syn-count (:proximal-sg p-b))
         init-syns (long (Math/round (* 0.25 input-size)))]
@@ -598,8 +605,41 @@
         "room switch activates different columns")
     (is (> (reduce max boosts) 1.0)
         "homeostatic boosting engages across rooms")
-    (is (> (long syn-counts) (* ncols init-syns))
-        "proximal grow? adds synapses beyond initialization")))
+    (is (<= (long syn-counts) (* ncols init-syns))
+        "growth never widens a column beyond its share of the input")
+    (is (> room-b-after room-b-before)
+        "growth replaces lost synapses with ones for the new room")))
+
+(deftest learning-keeps-inputs-apart
+  (testing "patterns that share most of their bits, some of them always on"
+    (let [inputs (vec (for [i (range 16)]
+                        (vec (sort (concat (range 8)
+                                           (for [t (range 4)]
+                                             (+ 8 (* 2 t) (if (bit-test i t) 1 0))))))))
+          codes (fn [p] (mapv #(vec (:active-columns (second (sp/step! p % false))))
+                              inputs))
+          distinct-after
+          (for [seed (range 4)]
+            (let [p0 (sp/make-sp {:column-dimensions [64] :input-size 16
+                                  :activation-level 0.125 :random-seed seed
+                                  :ff-potential-radius 1.0 :ff-init-frac 0.5
+                                  :proximal {:stimulus-threshold 2 :learn-threshold 2}})
+                  p (reduce (fn [p i] (first (sp/step! p (inputs (mod (* 7 i) 16)))))
+                            p0 (range 800))]
+              (count (distinct (codes p)))))]
+      (is (every? #(>= % 12) distinct-after) (pr-str distinct-after)))))
+
+(deftest constant-bits-teach-nothing
+  (let [p0 (sp/make-sp {:column-dimensions [4] :input-size 8 :activation-level 1.0
+                        :ff-init-frac 1.0 :ff-perm-init [0.5 0.5]
+                        :proximal {:stimulus-threshold 1 :grow? false}})
+        steps (take 200 (cycle [[0 1] [0 2]]))
+        p (reduce (fn [p in] (first (sp/step! p in))) p0 steps)]
+    (is (approx-perm? 0.5 (get (seg-perm-map p 0) 0)))
+    (is (= (vec (:input-duty-cycles p))
+           (vec (:input-duty-cycles (let [{:keys [meta data]} (sp/encode-sp p)]
+                                      (sp/decode-sp meta data)))))
+        "input rates survive a checkpoint")))
 
 
 (deftest decode-sp-defaults-missing-legacy-seg-last-used

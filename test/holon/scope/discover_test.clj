@@ -134,3 +134,16 @@
     (is (= 12 (scope/coarse-count sc)))
     (is (>= (alength ^doubles (:sims (:fine sc))) 12))
     (is (>= (alength ^doubles (:sims (:coarse sc))) 12))))
+
+(deftest a-part-is-not-the-whole
+  (testing "an input that is only part of a known one gets its own fine scope"
+    (let [whole (long-array [0 1 2 3 4 5 6 7])
+          part (long-array [0 1])
+          s0 (scope/make-scope {:n 16 :fine-threshold 0.7 :coarse-threshold 0.1})]
+      (doseq [[a b] [[whole part] [part whole]]]
+        (let [[s1 ra] (scope/observe! (scope/restore-scope s0) a)
+              [s2 rb] (scope/observe! s1 b)
+              [_ ra2] (scope/observe! s2 a)]
+          (is (not= (second (:path ra)) (second (:path rb))))
+          (is (= (second (:path ra)) (second (:path ra2))))
+          (is (= 0.25 (:fine-similarity rb))))))))

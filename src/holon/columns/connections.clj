@@ -128,6 +128,15 @@
         (aset c 0 0))
       (fresh-conn res))))
 
+(defn supersede
+  "The same connections under a new handle. The old handle can still be read
+  but no longer changed."
+  [conn]
+  (check-conn! conn)
+  (when-let [^longs c (:gen-cell conn)]
+    (aset c 0 0))
+  (fresh-conn conn))
+
 ;; --- capacity growth ------------------------------------------------------------------------
 
 (defn- copy-longs ^longs [^longs a ^long n]
@@ -923,6 +932,42 @@
                   p' (f32 (max 0.0 (min 1.0 (if (= (aget mask (aget sp e)) stamp)
                                               (+ p (f32 inc-amt))
                                               (+ p (f32 dec-amt))))))]
+              (if (> p' 0.0)
+                (do (aset sper e p')
+                    (aset sn e head)
+                    (recur next-e e (inc cnt)))
+                (do (remove-synapse! phead sp spp spn sn sseg sper fh e)
+                    (recur next-e head cnt))))
+            (do (aset sh id head)
+                (aset ssc id cnt)))))))
+  conn)
+
+(defn adjust-synapses-by-input
+  "On each segment in `seg-ids`, change every synapse by the amount `deltas`
+  holds for its presynaptic cell. Permanences are clipped to [0, 1] and any synapse that reaches
+  0.0 is destroyed (unlinked from its segment and posting list, and its slot
+  can be reused). Mutates `conn` in place; only the returned value is valid
+  afterwards."
+  [conn ^longs seg-ids ^doubles deltas]
+  (check-conn! conn)
+  (let [spp (pre-prev-array conn)
+        ^longs sh (:seg-head conn)
+        ^longs sp (:syn-pre conn)
+        ^doubles sper (:syn-perm conn)
+        ^longs sn (:syn-next conn)
+        ^longs sseg (:syn-seg conn)
+        ^longs spn (:syn-pre-next conn)
+        ^longs phead (:pre-head conn)
+        ^longs fh (:syn-free-head conn)
+        ^longs ssc (:seg-syn-count conn)
+        n (alength seg-ids)]
+    (dotimes [k n]
+      (let [id (aget seg-ids k)]
+        (loop [e (aget sh id) head -1 cnt 0]
+          (if (>= e 0)
+            (let [next-e (aget sn e)
+                  p (aget sper e)
+                  p' (f32 (max 0.0 (min 1.0 (+ p (f32 (aget deltas (aget sp e)))))))]
               (if (> p' 0.0)
                 (do (aset sper e p')
                     (aset sn e head)

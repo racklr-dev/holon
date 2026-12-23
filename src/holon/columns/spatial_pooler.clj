@@ -477,6 +477,15 @@
                 (for [idx (rng/sample-indices rng (count all-ids) n)]
                   (perm-of (nth all-ids idx)))))))))
 
+(defn- column-synapse-budget
+  "Growth replaces synapses a column has lost; it never widens the column
+  beyond the share of the input it started with, or winners would connect to
+  everything and stop telling inputs apart."
+  ^long [params ^long n-inputs]
+  (min (long (get-in params [:proximal :max-synapse-count]))
+       (max (long (get-in params [:proximal :new-synapse-count]))
+            (Math/round (* (double (:ff-init-frac params)) (double n-inputs))))))
+
 (defn- growth-candidates
   "Active input bits within column `col`'s potential radius (all active bits
   when :ff-potential-radius >= 1). Growth never creates synapses outside the
@@ -580,6 +589,7 @@
              :boosts boosts
              :active-duty-cycles active-duty
              :overlap-duty-cycles overlap-duty
+             :input-duty-cycles (double-array input-size)
              :timestep 0
              :inh-radius 1}]
      (assoc sp :inh-radius
@@ -754,6 +764,34 @@
         (assoc sp :proximal-sg conn))
       sp)))
 
+(defn- input-duty-update!
+  "Track how often each input bit is on: a plain average over the first
+  period, then a moving one."
+  [^doubles v ^longs input ^long timestep ^double period]
+  (let [d (/ 1.0 (min period (double (inc timestep))))]
+    (dotimes [i (alength v)] (aset v i (* (- 1.0 d) (aget v i))))
+    (dotimes [i (alength input)]
+      (let [j (aget input i)]
+        ;; bits beyond the pooler's input reach no column
+        (when (< j (alength v))
+          (aset v j (+ (aget v j) d)))))))
+
+(defn- input-deltas
+  "Permanence change per input bit for a column that just won. A bit counts as
+  evidence only as far as it was not to be expected anyway, so a bit that is
+  always on teaches nothing. For rare bits this is plain :perm-inc and
+  :perm-dec."
+  ^doubles [^doubles duty ^longs input ^double pinc ^double pdec]
+  (let [out (double-array (alength duty))]
+    (dotimes [i (alength duty)]
+      (let [p (aget duty i)]
+        (aset out i (if (>= p 1.0) 0.0 (- (max pdec (* pinc p)))))))
+    (dotimes [i (alength input)]
+      (let [j (aget input i)]
+        (when (< j (alength out))
+          (aset out j (* pinc (- 1.0 (aget duty j)))))))
+    out))
+
 (defn step!
   "Process one input SDR (sorted long-array or collection of input bit ids).
   Returns [sp' info] with :active-columns (sorted SDR of column ids),
@@ -777,24 +815,33 @@
          stim (long (:stimulus-threshold prox))]
      (if-not learn?
        [sp info]
-       (let [conn (:proximal-sg sp)
+       (let [conn (conn/supersede (:proximal-sg sp))
+             _ (input-duty-update! (:input-duty-cycles sp) input
+                                   (long (:timestep sp))
+                                   (double (:duty-cycle-period params)))
              ;; proximal learn on active columns (all active columns had
              ;; overlap >= stimulus-threshold and thus match a segment)
+             pinc (double (:perm-inc prox))
+             pdec (double (:perm-dec prox))
              conn (if (:learn? prox)
-                    (let [pinc (double (:perm-inc prox))
-                          pdec (double (:perm-dec prox))
-                          stable (double (:perm-stable-inc prox))
+                    (let [stable (double (:perm-stable-inc prox))
                           conn (if (pos? (alength active))
-                                 (conn/adjust-synapses conn active input pinc (- pdec))
+                                 (conn/adjust-synapses-by-input
+                                  conn active
+                                  (input-deltas (:input-duty-cycles sp) input pinc pdec))
                                  conn)
                           ;; optional stable-bit extra increment: active bits
                           ;; not distinguished in pure SP unless supplied later
                           _ stable
                           ;; growth: fill toward new-synapse-count in free space
                           conn (if (:grow? prox)
-                                 (let [max-syns (long (:max-synapse-count prox))
+                                 (let [max-syns (long (column-synapse-budget params n-inputs))
                                        new-syns (long (:new-synapse-count prox))
-                                       pinit (double (:perm-init prox))
+                                       ;; a grown synapse is a guess: it starts
+                                       ;; just short of connected and has to be
+                                       ;; confirmed by evidence
+                                       pinit (min (double (:perm-init prox))
+                                                  (max 0.0 (- pcon pinc)))
                                        max-news (loop [i 0 acc []]
                                                   (if (< i (alength active))
                                                     (let [col (aget active i)
@@ -884,7 +931,8 @@
   (let [conn (:proximal-sg sp)
         arrays (merge {:boosts (:boosts sp)
                        :active-duty-cycles (:active-duty-cycles sp)
-                       :overlap-duty-cycles (:overlap-duty-cycles sp)}
+                       :overlap-duty-cycles (:overlap-duty-cycles sp)
+                       :input-duty-cycles (:input-duty-cycles sp)}
                       (into {} (for [k conn-long-keys] [(ckey k) (get conn k)]))
                       (into {} (for [k conn-double-keys] [(ckey k) (get conn k)])))
         meta {:version checkpoint-version
@@ -1026,6 +1074,11 @@
           (when-not (= (long syn-cap) (alength ^doubles a))
             (throw (ex-info "spatial pooler checkpoint array length mismatch"
                             {:key k :expected syn-cap :actual (alength ^doubles a)}))))))
+    (when-let [a (get arrays :input-duty-cycles)]
+      (when-not (and (instance? double-array-class a)
+                     (= input-size (alength ^doubles a)))
+        (throw (ex-info "spatial pooler checkpoint state array length mismatch"
+                        {:key :input-duty-cycles :expected input-size}))))
     (doseq [k [:boosts :active-duty-cycles :overlap-duty-cycles]]
       (let [a (get arrays k)]
         (when-not (instance? double-array-class a)
@@ -1045,6 +1098,9 @@
      :boosts (get arrays :boosts)
      :active-duty-cycles (get arrays :active-duty-cycles)
      :overlap-duty-cycles (get arrays :overlap-duty-cycles)
+     ;; checkpoints from before input rates were tracked start them afresh
+     :input-duty-cycles (or (get arrays :input-duty-cycles)
+                            (double-array input-size))
      :timestep (long (:timestep meta))
      :inh-radius (long (:inh-radius meta))}))
 
