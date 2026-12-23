@@ -8,6 +8,7 @@
             [holon.rng-test]
             [holon.arrays-test]
             [holon.readout-test]
+            [holon.columns.displacement-test]
             [holon.columns.location-module-test]
             [holon.columns.temporal-memory-test]
             [holon.columns.two-part-segments-test]
@@ -131,6 +132,7 @@
     holon.rng-test
     holon.arrays-test
     holon.readout-test
+    holon.columns.displacement-test
     holon.columns.location-module-test
     holon.columns.temporal-memory-test
     holon.columns.two-part-segments-test
