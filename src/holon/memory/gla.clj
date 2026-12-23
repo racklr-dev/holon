@@ -1574,11 +1574,11 @@
   "Backprop through the flat forward buffer B. Accumulates gradients into
   the packed gradient array G; dsA/dsB are alternating scratch buffers for
   the recurrent state gradient carry."
-  [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
-   ^long bnorm ^long qkmode ^long T ^double inv-n
+  [cfg V di dk dv K T inv-n
    ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
    ^doubles swa-de ^boolean dist? ^doubles D]
-  (native ^{:specialize [V di dk dv K T] :max-variants 16}
+  (let [dff (:dff cfg) W (:W cfg) dswa (:dswa cfg) bnorm (:bnorm cfg) qkmode (:qkmode cfg)]
+    (native ^{:specialize [V di dk dv K T] :max-variants 16}
            [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long W ^long dswa
             ^long bnorm ^long qkmode ^long T ^double inv-n
             ^longs toks ^longs tgts ^doubles P ^doubles B ^doubles G ^doubles rms-g ^doubles dS-carry
@@ -2141,7 +2141,7 @@
             (dotimes [idx dkdv]
               (aset dS-carry idx (aget dS-prev idx)))
             (recur (dec t)))
-          nil)))))
+          nil))))))
 
 (defn- buf-stride ^long [k ^long V ^long di ^long dk ^long dv ^long dswa]
   (case k
@@ -2188,7 +2188,8 @@
    ^boolean dist? ^doubles D]
   (let [dS-carry (zeros (* dk dv))
         swa-de (zeros (* T di))]
-    (backward-region V di dk dv K dff W dswa bnorm qkmode T inv-n
+    (backward-region {:dff dff :W W :dswa dswa :bnorm bnorm :qkmode qkmode}
+                     V di dk dv K T inv-n
                      toks tgts P B G rms-g dS-carry swa-de dist? D)
     G))
 
