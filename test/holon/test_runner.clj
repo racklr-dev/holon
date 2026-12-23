@@ -32,6 +32,7 @@
             [holon.lattice.parallel-test]
             [holon.lattice.store-test]
             [holon.lattice.routing-test]
+            [holon.hyperbolic-test]
             [holon.scope.discover-test]
             [holon.scope.runtime-test]
             [holon.model.unified-test]
