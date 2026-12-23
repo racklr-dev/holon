@@ -186,22 +186,24 @@
       (let [O (action-model-int :outcomes (:outcomes opts))]
         (attach-options (build-legacy opts {:A A :S S :O O :p p :r r}) opts)))))
 
+(defn- count-vector? [v n]
+  (and (sequential? v) (= (long n) (count v))))
+
 (defn- valid-count-vector? [v n]
-  (and (sequential? v)
-       (= (long n) (count v))
+  (and (count-vector? v n)
        (every? #(and (canon/finite-number? %) (>= (double %) 0.0)) v)))
 
-(defn- validate-modality-counts! [model A S ms]
+(defn- validate-modality-counts! [model A S ms valid?]
   (let [mcs (:modality-counts model) ids (set (map :id ms))]
     (when-not (and (map? mcs) (= ids (set (keys mcs))))
       (invalid! "factored action model modality-counts keys invalid"
                 {:expected ids :got (when (map? mcs) (set (keys mcs)))}))
     (doseq [m ms :let [mid (:id m) n (* A S (long (:K m)))]]
-      (when-not (valid-count-vector? (get mcs mid) n)
+      (when-not (valid? (get mcs mid) n)
         (invalid! "factored action model modality count length invalid"
                   {:modality mid :expected n})))))
 
-(defn- validate-factored-model! [model]
+(defn- validate-factored-model! [model valid?]
   (let [A (long (:actions model))
         S (long (:states model))
         ms (normalize-modalities (:modalities model))]
@@ -210,10 +212,10 @@
                    (integer? (:actions model)) (pos? A)
                    (integer? (:states model)) (pos? S))
       (invalid! "invalid factored action model header" {:model model}))
-    (when-not (valid-count-vector? (:transition-counts model) (* A S S))
+    (when-not (valid? (:transition-counts model) (* A S S))
       (invalid! "factored action model transition-counts length invalid"
                 {:expected (* A S S)}))
-    (validate-modality-counts! model A S ms)
+    (validate-modality-counts! model A S ms valid?)
     (when-not (and (integer? (:observations model 0))
                    (not (neg? (long (:observations model 0)))))
       (invalid! "factored action model observations invalid"
@@ -230,13 +232,21 @@
   (validate-action-model-extras! model)
   model)
 
-(defn- check-action-model [model]
+(defn- check-action-model
+  "Checks the shape only, because every row access comes through here and the
+  tables grow with the square of the states. Updates keep counts valid."
+  [model]
   (if (factored-action-model? model)
-    (validate-factored-model! model)
+    (validate-factored-model! model count-vector?)
     (check-legacy-model model)))
 
-(defn validate-action-model [model]
-  (check-action-model model))
+(defn validate-action-model
+  "Checks the shape and every count. For models from outside: restored,
+  supplied, or about to be merged."
+  [model]
+  (if (factored-action-model? model)
+    (validate-factored-model! model valid-count-vector?)
+    (check-legacy-model model)))
 
 (defn- check-action-state [model action state]
   (check-action-model model)
@@ -430,8 +440,8 @@
    :prior :forget :active-state-indices :novelty-prior :prior-table])
 
 (defn compatible? [a b]
-  (let [a (check-action-model a)
-        b (check-action-model b)]
+  (let [a (validate-action-model a)
+        b (validate-action-model b)]
     (= (select-keys a compatible-keys)
        (select-keys b compatible-keys))))
 

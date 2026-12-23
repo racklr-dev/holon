@@ -767,3 +767,17 @@
         "semi-Markov likelihoods preserve the reward modality")
     (is (= merged restored)
         "semi-Markov reward counts survive merge and snapshot restore")))
+
+(deftest corrupt-counts-are-rejected-before-planning
+  (let [model (belief/make-action-model
+               {:actions 2 :states 3 :prior 1.0 :forget 1.0
+                :modalities [{:id :seen :type :binary :K 2}]})
+        reject? (fn [bad] (try (efe/prepare-model bad) false
+                               (catch Exception e
+                                 (= :invalid-action-model (:error (ex-data e))))))]
+    (is (map? (efe/prepare-model model)))
+    (doseq [value [-1.0 Double/NaN]]
+      (is (reject? (belief/reset-prepared-cache
+                    (assoc-in model [:transition-counts 4] value))))
+      (is (reject? (belief/reset-prepared-cache
+                    (assoc-in model [:modality-counts :seen 1] value)))))))
