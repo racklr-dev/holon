@@ -27,7 +27,8 @@
   Adam state lives alongside them. Sequence length is unlimited (BPTT over
   the sequence given); the state is constant-size, independent of length.
   This is the gradient glue of the proposal, not the main learner."
-  (:require [holon.arrays :as arrays]
+  (:require [clojure.core.async :as a]
+            [holon.arrays :as arrays]
             [holon.memory.gla.tied :as tied]
             [holon.rng :as rng]
             [holon.spiking :as spk]
@@ -107,10 +108,10 @@
   or :relu for the tied k gate), :swa-sinks (0 default disables; 1-4 learnable
   always-attendable SWA sink key/value slots, requires swa-window > 0)."
   [{:keys [vocab d-in d-k d-v seed conv-kernel d-ff swa-window d-swa
-           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks]
+           branch-norm qk-activation gate-mode tied-gate-activation swa-sinks layers]
     :or {vocab 8 d-in 8 d-k 6 d-v 4 seed 42 conv-kernel 3 d-ff 0 swa-window 0
          qk-activation :none gate-mode :independent
-         tied-gate-activation :sigmoid swa-sinks 0}}]
+         tied-gate-activation :sigmoid swa-sinks 0 layers 1}}]
   (let [V (long vocab) di (long d-in) dk (long d-k) dv (long d-v) K (long conv-kernel)
         dff (long d-ff)
         W (long swa-window)
@@ -186,6 +187,13 @@
                              :v (zeros (alength ^doubles (get params k)))}]))
          :step 0}))))
 
+(defn init-stacked
+  "Build a multi-layer model: a vector of `layers` independent GLA blocks.
+  Depth ensemble until the native kernel gains hidden chaining."
+  [{:keys [seed layers] :as opts}]
+  (assoc opts :layers (vec (for [l (range layers)]
+                             (init-model (assoc opts :seed (+ seed (* 1000 (inc l)))))))))
+
 (defn- sigmoid ^double [^double x]
   (if (>= x 0.0)
     (/ 1.0 (+ 1.0 (Math/exp (- x))))
@@ -250,7 +258,7 @@
               (* v (aget scratch (+ base (* 2 dv) l))))))))
 
 (defnative native-lin-raw [ctx B]
-  (let [dv (aget ctx 0) dk (aget ctx 1) t (aget ctx 11)
+  (let [dv (aget ctx 0) dk (aget ctx 1) t (aget ctx 23)
         bQ (aget ctx 4) bS (aget ctx 5) bOPre (aget ctx 6)
         dkdv (* dk dv) dkoff (* t dk) dkdvoff (* t dkdv) dvoff (* t dv)]
     (dotimes [l dv]
@@ -271,7 +279,7 @@
     (Math/sqrt (+ 1e-5 (/ sq (double dv))))))
 
 (defnative native-gate-default [ctx B rctx]
-  (let [dv (aget ctx 0) W (aget ctx 2) t (aget ctx 11)
+  (let [dv (aget ctx 0) W (aget ctx 2) t (aget ctx 23)
         bOPre (aget ctx 6) bOGated (aget ctx 7) bSil (aget ctx 8)
         dvoff (* t dv)]
     (dotimes [l dv]
@@ -281,7 +289,7 @@
         (aset B (+ bOGated dvoff l) (* val (aget B (+ bSil dvoff l))))))))
 
 (defnative native-gate-norm [ctx P B rctx]
-  (let [dv (aget ctx 0) W (aget ctx 2) t (aget ctx 11)
+  (let [dv (aget ctx 0) W (aget ctx 2) t (aget ctx 23)
         bOPre (aget ctx 6) bOGated (aget ctx 7) bSil (aget ctx 8)
         oNormGla (aget ctx 9) oNormSwa (aget ctx 10)
         dvoff (* t dv) rlin (aget rctx 0) rswa (aget rctx 1)]
@@ -297,7 +305,7 @@
 
 
 (defnative native-swa-window-score [ctx B P rctx]
-  (let [t (aget ctx 11) W (aget ctx 2) dswa (aget ctx 13) dv (aget ctx 0)
+  (let [t (aget ctx 23) W (aget ctx 2) dswa (aget ctx 13) dv (aget ctx 0)
         nwin (if (>= (+ t 1) W) W (+ t 1))
         inv (/ 1.0 (Math/sqrt (double dswa)))
         sbase (+ 2 dv) bQswa (aget ctx 16) bKswa (aget ctx 17)
@@ -313,7 +321,7 @@
         (aset rctx (+ sbase lag) (+ (* dotv inv) (aget P (+ oBLag lag))))))))
 
 (defnative native-swa-sink-score [ctx B P rctx]
-  (let [t (aget ctx 11) W (aget ctx 2) ns (aget ctx 14) dswa (aget ctx 13) dv (aget ctx 0)
+  (let [t (aget ctx 23) W (aget ctx 2) ns (aget ctx 14) dswa (aget ctx 13) dv (aget ctx 0)
         nwin (if (>= (+ t 1) W) W (+ t 1))
         inv (/ 1.0 (Math/sqrt (double dswa)))
         sbase (+ 2 dv) bQswa (aget ctx 16) oSinkK (aget ctx 24)
@@ -329,7 +337,7 @@
         (aset rctx (+ sbase (+ nwin s)) (* dotv inv))))))
 
 (defnative native-swa-softmax [ctx rctx]
-  (let [t (aget ctx 11) W (aget ctx 2) ns (aget ctx 14) dv (aget ctx 0)
+  (let [t (aget ctx 23) W (aget ctx 2) ns (aget ctx 14) dv (aget ctx 0)
         sbase (+ 2 dv)
         nwin (if (>= (+ t 1) W) W (+ t 1))
         ntot (+ nwin ns)
@@ -348,7 +356,7 @@
       (aset rctx (+ sbase i) (/ (aget rctx (+ sbase i)) total)))))
 
 (defnative native-swa-window-values [ctx B rctx]
-  (let [t (aget ctx 11) W (aget ctx 2) dv (aget ctx 0) sbase (+ 2 dv)
+  (let [t (aget ctx 23) W (aget ctx 2) dv (aget ctx 0) sbase (+ 2 dv)
         nwin (if (>= (+ t 1) W) W (+ t 1)) bVswa (aget ctx 18)]
     (dotimes [l dv]
       (aset rctx (+ 2 l)
@@ -361,7 +369,7 @@
                 s))))))
 
 (defnative native-swa-add-sinks [ctx rctx P]
-  (let [t (aget ctx 11) W (aget ctx 2) ns (aget ctx 14) dv (aget ctx 0)
+  (let [t (aget ctx 23) W (aget ctx 2) ns (aget ctx 14) dv (aget ctx 0)
         sbase (+ 2 dv) oSinkV (aget ctx 25)
         nwin (if (>= (+ t 1) W) W (+ t 1))]
     (dotimes [l dv]
@@ -483,11 +491,11 @@
   activations (including logits) into B."
   [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long T
    ^long W ^long dswa ^long bnorm ^long qkmode
-   ^longs toks ^longs tgts ^doubles P ^doubles B ^longs ctx ^doubles rctx]
+   ^longs toks ^longs tgts ^doubles P ^doubles B ^longs ctx ^doubles rctx ^doubles hin ^long hflag]
   (native ^{:specialize [V di dk dv K T] :max-variants 16}
            [^long V ^long di ^long dk ^long dv ^long K ^long dff ^long T
             ^long W ^long dswa ^long bnorm ^long qkmode
-            ^longs toks ^longs tgts ^doubles P ^doubles B ^longs ctx ^doubles rctx]
+            ^longs toks ^longs tgts ^doubles P ^doubles B ^longs ctx ^doubles rctx ^doubles hin ^long hflag]
     (let [dkdv (* dk dv)
           bn (bit-and bnorm 1)
           ns (bit-shift-right bnorm 1)
@@ -546,7 +554,7 @@
           ctx (do (aset ctx 0 dv) (aset ctx 1 dk) (aset ctx 2 W) (aset ctx 3 bnorm)
                   (aset ctx 4 bQ) (aset ctx 5 bS) (aset ctx 6 bOPre)
                   (aset ctx 7 bOGated) (aset ctx 8 bSil) (aset ctx 9 oNormGla)
-                  (aset ctx 10 oNormSwa) (aset ctx 12 di) (aset ctx 13 dswa)
+                  (aset ctx 10 oNormSwa) (aset ctx 11 bONorm) (aset ctx 12 di) (aset ctx 13 dswa)
                   (aset ctx 14 ns) (aset ctx 15 bE) (aset ctx 16 bQswa)
                   (aset ctx 17 bKswa) (aset ctx 18 bVswa) (aset ctx 19 oWqa)
                   (aset ctx 20 oWka) (aset ctx 21 oWva) (aset ctx 22 oBLag)
@@ -558,7 +566,7 @@
       (loop [t 0]
         (if (< t T)
           (let [tok (aget toks t)
-                _ (aset ctx 11 t)
+                _ (aset ctx 23 t)
                 toff (* tok di)
                 eoff (* t di)
                 dkoff (* t dk)
@@ -696,6 +704,10 @@
                 (aset B (+ bONorm dvoff l)
                       (* (aget P (+ oRms l))
                          (/ (aget ffn-o l) rms))))
+              (if (= hflag 1)
+                (dotimes [l dv]
+                  (aset B (+ bONorm dvoff l)
+                        (+ (aget B (+ bONorm dvoff l)) (aget hin (+ (* t dv) l))))))
               (dotimes [c V]
                 (let [off (* c dv)]
                   (loop [l 0 acc (aget P (+ oBo c))]
@@ -813,7 +825,7 @@
         ctx (long-array 26)
         rctx (double-array (+ 2 dv W 4))
         _ (forward-region V di dk dv K dff T W dswa bnorm qkmode
-                          toks targets P B ctx rctx)
+                          toks targets P B ctx rctx (double-array 0) 0)
         stats (long-array 2)
         loss (softmax-loss-region V T (long (:logits boffs)) (long (:probs boffs))
                                   targets B stats)]
@@ -842,6 +854,29 @@
         toks (as-tokens tokens V)]
     (forward-flat-buffer V di dk dv K dff W dswa bnorm qkmode
                          toks P poffs ptotal)))
+
+(defn forward-stacked
+  "Residual-stack forward: each layer's post-block hidden (bONorm, offset in
+  ctx 11) is fed as the next layer's hin. Returns the last layer's flat result."
+  [{:keys [layers vocab d-v] :as model} toks]
+  (let [V (long vocab) dv (long d-v) T (alength toks)
+        targets (make-targets toks T)]
+    (loop [i 0 B nil hin (double-array 0) hflag 0 last nil]
+      (if (< i (count layers))
+        (let [m (nth layers i)
+              [poffs ptotal P] (packed-params m)
+              [boffs btotal] (buf-layout V (long (:d-in m)) (long (:d-k m)) dv T (long (or (:swa-window m) 0)) (long (or (:d-swa m) dv)))
+              B2 (zeros btotal)
+              ctx (long-array 26) rctx (double-array (+ 2 dv (long (or (:swa-window m) 0)) 4))
+              _ (forward-region V (long (:d-in m)) (long (:d-k m)) dv (long (:conv-kernel m)) (long (or (:d-ff m) 0)) T
+                                (long (or (:swa-window m) 0)) (long (or (:d-swa m) dv))
+                                (bnorm-flags (:branch-norm m) (long (or (:swa-sinks m) 0))) (qk-mode (:qk-activation m))
+                                toks targets P B2 ctx rctx hin hflag)
+              bon (aget ctx 11)
+              hin2 (do (let [a (double-array (* T dv))] (System/arraycopy B2 bon a 0 (* T dv)) a))]
+          (recur (inc i) B2 hin2 1
+                 {:B B2 :boffs boffs :T T :targets targets :ctx ctx}))
+        last))))
 
 (defn- flat-metrics [flat]
   (let [^longs stats (:stats flat)
@@ -2190,7 +2225,7 @@
         swa-de (zeros (* T di))]
     (backward-region {:dff dff :W W :dswa dswa :bnorm bnorm :qkmode qkmode}
                      V di dk dv K T inv-n
-                     toks tgts P B G rms-g dS-carry swa-de (boolean dist?) (or D (zeros 0)))
+                     toks tgts P B G rms-g dS-carry swa-de (boolean dist?) (if (nil? D) (zeros 0) D))
     G))
 
 (defn backward
@@ -2244,11 +2279,32 @@
       (persistent! grads))))
 )
 
+(defn schedule-lr-mult
+  "Horizon-free continuous lr multiplier for holon's online/continual regime:
+  linear warmup over `:warmup` steps, then 1/sqrt(t) decay floored at
+  `:min-ratio`. Needs no total-steps horizon, so unlike a fixed WSD run it keeps
+  working as steps accrue without bound -- the shape holon's streaming training
+  (cave-plan small-rock S0-S6; faraday-holon KD student) needs. In spirit
+  Superintelligence-1's 1-sqrt WSD schedule minus the fixed end. nil sched or
+  :warmup <= 0 yields 1.0 (constant lr)."
+  ([t] (schedule-lr-mult t nil))
+  ([t sched]
+   (if (nil? sched)
+     1.0
+     (let [t (double t)
+           w (double (or (:warmup sched) 0))
+           mr (double (or (:min-ratio sched) 0.0))]
+       (if (<= w 0)
+         1.0
+         (let [warm (min 1.0 (/ t w))
+               dec (if (>= t w) (max mr (Math/sqrt (/ w t))) 1.0)]
+           (* warm dec)))))))
+
 (defn- adam-kernel!
   [^long n ^double lr ^double beta1 ^double beta2 ^double b1t ^double b2t
-   ^double eps ^double wd ^boolean decay ^long goff ^doubles p ^doubles gr ^doubles m ^doubles v]
+   ^double eps ^double wd ^boolean decay ^boolean cautious ^long goff ^doubles p ^doubles gr ^doubles m ^doubles v]
   (native ^:hold-gc [^long n ^double lr ^double beta1 ^double beta2 ^double b1t ^double b2t
-                     ^double eps ^double wd ^boolean decay ^long goff
+                     ^double eps ^double wd ^boolean decay ^boolean cautious ^long goff
                      ^doubles p ^doubles gr ^doubles m ^doubles v]
     (let [om1 (- 1.0 beta1)
           om2 (- 1.0 beta2)
@@ -2261,20 +2317,36 @@
           (aset v i vi)
           (let [mh (/ mi b1t)
                 vh (/ vi b2t)
-                p1 (- (aget p i) (* lr (/ mh (+ (Math/sqrt vh) eps))))]
+                u (/ mh (+ (Math/sqrt vh) eps))
+                pi (aget p i)
+                p1 (- pi (* lr u))]
             (if (and decay (> wd 0.0))
-              (aset p i (* p1 lrwd))
+              (if cautious
+                (aset p i (if (>= (* u pi) 0.0) (* p1 lrwd) p1))
+                (aset p i (* p1 lrwd)))
               (aset p i p1))))))))
 
 (defn adam-step!
+  "One AdamW step over the packed params. Opt-in extras (both default off, so
+  existing behaviour is unchanged):
+   :cautious-wd  boolean -- apply weight decay only where the update direction
+                 agrees in sign with the parameter (Superintelligence-1's
+                 Cautious Weight Decay; suits holon's sparse/online updates).
+   :lr-schedule  map {:warmup N :min-ratio R} -- horizon-free continuous lr
+                 multiplier (linear warmup then 1/sqrt decay, floored), keyed off
+                 the model's own :step, so it fits streaming/continual training
+                 (cave-plan small-rock; faraday-holon KD student) with no fixed
+                 total-steps horizon. nil = constant lr."
   [{:keys [params opt d-ff swa-window branch-norm swa-sinks] :as model} grads poffs
-   {:keys [lr beta1 beta2 eps weight-decay]
+   {:keys [lr beta1 beta2 eps weight-decay cautious-wd lr-schedule]
     :or {lr 0.05 beta1 0.9 beta2 0.999 eps 1e-8 weight-decay 0.0}}]
   (let [t (inc (long (:step model)))
         b1 (double beta1) b2 (double beta2)
         b1t (- 1.0 (Math/pow b1 t))
         b2t (- 1.0 (Math/pow b2 t))
-        lr (double lr) wd (double weight-decay) eps (double eps)
+        mult (if lr-schedule (schedule-lr-mult t lr-schedule) 1.0)
+        lr (double (* lr mult)) wd (double weight-decay) eps (double eps)
+        cautious (boolean cautious-wd)
         decay-keys #{:E :conv-k :Wq :Wk :Wv :Wg :Wz :Wr :Wo :Wup :Wgate :Wdown
                      :Wqa :Wka :Wva :swa-sink-k :swa-sink-v}
         flat? (instance? double-array-class grads)
@@ -2289,7 +2361,7 @@
             ^doubles m (get-in opt [k :m])
             ^doubles v (get-in opt [k :v])]
         (adam-kernel! (alength p) lr b1 b2 b1t b2t eps wd
-                      (contains? decay-keys k) goff p gr m v)))
+                      (contains? decay-keys k) cautious goff p gr m v)))
     (assoc model :step t)))
 
 (defn train-step!
@@ -2321,6 +2393,52 @@
          m (flat-metrics flat)]
      {:model model :loss (:loss m) :accuracy (:accuracy m)})))
 )
+
+(defn train-step-stacked!
+  "Train a multi-layer model (:layers vector) one step per layer on the same
+  tokens, summing losses. Depth ensemble until the native kernel gains hidden
+  chaining for a true residual stack. Returns {:model :loss :accuracy}."
+  [model tokens opts]
+  (let [ls (vec (:layers model))
+        res (loop [i 0 acc-ls ls loss 0.0 accr 0.0]
+              (if (< i (count ls))
+                (let [r (train-step! (nth ls i) tokens opts)]
+                  (recur (inc i) (assoc acc-ls i (:model r))
+                         (+ loss (:loss r)) (/ (+ accr (:accuracy r)) 2)))
+                {:layers acc-ls :loss loss :accuracy accr}))]
+    (-> model (assoc :layers (:layers res)) (assoc :loss (:loss res)) (assoc :accuracy (:accuracy res)))))
+
+(defn parallel-train-step!
+  "Data-parallel step over a vector of token sequences: each runs forward+
+  backward into its own gradient (fibers on the compute pool), gradients are
+  summed, then one Adam step. Returns {:model :loss :accuracy}."
+  [model sequences opts]
+  (require '[clojure.core.async :as a])
+  (let [V (long (:vocab model)) di (long (:d-in model)) dk (long (:d-k model)) dv (long (:d-v model))
+        K (long (:conv-kernel model)) dff (long (or (:d-ff model) 0))
+        W (long (or (:swa-window model) 0)) dswa (long (or (:d-swa model) dv))
+        bnorm (bnorm-flags (:branch-norm model) (long (or (:swa-sinks model) 0)))
+        qkmode (qk-mode (:qk-activation model))
+        [poffs ptotal P] (packed-params model)
+        f (fn [seq] (let [flat (forward-flat-packed model seq P poffs ptotal)
+                          ^longs toks (:toks flat) ^longs tgts (:targets flat)
+                          ^doubles B (:B flat) T (long (:T flat))
+                          inv-n (/ 1.0 (double (max 1 (long (:n-pred flat)))))
+                          G (zeros ptotal)
+                          _ (backward-into! V di dk dv K dff W dswa bnorm qkmode T inv-n toks tgts P B ^doubles (:rms-g model) G false nil)
+                          m (flat-metrics flat)]
+                      {:G G :loss (:loss m) :accuracy (:accuracy m)}))
+        src (a/to-chan! sequences) out (a/chan (count sequences))
+        _ (binding [a/*go-backend* :thread]
+            (dotimes [i (count sequences)] (a/go (loop [] (when-let [v (a/<! src)] (a/>! out (f v)) (recur))))))
+        gs (loop [i 0 acc []] (if (< i (count sequences)) (recur (inc i) (conj acc (a/<!! out))) acc))
+        Gsum (reduce (fn [acc g] (dotimes [i ptotal] (aset acc i (+ (aget acc i) (aget (:G g) i)))) acc) (zeros ptotal) gs)
+        inv (/ 1.0 (double (count gs)))
+        _ (dotimes [i ptotal] (aset Gsum i (* (aget Gsum i) inv)))
+        model (adam-step! model Gsum poffs opts)
+        loss (/ (reduce + (map :loss gs)) (double (count gs)))
+        acc (/ (reduce + (map :accuracy gs)) (double (count gs)))]
+    {:model model :loss loss :accuracy acc}))
 
 (defn evaluate
   "Mean loss and next-token accuracy over a collection of token sequences."

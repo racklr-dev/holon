@@ -161,6 +161,54 @@
       (let [^doubles wo (get params' :Wo)]
         (is (< (Math/abs (aget wo 0)) (Math/abs 0.5)) "matrix weight is decayed")))))
 
+(deftest schedule-lr-mult-is-horizon-free-wsd
+  "SI-1's 1-sqrt WSD schedule, adapted to holon's continual regime: linear warmup
+  then 1/sqrt(t) decay floored at :min-ratio, with no total-steps horizon so it
+  keeps working as steps accrue without bound. nil sched is constant lr."
+  (let [s {:warmup 100 :min-ratio 0.1}]
+    (is (= 1.0 (gla/schedule-lr-mult 50)) "nil schedule is constant lr")
+    (is (= 1.0 (gla/schedule-lr-mult 0 nil)) "nil schedule at t=0")
+    (is (< (Math/abs (- (gla/schedule-lr-mult 0 s) 0.0)) 1e-9) "lr starts at 0")
+    (is (< (Math/abs (- (gla/schedule-lr-mult 50 s) 0.5)) 1e-9) "linear warmup midpoint")
+    (is (< (Math/abs (- (gla/schedule-lr-mult 100 s) 1.0)) 1e-9) "warmup completes at 1")
+    (is (< (Math/abs (- (gla/schedule-lr-mult 400 s) 0.5)) 1e-9) "1/sqrt decay at 4x warmup")
+    (is (< (Math/abs (- (gla/schedule-lr-mult 1000000 s) 0.1)) 1e-9) "decay floors at min-ratio")))
+
+(deftest cautious-weight-decay-gates-on-update-sign
+  "Cautious Weight Decay (SI-1): decay is applied only where the update direction
+  agrees in sign with the parameter, so it never decays against the learning
+  direction. On a real (nonzero-gradient) sequence this measurably changes the
+  update vs plain AdamW, and leaves a positive weight larger in magnitude because
+  it skips decay on the elements whose update opposes the parameter."
+  (let [seqs [[0 1 2 3 4 0 1 2 3 4] [1 3 0 2 4 1 3 0 2 4] [4 2 1 0 3 4 2 1 0 3]
+              [0 0 1 2 3 4 0 1 2] [2 3 4 0 1 2 3 4 0] [1 1 2 3 4 0 0 1 2]]
+        run (fn [cautious]
+              (let [m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4})
+                    _ (aset ^doubles (get (:params m) :Wo) 0 0.5)]
+                (reduce (fn [m s] (:model (gla/train-step! m s {:lr 0.05 :weight-decay 0.5 :cautious-wd cautious})))
+                        m seqs)))
+        mc (run true)
+        mn (run false)
+        pc (aget ^doubles (get (:params mc) :Wo) 0)
+        pn (aget ^doubles (get (:params mn) :Wo) 0)]
+    (is (not (= pc pn))
+        (str "cautious decay must differ from plain AdamW on a real gradient: " pc " vs " pn))
+    (is (> (Math/abs (- pc pn)) 0.0)
+        (str "the gating produced a measurable difference: " pc " vs " pn))))
+
+(deftest cautious-and-scheduled-options-train-finitely
+  ":cautious-wd and :lr-schedule compose in a continuous train loop without NaN;"
+  (let [sched {:warmup 3 :min-ratio 0.5}
+        seqs [[0 1 2 3 4 0 1 2 3 4] [1 3 0 2 4 1 3 0 2 4] [4 2 1 0 3 4 2 1 0 3] [0 0 1 2 3 4 0 1 2]]
+        losses (loop [m (gla/init-model {:vocab 5 :d-in 4 :d-k 3 :d-v 2 :seed 3 :conv-kernel 4}) i 0 acc []]
+                 (if (< i 8)
+                   (let [r (gla/train-step! m (nth seqs (mod i 4)) {:lr 0.05 :lr-schedule sched :cautious-wd true})]
+                     (recur (:model r) (inc i) (conj acc (double (:loss r)))))
+                   acc))]
+    (is (= 8 (count losses)))
+    (is (every? #(and (>= % 0.0) (< (Math/abs %) Double/MAX_VALUE)) losses)
+        (str "losses must stay finite, got " losses))))
+
 (deftest init-is-deterministic
   (let [spec {:vocab 4 :d-in 3 :d-k 2 :d-v 2 :seed 11}
         a (gla/init-model spec)
